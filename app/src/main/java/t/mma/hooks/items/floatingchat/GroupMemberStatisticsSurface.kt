@@ -156,7 +156,7 @@ internal class GroupMemberStatisticsSurface {
             orientation = LinearLayout.VERTICAL
             setPadding(dpFromContext(context, 2), dpFromContext(context, 2), dpFromContext(context, 2), dpFromContext(context, 2))
         }
-        scroll.addView(rows, ScrollView.LayoutParams(-1, -2))
+        scroll.addView(rows, ViewGroup.LayoutParams(-1, -2))
         card.addView(scroll, LinearLayout.LayoutParams(-1, -2))
         val visible = members
         visible.forEach { contact ->
