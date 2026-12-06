@@ -23,7 +23,7 @@ val prepareAndroidArsclib = tasks.register<Jar>("prepareAndroidArsclib") {
     destinationDirectory.set(layout.buildDirectory.dir("generated/arsclib"))
 }
 
-val releaseStoreFile = rootProject.file("app/keystore/。。.jks")
+val releaseStoreFile = rootProject.file("app/keystore/pl-dev-release.jks")
 val releaseStorePassword = providers.environmentVariable("HCAT_STORE_PASSWORD").orNull
 val releaseKeyAlias = providers.environmentVariable("HCAT_KEY_ALIAS").orNull
 val releaseKeyPassword = providers.environmentVariable("HCAT_KEY_PASSWORD").orNull
@@ -60,7 +60,7 @@ android {
 
     signingConfigs {
         if (hasReleaseSigning) {
-            create("。。") {
+            create("release") {
                 storeFile = releaseStoreFile
                 storePassword = releaseStorePassword
                 keyAlias = releaseKeyAlias
@@ -72,7 +72,7 @@ android {
     buildTypes {
         release {
             if (hasReleaseSigning) {
-                signingConfig = signingConfigs.getByName("。。")
+                signingConfig = signingConfigs.getByName("release")
             }
             isMinifyEnabled = true
             isShrinkResources = true
@@ -124,7 +124,7 @@ android {
 tasks.matching { it.name == "preReleaseBuild" }.configureEach {
     doFirst {
         val missing = buildList {
-            if (!releaseStoreFile.isFile) add("app/keystore/。。.jks")
+            if (!releaseStoreFile.isFile) add("app/keystore/pl-dev-release.jks")
             if (releaseStorePassword.isNullOrBlank()) add("HCAT_STORE_PASSWORD")
             if (releaseKeyAlias.isNullOrBlank()) add("HCAT_KEY_ALIAS")
             if (releaseKeyPassword.isNullOrBlank()) add("HCAT_KEY_PASSWORD")
