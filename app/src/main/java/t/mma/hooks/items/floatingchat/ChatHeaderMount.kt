@@ -382,7 +382,7 @@ internal class HeaderRuntime(private val context: FeatureContext) {
         if (!floating) {
             statisticsSurface.apply(
                 group, title, statistics, statisticsColor,
-                onClick = if (statisticsEnabled()) ({
+                onClick = if (preferences.getBoolean(GroupMemberStatisticsRuntime.FRIENDS_ONLY_KEY, false)) ({
                     statisticsSurface.openCurrentGroupMembers(
                         group,
                         preferences.getBoolean(GroupMemberStatisticsRuntime.FRIENDS_ONLY_KEY, false)
