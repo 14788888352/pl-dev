@@ -12,12 +12,23 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 /** Routes the system photo picker result back to the owning quick-reply dialog. */
-internal class FriendDirectPickerBridge {
+internal class FriendDirectPickerBridge : AutoCloseable {
     private data class Pending(val activity: WeakReference<Activity>, val callback: (String?) -> Unit)
     private val pending = ConcurrentHashMap<Int, Pending>()
     private val hookedClasses = ConcurrentHashMap.newKeySet<Class<*>>()
+    private val hooks = mutableListOf<XC_MethodHook.Unhook>()
+    private var closed = false
+
+    override fun close() {
+        closed = true
+        pending.clear()
+        hooks.toList().forEach { handle -> runCatching { handle.unhook() } }
+        hooks.clear()
+        hookedClasses.clear()
+    }
 
     fun pickImage(activity: Activity, callback: (String?) -> Unit) {
+        if (closed || !FriendDirectDialogs.isUsable(activity)) return
         hook(activity.javaClass)
         val code = allocateCode()
         pending[code] = Pending(WeakReference(activity), callback)
@@ -44,8 +55,9 @@ internal class FriendDirectPickerBridge {
         while (current != null && Activity::class.java.isAssignableFrom(current)) {
             val target = current
             if (hookedClasses.add(target)) runCatching {
-                XposedBridge.hookAllMethods(target, "onActivityResult", object : XC_MethodHook() {
+                hooks.addAll(XposedBridge.hookAllMethods(target, "onActivityResult", object : XC_MethodHook() {
                     override fun afterHookedMethod(param: MethodHookParam) {
+                        if (closed) return
                         val code = param.args.getOrNull(0) as? Int ?: return
                         val request = pending[code] ?: return
                         val activity = request.activity.get()
@@ -54,18 +66,21 @@ internal class FriendDirectPickerBridge {
                         val data = param.args.getOrNull(2) as? Intent
                         val uri = data?.data
                         if (resultCode != Activity.RESULT_OK || uri == null) {
-                            activity.runOnUiThread { request.callback(null) }
+                            activity.runOnUiThread {
+                                if (!closed) FriendDirectDialogs.guard("取消相册回调") { request.callback(null) }
+                            }
                             return
                         }
                         Thread({
                             val path = runCatching { materialize(activity, uri) }.getOrNull()
                             activity.runOnUiThread {
-                                if (!activity.isFinishing && !activity.isDestroyed) request.callback(path)
+                                if (!closed && FriendDirectDialogs.isUsable(activity))
+                                    FriendDirectDialogs.guard("相册回调") { request.callback(path) }
                             }
                         }, "Hchat-FriendPhotoPicker").apply { priority = Thread.MIN_PRIORITY }.start()
                     }
-                })
-            }
+                }))
+            }.onFailure { hookedClasses.remove(target) }
             current = current.superclass
         }
     }

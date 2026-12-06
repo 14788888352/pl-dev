@@ -23,23 +23,12 @@ internal class GroupMemberStatisticsRuntime(private val changed: () -> Unit) : A
         const val DEFAULT_HEADER_COLOR = 0xE6F7F7F7.toInt()
         const val FRIENDS_ONLY_KEY = "floating_chat_header_member_statistics_friends_only"
         const val DEFAULT_COLOR = 0xB3F7F7F7.toInt()
-
-        fun loadGroupMembers(groupId: String, friendsOnly: Boolean, callback: (List<WeChatContact>?, Throwable?) -> Unit) {
-            Thread({
-                val result = runCatching {
-                    val members = WeChatApis.contacts()?.getGroupMembers(groupId)
-                        ?: throw IllegalStateException("群成员接口不可用")
-                    if (friendsOnly) members.filter { it.isFriend() } else members
-                }
-                Handler(Looper.getMainLooper()).post {
-                    callback(result.getOrNull(), result.exceptionOrNull())
-                }
-            }, "Hchat-GroupMemberList").apply { priority = Thread.MIN_PRIORITY }.start()
-        }
     }
     private val main = Handler(Looper.getMainLooper())
     private var executor: ThreadPoolExecutor? = null
     private var task: Future<*>? = null
+    private var memberTask: Future<*>? = null
+    private var loadingMembers = false
     private var header = WeakReference<ViewGroup>(null)
     private var room = ""
     private var generation = 0L
@@ -101,31 +90,37 @@ internal class GroupMemberStatisticsRuntime(private val changed: () -> Unit) : A
     }
 
     fun loadMembers(onLoaded: (List<WeChatContact>?, Throwable?) -> Unit) {
+        if (closed || loadingMembers) return
         val current = room
-        if (current.isBlank()) {
-            main.post { onLoaded(null, IllegalStateException("当前会话不是群聊")) }
-            return
-        }
+        val owner = header.get()
+        if (current.isBlank() || owner?.isAttachedToWindow != true) return
+        loadingMembers = true
         val ticket = generation
+        val onlyFriends = friendsOnly
         val worker = executor ?: ThreadPoolExecutor(2, 2, 15, TimeUnit.SECONDS,
             ArrayBlockingQueue<Runnable>(1), { runnable ->
                 Thread(runnable, "Hchat-GroupStatistics").apply { priority = Thread.MIN_PRIORITY }
             }).apply { allowCoreThreadTimeOut(true) }.also { executor = it }
         try {
-            worker.execute {
+            memberTask = worker.submit {
                 val result = runCatching {
                     val members = WeChatApis.contacts()?.getGroupMembers(current)
                         ?: throw IllegalStateException("群成员接口不可用")
-                    if (friendsOnly) members.filter { it.isFriend() } else members
+                    if (onlyFriends) members.filter { it.isFriend() } else members
                 }
                 if (!Thread.currentThread().isInterrupted) main.post {
-                    if (!closed && generation == ticket && room == current && header.get()?.isAttachedToWindow == true) {
+                    if (closed || generation != ticket || room != current ||
+                        header.get() !== owner || !owner.isAttachedToWindow) return@post
+                    loadingMembers = false
+                    memberTask = null
+                    FriendDirectDialogs.guard("成员列表回调") {
                         onLoaded(result.getOrNull(), result.exceptionOrNull())
                     }
                 }
             }
         } catch (error: java.util.concurrent.RejectedExecutionException) {
-            main.post { if (!closed && generation == ticket && room == current) onLoaded(null, error) }
+            loadingMembers = false
+            FriendDirectDialogs.guard("成员读取繁忙") { onLoaded(null, error) }
         }
     }
 
@@ -133,6 +128,9 @@ internal class GroupMemberStatisticsRuntime(private val changed: () -> Unit) : A
         generation++
         task?.cancel(true)
         task = null
+        memberTask?.cancel(true)
+        memberTask = null
+        loadingMembers = false
         executor?.queue?.clear()
         header.get()?.removeOnAttachStateChangeListener(detach)
         header.clear()

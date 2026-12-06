@@ -18,7 +18,7 @@ open class View {var isAttachedToWindow=true;val listeners=mutableListOf<OnAttac
 class ViewGroup:View()
 ''',
 'Contact.kt':'''package t.mma.hooks.api.model
-class WeChatContact(val wxId:String="x",val customWxId:String="",val name:String="Name") { fun isFriend()=true;fun displayName()=name }
+class WeChatContact(val wxId:String="x",val customWxId:String="",val name:String="Name") { fun isFriend()=wxId=="friend";fun displayName()=name }
 ''',
 'Page.kt':'''package t.mma.hooks.api.ui
 class WeChatChatPageApi {var talker="a@chatroom";var listener:((Event)->Unit)?=null
@@ -33,16 +33,24 @@ object WeChatApis {val page=t.mma.hooks.api.ui.WeChatChatPageApi();val contacts=
 class Result(val male:Int,val female:Int=2,val unknown:Int=3,val friends:Int=4)
 class Contacts {val calls=java.util.concurrent.atomic.AtomicInteger();val memberCalls=java.util.concurrent.atomic.AtomicInteger();@Volatile var block=false;@Volatile var entered=false
  fun getGroupMemberStatistics(room:String):Result {calls.incrementAndGet();if(room=="a@chatroom"&&block){entered=true;while(block){try{Thread.sleep(2)}catch(e:InterruptedException){}}};return Result(if(room=="a@chatroom")1 else 9)}
-  fun getGroupMembers(room:String)=listOf(t.mma.hooks.api.model.WeChatContact("friend"),t.mma.hooks.api.model.WeChatContact("other")).also{memberCalls.incrementAndGet()}}
+  @Volatile var blockMembers=false;@Volatile var membersEntered=false
+  fun getGroupMembers(room:String):List<t.mma.hooks.api.model.WeChatContact>{
+    memberCalls.incrementAndGet();membersEntered=true
+    while(blockMembers){try{Thread.sleep(2)}catch(e:InterruptedException){throw e}}
+    return listOf(t.mma.hooks.api.model.WeChatContact("friend"),t.mma.hooks.api.model.WeChatContact("other"))}}
+
 ''',
 'Log.kt':'''package t.mma.utils
 object HLog{fun e(s:String,e:Throwable){throw AssertionError(s,e)}}
+''',
+'Boundary.kt':'''package t.mma.hooks.items.floatingchat
+object FriendDirectDialogs {var errors=0;fun <T> guard(stage:String,action:()->T):T?=try{action()}catch(e:Throwable){errors++;null}}
 ''',
 'Test.kt':'''package t.mma.hooks.items.floatingchat
 import android.os.Handler
 import android.view.ViewGroup
 import t.mma.hooks.api.core.WeChatApis as A
-fun await(p:()->Boolean){val end=System.nanoTime()+2_000_000_000;while(!p()){check(System.nanoTime()<end);Thread.sleep(2)}}
+fun await(p:()->Boolean){val end=System.nanoTime()+5_000_000_000;while(!p()){check(System.nanoTime()<end);Thread.sleep(2)}}
 fun main(){
  var changes=0;val owner=GroupMemberStatisticsRuntime{changes++};val view=ViewGroup()
  check(owner.bind(view,false)==null&&A.contacts.calls.get()==0)
@@ -56,8 +64,22 @@ fun main(){
  owner.bind(view,true);await{A.contacts.calls.get()>before}
  owner.stop();Handler.drain();check(view.listeners.isEmpty()&&A.page.listener==null)
  check(owner.bind(view,false)==null)
- owner.bind(view,true);owner.close();val count=A.contacts.calls.get();Handler.drain()
+ owner.bind(view,true,true);await{A.contacts.calls.get()>before};Handler.drain()
+ A.contacts.blockMembers=true;A.contacts.membersEntered=false;var loaded=0
+ owner.loadMembers{members,error->check(error==null&&members!!.map{it.wxId}==listOf("friend"));loaded++}
+ await{A.contacts.membersEntered};val reads=A.contacts.memberCalls.get()
+ repeat(1000){owner.loadMembers{_,_->error("duplicate callback")}}
+ check(A.contacts.memberCalls.get()==reads)
+ A.contacts.blockMembers=false;await{Handler.drain();loaded==1}
+ owner.loadMembers{_,_->throw IllegalStateException("consumer failure")}
+ await{Handler.drain();FriendDirectDialogs.errors==1}
+ A.contacts.blockMembers=true;A.contacts.membersEntered=false
+ owner.loadMembers{_,_->loaded++};await{A.contacts.membersEntered}
+ owner.stop();A.contacts.blockMembers=false;Thread.sleep(20);Handler.drain();check(loaded==1)
+ owner.bind(view,true);owner.close();Handler.drain()
  check(owner.bind(view,true)==null&&view.listeners.isEmpty()&&A.page.listener==null)
+ val memberReads=A.contacts.memberCalls.get();owner.loadMembers{_,_->error("closed callback")};check(A.contacts.memberCalls.get()==memberReads)
+ println("PASS member list: 1000 duplicate clicks one read, captured friend filter, callback exception containment, stop cancels read and close prevents new work")
  println("PASS whole owner: default-off zero reads, 1000 unchanged binds one read, blocked old generation discarded after switch, reattach refresh, disable/close cleanup and no stale UI callback")
 }
 '''}

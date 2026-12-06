@@ -2,7 +2,7 @@
 from pathlib import Path
 import subprocess,tempfile
 r=Path(__file__).resolve().parents[1];s=(r/'app/src/main/java/t/mma/hooks/items/floatingchat/GroupMemberStatisticsSurface.kt').read_text()
-a=s.index('    private fun applyStatistics(');b=s.index('    private fun statisticsText(',a)
+a=s.index('    private fun applyStatistics(');b=s.index('    fun showMembers(',a)
 method=s[a:b]
 code='''typealias TextView = View
 object Color {const val WHITE=-1}
@@ -18,7 +18,7 @@ class Label:View(){var text:String?="";var currentTextColor=0;val background=Gra
 class State {val statistics=Label();val row=View();val center=View();val title=View();val baseHeight=56;val originalHeight=56;var statisticsWidth=-1;var statisticsHeight=0}
 class Runtime {fun statisticsText(h:ViewGroup,s:State,t:String)=t
 fun dp(v:View,i:Int)=i
-fun apply(h:ViewGroup,s:State,t:String?)=applyStatistics(h,s,t,0,s.title)
+fun apply(h:ViewGroup,s:State,t:String?)=applyStatistics(h,s,t,0,s.title,null)
 METHOD
 }
 fun main(){val r=Runtime();val h=ViewGroup();val s=State();s.center.top=4;s.title.parent=s.center;s.center.parent=h

@@ -36,9 +36,13 @@ internal class GroupMemberStatisticsSurface {
     }
     private val states = WeakHashMap<ViewGroup, State>()
     private val quickReplies = FriendDirectPickerBridge()
+    private val avatars = FriendDirectAvatarLoader()
     private val VISIBLE_FRIEND_ROWS = 8
+    private val dialogs = mutableSetOf<AlertDialog>()
     private var memberLoader: ((ViewGroup) -> Unit)? = null
     private var activeListDialog: AlertDialog? = null
+    private var activeReplyDialog: AlertDialog? = null
+    private var closed = false
     fun setMemberLoader(loader: (ViewGroup) -> Unit) { memberLoader = loader }
     fun apply(header: ViewGroup, title: TextView?, text: String?, colorOverride: Int? = null, onClick: (() -> Unit)? = null) {
         if (text == null || title == null) { restore(header); return }
@@ -68,10 +72,14 @@ internal class GroupMemberStatisticsSurface {
         val friendsOnly = prefs.getBoolean(GroupMemberStatisticsRuntime.FRIENDS_ONLY_KEY, false)
         applyStatistics(header, state, text, if (dark) Color.WHITE else 0xFF191D21.toInt(), title, capsuleColor)
         val memberClick: (() -> Unit)? = onClick ?: if (friendsOnly) {
-            { memberLoader?.invoke(header) ?: openCurrentGroupMembers(header, true) }
+            { memberLoader?.invoke(header) }
         } else null
         state.statistics.isClickable = memberClick != null
-        state.statistics.setOnClickListener(memberClick?.let { click -> View.OnClickListener { click() } })
+        state.statistics.setOnClickListener(memberClick?.let { click -> View.OnClickListener {
+            if (!closed) FriendDirectDialogs.guard("统计胶囊点击") {
+                if (activeListDialog?.isShowing != true) click()
+            }
+        } })
         if (header.getChildAt(header.childCount - 1) !== state.statistics) state.statistics.bringToFront()
     }
     fun restore(header: ViewGroup) {
@@ -87,7 +95,16 @@ internal class GroupMemberStatisticsSurface {
         if (lp.height != state.originalHeight) { lp.height = state.originalHeight; header.layoutParams = lp }
     }
     fun label(header: ViewGroup): View? = states[header]?.statistics
-    fun clear() { states.keys.toList().forEach(::restore) }
+    fun clear() {
+        closed = true
+        states.keys.toList().forEach { header -> FriendDirectDialogs.guard("恢复统计胶囊") { restore(header) } }
+        dialogs.toList().forEach(FriendDirectDialogs::dismiss)
+        dialogs.clear()
+        activeListDialog = null
+        activeReplyDialog = null
+        avatars.close()
+        quickReplies.close()
+    }
     private fun resourceId(view: View, name: String, type: String) =
         view.resources.getIdentifier(name, type, view.context.packageName)
     private fun dp(view: View, value: Int) = (value * view.resources.displayMetrics.density + 0.5f).toInt()
@@ -133,98 +150,128 @@ internal class GroupMemberStatisticsSurface {
     }
 
     fun showMembers(context: Context, members: List<WeChatContact>) {
-        val activity = (context as? Activity) ?: WeChatApis.currentActivity()?.currentActivity() ?: return
-        val groupId = WeChatApis.chatPage()?.currentTalker().orEmpty()
-        val card = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dpFromContext(context, 18), dpFromContext(context, 14), dpFromContext(context, 18), dpFromContext(context, 14))
-            background = GradientDrawable().apply {
-                cornerRadius = dpFromContext(context, 32).toFloat()
-                setColor(0xFF90EC9C.toInt())
-            }
+        if (closed) return
+        val activity = resolveActivity(context) ?: return
+        if (!FriendDirectDialogs.isUsable(activity)) return
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            activity.runOnUiThread { if (!closed) showMembers(activity, members) }
+            return
         }
-        val title = TextView(context).apply {
+        FriendDirectDialogs.guard("创建好友列表") { showMemberList(activity, members) }
+    }
+
+    private fun resolveActivity(context: Context): Activity? {
+        var current = context
+        repeat(12) {
+            if (current is Activity) return current as Activity
+            val wrapper = current as? android.content.ContextWrapper ?: return WeChatApis.currentActivity()?.currentActivity()
+            if (wrapper.baseContext === current) return WeChatApis.currentActivity()?.currentActivity()
+            current = wrapper.baseContext
+        }
+        return WeChatApis.currentActivity()?.currentActivity()
+    }
+
+    private fun showMemberList(activity: Activity, members: List<WeChatContact>) {
+        if (closed || activeListDialog?.isShowing == true || !FriendDirectDialogs.isUsable(activity)) return
+        val card = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dpFromContext(activity, 18), dpFromContext(activity, 14),
+                dpFromContext(activity, 18), dpFromContext(activity, 14))
+        }
+        val title = TextView(activity).apply {
             text = "好友直达"
             textSize = 24f
             setTextColor(0xFF26221F.toInt())
             typeface = Typeface.create(typeface, Typeface.BOLD)
-            setPadding(dpFromContext(context, 2), dpFromContext(context, 2), 0, dpFromContext(context, 12))
+            setPadding(dpFromContext(activity, 2), dpFromContext(activity, 2), 0, dpFromContext(activity, 12))
         }
         card.addView(title)
-        val scroll = ScrollView(context).apply { isFillViewport = false; overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS }
-        val rows = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dpFromContext(context, 2), dpFromContext(context, 2), dpFromContext(context, 2), dpFromContext(context, 2))
+        val list = ListView(activity).apply {
+            divider = null
+            dividerHeight = dpFromContext(activity, 8)
+            selector = android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            adapter = object : BaseAdapter() {
+                override fun getCount() = members.size
+                override fun getItem(position: Int) = members[position]
+                override fun getItemId(position: Int) = position.toLong()
+                override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                    val row = convertView as? FriendRow ?: FriendRow(activity)
+                    FriendDirectDialogs.guard("绑定好友行") { row.bind(getItem(position)) }
+                    return row
+                }
+            }
         }
-        scroll.addView(rows, ViewGroup.LayoutParams(-1, -2))
-        card.addView(scroll, LinearLayout.LayoutParams(-1, -2))
-        val visible = members
-        visible.forEach { contact ->
-            val row = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dpFromContext(context, 10), dpFromContext(context, 8), dpFromContext(context, 8), dpFromContext(context, 8))
-                background = capsuleBackground(context, 0xCCF8FFF8.toInt(), 0xFF65836A.toInt())
-            }
-            val avatarStack = FrameLayout(context).apply {
-                layoutParams = LinearLayout.LayoutParams(dpFromContext(context, 54), dpFromContext(context, 54))
-                clipChildren = true
-                background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xFFE8E4DE.toInt()) }
-            }
-            val image = ImageView(context).apply {
-                scaleType = ImageView.ScaleType.CENTER_CROP
-                background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xFFE8E4DE.toInt()) }
-            }
-            avatarStack.addView(image, FrameLayout.LayoutParams(-1, -1))
-            val fallback = TextView(context).apply {
-                text = contact.displayName().firstOrNull()?.toString() ?: "?"
-                gravity = Gravity.CENTER
-                setTextColor(0xFF6E675F.toInt())
-                textSize = 20f
-                background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xFFE8E4DE.toInt()) }
-            }
-            avatarStack.addView(fallback, FrameLayout.LayoutParams(-1, -1))
-            loadAvatarAsync(context, contact, image, fallback)
-            val name = TextView(context).apply {
-                text = contact.displayName()
-                setTextColor(0xFF26221F.toInt())
-                textSize = 17f
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-                setPadding(dpFromContext(context, 12), 0, dpFromContext(context, 6), 0)
-                isClickable = true
-                setOnClickListener { WeChatApis.ui()?.openContactProfile(contact.wxId) }
-            }
-            val reply = capsuleButton(context, "快捷回复", filled = true).apply {
-                setOnClickListener { showQuickReplyDialog(activity, contact, groupId) }
-            }
-            avatarStack.setOnClickListener { WeChatApis.ui()?.openContactProfile(contact.wxId) }
-            row.addView(avatarStack)
-            row.addView(name, LinearLayout.LayoutParams(0, -2, 1f))
-            row.addView(reply, LinearLayout.LayoutParams(dpFromContext(context, 106), dpFromContext(context, 54)))
-            rows.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dpFromContext(context, 8) })
-        }
-        if (visible.isEmpty()) {
-            val empty = TextView(context).apply {
+        if (members.isEmpty()) {
+            card.addView(TextView(activity).apply {
                 text = "当前没有可直达的好友"
                 textSize = 15f
                 setTextColor(0xFF756D65.toInt())
                 gravity = Gravity.CENTER
-                setPadding(0, dpFromContext(context, 24), 0, dpFromContext(context, 24))
-            }
-            rows.addView(empty, LinearLayout.LayoutParams(-1, -2))
+                setPadding(0, dpFromContext(activity, 24), 0, dpFromContext(activity, 24))
+            }, LinearLayout.LayoutParams(-1, -2))
+        } else {
+            val rowHeight = dpFromContext(activity, 78)
+            val availableHeight = ((activity.resources.displayMetrics.heightPixels * 0.74f).toInt()
+                - dpFromContext(activity, 110)).coerceAtLeast(rowHeight)
+            val scrollHeight = minOf(rowHeight * VISIBLE_FRIEND_ROWS, rowHeight * members.size, availableHeight)
+            card.addView(list, LinearLayout.LayoutParams(-1, scrollHeight))
         }
-        val rowHeight = dpFromContext(context, 70)
-        val scrollHeight = minOf(
-            rowHeight * VISIBLE_FRIEND_ROWS,
-            rowHeight * maxOf(1, visible.size)
-        )
-        scroll.layoutParams = LinearLayout.LayoutParams(-1, scrollHeight)
-        activeListDialog?.dismiss()
         activeListDialog = showBlurredOverlay(activity, card, widthRatio = 0.92f, maxHeightRatio = 0.74f)
     }
 
-    private fun showQuickReplyDialog(activity: Activity, contact: WeChatContact, groupId: String) {
+    private inner class FriendRow(context: Context) : LinearLayout(context) {
+        private val avatarStack = FrameLayout(context).apply {
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xFFE8E4DE.toInt()) }
+            clipToOutline = true
+        }
+        private val image = ImageView(context).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+        private val fallback = TextView(context).apply {
+            gravity = Gravity.CENTER
+            setTextColor(0xFF6E675F.toInt())
+            textSize = 20f
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xFFE8E4DE.toInt()) }
+        }
+        private val name = TextView(context).apply {
+            setTextColor(0xFF26221F.toInt())
+            textSize = 17f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dpFromContext(context, 12), 0, dpFromContext(context, 6), 0)
+        }
+        private val reply = capsuleButton(context, "快捷回复", filled = true)
+        init {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dpFromContext(context, 10), dpFromContext(context, 8),
+                dpFromContext(context, 8), dpFromContext(context, 8))
+            background = capsuleBackground(context, 0xCCF8FFF8.toInt(), 0xFF65836A.toInt())
+            avatarStack.addView(image, FrameLayout.LayoutParams(-1, -1))
+            avatarStack.addView(fallback, FrameLayout.LayoutParams(-1, -1))
+            addView(avatarStack, LinearLayout.LayoutParams(dpFromContext(context, 54), dpFromContext(context, 54)))
+            addView(name, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(reply, LinearLayout.LayoutParams(dpFromContext(context, 106), dpFromContext(context, 54)))
+        }
+        fun bind(contact: WeChatContact) {
+            name.text = contact.displayName()
+            fallback.text = contact.displayName().firstOrNull()?.toString() ?: "?"
+            avatars.bind(contact, image, fallback)
+            val profile = View.OnClickListener {
+                if (!closed) FriendDirectDialogs.guard("打开好友资料") { WeChatApis.ui()?.openContactProfile(contact.wxId) }
+            }
+            avatarStack.setOnClickListener(profile)
+            name.setOnClickListener(profile)
+            reply.setOnClickListener {
+                val activity = resolveActivity(context) ?: return@setOnClickListener
+                if (!closed && FriendDirectDialogs.isUsable(activity)) FriendDirectDialogs.guard("快捷回复点击") {
+                    showQuickReplyDialog(activity, contact)
+                }
+            }
+        }
+    }
+
+    private fun showQuickReplyDialog(activity: Activity, contact: WeChatContact) {
+        if (closed || activeReplyDialog?.isShowing == true || !FriendDirectDialogs.isUsable(activity)) return
         val context = activity
         val dialog = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -297,16 +344,21 @@ internal class GroupMemberStatisticsSurface {
         loadAvatarAsync(context, contact, targetAvatar, null)
         var replyDialog: AlertDialog? = null
         emojiButton.setOnClickListener {
-            showFavoriteEmojiPicker(activity) { localId ->
-                selectedFavoriteId = localId
-                selectedImagePath = null
-                selectedImageLabel.text = "已选择收藏表情，可点发送"
-                selectedImageLabel.visibility = View.VISIBLE
+            if (!closed) FriendDirectDialogs.guard("收藏表情点击") {
+                showFavoriteEmojiPicker(activity) { localId ->
+                    if (replyDialog?.isShowing == true) {
+                        selectedFavoriteId = localId
+                        selectedImagePath = null
+                        selectedImageLabel.text = "已选择收藏表情，可点发送"
+                        selectedImageLabel.visibility = View.VISIBLE
+                    }
+                }
             }
         }
         albumButton.setOnClickListener {
             quickReplies.pickImage(activity) { path ->
-                if (path != null) {
+                if (path != null && !closed && replyDialog?.isShowing == true) {
+                    selectedFavoriteId = null
                     selectedImagePath = path
                     selectedImageLabel.text = "已选择图片，可点发送"
                     selectedImageLabel.visibility = View.VISIBLE
@@ -314,9 +366,9 @@ internal class GroupMemberStatisticsSurface {
             }
         }
         cancel.setOnClickListener {
-            replyDialog?.dismiss()
+            FriendDirectDialogs.dismiss(replyDialog)
             replyDialog = null
-            activeListDialog?.show()
+            // The first-level dialog remains attached below this reply window.
         }
         send.setOnClickListener {
             val text = editor.text?.toString().orEmpty().trim()
@@ -335,17 +387,21 @@ internal class GroupMemberStatisticsSurface {
                     }
                 }.getOrDefault(false)
                 activity.runOnUiThread {
-                    if (success) {
-                        Toast.makeText(context, "已发送", Toast.LENGTH_SHORT).show()
-                        replyDialog?.dismiss()
-                        activeListDialog?.show()
-                    } else Toast.makeText(context, "发送失败", Toast.LENGTH_SHORT).show()
+                    if (!closed && FriendDirectDialogs.isUsable(activity)) FriendDirectDialogs.guard("发送结果回调") {
+                        if (success) {
+                            Toast.makeText(context, "已发送", Toast.LENGTH_SHORT).show()
+                            FriendDirectDialogs.dismiss(replyDialog)
+                        } else Toast.makeText(context, "发送失败", Toast.LENGTH_SHORT).show()
+                    }
                 }
             }, "Hchat-FriendQuickReply").start()
         }
         replyDialog = showBlurredOverlay(activity, dialog, widthRatio = 0.92f, maxHeightRatio = 0.82f)
-        editor.requestFocus()
-        replyDialog?.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        activeReplyDialog = replyDialog
+        if (replyDialog != null) FriendDirectDialogs.guard("输入框焦点") {
+            editor.requestFocus()
+            replyDialog?.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        }
     }
 
     private fun showFavoriteEmojiPicker(activity: Activity, onSelected: (Long) -> Unit) {
@@ -414,85 +470,48 @@ internal class GroupMemberStatisticsSurface {
         isFocusable = true
     }
 
-    private fun showBlurredOverlay(activity: Activity, content: View, widthRatio: Float, maxHeightRatio: Float, title: String? = null): AlertDialog {
+    private fun showBlurredOverlay(activity: Activity, content: View, widthRatio: Float,
+                                   maxHeightRatio: Float, title: String? = null): AlertDialog? {
+        if (closed || !FriendDirectDialogs.isUsable(activity)) return null
         val dialogContent = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dpFromContext(activity, 14), dpFromContext(activity, 14), dpFromContext(activity, 14), dpFromContext(activity, 14))
+            setPadding(dpFromContext(activity, 14), dpFromContext(activity, 14),
+                dpFromContext(activity, 14), dpFromContext(activity, 14))
             background = GradientDrawable().apply {
                 cornerRadius = dpFromContext(activity, 34).toFloat()
                 setColor(0xFF90EC9C.toInt())
             }
+            if (title != null) addView(TextView(activity).apply {
+                text = title
+                textSize = 22f
+                setTextColor(0xFF26221F.toInt())
+                setPadding(dpFromContext(activity, 8), dpFromContext(activity, 4), 0, dpFromContext(activity, 10))
+            })
             addView(content, LinearLayout.LayoutParams(-1, -2))
         }
-        if (title != null) {
-            val titleView = TextView(activity).apply { text = title; textSize = 22f; setTextColor(0xFF26221F.toInt()); setPadding(dpFromContext(activity, 8), dpFromContext(activity, 4), 0, dpFromContext(activity, 10)) }
-            dialogContent.addView(titleView, 0)
+        val shown = FriendDirectDialogs.show(activity, dialogContent, widthRatio) ?: return null
+        dialogs.add(shown)
+        val ownerDecor = activity.window.decorView
+        val detach = object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(view: View) = Unit
+            override fun onViewDetachedFromWindow(view: View) { FriendDirectDialogs.dismiss(shown) }
         }
-        val dialog = AlertDialog.Builder(activity).setView(dialogContent).create()
-        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-        dialog.window?.setDimAmount(0.52f)
-        if (android.os.Build.VERSION.SDK_INT >= 31) {
-            dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-            dialog.window?.setBackgroundBlurRadius(dpFromContext(activity, 24))
+        ownerDecor.addOnAttachStateChangeListener(detach)
+        shown.setOnDismissListener {
+            ownerDecor.removeOnAttachStateChangeListener(detach)
+            dialogs.remove(shown)
+            if (activeReplyDialog === shown) activeReplyDialog = null
+            if (activeListDialog === shown) {
+                activeListDialog = null
+                dialogs.toList().forEach(FriendDirectDialogs::dismiss)
+            }
+            if (dialogs.isEmpty()) avatars.close()
         }
-        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
-        dialog.setOnShowListener {
-            dialog.window?.setLayout(
-                (activity.resources.displayMetrics.widthPixels * widthRatio).toInt(),
-                (activity.resources.displayMetrics.heightPixels * maxHeightRatio).toInt()
-            )
-        }
-        dialog.show()
-        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
-        dialog.window?.setLayout(
-            (activity.resources.displayMetrics.widthPixels * widthRatio).toInt(),
-            WindowManager.LayoutParams.WRAP_CONTENT
-        )
-        return dialog
+        return shown
     }
 
     private fun loadAvatarAsync(context: Context, contact: WeChatContact, image: ImageView, fallback: View?) {
-        val avatar = runCatching { WeChatApis.contacts()?.getAvatarUrl(contact.wxId, true).orEmpty() }.getOrNull().orEmpty()
-        val uriCandidates = listOf(avatar, contact.avatarUrl, contact.avatarBackupUrl).filter(String::isNotBlank).distinct()
-        if (uriCandidates.isEmpty()) return
-        Thread({
-            var bitmap: Bitmap? = null
-            for (source in uriCandidates) {
-                bitmap = runCatching {
-                    if (source.startsWith("http://") || source.startsWith("https://")) {
-                        val connection = java.net.URL(source).openConnection().apply { connectTimeout = 3000; readTimeout = 3000 }
-                        connection.getInputStream().use(BitmapFactory::decodeStream)
-                    } else File(source).takeIf(File::isFile)?.let { BitmapFactory.decodeFile(it.absolutePath) }
-                }.getOrNull()
-                if (bitmap != null) {
-                    if (bitmap.width > 192 || bitmap.height > 192) {
-                        val scale = minOf(192f / bitmap.width, 192f / bitmap.height)
-                        bitmap = Bitmap.createScaledBitmap(bitmap, (bitmap.width * scale).toInt().coerceAtLeast(1), (bitmap.height * scale).toInt().coerceAtLeast(1), true)
-                    }
-                    break
-                }
-            }
-            if (bitmap != null) image.post {
-                image.setImageBitmap(bitmap)
-                fallback?.visibility = View.GONE
-            }
-        }, "Hchat-FriendAvatar").start()
-    }
-
-    internal fun openCurrentGroupMembers(header: ViewGroup, friendsOnly: Boolean) {
-        val context = header.context
-        val groupId = WeChatApis.chatPage()?.currentTalker().orEmpty()
-        if (!groupId.endsWith("@chatroom") && !groupId.endsWith("@im.chatroom")) return
-        Toast.makeText(context, "正在读取群成员…", Toast.LENGTH_SHORT).show()
-        GroupMemberStatisticsRuntime.loadGroupMembers(groupId, friendsOnly) { members, error ->
-            if (!header.isAttachedToWindow) return@loadGroupMembers
-            if (error != null) {
-                HLog.e("[Hchat:群员性别好友统计] 读取群成员失败", error)
-                Toast.makeText(context, "群成员读取失败", Toast.LENGTH_SHORT).show()
-            } else {
-                showMembers(context, members.orEmpty())
-            }
-        }
+        if (!closed) avatars.bind(contact, image, fallback)
     }
 
     private fun dpFromContext(context: Context, value: Int) = (value * context.resources.displayMetrics.density + 0.5f).toInt()

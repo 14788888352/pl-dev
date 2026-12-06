@@ -41,7 +41,7 @@ surface=(d/'GroupMemberStatisticsSurface.kt').read_text()
 assert 'titleParams.height = header.height' in surface and 'titleParams.height = state.titleHeight' in surface
 assert 'fun setMemberLoader(loader: (ViewGroup) -> Unit)' in surface
 assert 'memberLoader?.invoke(header)' in surface
-assert 'GroupMemberStatisticsRuntime.loadGroupMembers(groupId, friendsOnly)' in surface
+assert 'ListView(activity)' in surface and 'convertView as? FriendRow' in surface
 settings=(r/'app/src/main/java/t/mma/ui/miuix/MiuixSettingsPagePart05.kt').read_text()
 assert 'putBoolean(GroupMemberStatisticsRuntime.KEY, it)' in settings
 assert 'putBoolean(GroupMemberStatisticsRuntime.FRIENDS_ONLY_KEY, it)' in settings
@@ -55,7 +55,9 @@ assert 'text = "好友直达"' in surface and 'members.take' not in surface
 assert 'VISIBLE_FRIEND_ROWS = 8' in surface and 'rowHeight * VISIBLE_FRIEND_ROWS' in surface
 assert '快捷回复' in surface and '发送给：$nameInGroup' in surface
 assert '微信收藏表情' in surface and 'ACTION_OPEN_DOCUMENT' in (d/'FriendDirectPickerBridge.kt').read_text()
-assert '0xFF90EC9C' in surface and 'setBackgroundBlurRadius' in surface
+assert '0xFF90EC9C' in surface and 'FriendDirectDialogs.show(' in surface
+dialogs=(d/'FriendDirectDialogs.kt').read_text()
+assert dialogs.index('created.show()') < dialogs.index('setBackgroundBlurRadius(radius)')
 assert 'openContactProfile(contact.wxId)' in surface and 'sendText(contact.wxId, text)' in surface
-assert 'sendImage(wxId, path)' in surface and 'sendFavorite(contact.wxId, item.localId)' in surface
+assert 'sendImage(contact.wxId, imagePath)' in surface and 'sendFavorite(contact.wxId, favoriteId)' in surface
 print('PASS static contracts: ownership, inset, palette settings, friend list, quick reply picker and contact navigation')

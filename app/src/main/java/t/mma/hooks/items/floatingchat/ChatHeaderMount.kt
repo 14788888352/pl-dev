@@ -380,15 +380,7 @@ internal class HeaderRuntime(private val context: FeatureContext) {
             preferences.getInt(GroupMemberStatisticsRuntime.COLOR_KEY, GroupMemberStatisticsRuntime.DEFAULT_COLOR)
         } else null
         if (!floating) {
-            statisticsSurface.apply(
-                group, title, statistics, statisticsColor,
-                onClick = if (preferences.getBoolean(GroupMemberStatisticsRuntime.FRIENDS_ONLY_KEY, false)) ({
-                    statisticsSurface.openCurrentGroupMembers(
-                        group,
-                        preferences.getBoolean(GroupMemberStatisticsRuntime.FRIENDS_ONLY_KEY, false)
-                    )
-                }) else null
-            )
+            statisticsSurface.apply(group, title, statistics, statisticsColor)
             return
         }
         val state = states[header] ?: createState(header) ?: return
