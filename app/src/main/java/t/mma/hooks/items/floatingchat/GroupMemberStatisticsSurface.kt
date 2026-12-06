@@ -133,7 +133,7 @@ internal class GroupMemberStatisticsSurface {
     }
 
     fun showMembers(context: Context, members: List<WeChatContact>) {
-        val activity = context as? Activity ?: return
+        val activity = (context as? Activity) ?: WeChatApis.currentActivity()?.currentActivity() ?: return
         val groupId = WeChatApis.chatPage()?.currentTalker().orEmpty()
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
