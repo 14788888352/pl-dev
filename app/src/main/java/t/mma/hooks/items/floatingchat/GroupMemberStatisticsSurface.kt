@@ -5,10 +5,6 @@ import android.content.Context
 import android.text.InputType
 import android.view.WindowManager
 import android.widget.EditText
-import de.robv.android.xposed.XC_MethodHook
-import de.robv.android.xposed.XposedBridge
-import java.io.File
-import java.io.FileOutputStream
 import android.content.res.Configuration
 import android.graphics.*
 import android.graphics.drawable.Drawable
@@ -21,6 +17,7 @@ import android.view.*
 import android.widget.*
 import t.mma.hooks.api.core.WeChatApis
 import t.mma.hooks.api.model.WeChatContact
+import t.mma.hooks.api.media.WeChatEmojiPanel
 import t.mma.utils.HLog
 import t.mma.utils.KavaReflector
 import java.util.WeakHashMap
@@ -37,6 +34,9 @@ internal class GroupMemberStatisticsSurface {
     private val states = WeakHashMap<ViewGroup, State>()
     private val quickReplies = FriendDirectPickerBridge()
     private val avatars = FriendDirectAvatarLoader()
+    private val emojiPanels = WeChatEmojiPanel()
+    private var emojiBinding: WeChatEmojiPanel.Binding? = null
+    private var emojiDialog: AlertDialog? = null
     private val VISIBLE_FRIEND_ROWS = 8
     private val dialogs = mutableSetOf<AlertDialog>()
     private var memberLoader: ((ViewGroup) -> Unit)? = null
@@ -102,6 +102,7 @@ internal class GroupMemberStatisticsSurface {
         dialogs.clear()
         activeListDialog = null
         activeReplyDialog = null
+        releaseEmojiPanel()
         avatars.close()
         quickReplies.close()
     }
@@ -321,7 +322,7 @@ internal class GroupMemberStatisticsSurface {
         dialog.addView(target)
         dialog.addView(editor, LinearLayout.LayoutParams(-1, dpFromContext(context, 156)))
         var selectedImagePath: String? = null
-        var selectedFavoriteId: Long? = null
+        var selectedEmojiMd5: String? = null
         val selectedImageLabel = TextView(context).apply {
             textSize = 13f
             setTextColor(0xFF315B36.toInt())
@@ -344,12 +345,12 @@ internal class GroupMemberStatisticsSurface {
         loadAvatarAsync(context, contact, targetAvatar, null)
         var replyDialog: AlertDialog? = null
         emojiButton.setOnClickListener {
-            if (!closed) FriendDirectDialogs.guard("收藏表情点击") {
-                showFavoriteEmojiPicker(activity) { localId ->
+            if (!closed) FriendDirectDialogs.guard("微信表情点击") {
+                showWeChatEmojiPicker(activity, contact.wxId) { md5 ->
                     if (replyDialog?.isShowing == true) {
-                        selectedFavoriteId = localId
+                        selectedEmojiMd5 = md5
                         selectedImagePath = null
-                        selectedImageLabel.text = "已选择收藏表情，可点发送"
+                        selectedImageLabel.text = "已选择微信表情，可点发送"
                         selectedImageLabel.visibility = View.VISIBLE
                     }
                 }
@@ -358,7 +359,7 @@ internal class GroupMemberStatisticsSurface {
         albumButton.setOnClickListener {
             quickReplies.pickImage(activity) { path ->
                 if (path != null && !closed && replyDialog?.isShowing == true) {
-                    selectedFavoriteId = null
+                    selectedEmojiMd5 = null
                     selectedImagePath = path
                     selectedImageLabel.text = "已选择图片，可点发送"
                     selectedImageLabel.visibility = View.VISIBLE
@@ -373,15 +374,15 @@ internal class GroupMemberStatisticsSurface {
         send.setOnClickListener {
             val text = editor.text?.toString().orEmpty().trim()
             val imagePath = selectedImagePath
-            val favoriteId = selectedFavoriteId
-            if (text.isBlank() && imagePath.isNullOrBlank() && favoriteId == null) {
+            val emojiMd5 = selectedEmojiMd5
+            if (text.isBlank() && imagePath.isNullOrBlank() && emojiMd5 == null) {
                 Toast.makeText(context, "请输入回复内容", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
             Thread({
                 val success = runCatching {
                     when {
-                        favoriteId != null -> WeChatApis.media()?.sendFavorite(contact.wxId, favoriteId) == true
+                        emojiMd5 != null -> WeChatApis.media()?.sendEmoji(contact.wxId, emojiMd5) == true
                         !imagePath.isNullOrBlank() -> WeChatApis.media()?.sendImage(contact.wxId, imagePath) == true
                         else -> WeChatApis.messages()?.sendText(contact.wxId, text) == true
                     }
@@ -404,50 +405,47 @@ internal class GroupMemberStatisticsSurface {
         }
     }
 
-    private fun showFavoriteEmojiPicker(activity: Activity, onSelected: (Long) -> Unit) {
-        val items = runCatching { WeChatApis.media()?.favorites()?.listRecent(60).orEmpty().filter { it.type == 2 } }.getOrDefault(emptyList())
-        if (items.isEmpty()) {
-            Toast.makeText(activity, "微信收藏中暂时没有可用图片表情", Toast.LENGTH_SHORT).show()
-            return
+    private fun showWeChatEmojiPicker(activity: Activity, talker: String, onSelected: (String) -> Unit) {
+        if (closed || emojiDialog?.isShowing == true || !FriendDirectDialogs.isUsable(activity)) return
+        try {
+            val keyboard = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
+            keyboard?.hideSoftInputFromWindow(activeReplyDialog?.window?.decorView?.windowToken, 0)
+            val binding = emojiPanels.create(activity, talker) { md5 ->
+                if (!closed && activeReplyDialog?.isShowing == true) {
+                    FriendDirectDialogs.guard("微信表情选择") { onSelected(md5) }
+                    // Native item click still has work after its callback. Detach/destroy
+                    // our panel only after that stack has returned to the UI queue.
+                    val selectedDialog = emojiDialog
+                    activity.window.decorView.post {
+                        if (emojiDialog === selectedDialog) FriendDirectDialogs.dismiss(selectedDialog)
+                    }
+                }
+            }
+            emojiBinding = binding
+            val content = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(binding.view, LinearLayout.LayoutParams(-1,
+                    (activity.resources.displayMetrics.heightPixels * 0.52f).toInt()))
+            }
+            val close = capsuleButton(activity, "关闭", false)
+            content.addView(close, LinearLayout.LayoutParams(-1, dpFromContext(activity, 44)).apply {
+                topMargin = dpFromContext(activity, 8)
+            })
+            close.setOnClickListener { FriendDirectDialogs.dismiss(emojiDialog) }
+            emojiDialog = showBlurredOverlay(activity, content, .92f, .68f, "微信表情 · 选择表情")
+            if (emojiDialog == null) releaseEmojiPanel()
+        } catch (error: Throwable) {
+            releaseEmojiPanel()
+            FriendDirectDialogs.report("打开微信表情", error)
+            Toast.makeText(activity, "微信表情面板暂未就绪，请重试", Toast.LENGTH_SHORT).show()
         }
-        var pickerDialog: AlertDialog? = null
-        val list = ScrollView(activity)
-        val rows = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; setPadding(dpFromContext(activity, 16), dpFromContext(activity, 10), dpFromContext(activity, 16), dpFromContext(activity, 10)) }
-        list.addView(rows)
-        items.forEach { item ->
-            val row = LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dpFromContext(activity, 10), dpFromContext(activity, 6), dpFromContext(activity, 10), dpFromContext(activity, 6))
-                background = capsuleBackground(activity, 0xCCF8FFF8.toInt(), 0xFF65836A.toInt())
-            }
-            val preview = ImageView(activity).apply {
-                scaleType = ImageView.ScaleType.CENTER_CROP
-                background = GradientDrawable().apply { cornerRadius = dpFromContext(activity, 12).toFloat(); setColor(0xFFE8E4DE.toInt()) }
-            }
-            val label = TextView(activity).apply {
-                text = item.displayTitle().ifBlank { "收藏表情" }
-                textSize = 15f
-                setTextColor(0xFF26221F.toInt())
-                setPadding(dpFromContext(activity, 10), 0, dpFromContext(activity, 10), 0)
-            }
-            row.addView(preview, LinearLayout.LayoutParams(dpFromContext(activity, 48), dpFromContext(activity, 48)))
-            row.addView(label, LinearLayout.LayoutParams(0, -2, 1f))
-            val choose = View.OnClickListener {
-                pickerDialog?.dismiss()
-                onSelected(item.localId)
-            }
-            row.setOnClickListener(choose)
-            val previewPath = runCatching { WeChatApis.media()?.favorites()?.previewPath(item.localId) }.getOrNull()
-            if (!previewPath.isNullOrBlank()) {
-                Thread({
-                    val bitmap = runCatching { BitmapFactory.decodeFile(previewPath) }.getOrNull()
-                    if (bitmap != null) preview.post { preview.setImageBitmap(bitmap) }
-                }, "Hchat-FavoriteEmojiPreview").start()
-            }
-            rows.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dpFromContext(activity, 6) })
-        }
-        pickerDialog = showBlurredOverlay(activity, list, widthRatio = 0.82f, maxHeightRatio = 0.60f, title = "微信收藏表情")
+    }
+
+    private fun releaseEmojiPanel() {
+        val binding = emojiBinding
+        emojiBinding = null
+        emojiDialog = null
+        if (binding != null) FriendDirectDialogs.guard("释放微信表情") { binding.close() }
     }
 
     private fun capsuleBackground(context: Context, fill: Int, stroke: Int): GradientDrawable = GradientDrawable().apply {
@@ -500,7 +498,11 @@ internal class GroupMemberStatisticsSurface {
         shown.setOnDismissListener {
             ownerDecor.removeOnAttachStateChangeListener(detach)
             dialogs.remove(shown)
-            if (activeReplyDialog === shown) activeReplyDialog = null
+            if (emojiDialog === shown) releaseEmojiPanel()
+            if (activeReplyDialog === shown) {
+                activeReplyDialog = null
+                FriendDirectDialogs.dismiss(emojiDialog)
+            }
             if (activeListDialog === shown) {
                 activeListDialog = null
                 dialogs.toList().forEach(FriendDirectDialogs::dismiss)

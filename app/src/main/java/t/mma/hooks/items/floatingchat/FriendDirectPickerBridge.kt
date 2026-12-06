@@ -3,6 +3,8 @@ package t.mma.hooks.items.floatingchat
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import java.io.File
@@ -32,21 +34,40 @@ internal class FriendDirectPickerBridge : AutoCloseable {
         hook(activity.javaClass)
         val code = allocateCode()
         pending[code] = Pending(WeakReference(activity), callback)
-        val open = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "image/*"
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val modernPicker = Build.VERSION.SDK_INT >= 33
+        val intent = if (modernPicker) {
+            Intent(MediaStore.ACTION_PICK_IMAGES).apply {
+                type = "image/*"
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        } else galleryIntent()
+        runCatching { activity.startActivityForResult(intent, code) }.onFailure { error ->
+            FriendDirectDialogs.report("启动系统相册", error)
+            if (!modernPicker || closed || !FriendDirectDialogs.isUsable(activity)) {
+                finishFailedLaunch(activity, code)
+                return@onFailure
+            }
+            // OEMs may lack the Android 13 picker handler. Stay in the image
+            // gallery contract; documents and generic content pickers are not used.
+            runCatching { activity.startActivityForResult(galleryIntent(), code) }
+                .onFailure { fallbackError ->
+                    FriendDirectDialogs.report("启动图库回退", fallbackError)
+                    finishFailedLaunch(activity, code)
+                }
         }
-        runCatching { activity.startActivityForResult(open, code) }.onFailure {
-            val fallback = Intent.createChooser(
-                Intent(Intent.ACTION_GET_CONTENT).apply {
-                    addCategory(Intent.CATEGORY_OPENABLE)
-                    type = "image/*"
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }, "选择图片"
-            )
-            runCatching { activity.startActivityForResult(fallback, code) }
-                .onFailure { pending.remove(code)?.callback?.invoke(null) }
+    }
+
+    private fun galleryIntent(): Intent = Intent(Intent.ACTION_PICK).apply {
+        // setType after setData would discard the collection URI.
+        setDataAndType(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "image/*")
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+
+    private fun finishFailedLaunch(activity: Activity, code: Int) {
+        val request = pending.remove(code) ?: return
+        activity.runOnUiThread {
+            if (!closed && FriendDirectDialogs.isUsable(activity))
+                FriendDirectDialogs.guard("系统相册启动结果") { request.callback(null) }
         }
     }
 
@@ -67,7 +88,8 @@ internal class FriendDirectPickerBridge : AutoCloseable {
                         val uri = data?.data
                         if (resultCode != Activity.RESULT_OK || uri == null) {
                             activity.runOnUiThread {
-                                if (!closed) FriendDirectDialogs.guard("取消相册回调") { request.callback(null) }
+                                if (!closed && FriendDirectDialogs.isUsable(activity))
+                                    FriendDirectDialogs.guard("取消相册回调") { request.callback(null) }
                             }
                             return
                         }

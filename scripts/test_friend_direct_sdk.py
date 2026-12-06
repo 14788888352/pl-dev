@@ -28,6 +28,7 @@ PRODUCTION = [
     BASE / "FriendDirectPickerBridge.kt",
     BASE / "GroupMemberStatisticsRuntime.kt",
     ROOT / "app/src/main/java/t/mma/hooks/api/model/WeChatContact.kt",
+    ROOT / "app/src/main/java/t/mma/hooks/api/media/WeChatEmojiPanel.kt",
 ]
 
 # No android.* fixture is defined: every UI API/overload is typechecked against
@@ -54,14 +55,8 @@ class ContactsApi {
 class MessageApi { fun sendText(talker: String, text: String): Boolean = false }
 class MediaApi {
     fun sendImage(talker: String, imagePath: String): Boolean = false
-    fun sendFavorite(talker: String, localId: Long): Boolean = false
-    fun favorites(): FavoriteApi? = null
+    fun sendEmoji(talker: String, md5: String): Boolean = false
 }
-class FavoriteApi {
-    fun listRecent(limit: Int): List<FavoriteItem> = emptyList()
-    fun previewPath(localId: Long): String? = null
-}
-class FavoriteItem(val localId: Long, val type: Int) { fun displayTitle(): String = "" }
 class UiApi { fun openContactProfile(wxId: String): Boolean = false }
 ''',
     "WeChatChatPageApi.kt": r'''package t.mma.hooks.api.ui
@@ -77,7 +72,14 @@ object HLog { @JvmStatic fun e(message: String, error: Throwable) { } }
 ''',
     "KavaReflector.kt": r'''package t.mma.utils
 import java.lang.reflect.Method
+import java.lang.reflect.Field
+import java.lang.reflect.Constructor
 object KavaReflector {
+    @JvmStatic fun declaredMethods(type: Class<*>?): List<Method> = emptyList()
+    @JvmStatic fun declaredFields(type: Class<*>?): List<Field> = emptyList()
+    @JvmStatic fun findConstructor(type: Class<*>?, vararg parameters: Class<*>): Constructor<*>? = null
+    @JvmStatic fun newInstance(ctor: Constructor<*>?, vararg args: Any?): Any? = null
+    @JvmStatic fun findMethodRecursive(type: Class<*>?, name: String, vararg parameters: Class<*>): Method? = null
     @JvmStatic fun loadClass(name: String, loader: ClassLoader): Class<*>? = null
     @JvmStatic fun findDeclaredMethod(type: Class<*>?, name: String, vararg parameters: Class<*>): Method? = null
     @JvmStatic fun invokeOrThrow(method: Method, target: Any?, vararg arguments: Any?): Any? = null
@@ -154,7 +156,7 @@ def main() -> None:
         ], cwd=ROOT, check=True, timeout=180)
     print(
         "PASS scoped real-Android SDK typecheck: Surface, Dialogs, AvatarLoader, "
-        "PickerBridge, StatisticsRuntime and WeChatContact (6 actual files); "
+        "PickerBridge, StatisticsRuntime, WeChatContact and WeChatEmojiPanel (7 actual files); "
         "project/Xposed collaborators use compile fixtures; not full application/R8/device test"
     )
     print(f"Android API source: {android} ({android.stat().st_size} bytes)")

@@ -54,10 +54,12 @@ for floating in (False,True):
 assert 'text = "好友直达"' in surface and 'members.take' not in surface
 assert 'VISIBLE_FRIEND_ROWS = 8' in surface and 'rowHeight * VISIBLE_FRIEND_ROWS' in surface
 assert '快捷回复' in surface and '发送给：$nameInGroup' in surface
-assert '微信收藏表情' in surface and 'ACTION_OPEN_DOCUMENT' in (d/'FriendDirectPickerBridge.kt').read_text()
+assert 'showWeChatEmojiPicker' in surface and 'favorites()' not in surface
+picker=(d/'FriendDirectPickerBridge.kt').read_text()
+assert 'ACTION_PICK_IMAGES' in picker and 'ACTION_OPEN_DOCUMENT' not in picker and 'ACTION_GET_CONTENT' not in picker
 assert '0xFF90EC9C' in surface and 'FriendDirectDialogs.show(' in surface
 dialogs=(d/'FriendDirectDialogs.kt').read_text()
 assert dialogs.index('created.show()') < dialogs.index('setBackgroundBlurRadius(radius)')
 assert 'openContactProfile(contact.wxId)' in surface and 'sendText(contact.wxId, text)' in surface
-assert 'sendImage(contact.wxId, imagePath)' in surface and 'sendFavorite(contact.wxId, favoriteId)' in surface
+assert 'sendImage(contact.wxId, imagePath)' in surface and 'sendEmoji(contact.wxId, emojiMd5)' in surface
 print('PASS static contracts: ownership, inset, palette settings, friend list, quick reply picker and contact navigation')
