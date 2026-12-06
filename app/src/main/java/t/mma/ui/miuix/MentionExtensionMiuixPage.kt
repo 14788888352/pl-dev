@@ -1,0 +1,185 @@
+package t.mma.ui.miuix
+
+import android.content.Context
+import android.widget.Toast
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.unit.dp
+import t.mma.hooks.items.mentionhighlight.MentionHighlightSettings
+import t.mma.hooks.items.mentionall.MentionAllSettings
+import t.mma.hooks.items.mentionall.MentionAllCommand
+import t.mma.hooks.items.mentionextension.AvatarMentionSettings
+import t.mma.preferences.HchatStorage
+import t.mma.ui.FeatureSettingsProvider
+import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
+
+@Composable
+internal fun MentionExtensionMiuixPage(
+    context: Context,
+    provider: FeatureSettingsProvider,
+    onBack: () -> Unit
+) {
+    val sp = remember { HchatStorage.preferences(context, MentionHighlightSettings.PREFS_NAME) }
+    var colorSpec by remember {
+        mutableStateOf(
+            sp.getString(MentionHighlightSettings.KEY_COLOR, MentionHighlightSettings.DEFAULT_COLOR)
+                ?: MentionHighlightSettings.DEFAULT_COLOR
+        )
+    }
+    val allPrefs = remember { MentionAllSettings.preferences(context) }
+    var mentionAll by remember { mutableStateOf(allPrefs.getBoolean(MentionAllSettings.ENABLE, false)) }
+    var allCommand by remember { mutableStateOf(allPrefs.getString(
+        MentionAllSettings.COMMAND, MentionAllSettings.DEFAULT_COMMAND
+    ) ?: MentionAllSettings.DEFAULT_COMMAND) }
+    val hiddenPrefs = remember { t.mma.hooks.items.hiddenat.HiddenAtSettings.preferences(context) }
+    val emojiPrefs = remember { t.mma.hooks.items.emojiat.EmojiAtSettings.preferences(context) }
+    var hidden by remember { mutableStateOf(hiddenPrefs.getBoolean(t.mma.hooks.items.hiddenat.HiddenAtSettings.ENABLE, false)) }
+    var emoji by remember { mutableStateOf(emojiPrefs.getBoolean(t.mma.hooks.items.emojiat.EmojiAtSettings.ENABLE, false)) }
+    var highlight by remember { mutableStateOf(sp.getBoolean(MentionHighlightSettings.KEY_ENABLE, false)) }
+    val noticePrefs = remember { HchatStorage.preferences(context, t.mma.hooks.items.mentionextension.MentionNoticeSettings.PREFS) }
+    var notice by remember { mutableStateOf(t.mma.hooks.items.mentionextension.MentionNoticeSettings.enabled(context)) }
+    var noticeColor by remember { mutableStateOf(noticePrefs.getString(
+        t.mma.hooks.items.mentionextension.MentionNoticeSettings.COLOR,
+        t.mma.hooks.items.mentionextension.MentionNoticeSettings.DEFAULT_COLOR
+    ).orEmpty()) }
+    val avatarPrefs = remember { AvatarMentionSettings.preferences(context) }
+    var avatarEnabled by remember { mutableStateOf(avatarPrefs.getBoolean(AvatarMentionSettings.ENABLE, false)) }
+    var avatarPosition by remember { mutableStateOf(AvatarMentionSettings.position(
+        avatarPrefs.getString(AvatarMentionSettings.POSITION, AvatarMentionSettings.ABOVE))) }
+    var avatarColor by remember { mutableStateOf(avatarPrefs.getString(
+        AvatarMentionSettings.COLOR, AvatarMentionSettings.DEFAULT_COLOR).orEmpty()) }
+    val state = rememberLazyListState()
+    val scrollBehavior = MiuixScrollBehavior()
+    PageScaffold(
+        title = provider.title(),
+        largeTitle = provider.title(),
+        scrollBehavior = scrollBehavior,
+        bottomBar = {
+            BottomActionBar(
+                primaryText = "保存设置",
+                onPrimaryClick = {
+                    allCommand = MentionAllCommand.normalize(allCommand)
+                    allPrefs.edit().putString(MentionAllSettings.COMMAND, allCommand).apply()
+                    val normalized = MentionHighlightSettings.cleanColorSpec(colorSpec)
+                        .ifEmpty { MentionHighlightSettings.DEFAULT_COLOR }
+                    sp.edit().putString(MentionHighlightSettings.KEY_COLOR, normalized).apply()
+                    noticePrefs.edit().putString(t.mma.hooks.items.mentionextension.MentionNoticeSettings.COLOR,
+                        t.mma.hooks.items.antirecall.DynamicRecallGradient.parts(noticeColor).joinToString(",")).apply()
+                    colorSpec = normalized
+                    Toast.makeText(context, "设置已保存", Toast.LENGTH_SHORT).show()
+                },
+                secondaryText = "返回",
+                onSecondaryClick = onBack
+            )
+        }
+    ) { padding ->
+        LazyColumn(
+            Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
+            state = state,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(
+                top = padding.calculateTopPadding() + 8.dp,
+                bottom = padding.calculateBottomPadding() + 12.dp
+            )
+        ) {
+            item { SettingsCard {
+                SwitchRow(mentionAll, "艾特全体", "无需开启“隐藏艾特”，最多艾特499人（不含自己）") {
+                    mentionAll = it
+                    allPrefs.edit().putBoolean(MentionAllSettings.ENABLE, it).apply()
+                }
+            } }
+            if (mentionAll) {
+                item { SettingsCard {
+                    InputRow("触发指令", "默认 #aa；可在指令后加空格和正文，修改后保存", allCommand) {
+                        allCommand = it.take(MentionAllCommand.MAX_COMMAND_LENGTH)
+                    }
+                } }
+            }
+            item { SettingsCard {
+                SwitchRow(hidden, "隐藏艾特", "") {
+                    hidden = it
+                    hiddenPrefs.edit().putBoolean(t.mma.hooks.items.hiddenat.HiddenAtSettings.ENABLE, it).apply()
+                }
+            } }
+            item { SettingsCard {
+                SwitchRow(emoji, "表情艾特", "") {
+                    emoji = it
+                    emojiPrefs.edit().putBoolean(t.mma.hooks.items.emojiat.EmojiAtSettings.ENABLE, it).apply()
+                }
+            } }
+            item { SettingsCard {
+                SwitchRow(highlight, "艾特高亮", "") {
+                    highlight = it
+                    sp.edit().putBoolean(MentionHighlightSettings.KEY_ENABLE, it).apply()
+                }
+            } }
+            if (highlight) {
+                item {
+                    SettingsCard {
+                        ColorPickerRow(
+                            "艾特高亮渐变颜色",
+                            "",
+                            colorSpec,
+                            showSummary = false,
+                            onReset = { colorSpec = MentionHighlightSettings.DEFAULT_COLOR }
+                        ) { colorSpec = it.take(19) }
+                    }
+                }
+            }
+            item { SettingsCard {
+                SwitchRow(notice, "艾特提醒", "") {
+                    notice = it
+                    noticePrefs.edit().putBoolean(t.mma.hooks.items.mentionextension.MentionNoticeSettings.ENABLE, it).apply()
+                }
+            } }
+            if (notice) {
+                item { SettingsCard {
+                    ColorPickerRow("提醒颜色", "", noticeColor, threeColorGradient = true, showSummary = false,
+                        onReset = {
+                            noticeColor = t.mma.hooks.items.mentionextension.MentionNoticeSettings.DEFAULT_COLOR
+                            noticePrefs.edit().remove(t.mma.hooks.items.mentionextension.MentionNoticeSettings.COLOR).apply()
+                        }
+                    ) {
+                        noticeColor = it
+                        noticePrefs.edit().putString(t.mma.hooks.items.mentionextension.MentionNoticeSettings.COLOR, it).apply()
+                    }
+                } }
+            }
+            item { SettingsCard {
+                SwitchRow(avatarEnabled, "头像提醒", "") {
+                    avatarEnabled = it
+                    avatarPrefs.edit().putBoolean(AvatarMentionSettings.ENABLE, it).apply()
+                }
+            } }
+            if (avatarEnabled) {
+                item { SettingsCard {
+                    PopupChoiceRow("头像位置", if (avatarPosition == AvatarMentionSettings.ABOVE) "上方" else "下方",
+                        listOf(PopupChoice("上方", AvatarMentionSettings.ABOVE), PopupChoice("下方", AvatarMentionSettings.BELOW)),
+                        avatarPosition, onValueChanged = {
+                            avatarPosition = AvatarMentionSettings.position(it)
+                            avatarPrefs.edit().putString(AvatarMentionSettings.POSITION, avatarPosition).apply()
+                        })
+                    InsetDivider()
+                    ColorPickerRow("提醒渐变颜色", "", avatarColor, threeColorGradient = true, showSummary = false,
+                        onReset = {
+                            avatarColor = AvatarMentionSettings.DEFAULT_COLOR
+                            avatarPrefs.edit().remove(AvatarMentionSettings.COLOR).apply()
+                        }) {
+                        avatarColor = it
+                        avatarPrefs.edit().putString(AvatarMentionSettings.COLOR, it).apply()
+                    }
+                } }
+            }
+        }
+    }
+}
