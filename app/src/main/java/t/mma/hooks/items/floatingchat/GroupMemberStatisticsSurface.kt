@@ -432,6 +432,7 @@ internal class GroupMemberStatisticsSurface {
         dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
         dialog.window?.setDimAmount(0.52f)
         if (android.os.Build.VERSION.SDK_INT >= 31) {
+            dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
             dialog.window?.setBackgroundBlurRadius(dpFromContext(activity, 24))
         }
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
