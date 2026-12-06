@@ -54,7 +54,7 @@ internal class FriendDirectPickerBridge {
                         val data = param.args.getOrNull(2) as? Intent
                         val uri = data?.data
                         if (resultCode != Activity.RESULT_OK || uri == null) {
-                            request.callback(null)
+                            activity.runOnUiThread { request.callback(null) }
                             return
                         }
                         Thread({

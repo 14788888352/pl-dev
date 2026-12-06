@@ -249,7 +249,7 @@ internal class GroupMemberStatisticsSurface {
             scaleType = ImageView.ScaleType.CENTER_CROP
             background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xFFE8E4DE.toInt()) }
         }
-        val nameInGroup = runCatching { WeChatApis.contacts()?.getGroupMemberDisplayName(groupId, contact.wxId) }.getOrNull().orEmpty().ifBlank { contact.displayName() }
+        val nameInGroup = contact.displayName()
         val targetName = TextView(context).apply {
             text = "发送给：$nameInGroup"
             textSize = 16f
