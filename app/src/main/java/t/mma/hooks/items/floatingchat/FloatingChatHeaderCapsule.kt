@@ -49,7 +49,7 @@ internal class FloatingChatHeaderCapsule {
     // An unresolved version must wait, never install a legacy surface first.
     fun usesLegacyPresentation(): Boolean = hostVersionName()?.let { it != "8.0.78" } == true
 
-    fun apply(header: ViewGroup, transparency: Int = -1, excluded: View? = null): Boolean {
+    fun apply(header: ViewGroup, transparency: Int = -1, excluded: View? = null, surfaceColor: Int? = null): Boolean {
         if (closed) return false
         if (header.width <= 0 || header.height <= 0) return fail(header)
         if (!supportsHost()) return fail(header)
@@ -84,7 +84,7 @@ internal class FloatingChatHeaderCapsule {
         val strokeStyle = dp(header, 1) to FloatingChatOpacity.color(if (dark) 0x30FFFFFF else 0x88FFFFFF.toInt(), transparency)
         for (surface in listOf(state.back, state.center, state.more)) {
             val bg = surface.background as GradientDrawable
-            val color = FloatingChatOpacity.color(if (dark) 0xE6242424.toInt() else 0xE6F7F7F7.toInt(), transparency)
+            val color = FloatingChatOpacity.color(surfaceColor ?: if (dark) 0xE6242424.toInt() else 0xE6F7F7F7.toInt(), transparency)
             val stroke = strokeStyle.second
             if (bg.color?.defaultColor != color) bg.setColor(color)
             if (bg.alpha != 255) bg.alpha = 255

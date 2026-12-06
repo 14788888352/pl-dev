@@ -56,7 +56,10 @@ internal class HeaderRuntime(private val context: FeatureContext) {
     private var backgroundTransparency = livePrefs.getInt("floating_chat_header_transparency", -1)
     private val configHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val liveListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key == "floating_chat_header_enabled" || key == "floating_chat_header_transparency" || key == GroupMemberStatisticsRuntime.KEY) configHandler.post {
+        if (key == "floating_chat_header_enabled" || key == "floating_chat_header_transparency" ||
+            key == GroupMemberStatisticsRuntime.KEY || key == GroupMemberStatisticsRuntime.COLOR_KEY ||
+            key == GroupMemberStatisticsRuntime.HEADER_COLOR_KEY ||
+            key == GroupMemberStatisticsRuntime.FRIENDS_ONLY_KEY) configHandler.post {
             if (closed) return@post
             backgroundTransparency = livePrefs.getInt("floating_chat_header_transparency", -1)
             if (!statisticsEnabled()) memberStatistics.stop()
@@ -70,6 +73,11 @@ internal class HeaderRuntime(private val context: FeatureContext) {
     private val presentationModes = WeakHashMap<ViewGroup, Boolean>()
     fun ownInstallation(release: () -> Unit) { resources.register(release) }
     private val memberStatistics = GroupMemberStatisticsRuntime { if (!closed) refreshVisible() }
+    init { statisticsSurface.setMemberLoader { header -> memberStatistics.loadMembers { members, error ->
+        if (closed) return@loadMembers
+        if (error != null) HLog.e("[Hchat:$TAG] 读取群成员失败", error)
+        else statisticsSurface.showMembers(header.context, members.orEmpty())
+    } } }
     private val resourceIds = java.util.WeakHashMap<android.content.res.Resources, MutableMap<Pair<String, String>, Int>>()
     private fun resourceId(view: View, name: String): Int {
         val key = view.context.packageName to name
@@ -362,9 +370,25 @@ internal class HeaderRuntime(private val context: FeatureContext) {
             return
         }
         presentationModes[group] = floating
-        val statistics = memberStatistics.bind(group, capsule.supportsHost() && statisticsEnabled())
+        val preferences = livePrefs
+        val statistics = memberStatistics.bind(
+            group,
+            capsule.supportsHost() && statisticsEnabled(),
+            preferences.getBoolean(GroupMemberStatisticsRuntime.FRIENDS_ONLY_KEY, false)
+        )
+        val statisticsColor = if (preferences.contains(GroupMemberStatisticsRuntime.COLOR_KEY)) {
+            preferences.getInt(GroupMemberStatisticsRuntime.COLOR_KEY, GroupMemberStatisticsRuntime.DEFAULT_COLOR)
+        } else null
         if (!floating) {
-            statisticsSurface.apply(group, title, statistics)
+            statisticsSurface.apply(
+                group, title, statistics, statisticsColor,
+                onClick = if (statisticsEnabled()) ({
+                    statisticsSurface.openCurrentGroupMembers(
+                        group,
+                        preferences.getBoolean(GroupMemberStatisticsRuntime.FRIENDS_ONLY_KEY, false)
+                    )
+                }) else null
+            )
             return
         }
         val state = states[header] ?: createState(header) ?: return
@@ -381,7 +405,10 @@ internal class HeaderRuntime(private val context: FeatureContext) {
         val side = dp(SIDE_MARGIN_DP)
         val left = side
         val right = side
-        val top = statusBarInset(layout) + dp(TOP_GAP_DP)
+        // The header is already reparented into the activity root. Its top margin must
+        // be measured in that root's coordinate space, not inferred from the chat layout's
+        // cached WindowInsets (which can be stale/absent on a collapsed-chat return).
+        val top = floatingHeaderTopMargin(layout, rootForHeader(header))
         if (marginLp.leftMargin != left || marginLp.rightMargin != right || marginLp.topMargin != top) {
             marginLp.leftMargin = left
             marginLp.rightMargin = right
@@ -390,8 +417,9 @@ internal class HeaderRuntime(private val context: FeatureContext) {
         }
 
         FloatingChatActionBarBackgrounds.claim(header)
-        val split = capsule.apply(group, backgroundTransparency, statisticsSurface.label(group))
-        statisticsSurface.apply(group, capsule.titleAnchor(group), statistics)
+        val headerColor = if (preferences.contains(GroupMemberStatisticsRuntime.HEADER_COLOR_KEY)) preferences.getInt(GroupMemberStatisticsRuntime.HEADER_COLOR_KEY, GroupMemberStatisticsRuntime.DEFAULT_HEADER_COLOR) else null
+        val split = capsule.apply(group, backgroundTransparency, statisticsSurface.label(group), headerColor)
+        statisticsSurface.apply(group, capsule.titleAnchor(group), statistics, statisticsColor)
         applyHeaderZoneCards(layout, header)
         tipsCardBottoms.remove(layout)
         applyTrackedTipsGroup(layout, header)
@@ -1025,6 +1053,21 @@ internal class HeaderRuntime(private val context: FeatureContext) {
     private fun statusBarInset(layout: View): Int {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return 0
         return layout.rootWindowInsets?.getInsets(WindowInsets.Type.statusBars())?.top ?: 0
+    }
+
+    private fun rootForHeader(header: View): View? {
+        var current: View? = header
+        while (current != null) {
+            val parent = current.parent as? View ?: return current
+            if (parent is ViewGroup && parent.parent == null) return parent
+            current = parent
+        }
+        return null
+    }
+
+    private fun floatingHeaderTopMargin(layout: View, root: View?): Int {
+        val inset = root?.let(::statusBarInset) ?: statusBarInset(layout)
+        return inset + dp(TOP_GAP_DP)
     }
 
     private fun statisticsEnabled() = livePrefs.getBoolean(GroupMemberStatisticsRuntime.KEY, false)

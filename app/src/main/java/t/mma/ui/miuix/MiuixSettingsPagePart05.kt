@@ -56,6 +56,7 @@ import t.mma.hooks.items.floatingshortcut.FloatingShortcutItem
 import t.mma.hooks.items.floatingshortcut.FloatingShortcutRuntime
 import t.mma.hooks.items.floatingshortcut.FloatingShortcutSettings
 import t.mma.hooks.items.floatingchat.FloatingChatHeaderFeature
+import t.mma.hooks.items.floatingchat.GroupMemberStatisticsRuntime
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -2237,6 +2238,7 @@ internal fun FloatingChatToggleMiuixPage(
     var transparency by remember(transparencyKey) {
         mutableStateOf(store.getInt(transparencyKey, 10).coerceIn(0, 100))
     }
+    var headerColor by remember(transparencyKey) { mutableStateOf(store.getInt(GroupMemberStatisticsRuntime.HEADER_COLOR_KEY, GroupMemberStatisticsRuntime.DEFAULT_HEADER_COLOR)) }
     PageScaffold(
         title = provider.title(),
         largeTitle = provider.title(),
@@ -2262,6 +2264,23 @@ internal fun FloatingChatToggleMiuixPage(
                         InsetDivider()
                         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
                             Text(text = "背景透明度 ${transparency}%", color = MiuixTheme.colorScheme.onSurface)
+                            InsetDivider()
+                            ColorPickerRow(
+                                "标题栏胶囊背景",
+                                "自定义悬浮返回、标题和更多按钮的背景颜色",
+                                "#%08X".format(headerColor),
+                                allowGradient = false,
+                                onReset = {
+                                    headerColor = GroupMemberStatisticsRuntime.DEFAULT_HEADER_COLOR
+                                    store.edit().putInt(GroupMemberStatisticsRuntime.HEADER_COLOR_KEY, headerColor).apply()
+                                }
+                            ) { value ->
+                                val parsed = runCatching { AndroidColor.parseColor(value.take(9)) }.getOrNull()
+                                if (parsed != null) {
+                                    headerColor = parsed
+                                    store.edit().putInt(GroupMemberStatisticsRuntime.HEADER_COLOR_KEY, parsed).apply()
+                                }
+                            }
                             Slider(
                                 value = transparency.toFloat(),
                                 onValueChange = { transparency = it.toInt().coerceIn(0, 100) },
@@ -2604,8 +2623,9 @@ internal fun MessageDetailsConfigPage(
 @Composable
 internal fun GroupMemberStatisticsMiuixPage(context: Context, provider: FeatureSettingsProvider, onBack: () -> Unit) {
     val store = remember { HchatStorage.preferences(context, "Hchat_global_config") }
-    val key = "${provider.featureId()}_enabled"
-    var enabled by remember(key) { mutableStateOf(store.getBoolean(key, false)) }
+    var enabled by remember(provider.featureId()) { mutableStateOf(store.getBoolean(GroupMemberStatisticsRuntime.KEY, false)) }
+    var friendDirect by remember(provider.featureId()) { mutableStateOf(store.getBoolean(GroupMemberStatisticsRuntime.FRIENDS_ONLY_KEY, false)) }
+    var capsuleColor by remember(provider.featureId()) { mutableStateOf(store.getInt(GroupMemberStatisticsRuntime.COLOR_KEY, GroupMemberStatisticsRuntime.DEFAULT_COLOR)) }
     val scrollBehavior = MiuixScrollBehavior()
     PageScaffold(title = provider.title(), largeTitle = provider.title(), scrollBehavior = scrollBehavior,
         bottomBar = { BottomActionBar("返回", onBack) }) { padding ->
@@ -2616,8 +2636,32 @@ internal fun GroupMemberStatisticsMiuixPage(context: Context, provider: FeatureS
             item { SettingsCard {
                 SwitchRow(enabled, provider.title(), provider.subtitle(), onCheckedChange = {
                     enabled = it
-                    store.edit().putBoolean(key, it).apply()
+                    store.edit().putBoolean(GroupMemberStatisticsRuntime.KEY, it).apply()
                 })
+                InsetDivider()
+                SwitchRow(friendDirect, "好友直达", "成员列表仅显示已是好友的群成员", onCheckedChange = {
+                    friendDirect = it
+                    store.edit().putBoolean(GroupMemberStatisticsRuntime.FRIENDS_ONLY_KEY, it).apply()
+                })
+            } }
+            item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "胶囊颜色") }
+            item { SettingsCard {
+                ColorPickerRow(
+                    "统计胶囊",
+                    "自定义群统计胶囊背景颜色",
+                    "#%08X".format(capsuleColor),
+                    allowGradient = false,
+                    onReset = {
+                        capsuleColor = GroupMemberStatisticsRuntime.DEFAULT_COLOR
+                        store.edit().putInt(GroupMemberStatisticsRuntime.COLOR_KEY, capsuleColor).apply()
+                    }
+                ) { value ->
+                    val parsed = runCatching { AndroidColor.parseColor(value.take(9)) }.getOrNull()
+                    if (parsed != null) {
+                        capsuleColor = parsed
+                        store.edit().putInt(GroupMemberStatisticsRuntime.COLOR_KEY, parsed).apply()
+                    }
+                }
             } }
         }
     }

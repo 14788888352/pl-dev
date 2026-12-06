@@ -17,6 +17,9 @@ open class View {var isAttachedToWindow=true;val listeners=mutableListOf<OnAttac
  fun detach(){isAttachedToWindow=false;listeners.toList().forEach{it.onViewDetachedFromWindow(this)}}}
 class ViewGroup:View()
 ''',
+'Contact.kt':'''package t.mma.hooks.api.model
+class WeChatContact(val wxId:String="x",val customWxId:String="",val name:String="Name") { fun isFriend()=true;fun displayName()=name }
+''',
 'Page.kt':'''package t.mma.hooks.api.ui
 class WeChatChatPageApi {var talker="a@chatroom";var listener:((Event)->Unit)?=null
  inner class Subscription {fun unsubscribe(){listener=null}}
@@ -28,8 +31,9 @@ class WeChatChatPageApi {var talker="a@chatroom";var listener:((Event)->Unit)?=n
 object WeChatApis {val page=t.mma.hooks.api.ui.WeChatChatPageApi();val contacts=Contacts()
  fun chatPage()=page;fun contacts()=contacts}
 class Result(val male:Int,val female:Int=2,val unknown:Int=3,val friends:Int=4)
-class Contacts {val calls=java.util.concurrent.atomic.AtomicInteger();@Volatile var block=false;@Volatile var entered=false
- fun getGroupMemberStatistics(room:String):Result {calls.incrementAndGet();if(room=="a@chatroom"&&block){entered=true;while(block){try{Thread.sleep(2)}catch(e:InterruptedException){}}};return Result(if(room=="a@chatroom")1 else 9)}}
+class Contacts {val calls=java.util.concurrent.atomic.AtomicInteger();val memberCalls=java.util.concurrent.atomic.AtomicInteger();@Volatile var block=false;@Volatile var entered=false
+ fun getGroupMemberStatistics(room:String):Result {calls.incrementAndGet();if(room=="a@chatroom"&&block){entered=true;while(block){try{Thread.sleep(2)}catch(e:InterruptedException){}}};return Result(if(room=="a@chatroom")1 else 9)}
+  fun getGroupMembers(room:String)=listOf(t.mma.hooks.api.model.WeChatContact("friend"),t.mma.hooks.api.model.WeChatContact("other")).also{memberCalls.incrementAndGet()}}
 ''',
 'Log.kt':'''package t.mma.utils
 object HLog{fun e(s:String,e:Throwable){throw AssertionError(s,e)}}

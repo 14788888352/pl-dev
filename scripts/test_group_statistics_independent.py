@@ -30,12 +30,22 @@ assert 'GroupMemberStatisticsFeature.ID' in groups[groups.index('title = "美化
 assert 'practicalProviders.filter { it.isNewFeature() }' in groups
 assert 'GroupMemberStatisticsMiuixPage(context, provider, onBack)' in (r/'app/src/main/java/t/mma/ui/miuix/MiuixSettingsPagePart03.kt').read_text()
 assert 'isEnabled() || (capsule.supportsHost() && statisticsEnabled())' in s
+assert 'statisticsSurface.setMemberLoader' in s
+assert 'memberStatistics.loadMembers' in s
+assert 'GroupMemberStatisticsRuntime.COLOR_KEY' in s and 'GroupMemberStatisticsRuntime.FRIENDS_ONLY_KEY' in s
 apply=s[s.index('    private fun apply(sourceLayout:'):s.index('    private fun visibleChatLayout(')]
 assert apply.index('if (!floating)') < apply.index('reparentHeader(')
-assert apply.index('statisticsSurface.apply(group, title, statistics)') < apply.index('reparentHeader(')
+assert apply.index('statisticsSurface.apply(') < apply.index('reparentHeader(')
 assert 'statisticsSurface.restore(group)' in apply and 'presentationModes[group]' in apply
 surface=(d/'GroupMemberStatisticsSurface.kt').read_text()
 assert 'titleParams.height = header.height' in surface and 'titleParams.height = state.titleHeight' in surface
+assert 'fun setMemberLoader(loader: (ViewGroup) -> Unit)' in surface
+assert 'memberLoader?.invoke(header)' in surface
+assert 'GroupMemberStatisticsRuntime.loadGroupMembers(groupId, friendsOnly)' in surface
+settings=(r/'app/src/main/java/t/mma/ui/miuix/MiuixSettingsPagePart05.kt').read_text()
+assert 'putBoolean(GroupMemberStatisticsRuntime.KEY, it)' in settings
+assert 'putBoolean(GroupMemberStatisticsRuntime.FRIENDS_ONLY_KEY, it)' in settings
+assert 'putInt(GroupMemberStatisticsRuntime.COLOR_KEY, parsed)' in settings
 capsule=(d/'FloatingChatHeaderCapsule.kt').read_text()
 assert 'child === excluded' in capsule and 'statistics' not in capsule
 for floating in (False,True):
