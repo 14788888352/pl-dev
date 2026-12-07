@@ -42,7 +42,9 @@ internal class GroupMemberStatisticsSurface {
     private var memberLoader: ((ViewGroup) -> Unit)? = null
     private var activeListDialog: AlertDialog? = null
     private var activeReplyDialog: AlertDialog? = null
-    private var closed = false
+    @Volatile private var closed = false
+    private var memberListGeneration = 0L
+    private var loadingMemberNames = false
     fun setMemberLoader(loader: (ViewGroup) -> Unit) { memberLoader = loader }
     fun apply(header: ViewGroup, title: TextView?, text: String?, colorOverride: Int? = null, onClick: (() -> Unit)? = null) {
         if (closed) return
@@ -133,6 +135,7 @@ internal class GroupMemberStatisticsSurface {
     fun label(header: ViewGroup): View? = states[header]?.statistics
     fun clear() {
         closed = true
+        memberListGeneration++
         states.keys.toList().forEach { header -> FriendDirectDialogs.guard("恢复统计胶囊") { restore(header) } }
         dialogs.toList().forEach(FriendDirectDialogs::dismiss)
         dialogs.clear()
@@ -194,7 +197,23 @@ internal class GroupMemberStatisticsSurface {
             activity.runOnUiThread { if (!closed) showMembers(activity, members) }
             return
         }
-        FriendDirectDialogs.guard("创建好友列表") { showMemberList(activity, members) }
+        if (loadingMemberNames || activeListDialog?.isShowing == true) return
+        loadingMemberNames = true
+        val boundRoom = WeChatApis.chatPage()?.currentTalker().orEmpty()
+        val ticket = ++memberListGeneration
+        Thread({
+            // Read the room map once per opening, never query one row at a time.
+            val roomNames = FriendDirectDialogs.guard("读取本群昵称") {
+                WeChatApis.contacts()?.getGroupMemberRoomDisplayNames(boundRoom).orEmpty()
+            }.orEmpty()
+            activity.runOnUiThread {
+                if (ticket == memberListGeneration) loadingMemberNames = false
+                if (!closed && ticket == memberListGeneration && FriendDirectDialogs.isUsable(activity) &&
+                    FriendDirectNames.currentRoom(boundRoom, WeChatApis.chatPage()?.currentTalker().orEmpty())) {
+                    FriendDirectDialogs.guard("创建好友列表") { showMemberList(activity, members, boundRoom, roomNames) }
+                }
+            }
+        }, "Hchat-FriendDirectNames").apply { priority = Thread.MIN_PRIORITY }.start()
     }
 
     private fun resolveActivity(context: Context): Activity? {
@@ -208,7 +227,7 @@ internal class GroupMemberStatisticsSurface {
         return WeChatApis.currentActivity()?.currentActivity()
     }
 
-    private fun showMemberList(activity: Activity, members: List<WeChatContact>) {
+    private fun showMemberList(activity: Activity, members: List<WeChatContact>, boundRoom: String, roomNames: Map<String, String>) {
         if (closed || activeListDialog?.isShowing == true || !FriendDirectDialogs.isUsable(activity)) return
         val card = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
@@ -216,7 +235,9 @@ internal class GroupMemberStatisticsSurface {
                 dpFromContext(activity, 18), dpFromContext(activity, 14))
         }
         val title = TextView(activity).apply {
-            text = "好友直达"
+            text = SpannableString("好友直达（点击头像查看资料）").apply {
+                setSpan(android.text.style.RelativeSizeSpan(0.55f), 4, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
             textSize = 24f
             setTextColor(0xFF26221F.toInt())
             typeface = Typeface.create(typeface, Typeface.BOLD)
@@ -234,7 +255,7 @@ internal class GroupMemberStatisticsSurface {
                 override fun getItemId(position: Int) = position.toLong()
                 override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
                     val row = convertView as? FriendRow ?: FriendRow(activity)
-                    FriendDirectDialogs.guard("绑定好友行") { row.bind(getItem(position)) }
+                    FriendDirectDialogs.guard("绑定好友行") { row.bind(getItem(position), boundRoom, roomNames[getItem(position).wxId]) }
                     return row
                 }
             }
@@ -260,7 +281,7 @@ internal class GroupMemberStatisticsSurface {
     private inner class FriendRow(context: Context) : LinearLayout(context) {
         private val avatarStack = FrameLayout(context).apply {
             background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xFFE8E4DE.toInt()) }
-            clipToOutline = true
+            FriendDirectNames.decorateAvatar(this)
         }
         private val image = ImageView(context).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
         private val fallback = TextView(context).apply {
@@ -276,7 +297,22 @@ internal class GroupMemberStatisticsSurface {
             ellipsize = TextUtils.TruncateAt.END
             setPadding(dpFromContext(context, 12), 0, dpFromContext(context, 6), 0)
         }
-        private val reply = capsuleButton(context, "快捷回复", filled = true)
+        private val reply = capsuleButton(context, "快捷回复", filled = true).apply {
+            textSize = 14f
+            setPadding(dpFromContext(context, 8), 0, dpFromContext(context, 8), 0)
+            maxLines = 1
+        }
+        private val mention = capsuleButton(context, "@", filled = true).apply {
+            textSize = 22f
+            background = android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x33204926),
+                GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(0xAA72C97D.toInt())
+                    setStroke(dpFromContext(context, 1), 0xFF63866A.toInt())
+                }, GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.WHITE) }
+            )
+        }
         init {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -287,27 +323,59 @@ internal class GroupMemberStatisticsSurface {
             avatarStack.addView(fallback, FrameLayout.LayoutParams(-1, -1))
             addView(avatarStack, LinearLayout.LayoutParams(dpFromContext(context, 54), dpFromContext(context, 54)))
             addView(name, LinearLayout.LayoutParams(0, -2, 1f))
-            addView(reply, LinearLayout.LayoutParams(dpFromContext(context, 106), dpFromContext(context, 54)))
+            addView(mention, LinearLayout.LayoutParams(dpFromContext(context, 44), dpFromContext(context, 44)).apply {
+                marginEnd = dpFromContext(context, 6)
+            })
+            addView(reply, LinearLayout.LayoutParams(-2, dpFromContext(context, 48)))
+            isClickable = false
+            isFocusable = false
         }
-        fun bind(contact: WeChatContact) {
-            name.text = contact.displayName()
-            fallback.text = contact.displayName().firstOrNull()?.toString() ?: "?"
+        fun bind(contact: WeChatContact, boundRoom: String, roomNickname: String?) {
+            val displayName = FriendDirectNames.display(contact.remarkName, roomNickname, contact.nickname, contact.wxId)
+            name.text = displayName
+            fallback.text = displayName.firstOrNull()?.toString() ?: "?"
+            name.setOnClickListener(null)
+            name.isClickable = false
+            name.isFocusable = false
             avatars.bind(contact, image, fallback)
             val profile = View.OnClickListener {
                 if (!closed) FriendDirectDialogs.guard("打开好友资料") { WeChatApis.ui()?.openContactProfile(contact.wxId) }
             }
             avatarStack.setOnClickListener(profile)
-            name.setOnClickListener(profile)
+            avatarStack.contentDescription = "查看${displayName}资料"
+            mention.contentDescription = "在当前群聊艾特${displayName}"
+            mention.isEnabled = true
+            mention.setOnClickListener {
+                val activity = resolveActivity(context) ?: return@setOnClickListener
+                if (closed || !FriendDirectNames.currentRoom(boundRoom, WeChatApis.chatPage()?.currentTalker().orEmpty())) {
+                    Toast.makeText(context, "当前群聊已切换，请重新打开好友直达", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                mention.isEnabled = false
+                Thread({
+                    val success = FriendDirectDialogs.guard("发送群聊艾特") {
+                        if (closed || !FriendDirectNames.currentRoom(boundRoom, WeChatApis.chatPage()?.currentTalker().orEmpty())) false
+                        else WeChatApis.messages()?.sendAt(boundRoom, contact.wxId, "") == true
+                    } == true
+                    activity.runOnUiThread {
+                        if (!closed && FriendDirectDialogs.isUsable(activity) && activeListDialog?.isShowing == true) {
+                            mention.isEnabled = true
+                            Toast.makeText(context, if (success) "已发送艾特" else "艾特发送失败", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }, "Hchat-FriendDirectMention").start()
+            }
             reply.setOnClickListener {
                 val activity = resolveActivity(context) ?: return@setOnClickListener
                 if (!closed && FriendDirectDialogs.isUsable(activity)) FriendDirectDialogs.guard("快捷回复点击") {
-                    showQuickReplyDialog(activity, contact)
+                    showQuickReplyDialog(activity, contact, displayName)
                 }
             }
         }
     }
 
-    private fun showQuickReplyDialog(activity: Activity, contact: WeChatContact) {
+    private fun showQuickReplyDialog(activity: Activity, contact: WeChatContact,
+                                     displayName: String = FriendDirectNames.display(contact.remarkName, null, contact.nickname, contact.wxId)) {
         if (closed || activeReplyDialog?.isShowing == true || !FriendDirectDialogs.isUsable(activity)) return
         val context = activity
         val dialog = LinearLayout(context).apply {
@@ -331,9 +399,9 @@ internal class GroupMemberStatisticsSurface {
         }
         val targetAvatar = ImageView(context).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xFFE8E4DE.toInt()) }
+            FriendDirectNames.decorateAvatar(this)
         }
-        val nameInGroup = contact.displayName()
+        val nameInGroup = displayName
         val targetName = TextView(context).apply {
             text = "发送给：$nameInGroup"
             textSize = 16f
@@ -354,24 +422,43 @@ internal class GroupMemberStatisticsSurface {
             setPadding(dpFromContext(context, 14), dpFromContext(context, 12), dpFromContext(context, 14), dpFromContext(context, 12))
             background = capsuleBackground(context, 0xCCF8FFF8.toInt(), 0xFF65836A.toInt())
         }
-        dialog.addView(title)
-        dialog.addView(target)
-        dialog.addView(editor, LinearLayout.LayoutParams(-1, dpFromContext(context, 156)))
-        var selectedImagePath: String? = null
-        var selectedEmojiMd5: String? = null
-        val selectedImageLabel = TextView(context).apply {
-            textSize = 13f
-            setTextColor(0xFF315B36.toInt())
-            visibility = View.GONE
-            setPadding(dpFromContext(context, 4), dpFromContext(context, 6), 0, 0)
+        val preview = FriendDirectMediaPreview(context)
+        val body = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(title)
+            addView(target)
+            addView(editor, LinearLayout.LayoutParams(-1, dpFromContext(context, 156)))
+            addView(preview, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dpFromContext(context, 8) })
         }
-        dialog.addView(selectedImageLabel, LinearLayout.LayoutParams(-1, -2))
+        val bodyScroll = object : ScrollView(context) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val maximum = (resources.displayMetrics.heightPixels * .42f).toInt().coerceAtLeast(1)
+                val supplied = View.MeasureSpec.getSize(heightMeasureSpec)
+                val cap = if (View.MeasureSpec.getMode(heightMeasureSpec) == View.MeasureSpec.UNSPECIFIED) maximum
+                    else minOf(maximum, supplied)
+                val mode = if (View.MeasureSpec.getMode(heightMeasureSpec) == View.MeasureSpec.EXACTLY && supplied <= maximum)
+                    View.MeasureSpec.EXACTLY else View.MeasureSpec.AT_MOST
+                super.onMeasure(widthMeasureSpec, View.MeasureSpec.makeMeasureSpec(cap, mode))
+            }
+        }.apply {
+            isFillViewport = false
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            addView(body, ViewGroup.LayoutParams(-1, -2))
+        }
+        // Header, recipient, editor, preview and media actions scroll; final send/cancel stays reachable.
+        dialog.addView(bodyScroll, LinearLayout.LayoutParams(-1, -2, 1f))
+        var selectedMedia: FriendDirectPickerBridge.Media? = null
+        var selectedEmojiMd5: String? = null
+        var pickerRequest: AutoCloseable? = null
+        var selectionGeneration = 0L
+        var composerAlive = true
+        var sending = false
         val mediaButtons = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         val emojiButton = capsuleButton(context, "表情", false)
         val albumButton = capsuleButton(context, "相册", false)
         mediaButtons.addView(emojiButton, LinearLayout.LayoutParams(0, dpFromContext(context, 54), 1f).apply { rightMargin = dpFromContext(context, 8) })
         mediaButtons.addView(albumButton, LinearLayout.LayoutParams(0, dpFromContext(context, 54), 1f))
-        dialog.addView(mediaButtons, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dpFromContext(context, 10) })
+        body.addView(mediaButtons, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dpFromContext(context, 10) })
         val actions = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         val cancel = capsuleButton(context, "取消", false)
         val send = capsuleButton(context, "发送", true)
@@ -380,62 +467,111 @@ internal class GroupMemberStatisticsSurface {
         dialog.addView(actions, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dpFromContext(context, 10) })
         loadAvatarAsync(context, contact, targetAvatar, null)
         var replyDialog: AlertDialog? = null
+        fun releaseReply() {
+            composerAlive = false
+            selectionGeneration++
+            pickerRequest?.close()
+            pickerRequest = null
+            preview.close()
+            selectedMedia?.discard()
+            selectedMedia = null
+            selectedEmojiMd5 = null
+        }
+        fun enableComposer(enabled: Boolean) {
+            send.isEnabled = enabled
+            emojiButton.isEnabled = enabled
+            albumButton.isEnabled = enabled
+            editor.isEnabled = enabled
+        }
         emojiButton.setOnClickListener {
-            if (!closed) FriendDirectDialogs.guard("微信表情点击") {
+            if (!closed && composerAlive && !sending) FriendDirectDialogs.guard("微信表情点击") {
+                val ticket = ++selectionGeneration
+                pickerRequest?.close()
+                pickerRequest = null
                 showWeChatEmojiPicker(activity, contact.wxId) { md5 ->
-                    if (replyDialog?.isShowing == true) {
+                    if (composerAlive && !closed && !sending && replyDialog?.isShowing == true && ticket == selectionGeneration) {
+                        selectionGeneration++
+                        selectedMedia?.discard()
+                        selectedMedia = null
                         selectedEmojiMd5 = md5
-                        selectedImagePath = null
-                        selectedImageLabel.text = "已选择微信表情，可点发送"
-                        selectedImageLabel.visibility = View.VISIBLE
+                        preview.showEmoji(md5)
                     }
                 }
             }
         }
         albumButton.setOnClickListener {
-            quickReplies.pickImage(activity) { path ->
-                if (path != null && !closed && replyDialog?.isShowing == true) {
+            if (closed || !composerAlive || sending) return@setOnClickListener
+            val ticket = ++selectionGeneration
+            pickerRequest?.close()
+            pickerRequest = quickReplies.pickMedia(activity) { media ->
+                if (!composerAlive || closed || sending || replyDialog?.isShowing != true || ticket != selectionGeneration) {
+                    media?.discard()
+                } else if (media != null) {
+                    selectionGeneration++
                     selectedEmojiMd5 = null
-                    selectedImagePath = path
-                    selectedImageLabel.text = "已选择图片，可点发送"
-                    selectedImageLabel.visibility = View.VISIBLE
+                    selectedMedia?.discard()
+                    selectedMedia = media
+                    preview.showMedia(media)
                 }
+                // Cancel keeps the previous selection; no URI is materialized on cancel.
             }
         }
         cancel.setOnClickListener {
             FriendDirectDialogs.dismiss(replyDialog)
-            replyDialog = null
             // The first-level dialog remains attached below this reply window.
         }
         send.setOnClickListener {
+            if (closed || !composerAlive || sending || replyDialog?.isShowing != true) return@setOnClickListener
             val text = editor.text?.toString().orEmpty().trim()
-            val imagePath = selectedImagePath
+            val media = selectedMedia
             val emojiMd5 = selectedEmojiMd5
-            if (text.isBlank() && imagePath.isNullOrBlank() && emojiMd5 == null) {
+            if (text.isBlank() && media == null && emojiMd5 == null) {
                 Toast.makeText(context, "请输入回复内容", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
-            Thread({
-                val success = runCatching {
-                    when {
-                        emojiMd5 != null -> WeChatApis.media()?.sendEmoji(contact.wxId, emojiMd5) == true
-                        !imagePath.isNullOrBlank() -> WeChatApis.media()?.sendImage(contact.wxId, imagePath) == true
-                        else -> WeChatApis.messages()?.sendText(contact.wxId, text) == true
+            sending = true
+            enableComposer(false)
+            pickerRequest?.close()
+            selectionGeneration++
+            // send() can enqueue asynchronous host work. Keep this path even after dismiss/return.
+            media?.retainForSend()
+            val sendingDialog = replyDialog
+            runCatching {
+                Thread({
+                    val success = runCatching {
+                        // Preserve the existing single-message priority; text is not sent as a second message.
+                        when {
+                            emojiMd5 != null -> WeChatApis.media()?.sendEmoji(contact.wxId, emojiMd5) == true
+                            media != null && media.kind == FriendDirectPickerBridge.Kind.VIDEO -> WeChatApis.media()?.videos()?.send(contact.wxId, media.path) == true
+                            media != null -> WeChatApis.media()?.sendImage(contact.wxId, media.path) == true
+                            else -> WeChatApis.messages()?.sendText(contact.wxId, text) == true
+                        }
+                    }.getOrDefault(false)
+                    activity.runOnUiThread {
+                        if (!closed && composerAlive && replyDialog === sendingDialog && FriendDirectDialogs.isUsable(activity)) {
+                            FriendDirectDialogs.guard("发送结果回调") {
+                                sending = false
+                                enableComposer(true)
+                                if (success) {
+                                    Toast.makeText(context, "已发送", Toast.LENGTH_SHORT).show()
+                                    FriendDirectDialogs.dismiss(sendingDialog)
+                                } else Toast.makeText(context, "发送失败", Toast.LENGTH_SHORT).show()
+                            }
+                        }
                     }
-                }.getOrDefault(false)
-                activity.runOnUiThread {
-                    if (!closed && FriendDirectDialogs.isUsable(activity)) FriendDirectDialogs.guard("发送结果回调") {
-                        if (success) {
-                            Toast.makeText(context, "已发送", Toast.LENGTH_SHORT).show()
-                            FriendDirectDialogs.dismiss(replyDialog)
-                        } else Toast.makeText(context, "发送失败", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }, "Hchat-FriendQuickReply").start()
+                }, "Hchat-FriendQuickReply").start()
+            }.onFailure { error ->
+                sending = false
+                enableComposer(true)
+                FriendDirectDialogs.report("启动快捷回复发送", error)
+                Toast.makeText(context, "发送失败", Toast.LENGTH_SHORT).show()
+            }
         }
-        replyDialog = showBlurredOverlay(activity, dialog, widthRatio = 0.92f, maxHeightRatio = 0.82f)
+        replyDialog = showBlurredOverlay(activity, dialog, widthRatio = 0.92f, maxHeightRatio = 0.82f,
+            onDismiss = { releaseReply() })
         activeReplyDialog = replyDialog
-        if (replyDialog != null) FriendDirectDialogs.guard("输入框焦点") {
+        if (replyDialog == null) releaseReply()
+        else FriendDirectDialogs.guard("输入框焦点") {
             editor.requestFocus()
             replyDialog?.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         }
@@ -505,9 +641,17 @@ internal class GroupMemberStatisticsSurface {
     }
 
     private fun showBlurredOverlay(activity: Activity, content: View, widthRatio: Float,
-                                   maxHeightRatio: Float, title: String? = null): AlertDialog? {
+                                   maxHeightRatio: Float, title: String? = null, onDismiss: (() -> Unit)? = null): AlertDialog? {
         if (closed || !FriendDirectDialogs.isUsable(activity)) return null
-        val dialogContent = LinearLayout(activity).apply {
+        val dialogContent = object : LinearLayout(activity) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val maximum = (resources.displayMetrics.heightPixels * maxHeightRatio).toInt().coerceAtLeast(1)
+                val supplied = View.MeasureSpec.getSize(heightMeasureSpec)
+                val cap = if (View.MeasureSpec.getMode(heightMeasureSpec) == View.MeasureSpec.UNSPECIFIED) maximum
+                    else minOf(maximum, supplied)
+                super.onMeasure(widthMeasureSpec, View.MeasureSpec.makeMeasureSpec(cap, View.MeasureSpec.AT_MOST))
+            }
+        }.apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dpFromContext(activity, 14), dpFromContext(activity, 14),
                 dpFromContext(activity, 14), dpFromContext(activity, 14))
@@ -544,6 +688,7 @@ internal class GroupMemberStatisticsSurface {
                 dialogs.toList().forEach(FriendDirectDialogs::dismiss)
             }
             if (dialogs.isEmpty()) avatars.close()
+            if (onDismiss != null) FriendDirectDialogs.guard("释放回复预览") { onDismiss() }
         }
         return shown
     }

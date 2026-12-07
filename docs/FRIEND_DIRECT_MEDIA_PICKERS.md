@@ -1,34 +1,64 @@
-# 好友直达：微信表情面板与系统相册
+# 好友直达：微信表情面板、系统相册与发送前预览
 
-## 需求与修正
+## 交互约定
 
-用户确认 v5.6.0 已不闪退，但快捷回复的“表情”应展示微信表情栏中的“添加的单个表情”（心形分类），不是微信收藏内容；“相册”应使用系统照片选择器，不是文件管理器。
+- 快捷回复继续使用已有好友私聊入口，收件人始终为当前好友的 `contact.wxId`，群聊 ID 只用于读取名单与群昵称。
+- 回复标题的显示名由名单解析结果传入，圆形头像沿用 `FriendDirectNames.decorateAvatar`；点击名单头像/名称、@ 操作属于名单逻辑。
+- 编辑器之后、表情/相册按钮之前展示待发送媒体预览；未选择媒体时预览为 `GONE`。
+- 选择图片显示适配尺寸的完整画面，选择视频显示缩放首个同步帧，选择微信表情显示解码后的静态首帧；均使用 `FIT_CENTER`，不裁切为固定方图。
+- 选择表情或相册素材只更新选择与预览，不发送消息；取消相册保留上次选择，点击“发送”才提交。
+- 沿用原有单条消息优先级：微信表情 > 相册图片/视频 > 纯文字；文字与媒体同时存在时不会额外补发一条文字消息。
+- 发送期间禁用发送、表情、相册与编辑器，避免重复提交；取消仍可关闭回复弹窗，第一层好友列表保持显示。
 
-- 删除好友快捷回复对 `favorites().listRecent/previewPath/sendFavorite` 的依赖。
-- 使用独立创建、独立释放的微信原生 `com.tencent.mm.view.SmileyPanelImpl`，不是自行拼图的收藏列表，也不挪走聊天页已有的面板。
-- 默认选中原生 `custom` 分组；隐藏普通笑脸、原生发送、商店、搜索、游戏、关闭和展开控件（存在相应公开 setter 时应用），外围弹窗保留“关闭”按钮。
-- 面板返回原生 `EmojiInfo`/`IEmojiInfo` 的 `getMd5()`。只保存有效的 32 位 MD5；选择动作不发送消息。用户点击快捷回复“发送”时才调用已有 `WeChatApis.media().sendEmoji(talker, md5)`，不走收藏转发。
-- Android API 33+ 用 `MediaStore.ACTION_PICK_IMAGES` 及 `image/*`；旧 API 或系统没有现代 Photo Picker 时，回退 `ACTION_PICK` + `MediaStore.Images.Media.EXTERNAL_CONTENT_URI`。彻底移除 `ACTION_OPEN_DOCUMENT`、`ACTION_GET_CONTENT`、`CATEGORY_OPENABLE` 路径。
-- 保留选择取消、重复 Activity 回调去重、Activity 销毁/功能关闭回调失效、同一请求只消费一次等约束。
-- 保留 v5.6.0 已验证的先显示后虚化顺序；表情点击栈退出后才关闭和释放面板，避免在原生 item 回调中途销毁其 View。
+## 原生微信表情
 
-## 原生接口依据与运行时校验
+- 使用独立创建、独立释放的微信原生 `com.tencent.mm.view.SmileyPanelImpl`，默认原生 `custom` 分组，展示“添加的单个表情”，不依赖收藏列表。
+- 原生面板仅接受有效的 32 位 MD5；选择后保存 MD5 并调用已有 `WeChatApis.media().emojis().decodeData(md5)` 获取预览字节，不将 MD5 当文件路径。
+- 解码 API 复用现有 WXAM/加密表情转换；预览只展示首帧，动图不在回复框播放。
+- 点击发送仍走已有 `sendEmoji(contact.wxId, md5)`；面板 item 回调退出后再异步关闭和释放原生面板。
+- 原生反射 ABI 的构造、setter、具体 callback 子接口、MD5 校验和生命周期订阅逻辑保持原有实现。
 
-面板构造 `(Context, boolean)`/`(Context, AttributeSet, boolean)`、`setCallback`、`setDefaultEmojiByDetail("custom")`、`onActivityDestroy`、表情回调及分组语义来自以下公开反编译参考：
+参考反编译资料：
 
 - [SmileyPanelImpl](https://github.com/AsokaKrsna/DeChat/blob/1aeb1a953fa5aac86e33a7b53d252eb886ae5b63/c/com/tencent/p014mm/view/SmileyPanelImpl.java)
 - [SmileyPanelManager](https://github.com/AsokaKrsna/DeChat/blob/1aeb1a953fa5aac86e33a7b53d252eb886ae5b63/c/com/tencent/p014mm/view/manager/SmileyPanelManager.java)
 - [SmileyPanelCallback](https://github.com/AsokaKrsna/DeChat/blob/1aeb1a953fa5aac86e33a7b53d252eb886ae5b63/c/com/tencent/p014mm/pluginsdk/p133ui/chat/C72837v1.java)
 - [EmojiPanelClickListener](https://github.com/AsokaKrsna/DeChat/blob/1aeb1a953fa5aac86e33a7b53d252eb886ae5b63/p/p171il/C98711d.java)
-- [另一版本 SmileyPanelImpl](https://github.com/tsuzcx/qq_apk/blob/afe46ef5640d0ba6850cdefd3c11badbd725a3f6/com.tencent.mm/classes.jar/com/tencent/mm/view/SmileyPanelImpl.java)
 
-这些参考不作为用户当前 APK 已实测的证明。运行时必须匹配实际类是否为 View、构造签名、setter 形参和 manager 字段暴露的最具体 callback 接口。`setCallback` 的参数在参考中是空父接口，但函数内部强转为有表情回调的子接口，因此不能只代理父接口。现在根据接口继承关系和单参数 `void(IEmojiInfo/EmojiInfo)` 签名选择唯一子接口，不硬编码混淆 callback 类名或其方法名。多候选、入口缺失或异常时记录原始异常、保留回复弹窗，不调用原生聊天的发送回调。运行时结果缓存只属于当前 helper/ClassLoader，不跨进程持久化，也没有新增 DexKit 查询或全局 Hook。
+这些是接口依据，不代表用户当前微信 APK 已实测；实际宿主继续运行时核对类、构造与 callback 子接口。
 
-## 验证
+## 系统相册与文件所有权
 
-- `test_wechat_emoji_panel.py`：编译真实 helper，执行反射 ABI、父/子 callback、独立实例、custom 分组、MD5 校验、Proxy 返回值、关闭/脱离生命周期与异常等 12 项合成宿主测试（含关闭/脱离时解除原生生命周期订阅）。
-- `test_friend_direct_photo_picker.py`：编译真实相册 bridge，执行 API27/30/32 图库、API33/34/36 Photo Picker、缺 handler 回退、取消、重复回调、销毁、文件复制等 20 项测试。
-- `test_friend_direct_sdk.py`：使用真实 Android JAR 对 7 个生产 Kotlin 文件做类型检查；项目协作对象使用编译夹具。
-- 保留 `test_friend_direct_dialog_crash.py --check-wiring`、统计共享挂载/成员读取生命周期回归。
+- `pickImage` 保留旧的 image-only 兼容入口；新增 `pickMedia` 返回包含路径、实际 MIME、图片/视频种类及所有权的 typed 结果。
+- API33+ `pickMedia` 使用 `MediaStore.ACTION_PICK_IMAGES` 且不设置 `type`，这是现代 Photo Picker 同时显示图片与视频的契约；`pickImage` 仍设 `image/*`。
+- 旧 API 或现代 handler 缺失时使用 `ACTION_PICK`，保留既有 `MediaStore.Images.Media.EXTERNAL_CONTENT_URI`，混合选择附 `*/*` 与 `EXTRA_MIME_TYPES=[image/*,video/*]`。
+- OEM 图库对混合 MIME 的支持有差异；混合 handler 缺失时继续回退 `ACTION_PICK` 的图片图库，优先保持图库可达；旧图库是否显示视频由其实现决定。
+- 所有分支均不使用 `ACTION_OPEN_DOCUMENT`、`ACTION_GET_CONTENT`、`CATEGORY_OPENABLE` 或文件管理器路径。
+- 请求码与 Activity 身份共同匹配结果，原子消费一次，重复 child/base Hook 回调不复制两次；每次请求返回可关闭 token，回复框关闭、重新选择或转选表情会令旧请求失效。
+- 素材复制在单后台线程、两项有界等待队列执行；复制时检查关闭、取消、中断、空内容与字节上限。
+- MIME 优先使用常见 JPEG/PNG/GIF/WebP/HEIC/AVIF/MP4/MOV 签名，其次 resolver/result MIME 和 URI 扩展；拒绝未知或非图像/视频素材。
+- 使用 `File.createTempFile` 保证唯一缓存名，按 MIME 选择后缀，不把视频与 PNG 一律命名为 JPEG。
+- 图片上限 32 MiB、视频上限 200 MiB；该回复缓存目录总量 512 MiB、128 个文件，达到上限时取消本次物化并记录失败，不为了腾空间删除可能被宿主异步读取的输入。
+- 失败/中断/未投递结果删除部分或无归属缓存；替换、关闭时 `discard` 删除尚未提交的选择。
+- 一旦用户发送，`retainForSend` 将路径移交宿主发送链路；即使 API 返回、回复框关闭或功能关闭，也不立即删除该文件，因为现有视频 API 的 `send` 只把复制任务入队而非等待复制完成。
+- 已提交文件保留在 Android cache 目录，按系统缓存生命周期或应用清缓存处理；当前宿主发送 API 没有可用的最终完成回调，因此本实现不宣称精确的发送后自动回收。
 
-未在用户的微信进程里实例化或发送测试消息；原生面板实际外观、表情类别和当前微信版本的 ABI 匹配仍需安装后确认。按用户要求，提交推送后仅启动一次远端构建并提供链接，不持续跟踪构建或重复触发。
+## 预览资源与布局边界
+
+- 所有回复框实例共享最多两个解码线程、四项等待任务；拒绝策略仅显示“预览暂不可用”，不在 UI 线程执行解码，不取消媒体发送选择。
+- 实例 ID + 选择 generation 在解码结束和 UI 回填时双重校验；旧结果、关闭/脱离后的结果和被新选择替代的结果立即回收，不串素材。
+- 每个预览实例独占其位图，换选/清空/关闭先清除 ImageView drawable 再 recycle；排队任务可移除，已进入原生 codec 的任务即使忽略中断也会在返回时丢弃。
+- 图片 API28+ 使用系统 `ImageDecoder` 软件分配及目标尺寸，系统处理 EXIF 方向；较旧系统使用 `BitmapFactory` bounds + 采样，并通过平台 `ExifInterface` 处理方向及镜像，无新增依赖。
+- 视频 API27+ 使用 `getScaledFrameAtTime(0, OPTION_CLOSEST_SYNC, ...)`；更早 API 仅对小于等于四百万像素的视频使用未缩放提取，其他情况给出失败状态；retriever 总在 finally 释放。
+- 输出尺寸约束在屏宽/1024 像素与屏高 28%/240dp/1024 像素内；预览高度根据宽高比自适应，竖图保持完整显示。
+- 标题、收件人、编辑器、预览及表情/相册位于受限 ScrollView，取消/发送固定在滚动区外；外层弹窗受最大屏高比例及宿主传入测量高度约束，横屏/输入法缩小时可压缩滚动区，避免固定标题与两行按钮预算挤出发送行。
+- `onDismiss`、宿主 decor detach、显示失败与功能关闭均释放预览、请求 token 与尚未提交选择，保留 v5.6.0 已验证的先显示再虚化顺序。
+
+## GitHub CI 验证入口
+
+- `scripts/test_friend_direct_photo_picker.py`：执行真实生产 bridge，覆盖原有图库/Photo Picker 选择、回退、生命周期与重复回调，并扩展 typed 图片/视频、MIME/扩展名、唯一文件、取消 token、复制中取消、投递前关闭、已提交路径保留、大小限额与兼容入口拒绝视频。
+- `scripts/test_friend_direct_media_preview.py`：执行真实生产预览 helper，覆盖 `FIT_CENTER`、宽/竖图、表情 API、API27+ 缩放视频、旧 API 采样与 EXIF、快速替换、清空/关闭/detach、旧实例回填、解码失败、有界队列及 bitmap 所有权。
+- `scripts/test_friend_direct_sdk.py`：用真实 Android JAR 对实际 Kotlin 源码做 API/类型检查，包含预览、名称 helper 与 composer；项目协作对象仅使用编译夹具。
+- 保留 `test_wechat_emoji_panel.py`、`test_friend_direct_dialog_crash.py --check-wiring` 以及共享挂载/成员读取生命周期回归。
+
+新增用例的通过数量以对应提交的 GitHub CI 日志为准；本机未 clone、未启动 Gradle/Kotlin 编译、未执行测试，未在用户微信进程中发出测试消息。
