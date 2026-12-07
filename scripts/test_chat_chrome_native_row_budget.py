@@ -43,6 +43,7 @@ open class Button:android.view.View()
 'Main.kt':'''import android.view.*
 import android.widget.AbsListView
 import android.widget.ScrollView
+import android.graphics.Rect
 import java.util.ArrayDeque
 class HostState
 object BackgroundBeautySettings {enum class Slot{CHAT}}

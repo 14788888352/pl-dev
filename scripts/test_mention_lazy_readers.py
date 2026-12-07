@@ -1,9 +1,9 @@
-"""Compare production readers/classification with c28717d; no Gradle."""
+"""Compare production readers/classification with verified 5.6.5 source; no Gradle."""
 from pathlib import Path
 import subprocess, tempfile, re
 root=Path(__file__).resolve().parents[1]; libs=Path('/tmp/pl-kotlin-libs'); std=next(libs.glob('kotlin-stdlib-[0-9]*.jar'))
 rel='app/src/main/java/t/mma/hooks/api/model/WeChatMessage.kt'; model=(root/rel).read_text()
-legacy=subprocess.check_output(['git','show','c28717d:'+rel],cwd=root,text=True)
+legacy=subprocess.check_output(['git','show','cb84d78de56b6f3c96d27562b7294f046eb68a23:'+rel],cwd=root,text=True)
 for name in re.findall(r'^(?:data )?class (WeChat\w+)', legacy, re.M):
  legacy=re.sub(r'\b'+name+r'\b','Legacy'+name,legacy)
 legacy=legacy.replace('LegacyWeChatMessage', 'LegacyMessage')
