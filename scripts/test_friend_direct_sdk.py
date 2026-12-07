@@ -27,6 +27,10 @@ PRODUCTION = [
     BASE / "FriendDirectAvatarLoader.kt",
     BASE / "FriendDirectPickerBridge.kt",
     BASE / "GroupMemberStatisticsRuntime.kt",
+    BASE / "GroupMemberStatisticsLabelHost.kt",
+    BASE / "FriendDirectNames.kt",
+    BASE / "FriendDirectMediaPreview.kt",
+    BASE / "FriendDirectMediaCache.kt",
     ROOT / "app/src/main/java/t/mma/hooks/api/model/WeChatContact.kt",
     ROOT / "app/src/main/java/t/mma/hooks/api/media/WeChatEmojiPanel.kt",
 ]
@@ -51,17 +55,25 @@ class ContactsApi {
     class Statistics(val male: Int, val female: Int, val unknown: Int, val friends: Int)
     fun getGroupMembers(groupId: String): List<WeChatContact>? = null
     fun getGroupMemberStatistics(groupId: String): Statistics? = null
+    fun getGroupMemberRoomDisplayNames(groupId: String): Map<String, String> = emptyMap()
 }
-class MessageApi { fun sendText(talker: String, text: String): Boolean = false }
+class MessageApi {
+    fun sendText(talker: String, text: String): Boolean = false
+    fun sendAt(talker: String, wxId: String, text: String): Boolean = false
+}
 class MediaApi {
     fun sendImage(talker: String, imagePath: String): Boolean = false
     fun sendEmoji(talker: String, md5: String): Boolean = false
+    fun emojis(): EmojiApi? = null
+    fun videos(): VideoApi? = null
 }
+class EmojiApi { fun decodeData(md5: String): ByteArray? = null }
+class VideoApi { fun send(talker: String, path: String): Boolean = false }
 class UiApi { fun openContactProfile(wxId: String): Boolean = false }
 ''',
     "WeChatChatPageApi.kt": r'''package t.mma.hooks.api.ui
 class WeChatChatPageApi {
-    class Event { fun isExit(): Boolean = false }
+    class Event { val talker: String = ""; fun isExit(): Boolean = false }
     class Subscription { fun unsubscribe() { } }
     fun currentTalker(): String = ""
     fun subscribe(listener: (Event) -> Unit): Subscription = Subscription()
@@ -155,8 +167,8 @@ def main() -> None:
             *map(str, PRODUCTION), *map(str, stub_paths),
         ], cwd=ROOT, check=True, timeout=180)
     print(
-        "PASS scoped real-Android SDK typecheck: Surface, Dialogs, AvatarLoader, "
-        "PickerBridge, StatisticsRuntime, WeChatContact and WeChatEmojiPanel (7 actual files); "
+        f"PASS scoped real-Android SDK typecheck: {len(PRODUCTION)} actual production files including "
+        "Surface, Names, MediaPreview, PickerBridge, statistics and emoji panel; "
         "project/Xposed collaborators use compile fixtures; not full application/R8/device test"
     )
     print(f"Android API source: {android} ({android.stat().st_size} bytes)")

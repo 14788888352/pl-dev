@@ -1,6 +1,6 @@
 """Execute the production photo-picker bridge on Kotlin/JVM Android/Xposed fixtures.
 
-Exercises the real pickImage(), registered onActivityResult hooks, lifecycle,
+Exercises the real pickImage()/pickMedia(), registered onActivityResult hooks, lifecycle,
 consumption and stream-copy paths. Intent setters model Android data/type reset
 semantics, so a gallery URI accidentally cleared by setType is caught. This is
 not a phone, full-APK or R8 test and does not launch an actual Android activity.
@@ -18,6 +18,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 PRODUCTION = ROOT / "app/src/main/java/t/mma/hooks/items/floatingchat/FriendDirectPickerBridge.kt"
+CACHE_PRODUCTION = PRODUCTION.with_name("FriendDirectMediaCache.kt")
 
 FIXTURES = {
     "Build.kt": r'''package android.os
@@ -42,6 +43,8 @@ open class Intent(var action: String? = null) {
         set(value) { typeValue = value; dataValue = null }
     var flags: Int = 0
     val categories = linkedSetOf<String>()
+    val extras = linkedMapOf<String, Array<String>>()
+    fun putExtra(key: String, value: Array<String>): Intent { extras[key] = value; return this }
     fun setDataAndType(value: Uri?, mime: String?): Intent {
         dataValue = value; typeValue = mime; return this
     }
@@ -49,10 +52,27 @@ open class Intent(var action: String? = null) {
     fun addCategory(value: String): Intent { categories.add(value); return this }
     companion object {
         const val ACTION_PICK = "android.intent.action.PICK"
+        const val EXTRA_MIME_TYPES = "android.intent.extra.MIME_TYPES"
         const val FLAG_GRANT_READ_URI_PERMISSION = 1
     }
 }
 class ActivityNotFoundException(message: String) : RuntimeException(message)
+''',
+    "MimeTypeMap.kt": r'''package android.webkit
+class MimeTypeMap {
+    fun getMimeTypeFromExtension(extension: String): String? = when (extension) {
+        "jpg", "jpeg" -> "image/jpeg"; "png" -> "image/png"; "gif" -> "image/gif"
+        "webp" -> "image/webp"; "mp4" -> "video/mp4"; "mov" -> "video/quicktime"
+        else -> null
+    }
+    fun getExtensionFromMimeType(mime: String): String? = when (mime) {
+        "image/jpeg" -> "jpg"; "image/png" -> "png"; "image/gif" -> "gif"
+        "image/webp" -> "webp"; "video/mp4" -> "mp4"; "video/quicktime" -> "mov"
+        "image/heic" -> "heic"; "image/avif" -> "avif"
+        else -> null
+    }
+    companion object { fun getSingleton() = MimeTypeMap() }
+}
 ''',
     "MediaStore.kt": r'''package android.provider
 import android.net.Uri
@@ -75,6 +95,8 @@ class ContentResolver {
     val opens = AtomicInteger()
     val closes = AtomicInteger()
     val payloads = ConcurrentHashMap<Uri, ByteArray>()
+    val types = ConcurrentHashMap<Uri, String>()
+    fun getType(uri: Uri): String? = types[uri] ?: if (payloads.containsKey(uri)) "image/jpeg" else null
     @Volatile var readEntered: CountDownLatch? = null
     @Volatile var readRelease: CountDownLatch? = null
     fun openInputStream(uri: Uri): InputStream? {
@@ -87,7 +109,13 @@ class ContentResolver {
                     blocked = true
                     readEntered?.countDown()
                     val release = readRelease
-                    if (release != null) check(release.await(5, TimeUnit.SECONDS)) { "test stream release timed out" }
+                    if (release != null) {
+                        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+                        while (release.count != 0L) {
+                            check(System.nanoTime() < deadline) { "test stream release timed out" }
+                            try { release.await(10, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) { }
+                        }
+                    }
                 }
                 return super.read(buffer, offset, length)
             }
@@ -111,6 +139,7 @@ open class Activity {
     var tokenPresent = true
     var failPhoto = false
     var failGallery = false
+    var failMixed = false
     var afterLaunch: ((Intent) -> Unit)? = null
     val contentResolver = ContentResolver()
     val cacheDir: File = java.nio.file.Files.createTempDirectory("pl-photo-cache-").toFile()
@@ -118,7 +147,7 @@ open class Activity {
         launches.add(Launch(intent, code))
         afterLaunch?.invoke(intent)
         if ((intent.action == android.provider.MediaStore.ACTION_PICK_IMAGES && failPhoto) ||
-            (intent.action == Intent.ACTION_PICK && failGallery)) {
+            (intent.action == Intent.ACTION_PICK && (failGallery || (failMixed && intent.type == "*/*")))) {
             throw android.content.ActivityNotFoundException("no picker for ${intent.action}")
         }
     }
@@ -198,6 +227,7 @@ private fun checkIntent(intent: Intent, photo: Boolean) {
     check(intent.action !in listOf("android.intent.action.OPEN_DOCUMENT", "android.intent.action.GET_CONTENT",
                                  "android.intent.action.CHOOSER"))
 }
+private fun cacheFiles(activity: HostActivity) = FriendDirectMediaCache.directory(activity.cacheDir).listFiles().orEmpty()
 private fun resultUri(value: String) = Intent().apply { data = Uri.parse(value) }
 private fun awaitUi(activity: HostActivity, predicate: () -> Boolean) {
     val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(6)
@@ -279,7 +309,7 @@ fun main() {
             awaitUi(a) { results.size == 1 }
             check(a.contentResolver.opens.get() == 1 && a.contentResolver.closes.get() == 1)
             val file = File(results.single()!!)
-            check(file.parentFile.name == "hchat_friend_direct" && file.readBytes().contentEquals(bytes))
+            check(file.parentFile.name.startsWith("session_") && file.parentFile.parentFile.name == "hchat_friend_direct_v2" && file.readBytes().contentEquals(bytes))
             check(Hooks.registrations.count { it.active } >= 2) // child and base both receive result
             bridge.close(); pass("success is consumed once across duplicate child/base hooks and stream bytes copied exactly")
         }
@@ -398,7 +428,161 @@ fun main() {
             a.drainUi(); check(results.isEmpty())
             pass("close during stream materialization suppresses stale result callback")
         }
-        println("PASS $cases executed production photo-picker bridge cases")
+        for (sdk in listOf(33, 34, 36)) {
+            reset(); Build.VERSION.SDK_INT = sdk
+            val a = owner(); val bridge = FriendDirectPickerBridge()
+            bridge.pickMedia(a) { error("unexpected media result") }
+            val intent = a.launches.single().intent
+            check(intent.action == MediaStore.ACTION_PICK_IMAGES && intent.type == null && intent.data == null)
+            check(intent.extras.isEmpty() && intent.categories.isEmpty())
+            bridge.close(); pass("API$sdk mixed Photo Picker leaves type unset for images plus videos")
+        }
+        for (sdk in listOf(27, 30, 32)) {
+            reset(); Build.VERSION.SDK_INT = sdk
+            val a = owner(); val bridge = FriendDirectPickerBridge()
+            bridge.pickMedia(a) { error("unexpected media result") }
+            val intent = a.launches.single().intent
+            check(intent.action == Intent.ACTION_PICK && intent.type == "*/*")
+            check(intent.data == MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
+            check(intent.extras[Intent.EXTRA_MIME_TYPES]!!.contentEquals(arrayOf("image/*", "video/*")))
+            check(intent.categories.isEmpty())
+            bridge.close(); pass("API$sdk mixed legacy contract remains ACTION_PICK gallery, never documents")
+        }
+        reset()
+        run {
+            val a = owner().apply { failPhoto = true; failMixed = true }
+            val bridge = FriendDirectPickerBridge(); val results = mutableListOf<FriendDirectPickerBridge.Media?>()
+            bridge.pickMedia(a) { results.add(it) }
+            check(a.launches.size == 3 && a.launches.map { it.code }.distinct().size == 1)
+            check(a.launches.map { it.intent.action } == listOf(MediaStore.ACTION_PICK_IMAGES, Intent.ACTION_PICK, Intent.ACTION_PICK))
+            check(a.launches.last().intent.type == "image/*")
+            Hooks.result(a, a.launches.last().code, Activity.RESULT_CANCELED, null); a.drainUi()
+            check(results == listOf<FriendDirectPickerBridge.Media?>(null)); bridge.close()
+            pass("missing modern and mixed handlers preserve image-only OEM gallery fallback")
+        }
+        reset()
+        run {
+            val a = owner(); val bridge = FriendDirectPickerBridge(); val results = mutableListOf<FriendDirectPickerBridge.Media?>()
+            bridge.pickMedia(a) { results.add(it) }; val code = a.launches.single().code
+            val data = resultUri("content://picker/typed_video")
+            // Magic wins over a stale image MIME from an OEM content provider.
+            val bytes = byteArrayOf(0, 0, 0, 24) + "ftypisom".toByteArray() + ByteArray(16)
+            a.contentResolver.payloads[data.data!!] = bytes
+            Hooks.result(a, code, Activity.RESULT_OK, data); Hooks.result(a, code, Activity.RESULT_OK, data)
+            awaitUi(a) { results.isNotEmpty() }
+            val selected = results.single()!!
+            check(selected.kind == FriendDirectPickerBridge.Kind.VIDEO && selected.mimeType == "video/mp4")
+            check(File(selected.path).extension == "mp4" && File(selected.path).readBytes().contentEquals(bytes))
+            check(a.contentResolver.opens.get() == 1 && a.contentResolver.closes.get() == 1)
+            selected.discard(); check(!File(selected.path).exists()); selected.discard()
+            bridge.close(); pass("typed video MIME/suffix uses content signature, duplicates consume once, discard is idempotent")
+        }
+        reset()
+        run {
+            val a = owner(); val bridge = FriendDirectPickerBridge(); val results = mutableListOf<FriendDirectPickerBridge.Media?>()
+            val data = resultUri("content://picker/png")
+            val bytes = byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10, 1)
+            a.contentResolver.payloads[data.data!!] = bytes
+            repeat(2) {
+                bridge.pickMedia(a) { results.add(it) }
+                Hooks.result(a, a.launches.last().code, Activity.RESULT_OK, data)
+            }
+            awaitUi(a) { results.size == 2 }
+            val selected = results.filterNotNull(); check(selected.map { it.path }.distinct().size == 2)
+            check(selected.all { it.kind == FriendDirectPickerBridge.Kind.IMAGE && it.mimeType == "image/png" && File(it.path).extension == "png" })
+            selected[0].retainForSend(); selected.forEach { it.discard() }; bridge.close()
+            check(File(selected[0].path).isFile && !File(selected[1].path).exists())
+            pass("rapid results create unique MIME-matched files and submitted async-send input survives discard/close")
+        }
+        reset()
+        run {
+            val a = owner(); val bridge = FriendDirectPickerBridge(); val results = mutableListOf<FriendDirectPickerBridge.Media?>()
+            val token = bridge.pickMedia(a) { results.add(it) }; val code = a.launches.single().code
+            token.close(); token.close()
+            Hooks.result(a, code, Activity.RESULT_OK, resultUri("content://late/cancelled")); a.drainUi()
+            check(results.isEmpty() && a.contentResolver.opens.get() == 0)
+            bridge.close(); pass("dialog-owned request token cancels before result and ignores duplicate late delivery")
+        }
+        reset()
+        run {
+            val a = owner(); val bridge = FriendDirectPickerBridge(); val results = mutableListOf<FriendDirectPickerBridge.Media?>()
+            val token = bridge.pickMedia(a) { results.add(it) }; val code = a.launches.single().code
+            val data = resultUri("content://picker/cancelcopy"); a.contentResolver.payloads[data.data!!] = ByteArray(128) { 9 }
+            val entered = CountDownLatch(1); val release = CountDownLatch(1)
+            a.contentResolver.readEntered = entered; a.contentResolver.readRelease = release
+            Hooks.result(a, code, Activity.RESULT_OK, data); check(entered.await(5, TimeUnit.SECONDS))
+            token.close(); release.countDown(); awaitClosedStream(a)
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (a.uiTasks.isEmpty()) { check(System.nanoTime() < deadline); Thread.yield() }
+            a.drainUi(); check(results.isEmpty())
+            check(cacheFiles(a).isEmpty())
+            bridge.close(); pass("cancelling during copy suppresses callback and deletes incomplete/unowned cache output")
+        }
+        reset()
+        run {
+            val a = owner(); val bridge = FriendDirectPickerBridge(); val results = mutableListOf<FriendDirectPickerBridge.Media?>()
+            bridge.pickMedia(a) { results.add(it) }; val code = a.launches.single().code
+            val data = resultUri("content://picker/queued"); a.contentResolver.payloads[data.data!!] = ByteArray(40) { 8 }
+            Hooks.result(a, code, Activity.RESULT_OK, data)
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (a.uiTasks.isEmpty()) { check(System.nanoTime() < deadline); Thread.yield() }
+            bridge.close(); a.drainUi(); check(results.isEmpty())
+            check(cacheFiles(a).isEmpty())
+            pass("close between completed materialization and UI result reclaims undelivered cache file")
+        }
+        reset()
+        run {
+            val a = owner(); val bridge = FriendDirectPickerBridge(); val results = mutableListOf<String?>()
+            bridge.pickImage(a) { results.add(it) }
+            val data = resultUri("content://picker/not_image")
+            a.contentResolver.payloads[data.data!!] = byteArrayOf(0, 0, 0, 24) + "ftypisom".toByteArray() + ByteArray(16)
+            Hooks.result(a, a.launches.single().code, Activity.RESULT_OK, data); awaitUi(a) { results.isNotEmpty() }
+            check(results.single() == null && cacheFiles(a).isEmpty())
+            bridge.close(); pass("pickImage compatibility rejects accidental video without leaving a cache artifact")
+        }
+        reset()
+        run {
+            val a = owner(); val bridge = FriendDirectPickerBridge(); val results = mutableListOf<FriendDirectPickerBridge.Media?>()
+            val data = resultUri("content://picker/oversize")
+            a.contentResolver.payloads[data.data!!] = ByteArray(32 * 1024 * 1024 + 1) { 1 }
+            bridge.pickMedia(a) { results.add(it) }
+            Hooks.result(a, a.launches.single().code, Activity.RESULT_OK, data); awaitUi(a) { results.isNotEmpty() }
+            check(results.single() == null && cacheFiles(a).isEmpty())
+            bridge.close(); pass("oversize image is bounded during copy and partial cache output is removed")
+        }
+        reset()
+        run {
+            val a = owner(); val bridge = FriendDirectPickerBridge(); val results = mutableListOf<FriendDirectPickerBridge.Media?>()
+            bridge.pickMedia(a) { results.add(it) }; val code = a.launches.single().code
+            Hooks.result(a, code, Activity.RESULT_CANCELED, resultUri("content://cancel_with_uri"))
+            Hooks.result(a, code, Activity.RESULT_CANCELED, null); a.drainUi()
+            check(results == listOf<FriendDirectPickerBridge.Media?>(null) && a.contentResolver.opens.get() == 0)
+            bridge.close(); pass("typed media cancel is consumed once without opening even a supplied URI")
+        }
+        reset()
+        run {
+            val a = owner(); val bridge = FriendDirectPickerBridge()
+            val directory = FriendDirectMediaCache.directory(a.cacheDir)
+            repeat(129) { File(directory, "already_submitted_$it.jpg").writeBytes(byteArrayOf(1)) }
+            val large = File(directory, "already_submitted.mp4")
+            java.io.RandomAccessFile(large, "rw").use { it.setLength(512L * 1024 * 1024) }
+            val results = mutableListOf<FriendDirectPickerBridge.Media?>()
+            val data = resultUri("content://picker/after_former_quota")
+            a.contentResolver.payloads[data.data!!] = byteArrayOf(7, 8, 9)
+            bridge.pickMedia(a) { results.add(it) }
+            Hooks.result(a, a.launches.single().code, Activity.RESULT_OK, data)
+            awaitUi(a) { results.isNotEmpty() }
+            val selected = results.single()!!
+            selected.retainForSend(); selected.discard(); bridge.close()
+            check(FriendDirectMediaCache.cleanInactive(a.cacheDir) == 0)
+            val nextBridge = FriendDirectPickerBridge()
+            check(FriendDirectMediaCache.directory(a.cacheDir) == directory)
+            check(File(selected.path).isFile && large.length() == 512L * 1024 * 1024)
+            check(directory.listFiles().orEmpty().count { it.name.startsWith("already_submitted_") } == 129)
+            nextBridge.close()
+            pass("more than former 128-file/512MiB cumulative quota remains usable; bridge close preserves process lease and submitted input")
+        }
+        println("PASS $cases executed production photo/media-picker bridge cases")
     } finally {
         owners.forEach { it.cacheDir.deleteRecursively() }
     }
@@ -432,7 +616,7 @@ def main() -> None:
             "java", "-Xmx512m", "-cp", compiler_classpath,
             "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-jvm-target", "17",
             "-nowarn", "-no-stdlib", "-no-reflect", "-classpath", str(stdlib[0]),
-            "-d", str(out), *map(str, sources), str(PRODUCTION),
+            "-d", str(out), *map(str, sources), str(PRODUCTION), str(CACHE_PRODUCTION),
         ], cwd=ROOT, check=True, timeout=120)
         subprocess.run([
             "java", "-cp", str(out) + os.pathsep + compiler_classpath,

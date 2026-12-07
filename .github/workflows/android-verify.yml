@@ -67,6 +67,18 @@ jobs:
           done
           curl --fail --silent --show-error --location --retry 3 \
             https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar -o /tmp/backup-json.jar
+      - name: 核验好友直达行与媒体预览
+        run: |
+          set -euo pipefail
+          sdkmanager "platforms;android-36"
+          export ANDROID_JAR="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/platforms/android-36/android.jar"
+          python3 scripts/test_friend_direct_row_contract.py --self-test
+          python3 scripts/test_friend_direct_photo_picker.py
+          python3 scripts/test_friend_direct_media_cache.py
+          python3 scripts/test_friend_direct_media_preview.py
+          python3 scripts/test_wechat_emoji_panel.py
+          python3 scripts/test_friend_direct_dialog_crash.py --check-wiring
+          python3 scripts/test_friend_direct_sdk.py
       - name: 执行图片与标题栏布局回归
         run: |
           set -euo pipefail
