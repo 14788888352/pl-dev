@@ -1,27 +1,58 @@
-"""Compile and run the production repair block with normal/error/disabled cases."""
+"""Execute the production background repair block, including a throwing drawable setter."""
 from pathlib import Path
-import subprocess,tempfile
-r=Path(__file__).resolve().parents[1];s=(r/'app/src/main/java/t/mma/hooks/items/backgroundbeauty/BackgroundBeautyFeature.kt').read_text();a=s.index('                            surfaceMutationDepth++',s.index('val applied = snapshot.appliedBackground'));b=s.index('                        if (applied == null)',a);block=s[a:b].rstrip();block=block[:block.rfind('}')].rstrip()
-files={'Test.kt':'''class View{var backgroundTintList:Any?=null;var backgroundTintMode:Any?=null;var background:Any?=null}
-enum class Slot{CHAT};class Snapshot{val slot:Slot?=Slot.CHAT}
-var surfaceMutationDepth=0
+import subprocess
+import tempfile
+
+root = Path(__file__).resolve().parents[1]
+source = (root/'app/src/main/java/t/mma/hooks/items/backgroundbeauty/BackgroundBeautyFeature.kt').read_text()
+start = source.index('                            surfaceMutationDepth++', source.index('val applied = snapshot.appliedBackground'))
+end = source.index('                        if (applied == null)', start)
+block = source[start:end].rstrip()
+block = block[:block.rfind('}')].rstrip()
+start = source.index('    private fun replaceSurfaceBackground(')
+end = source.index('    private fun applyWechatStatusMasks(', start)
+helper = source[start:end]
+code = '''
+class Drawable
 var fail=false
-fun restoreSurfaceGeometry(v:View,s:Snapshot){if(fail)error("test")}
-fun repair(view:View,snapshot:Snapshot,applied:Any){
-'''+block+'''
+class View {
+    var backgroundTintList:Any?=null;var backgroundTintMode:Any?=null
+    var paddingLeft=1;var paddingTop=129;var paddingRight=3;var paddingBottom=217
+    var minimumWidth=40;var minimumHeight=60
+    var background:Drawable?=null
+        set(value){field=value;paddingTop=0;paddingBottom=0;minimumHeight=0;if(fail)error("test")}
+    fun setPadding(l:Int,t:Int,r:Int,b:Int){paddingLeft=l;paddingTop=t;paddingRight=r;paddingBottom=b}
+}
+class Snapshot
+var surfaceMutationDepth=0
+''' + helper + '''
+fun repair(view:View,snapshot:Snapshot,applied:Drawable){
+''' + block + '''
 }
 fun main(){
- val v=View();val snap=Snapshot();val applied=Any()
- repair(v,snap,applied);check(v.background===applied);check(surfaceMutationDepth==0)
- fail=true;check(runCatching{repair(v,snap,applied)}.isFailure);check(surfaceMutationDepth==0)
- fail=false;repair(v,snap,applied);check(v.background===applied);check(surfaceMutationDepth==0)
- println("PASS production repair block: background preserved, depth cleanup on success and exception")
+    val v=View();val snapshot=Snapshot();val applied=Drawable()
+    repair(v,snapshot,applied)
+    check(v.background===applied && surfaceMutationDepth==0)
+    check(v.paddingTop==129 && v.paddingBottom==217 && v.minimumHeight==60)
+    fail=true
+    val failure=runCatching{repair(v,snapshot,applied)}.exceptionOrNull()
+    check(failure?.message=="test" && surfaceMutationDepth==0)
+    check(v.paddingTop==129 && v.paddingBottom==217 && v.minimumHeight==60)
+    fail=false;v.paddingTop=84;v.paddingBottom=640
+    repair(v,snapshot,applied)
+    check(v.background===applied && surfaceMutationDepth==0)
+    check(v.paddingTop==84 && v.paddingBottom==640)
+    println("PASS production repair block: live geometry and depth cleanup on success, throwing setter and subsequent repair")
 }
-'''}
-libs=Path('/tmp/pl-kotlin-libs');std=next(libs.glob('kotlin-stdlib-[0-9]*.jar'))
-with tempfile.TemporaryDirectory() as td:
- d=Path(td)
- for n,t in files.items():(d/n).write_text(t)
- x=subprocess.run(['java','-Xmx256m','-cp',':'.join(map(str,libs.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-classpath',str(std),'-d',str(d/'out.jar')]+list(map(str,d.glob('*.kt'))),capture_output=True,text=True)
- assert x.returncode==0,x.stdout+x.stderr
- subprocess.run(['java','-cp',str(d/'out.jar')+':'+str(std),'TestKt'],check=True,timeout=15)
+'''
+libs=Path('/tmp/pl-kotlin-libs')
+stdlib=next(libs.glob('kotlin-stdlib-[0-9]*.jar'))
+with tempfile.TemporaryDirectory() as temp:
+    folder=Path(temp)
+    kt=folder/'Main.kt'
+    kt.write_text(code)
+    jar=folder/'test.jar'
+    subprocess.run(['java','-Xmx256m','-cp',':'.join(map(str,libs.glob('*.jar'))),
+                    'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-nowarn','-no-stdlib','-no-reflect',
+                    '-classpath',str(stdlib),'-d',str(jar),str(kt)],check=True,timeout=60)
+    subprocess.run(['java','-cp',f'{jar}:{stdlib}','MainKt'],check=True,timeout=20)

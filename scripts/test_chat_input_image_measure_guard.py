@@ -50,6 +50,15 @@ fun main() {
     val measurements=content.measureCalls
     repeat(10000) { controller.apply(scroll) }
     check(content.measureCalls==measurements && lp.width==-2 && lp.height==-2)
+    // Restoring native content height before layout must preserve the same image too.
+    repeat(5) {
+        controller.beforeLayout(scroll)
+        check(image.measuredWidth==326 && image.measuredHeight==600)
+        check(lp.width==-2 && lp.height==-2)
+        content.layout(0,0,content.width,content.measuredHeight)
+        controller.apply(scroll)
+        check(image.width==326 && image.height==600 && row.height==600)
+    }
     // Ordinary native remeasure is untouched; no permanent width override is left behind.
     image.desiredWidth=240; image.desiredHeight=480; image.measure(0,0)
     check(image.measuredWidth==240 && image.measuredHeight==480)

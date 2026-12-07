@@ -3,6 +3,11 @@ name: 安卓修复验证构建
 on:
   workflow_dispatch:
     inputs:
+      regression_only:
+        description: 仅执行回归，复用既有相同应用源码的签名构建
+        required: true
+        default: false
+        type: boolean
       version_name:
         description: 安装包版本名称
         required: true
@@ -64,6 +69,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/test_chat_background_padding_owner.py
+          python3 scripts/test_background_repair_trace.py
           python3 scripts/test_floating_header_parent_margin.py
           python3 scripts/test_floating_header_overlay_ownership.py
           python3 scripts/test_chat_input_underlay.py
@@ -79,6 +85,7 @@ jobs:
             scripts/EncryptedMessageProtocolTest.java
           java -cp /tmp/encrypted-badge-tests EncryptedMessageProtocolTest
       - name: 还原签名证书
+        if: ${{ !inputs.regression_only }}
         env:
           KEYSTORE: ${{ secrets.SIGNING_KEY_BASE64 }}
         run: |
@@ -88,6 +95,7 @@ jobs:
           printf '%s' "$KEYSTORE" | base64 --decode > app/keystore/pl-dev-release.jks
           chmod 600 app/keystore/pl-dev-release.jks
       - name: 构建签名 APK
+        if: ${{ !inputs.regression_only }}
         env:
           HCAT_STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           HCAT_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
@@ -101,6 +109,7 @@ jobs:
           (( HCAT_VERSION_CODE <= 2147483647 ))
           sh ./gradlew :app:assembleRelease --no-watch-fs --build-cache --parallel -x lintVitalAnalyzeRelease
       - name: 校验安装包签名与版本
+        if: ${{ !inputs.regression_only }}
         run: |
           set -euo pipefail
           sdk="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
@@ -109,6 +118,7 @@ jobs:
           "$tools/aapt" dump badging dist/Hchat-release-signed.apk | sed -n '1p'
           sha256sum dist/Hchat-release-signed.apk | tee dist/Hchat-release-signed.apk.sha256
       - name: 上传签名安装包
+        if: ${{ !inputs.regression_only }}
         uses: actions/upload-artifact@v4
         with:
           name: Hchat-ui-layout-fix-signed

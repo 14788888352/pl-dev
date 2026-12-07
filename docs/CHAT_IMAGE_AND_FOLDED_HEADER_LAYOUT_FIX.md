@@ -45,6 +45,16 @@
 
 工作流随后执行开启 R8 的签名 release 构建、`apksigner verify`、版本元数据读取和 SHA-256 输出，只上传 Actions Artifact。此次验证提交使用 `[skip ci]`，避免推送自动发布流程及其第三方通知；通过手动 dispatch 执行验证。
 
+## 已核验的远端结果（2026-12-07）
+
+- 修复提交：`57b710d8bb3dfd688d17430c7d0ec109e1ab7fbb`。
+- APK 构建提交：`8f03fbc2c0f7a38ab17f4db988eec69448362720`，其相对修复提交只调整了工作流完整历史读取和差异检查。
+- [构建运行 47762888611](https://github.com/14788888352/pl-dev/actions/runs/47762888611)：布局回归、58 项协议/原格式/普通消息反例、开启 R8 的 release 编译、签名/版本核验、产物上传全部成功。
+- APK 包名 `t.mma`，`versionName=5.6.4-ui-fix`，`versionCode=500`，APK Signature Scheme v2 验证通过。
+- APK SHA-256：`0e944757fff80d29e0a91401f64b8cc453c96ae7088c7f1767cc377d45d567bb`。
+- [下载 Actions 产物 16035488666](https://github.com/14788888352/pl-dev/actions/runs/47762888611/artifacts/16035488666)，压缩包大小 6,522,019 字节，含 APK 与 SHA-256 文件，过期时间 `2026-12-21T06:33:41Z`。
+- 后续仅修改回归脚本、工作流和此验证记录，保持应用源码与已通过构建一致；使用 `regression_only` 补跑当前生产源码回归，不重复生成同一应用源码的 APK。
+
 ## 设备复测
 
 安装本次签名修复包并重启微信进程后：
