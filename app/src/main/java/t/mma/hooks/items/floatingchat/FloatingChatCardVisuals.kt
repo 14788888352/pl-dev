@@ -19,8 +19,9 @@ object FloatingChatCardVisuals {
     )
     private val originals = WeakHashMap<View, Original>()
     private val applied = WeakHashMap<View, GradientDrawable>()
+    private val borderlessModes = WeakHashMap<View, Boolean>()
 
-    fun apply(view: View, radiusDp: Int, transparency: Int = -1) {
+    fun apply(view: View, radiusDp: Int, transparency: Int = -1, borderless: Boolean = false) {
         if (!originals.containsKey(view)) originals[view] = Original(view.background, view.backgroundTintList, view.backgroundTintMode)
         val density = view.resources.displayMetrics.density
         val drawable = applied[view] ?: GradientDrawable().also { applied[view] = it }
@@ -28,13 +29,16 @@ object FloatingChatCardVisuals {
         if (drawable.cornerRadius != radius) drawable.cornerRadius = radius
         val darkColor = FloatingChatOpacity.color(DARK_SURFACE_COLOR, transparency)
         val lightColor = FloatingChatOpacity.color(LIGHT_SURFACE_COLOR, transparency)
+        val borderlessChanged = borderlessModes[view] != borderless
+        if (borderlessChanged) borderlessModes[view] = borderless
         if (view.context.isDarkMode()) {
-            if (drawable.color?.defaultColor != darkColor) {
+            if (drawable.color?.defaultColor != darkColor || borderlessChanged) {
                 drawable.setColor(darkColor)
-                drawable.setStroke(density.roundToInt().coerceAtLeast(1), FloatingChatOpacity.color(DARK_STROKE_COLOR, transparency))
+                if (borderless) drawable.setStroke(0, 0)
+                else drawable.setStroke(density.roundToInt().coerceAtLeast(1), FloatingChatOpacity.color(DARK_STROKE_COLOR, transparency))
             }
         } else {
-            if (drawable.color?.defaultColor != lightColor) {
+            if (drawable.color?.defaultColor != lightColor || borderlessChanged) {
                 drawable.setColor(lightColor)
                 drawable.setStroke(0, 0)
             }
@@ -62,6 +66,7 @@ object FloatingChatCardVisuals {
     fun restore(view: View) {
         val original = originals.remove(view) ?: return
         applied.remove(view)
+        borderlessModes.remove(view)
         restoreSafely { view.background = original.background }
         restoreSafely { view.backgroundTintList = original.tint }
         restoreSafely { view.backgroundTintMode = original.tintMode }

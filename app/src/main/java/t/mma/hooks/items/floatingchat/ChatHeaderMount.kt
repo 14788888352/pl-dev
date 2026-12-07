@@ -54,14 +54,17 @@ internal class HeaderRuntime(private val context: FeatureContext) {
 
     private val livePrefs = t.mma.preferences.HchatStorage.preferences(context.hostContext(), "Hchat_global_config")
     private var backgroundTransparency = livePrefs.getInt("floating_chat_header_transparency", -1)
+    private var shadowStrength = FloatingChatHeaderShadow.normalize(livePrefs.getInt(FloatingChatHeaderShadow.KEY, FloatingChatHeaderShadow.DEFAULT_STRENGTH))
     private val configHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val liveListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key == "floating_chat_header_enabled" || key == "floating_chat_header_transparency" ||
+        if (key == null || key == FloatingChatHeaderShadow.KEY ||
+            key == "floating_chat_header_enabled" || key == "floating_chat_header_transparency" ||
             key == GroupMemberStatisticsRuntime.KEY || key == GroupMemberStatisticsRuntime.COLOR_KEY ||
             key == GroupMemberStatisticsRuntime.HEADER_COLOR_KEY ||
             key == GroupMemberStatisticsRuntime.FRIENDS_ONLY_KEY) configHandler.post {
             if (closed) return@post
             backgroundTransparency = livePrefs.getInt("floating_chat_header_transparency", -1)
+            shadowStrength = FloatingChatHeaderShadow.normalize(livePrefs.getInt(FloatingChatHeaderShadow.KEY, FloatingChatHeaderShadow.DEFAULT_STRENGTH))
             if (!statisticsEnabled()) memberStatistics.stop()
             refreshVisible()
         }
@@ -410,7 +413,7 @@ internal class HeaderRuntime(private val context: FeatureContext) {
 
         FloatingChatActionBarBackgrounds.claim(header)
         val headerColor = if (preferences.contains(GroupMemberStatisticsRuntime.HEADER_COLOR_KEY)) preferences.getInt(GroupMemberStatisticsRuntime.HEADER_COLOR_KEY, GroupMemberStatisticsRuntime.DEFAULT_HEADER_COLOR) else null
-        val split = capsule.apply(group, backgroundTransparency, statisticsSurface.label(group), headerColor)
+        val split = capsule.apply(group, backgroundTransparency, statisticsSurface.label(group), headerColor, shadowStrength)
         statisticsSurface.apply(group, capsule.titleAnchor(group), statistics, statisticsColor)
         applyHeaderZoneCards(layout, header)
         tipsCardBottoms.remove(layout)
@@ -421,11 +424,15 @@ internal class HeaderRuntime(private val context: FeatureContext) {
         val legacyCard = capsule.usesLegacyPresentation() && !split
         val tracker = layoutTrackers.getOrPut(layout) { HeaderLayoutTracker() }
 
-        val elevation = if (legacyCard) dp(ELEVATION_DP).toFloat() else 0f
-        if (header.elevation != elevation) header.elevation = elevation
-        if (header.outlineProvider !== FloatingHeaderOutlineProvider) header.outlineProvider = FloatingHeaderOutlineProvider
-        if (header.clipToOutline != legacyCard) header.clipToOutline = legacyCard
-        if (legacyCard) FloatingChatCardVisuals.apply(header, CORNER_RADIUS_DP, transparency = backgroundTransparency)
+        // Only capsule children cast a shadow on split hosts; legacy uses one
+        // borderless rounded hardware shadow with the exact same saved strength.
+        FloatingChatHeaderShadow.apply(header, if (legacyCard) shadowStrength else 0,
+            CORNER_RADIUS_DP * header.resources.displayMetrics.density, clipToOutline = legacyCard)
+        val shadowParent = (header.parent as? ViewGroup)?.takeUnless {
+            it.javaClass.name == "androidx.appcompat.widget.ActionBarOverlayLayout"
+        }
+        FloatingChatHeaderShadow.allowOverflow(header, shadowParent, if (legacyCard || split) shadowStrength else 0)
+        if (legacyCard) FloatingChatCardVisuals.apply(header, CORNER_RADIUS_DP, transparency = backgroundTransparency, borderless = true)
         applyChatListTopInset(layout, header)
         val headerParent = header.parent as? ViewGroup
         if (headerParent != null && headerParent.getChildAt(headerParent.childCount - 1) !== header) {
@@ -946,6 +953,8 @@ internal class HeaderRuntime(private val context: FeatureContext) {
         (view as? ViewGroup)?.let { statisticsSurface.restore(it); presentationModes.remove(it) }
         releaseSafely { (view as? ViewGroup)?.let(capsule::restore) }
         releaseSafely { FloatingChatActionBarBackgrounds.restore(view) }
+        releaseSafely { FloatingChatHeaderShadow.restore(view) }
+        releaseSafely { FloatingChatHeaderShadow.releaseOverflow(view) }
         val state = states.remove(view) ?: return
         releaseSafely {
             if (state.reparented) {
@@ -1151,19 +1160,6 @@ internal class HeaderRuntime(private val context: FeatureContext) {
         }
     }
 
-    private object FloatingHeaderOutlineProvider : ViewOutlineProvider() {
-        override fun getOutline(view: View, outline: Outline) {
-            outline.setRoundRect(
-                0,
-                0,
-                view.width,
-                view.height.coerceAtLeast(1),
-                dpStatic(view, 24)
-            )
-        }
-        private fun dpStatic(view: View, value: Int): Float =
-            value * view.resources.displayMetrics.density
-    }
     companion object {
         // Main-thread UI mutations drain retired generations before taking a new
         // snapshot. A delayed old destroy therefore cannot restore over a new UI.
@@ -1190,7 +1186,6 @@ internal class HeaderRuntime(private val context: FeatureContext) {
         private const val TIPS_RECYCLER_CLASS = "com.tencent.mm.view.recyclerview.MaxHeightWxRecyclerView"
         private const val WE_IMAGE_VIEW_CLASS = "com.tencent.mm.ui.widget.imageview.WeImageView"
         private const val CHATTING_SCROLL_LAYOUT_CLASS = "com.tencent.mm.pluginsdk.ui.chat.ChattingScrollLayout"
-        private const val ELEVATION_DP = 4
         private const val CORNER_RADIUS_DP = 24
     }
 }

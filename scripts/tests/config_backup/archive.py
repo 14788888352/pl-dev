@@ -228,6 +228,28 @@ fun main(args:Array<String>){
   }
  }
  println("PASS: member statistics default-off and false/true/false production archive round trip; memory-only snapshots")
+  // Shadow strength is an Int in the same auto-discovered global user store.
+  val shadowSource=Context(File(base,"header-shadow"),"com.header.shadow")
+  val shadowTarget=Context(File(base,"header-shadow-out"),"com.header.shadow.out")
+  val shadowPrefs=Store.preferences(shadowSource,"Hchat_global_config")
+  val shadowKey="floating_chat_header_shadow_strength"
+  check(!shadowPrefs.getBoolean("floating_chat_header_enabled",false))
+  check(shadowPrefs.getInt(shadowKey,50)==50)
+  for (strength in listOf(0,50,100)) {
+   shadowPrefs.edit().putBoolean("floating_chat_header_enabled",true).putInt(shadowKey,strength).commit()
+   val shadowZip=File(base,"header-shadow.zip")
+   check(HchatConfigBackup.exportToUri(shadowSource,Uri(shadowZip)).items==2)
+   HchatConfigBackup.importFromUri(shadowTarget,Uri(shadowZip))
+   val shadowRestored=Store.preferences(shadowTarget,"Hchat_global_config")
+   check(shadowRestored.getBoolean("floating_chat_header_enabled",false))
+   check(shadowRestored.getInt(shadowKey,-1)==strength)
+   java.util.zip.ZipFile(shadowZip).use { zip ->
+    val manifest=JSONObject(zip.getInputStream(zip.getEntry("config.json")).bufferedReader().readText())
+    val stored=manifest.getJSONObject("prefs").getJSONObject("Hchat_global_config").getJSONObject(shadowKey)
+    check(stored.getString("type")=="int" && stored.getInt("value")==strength)
+   }
+  }
+  println("PASS: floating header shadow default50 and 0/50/100 production backup Int round trip")
  // Calendar uses a fixed resource path, so restore never needs the source URI.
  val cal=Context(File(base,"calendar"),"com.calendar")
  val calOut=Context(File(base,"calendar-restored"),"com.calendar.restored")

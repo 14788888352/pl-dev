@@ -22,7 +22,7 @@ internal class FloatingChatHeaderCapsule {
         var backTarget: View? = null
         var moreTarget: View? = null
         var titleTarget: View? = null
-        var strokeStyle: Pair<Int, Int>? = null
+        val surfaces = arrayOf<View>(back, center, more)
     }
     private val states = WeakHashMap<ViewGroup, State>()
     private val resourceIds = WeakHashMap<android.content.res.Resources, MutableMap<Triple<String, String, String>, Int>>()
@@ -49,20 +49,21 @@ internal class FloatingChatHeaderCapsule {
     // An unresolved version must wait, never install a legacy surface first.
     fun usesLegacyPresentation(): Boolean = hostVersionName()?.let { it != "8.0.78" } == true
 
-    fun apply(header: ViewGroup, transparency: Int = -1, excluded: View? = null, surfaceColor: Int? = null): Boolean {
+    fun apply(header: ViewGroup, transparency: Int = -1, excluded: View? = null, surfaceColor: Int? = null,
+              shadowStrength: Int = FloatingChatHeaderShadow.DEFAULT_STRENGTH): Boolean {
         if (closed) return false
-        if (header.width <= 0 || header.height <= 0) return fail(header)
-        if (!supportsHost()) return fail(header)
+        if (header.width <= 0 || header.height <= 0) return fail(header, shadowStrength)
+        if (!supportsHost()) return fail(header, shadowStrength)
         fun named(name: String): View? {
             val id = resourceId(header, name, "id")
             return if (id == 0) null else header.findViewById<View>(id)
         }
-        val nativeBack = named("actionbar_up_indicator") ?: return fail(header)
-        val nativeTitle = named("obn") as? TextView ?: return fail(header)
-        val menu = named("coy") as? ViewGroup ?: return fail(header)
-        val nativeMore = findVerifiedMore(menu, header) ?: return fail(header)
-        if (!nativeBack.isClickable || nativeBack.visibility != View.VISIBLE) return fail(header)
-        if (nativeTitle.text.isNullOrBlank()) return fail(header)
+        val nativeBack = named("actionbar_up_indicator") ?: return fail(header, shadowStrength)
+        val nativeTitle = named("obn") as? TextView ?: return fail(header, shadowStrength)
+        val menu = named("coy") as? ViewGroup ?: return fail(header, shadowStrength)
+        val nativeMore = findVerifiedMore(menu, header) ?: return fail(header, shadowStrength)
+        if (!nativeBack.isClickable || nativeBack.visibility != View.VISIBLE) return fail(header, shadowStrength)
+        if (nativeTitle.text.isNullOrBlank()) return fail(header, shadowStrength)
         val state = states[header] ?: create(header).also { states[header] = it }
         if (state.backTarget !== nativeBack) {
             state.backTarget = nativeBack
@@ -81,16 +82,13 @@ internal class FloatingChatHeaderCapsule {
         val dark = header.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
         val ink = if (dark) Color.WHITE else 0xFF191D21.toInt()
         state.back.ink = ink; state.more.ink = ink; if (state.title.currentTextColor != ink) state.title.setTextColor(ink)
-        val strokeStyle = dp(header, 1) to FloatingChatOpacity.color(if (dark) 0x30FFFFFF else 0x88FFFFFF.toInt(), transparency)
-        for (surface in listOf(state.back, state.center, state.more)) {
+        val color = FloatingChatOpacity.color(surfaceColor ?: if (dark) 0xE6242424.toInt() else 0xE6F7F7F7.toInt(), transparency)
+        for (surface in state.surfaces) {
             val bg = surface.background as GradientDrawable
-            val color = FloatingChatOpacity.color(surfaceColor ?: if (dark) 0xE6242424.toInt() else 0xE6F7F7F7.toInt(), transparency)
-            val stroke = strokeStyle.second
             if (bg.color?.defaultColor != color) bg.setColor(color)
             if (bg.alpha != 255) bg.alpha = 255
-            if (state.strokeStyle != strokeStyle) bg.setStroke(strokeStyle.first, stroke)
         }
-        state.strokeStyle = strokeStyle
+        applyShadows(header, state, shadowStrength)
         val rawTitle = nativeTitle.text.toString()
         // ba.xml stores the trailing count/status text separately in obr.
         val suffix = (named("obr") as? TextView)?.takeIf { it.visibility == View.VISIBLE }?.text?.toString().orEmpty()
@@ -108,10 +106,19 @@ internal class FloatingChatHeaderCapsule {
 
         return true
     }
-    private fun fail(header: ViewGroup): Boolean {
-        // Native menu/title rebuilding is transient. Keep an installed capsule instead
-        // of replacing it with the fallback card; lifecycle/disable owns restoration.
-        return states[header]?.let { it.row.parent === header } == true
+    private fun applyShadows(header: ViewGroup, state: State, strength: Int) {
+        FloatingChatHeaderShadow.allowOverflow(header, header, strength)
+        FloatingChatHeaderShadow.allowOverflow(header, state.row, strength)
+        for (surface in state.surfaces) {
+            FloatingChatHeaderShadow.apply(surface, strength, (surface.background as GradientDrawable).cornerRadius)
+        }
+    }
+    private fun fail(header: ViewGroup, shadowStrength: Int): Boolean {
+        // Native menu/title rebuilding is transient. Keep an installed capsule and
+        // apply appearance changes even while its native click targets are rebuilding.
+        val state = states[header]?.takeIf { it.row.parent === header } ?: return false
+        applyShadows(header, state, shadowStrength)
+        return true
     }
     private fun findVerifiedMore(menu: ViewGroup, header: ViewGroup): View? {
         val candidates = mutableListOf<View>()
@@ -186,6 +193,8 @@ internal class FloatingChatHeaderCapsule {
     }
     fun restore(header: ViewGroup) {
         val state = states.remove(header) ?: return
+        state.surfaces.forEach { view -> releaseSafely { FloatingChatHeaderShadow.restore(view) } }
+        releaseSafely { FloatingChatHeaderShadow.releaseOverflow(header) }
         listOf(header, state.row, state.back, state.more, state.center).forEach { view ->
             releaseSafely { FloatingChatCardVisuals.releasePresentation(view) }
         }

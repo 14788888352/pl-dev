@@ -11,12 +11,12 @@ on:
       version_name:
         description: 安装包版本名称
         required: true
-        default: '5.6.4-ui-fix'
+        default: '5.6.5'
         type: string
       version_code:
         description: 安装包版本编号
         required: true
-        default: '500'
+        default: '502'
         type: string
 
 permissions:
@@ -32,7 +32,7 @@ jobs:
         with:
           fetch-depth: 0
       - name: 检查补丁空白
-        run: git diff --check 9f3b1657ea91deb6aaf4d8047db674a0d6704616 HEAD
+        run: git diff --check f50de80168cf4e20c0e32b7697786c08496d9a68 HEAD
       - name: 配置 JDK
         uses: actions/setup-java@v4
         with:
@@ -65,6 +65,8 @@ jobs:
             curl --fail --silent --show-error --location --retry 3 \
               "$base/$artifact" -o "/tmp/pl-kotlin-libs/${artifact##*/}"
           done
+          curl --fail --silent --show-error --location --retry 3 \
+            https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar -o /tmp/backup-json.jar
       - name: 执行图片与标题栏布局回归
         run: |
           set -euo pipefail
@@ -72,8 +74,15 @@ jobs:
           python3 scripts/test_background_repair_trace.py
           python3 scripts/test_floating_header_parent_margin.py
           python3 scripts/test_floating_header_overlay_ownership.py
-          python3 scripts/test_chat_input_underlay.py
-          python3 scripts/test_chat_input_image_measure_guard.py
+          python3 scripts/test_chat_native_measure_contract.py
+          python3 scripts/test_native_conversation_window_scope.py
+          python3 scripts/test_floating_header_shadow.py --kotlin-lib /tmp/pl-kotlin-libs
+          python3 scripts/test_message_details_observer_allocations.py
+          python3 scripts/test_background_chrome_scan_budget.py
+          python3 scripts/test_background_chrome_scope.py
+          python3 scripts/test_background_render_gate.py
+          python3 scripts/check_floating_header_presentation_static.py
+          JSON_JAR=/tmp/backup-json.jar python3 scripts/tests/config_backup/archive.py
           python3 scripts/test_floating_header_top_inset.py
           python3 scripts/test_floating_header_viewport_inset.py
           python3 scripts/test_group_bar_background_geometry.py

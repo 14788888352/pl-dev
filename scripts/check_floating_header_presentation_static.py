@@ -17,17 +17,19 @@ class HeaderPresentationContracts(unittest.TestCase):
         capsule = source("floatingchat/FloatingChatHeaderCapsule.kt")
         self.assertIn('fun supportsHost(): Boolean = hostVersionName() == "8.0.78"', capsule)
         self.assertIn('fun usesLegacyPresentation(): Boolean = hostVersionName()?.let { it != "8.0.78" } == true', capsule)
-        self.assertIn("if (!supportsHost()) return fail(header)", capsule)
-        self.assertIn("return states[header]?.let { it.row.parent === header } == true", capsule)
-        self.assertIn('val nativeMore = findVerifiedMore(menu, header) ?: return fail(header)', capsule)
+        self.assertIn("if (!supportsHost()) return fail(header, shadowStrength)", capsule)
+        self.assertIn("val state = states[header]?.takeIf { it.row.parent === header } ?: return false", capsule)
+        self.assertIn("applyShadows(header, state, shadowStrength)", capsule)
+        self.assertIn('val nativeMore = findVerifiedMore(menu, header) ?: return fail(header, shadowStrength)', capsule)
 
     def test_single_legacy_gate_controls_surface_shadow_and_clip(self):
         header = source("floatingchat/ChatHeaderMount.kt")
         self.assertIn("val legacyCard = capsule.usesLegacyPresentation() && !split", header)
         self.assertIn("if (legacyCard) FloatingChatCardVisuals.apply(header,", header)
         self.assertNotIn("if (!split) FloatingChatCardVisuals.apply(header,", header)
-        self.assertIn("val elevation = if (legacyCard) dp(ELEVATION_DP).toFloat() else 0f", header)
-        self.assertIn("if (header.clipToOutline != legacyCard) header.clipToOutline = legacyCard", header)
+        self.assertIn("FloatingChatHeaderShadow.apply(header, if (legacyCard) shadowStrength else 0,", header)
+        self.assertIn("clipToOutline = legacyCard)", header)
+        self.assertIn("transparency = backgroundTransparency, borderless = true)", header)
         self.assertEqual(len(re.findall(r"FloatingChatCardVisuals\.apply\(header,", header)), 1)
 
     def test_native_actions_theme_opacity_and_restore_preserved(self):

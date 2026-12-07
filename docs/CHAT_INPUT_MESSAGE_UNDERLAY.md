@@ -1,6 +1,20 @@
-# 沉浸式聊天：消息延伸到透明输入栏后方
+# 沉浸式聊天：原生消息视口与透明输入栏
 
-仅在微信8.0.78、沉浸式背景开启且当前聊天背景已配置时启用。其他版本没有对应逆向证据，不复用混淆资源名。
+## 2026-12-07：恢复原生消息视口
+
+基线为 `f50de80168cf4e20c0e32b7697786c08496d9a68`（正式 5.6.4）。用户安装反馈图片仍偶发变小且父行保留大块空白；前一轮 `ImageMeasureGuard` 没有完成设备效果闭环。
+
+本轮恢复原生消息视口，停用“透明输入栏后消息延伸”。原生 `ChattingScrollLayout`、`ChattingContent` 与消息列表独占测量、布局、footer 放置、键盘/面板切换及滚动锚点；模块继续执行既有 footer、编辑器、语音/表情面板透明绘制和按压反馈。透明输入栏仍可显示聊天背景，但消息不再由模块强行扩高到输入行后方。这是明确的功能取舍。
+
+退役 `ChatInputMessageUnderlay` 与 `ImageMeasureGuard`，并删除全部构造、原生 content 测量 Hook、scroll 布局/触摸 Hook、刷新应用及恢复调用。模块不再对消息 content 额外 `measure/layout`，不改消息列表 padding/clip、LayoutParams、图片尺寸或滚动位置；也不保留按图类型、行 tag 或固定像素保护。没有新的微信内部类、字段或方法定位，沿用既有 8.0.78 结构证据。
+
+源码确认旧控制器在原生布局后精确重测并扩高整个 content，在下一次原生布局前还会重测恢复；这种额外 Recycler 布局足以触发合成原生媒体的缩略图尺寸回选。旧 guard 只识别 `ImageView` 且要求行 tag 非空、布局稳定，故行 tag 为空或非 ImageView 媒体不在保护范围。截图没有真实 View/LP/测量轨迹，本轮只移除已证实的模块干预链，不将其写成所有截图的唯一根因。
+
+回归入口为 `python3 scripts/test_chat_native_measure_contract.py`：抽取并执行生产 chrome 刷新方法、完整生产生命周期 Hook 安装方法及 footer 透明方法；原生替身通过 `onMeasure` 真正按 MeasureSpec 选取媒体尺寸，使用原始 5.6.4 控制器作负向控制。覆盖空 tag 图片、非 ImageView 媒体、重复 native measure/layout、键盘和宽度变化、历史滚动/触摸、关闭/重新进入及 10000 次 idle 无 underlay 树扫描。该 JVM 行为回归不是 Android/微信设备验收；本代理按约定没有运行本地编译，远端结果由集成记录补充。
+
+## 历史实现与逆向记录（消息扩高已经退役）
+
+以下保留历史定位、修复与验证背景；涉及负 margin、content 扩高、underlay 回归或临时图片 pin 的描述均不是本轮有效实现。原生资源层级、独立的新消息提示避让与 footer 透明逻辑继续各自遵循现有作用域。
 
 ## 聊天工具栏与新消息提示避让
 

@@ -56,6 +56,7 @@ import t.mma.hooks.items.floatingshortcut.FloatingShortcutItem
 import t.mma.hooks.items.floatingshortcut.FloatingShortcutRuntime
 import t.mma.hooks.items.floatingshortcut.FloatingShortcutSettings
 import t.mma.hooks.items.floatingchat.FloatingChatHeaderFeature
+import t.mma.hooks.items.floatingchat.FloatingChatHeaderShadow
 import t.mma.hooks.items.floatingchat.GroupMemberStatisticsRuntime
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.AnimatedContent
@@ -2239,6 +2240,9 @@ internal fun FloatingChatToggleMiuixPage(
         mutableStateOf(store.getInt(transparencyKey, 10).coerceIn(0, 100))
     }
     var headerColor by remember(transparencyKey) { mutableStateOf(store.getInt(GroupMemberStatisticsRuntime.HEADER_COLOR_KEY, GroupMemberStatisticsRuntime.DEFAULT_HEADER_COLOR)) }
+    var shadowStrength by remember(store) {
+        mutableStateOf(FloatingChatHeaderShadow.normalize(store.getInt(FloatingChatHeaderShadow.KEY, FloatingChatHeaderShadow.DEFAULT_STRENGTH)))
+    }
     PageScaffold(
         title = provider.title(),
         largeTitle = provider.title(),
@@ -2288,6 +2292,21 @@ internal fun FloatingChatToggleMiuixPage(
                                 steps = 99,
                                 onValueChangeFinished = {
                                     store.edit().putInt(transparencyKey, transparency).apply()
+                                },
+                                modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                            )
+                            InsetDivider()
+                            Text(text = "阴影强度 ${shadowStrength}%", color = MiuixTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(top = 12.dp))
+                            Text(text = "0 关闭阴影，100 最强；默认 50，松手后实时生效",
+                                color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                            Slider(
+                                value = shadowStrength.toFloat(),
+                                onValueChange = { shadowStrength = FloatingChatHeaderShadow.normalize(it.toInt()) },
+                                valueRange = 0f..100f,
+                                steps = 99,
+                                onValueChangeFinished = {
+                                    store.edit().putInt(FloatingChatHeaderShadow.KEY, shadowStrength).apply()
                                 },
                                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
                             )

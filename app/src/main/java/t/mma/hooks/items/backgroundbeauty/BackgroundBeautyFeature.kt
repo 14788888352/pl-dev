@@ -314,7 +314,6 @@ private class BackgroundBeautyRuntime(
         fun liveValues(): List<V> = values.values.mapNotNull { it.get() }
     }
     private class HostState(val activity: Activity) {
-        val inputUnderlay = ChatInputMessageUnderlay()
         val surfaces = IdentityHashMap<View, SurfaceSnapshot>()
         val nativeImages = IdentityHashMap<ImageView, NativeImageSnapshot>()
         val loadedBitmaps = LinkedHashMap<BackgroundBeautySettings.Slot, LoadedBitmap>(4, 0.75f, true)
@@ -439,6 +438,7 @@ private class BackgroundBeautyRuntime(
         fun release(block: () -> Unit) {
             try { block() } catch (error: Throwable) { HLog.e("$TAG 资源恢复失败", error) }
         }
+        release { conversationWindowProbe.close() }
         release { chatInstallation.close() }
         release { hookResources.close() }
         release { prefs.unregisterOnSharedPreferenceChangeListener(preferenceListener) }
@@ -491,6 +491,16 @@ private class BackgroundBeautyRuntime(
         launcherTabIndices.clear()
     }
 
+    private val conversationWindowProbe = NativeConversationWindowProbe(::isConversationActivity) { activity ->
+        val state = states[activity]
+        // Only known module state: no activity tree search while taking a probe.
+        "managed=${state?.surfaces?.size ?: 0},bars=${state?.systemBarsApplied == true}"
+    }
+
+    private fun isBackgroundActivity(activity: Activity): Boolean =
+        hasClassName(activity, CHAT_ACTIVITY) || hasClassName(activity, LAUNCHER_ACTIVITY) ||
+            isConversationActivity(activity)
+
     private fun installActivityHooks(): Boolean {
         var installed = false
         listOf(CHAT_ACTIVITY, LAUNCHER_ACTIVITY, BASE_CONVERSATION_ACTIVITY).forEach { className ->
@@ -498,12 +508,18 @@ private class BackgroundBeautyRuntime(
                 ?: return@forEach
             KavaReflector.findMethodRecursive(clazz, "onCreate", Bundle::class.java)?.let { method ->
                 installed = hookOnce(method, after = { param ->
-                    (param.thisObject as? Activity)?.let { scheduleRefresh(it, MAX_INITIAL_REFRESHES) }
+                    val activity = param.thisObject as? Activity ?: return@hookOnce
+                    if (isBackgroundActivity(activity)) scheduleRefresh(activity, MAX_INITIAL_REFRESHES)
                 }) || installed
             }
             KavaReflector.findMethodRecursive(clazz, "onResume")?.let { method ->
                 installed = hookOnce(method, after = { param ->
-                    (param.thisObject as? Activity)?.let { scheduleRefresh(it, MAX_INITIAL_REFRESHES) }
+                    val activity = param.thisObject as? Activity ?: return@hookOnce
+                    // Recursive lookup can hook a shared superclass. Accept all intended
+                    // host families, not only the first class that won member deduplication.
+                    if (!isBackgroundActivity(activity)) return@hookOnce
+                    scheduleRefresh(activity, MAX_INITIAL_REFRESHES)
+                    conversationWindowProbe.schedule(activity, "visible")
                 }) || installed
             }
             KavaReflector.findMethodRecursive(
@@ -512,14 +528,19 @@ private class BackgroundBeautyRuntime(
                 Boolean::class.javaPrimitiveType!!
             )?.let { method ->
                 installed = hookOnce(method, after = { param ->
+                    val activity = param.thisObject as? Activity ?: return@hookOnce
+                    if (!isBackgroundActivity(activity)) return@hookOnce
                     if (param.args.firstOrNull() == true) {
-                        (param.thisObject as? Activity)?.let { scheduleRefresh(it, 1) }
+                        scheduleRefresh(activity, 1)
+                        // Resume and focus share one reason and one next-frame snapshot.
+                        conversationWindowProbe.schedule(activity, "visible")
                     }
                 }) || installed
             }
             KavaReflector.findMethodRecursive(clazz, "onDestroy")?.let { method ->
                 installed = hookOnce(method, before = { param ->
-                    (param.thisObject as? Activity)?.let(::forgetActivity)
+                    val activity = param.thisObject as? Activity ?: return@hookOnce
+                    if (isBackgroundActivity(activity)) forgetActivity(activity)
                 }) || installed
             }
         }
@@ -983,7 +1004,10 @@ private class BackgroundBeautyRuntime(
                         // Finish in the same UI transaction; a next-frame post leaves one frame
                         // with hidden chat content and the previous window backdrop.
                         if (activity.javaClass.name == LAUNCHER_ACTIVITY) completeWechatReturn(activity, "chat-container-hidden-sync")
-                        else if (isConversationActivity(activity)) scheduleRefresh(activity, 1)
+                        else if (isConversationActivity(activity)) {
+                            scheduleRefresh(activity, 1)
+                            conversationWindowProbe.schedule(activity, "return")
+                        }
                     }
                 }
             }))
@@ -1104,6 +1128,8 @@ private class BackgroundBeautyRuntime(
                     val view = param.thisObject as? View ?: return@hookOnce
                     val activity = findActivity(view) ?: return@hookOnce
                     if (!restoringBounce && surfaceMutationDepth == 0 && hasConfiguredBackground(activity)) {
+                        if (isConversationActivity(activity) &&
+                            states[activity]?.let { ownsBackgroundSurface(it, view) } != true) return@hookOnce
                         recordBounceArgument(view, method, param.args[0])
                         param.args[0] = Color.TRANSPARENT
                     }
@@ -1117,6 +1143,8 @@ private class BackgroundBeautyRuntime(
                     val view = param.thisObject as? View ?: return@hookOnce
                     val activity = findActivity(view) ?: return@hookOnce
                     if (!restoringBounce && surfaceMutationDepth == 0 && hasConfiguredBackground(activity)) {
+                        if (isConversationActivity(activity) &&
+                            states[activity]?.let { ownsBackgroundSurface(it, view) } != true) return@hookOnce
                         recordBounceArgument(view, method, param.args[0])
                         param.args[0] = ColorDrawable(Color.TRANSPARENT)
 
@@ -1225,6 +1253,7 @@ private class BackgroundBeautyRuntime(
                 if (surfaceMutationDepth != 0 || Looper.myLooper() != Looper.getMainLooper()) return@hookOnce
                 val view = param.thisObject as? View ?: return@hookOnce
                 val state = surfaceOwners[view] ?: return@hookOnce
+                if (isConversationActivity(state.activity)) return@hookOnce
                 if (view !== state.activity.window.decorView) return@hookOnce
                 val snapshot = state.surfaces[view] ?: return@hookOnce
                 val applied = snapshot.appliedBackground ?: return@hookOnce
@@ -1329,6 +1358,8 @@ private class BackgroundBeautyRuntime(
                     if (surfaceMutationDepth != 0 || restoringBounce) return@hookOnce
                     val window = param.thisObject as? android.view.Window ?: return@hookOnce
                     val activity = findActivity(window.decorView) ?: return@hookOnce
+                    // Native secondary conversations own their complete window policy.
+                    if (isConversationActivity(activity)) return@hookOnce
                     val slot = resolveTarget(activity) ?: return@hookOnce
                     if (states[activity]?.systemBarsApplied == true && hasConfiguredBackground(activity)) {
                         val hostColor = param.args[0] as? Int ?: return@hookOnce
@@ -1832,7 +1863,7 @@ private class BackgroundBeautyRuntime(
 
     private val framePageSlots = WeakHashMap<Activity, BackgroundBeautySettings.Slot>()
     private fun scheduleRefresh(activity: Activity, retries: Int = 0) {
-        if (destroyed || activity.isFinishing || activity.isDestroyed) return
+        if (destroyed || activity.isFinishing || activity.isDestroyed || !isBackgroundActivity(activity)) return
         synchronized(observedActivities) { observedActivities[activity] = true }
         val activityRef = WeakReference(activity)
         lateinit var refreshTask: Runnable
@@ -2384,59 +2415,10 @@ private class BackgroundBeautyRuntime(
         val baseConversation = KavaReflector.loadClass(BASE_CONVERSATION_ACTIVITY, context.hostClassLoader())
         findWechatVerifiedMethod(baseConversation, "closeChatting", Boolean::class.javaPrimitiveType!!)?.let { method ->
             hookOnce(method, after = { param ->
-                (param.thisObject as? Activity)?.let { activity ->
-                    scheduleRefresh(activity, 1)
-
-                }
-            })
-        }
-        // Preserve conversation row drawing across TaskBar transitions. Skipping draw()
-        // can leave an empty retained display list even when position and alpha recover.
-        // Track actual native measurement, not equality with cached expanded sizes.
-        val contentClass = KavaReflector.loadClass("com.tencent.mm.pluginsdk.ui.chat.ChattingContent", context.hostClassLoader())
-        findWechatVerifiedMethod(contentClass, "onMeasure", Int::class.javaPrimitiveType!!,
-            Int::class.javaPrimitiveType!!)?.let { method ->
-            hookOnce(method, after = { param ->
-                val content = param.thisObject as? View ?: return@hookOnce
-                val activity = findActivity(content) ?: return@hookOnce
-                states[activity]?.inputUnderlay?.onContentMeasured(content)
-            })
-        }
-        // Reapply overlap after every native scroll layout; this is the verified dd6383f path.
-        val scrollClass = KavaReflector.loadClass(ChatInputMessageUnderlay.SCROLL, context.hostClassLoader())
-        findWechatVerifiedMethod(scrollClass, "onLayout", Boolean::class.javaPrimitiveType!!,
-            Int::class.javaPrimitiveType!!, Int::class.javaPrimitiveType!!,
-            Int::class.javaPrimitiveType!!, Int::class.javaPrimitiveType!!)?.let { method ->
-            hookOnce(method, before = { param ->
-                val scroll = param.thisObject as? ViewGroup ?: return@hookOnce
-                val activity = findActivity(scroll) ?: return@hookOnce
-                states[activity]?.inputUnderlay?.beforeLayout(scroll)
-            }, after = { param ->
-                val scroll = param.thisObject as? ViewGroup ?: return@hookOnce
-                val activity = findActivity(scroll) ?: return@hookOnce
-                val state = states[activity] ?: return@hookOnce
-                try {
-                    // The verified scroll instance is already a chat-specific anchor.
-                    val enabled = !destroyed && scroll.isShown &&
-                        prefs.getBoolean(BackgroundBeautySettings.KEY_ENABLE, BackgroundBeautySettings.DEFAULT_ENABLE) &&
-                        hasBackgroundImage(BackgroundBeautySettings.Slot.CHAT) &&
-                        chatChromeVersionName() == "8.0.78"
-                    if (enabled) state.inputUnderlay.apply(scroll) else state.inputUnderlay.restore(scroll)
-                } catch (e: Throwable) {
-                    state.inputUnderlay.restore(scroll)
-                    HLog.e("$TAG 输入栏消息穿透布局失败", e)
-                }
-            })
-        }
-        findWechatVerifiedMethod(scrollClass, "dispatchTouchEvent", android.view.MotionEvent::class.java)?.let { method ->
-            hookOnce(method, before = { param ->
-                val scroll = param.thisObject as? ViewGroup ?: return@hookOnce
-                val action = (param.args.firstOrNull() as? android.view.MotionEvent)?.actionMasked ?: return@hookOnce
-                // MOVE is hot: no activity lookup or controller work is needed.
-                if (action != android.view.MotionEvent.ACTION_DOWN &&
-                    action != android.view.MotionEvent.ACTION_UP && action != android.view.MotionEvent.ACTION_CANCEL) return@hookOnce
-                val activity = findActivity(scroll) ?: return@hookOnce
-                states[activity]?.inputUnderlay?.onTouch(scroll, action)
+                val activity = param.thisObject as? Activity ?: return@hookOnce
+                if (!isConversationActivity(activity)) return@hookOnce
+                scheduleRefresh(activity, 1)
+                conversationWindowProbe.schedule(activity, "close")
             })
         }
         listOf("com.tencent.mm.pluginsdk.ui.chat.ChattingUILayout", "com.tencent.mm.pluginsdk.ui.chat.ChatFooter").forEach { className ->
@@ -2514,13 +2496,6 @@ private class BackgroundBeautyRuntime(
         applySpeechSurfaces(state, layout ?: root)
         applyChatVoiceSurfaces(state, layout ?: root)
         applyChatFooterTransparency(state, layout ?: root)
-        if (chatChromeVersionName() == "8.0.78") {
-            val scroll = findVisibleDescendant(layout ?: root, ChatInputMessageUnderlay.SCROLL) as? ViewGroup
-            if (scroll != null) runCatching {
-                state.inputUnderlay.apply(scroll)
-            }
-                .onFailure { state.inputUnderlay.restore(scroll); HLog.e("$TAG 输入栏消息穿透布局失败", it) }
-        }
     }
     private fun applyChatFooterTransparency(state: HostState, root: View) {
         val footer = when {
@@ -2671,8 +2646,9 @@ private class BackgroundBeautyRuntime(
             if (view !== host && (isChromeSurface(view) || isSystemBarBackground(view))) {
                 setTransparentSurface(state, view, slot, clearForeground = true)
             }
-            // 页面内部已由 preparePage 和列表绑定处理，公共栏扫描不重复进入四页条目树。
-            if (hasClassName(view, "com.tencent.mm.ui.base.CustomViewPager")) continue
+            // Native lists own their rows. Chrome never lives below a scrolling content
+            // surface; binding hooks prepare home rows and chat media must remain native.
+            if (isMajorSurface(view) || hasClassName(view, "com.tencent.mm.ui.base.CustomViewPager")) continue
             if (view is ViewGroup) {
                 for (index in 0 until view.childCount) queue.addLast(view.getChildAt(index))
             }
@@ -2745,6 +2721,7 @@ private class BackgroundBeautyRuntime(
         bitmap: Bitmap,
         opacity: Float
     ) {
+        if (!ownsBackgroundSurface(state, view)) return
         surfaceMutationDepth++
         try {
             val snapshot = surfaceSnapshot(state, view)
@@ -2854,6 +2831,7 @@ private class BackgroundBeautyRuntime(
         clearForeground: Boolean = false,
         preserveFeedback: Boolean = false
     ) {
+        if (!ownsBackgroundSurface(state, view)) return
         if (t.mma.hooks.items.homeextension.HomeExtensionSurface.contains(view)) return
         // The floating card owns its translucent surface; still clear native descendants.
         if (t.mma.hooks.items.floatingchat.FloatingChatCardVisuals.contains(view)) return
@@ -2935,6 +2913,15 @@ private class BackgroundBeautyRuntime(
         } finally { surfaceMutationDepth-- }
     }
 
+    private fun ownsBackgroundSurface(state: HostState, view: View): Boolean {
+        if (!isConversationActivity(state.activity)) return true
+        // BaseConversationUI reparents its native action bar/content on first chat.
+        // The native list, decor, inset wrapper and shared title stay entirely native;
+        // only the actual embedded chat subtree may receive a background surface.
+        val chat = readNativeField(state.activity, "chattingView") as? View ?: return false
+        return chat.isAttachedToWindow && hasClassName(chat, CHAT_CONTAINER) && isDescendantOf(view, chat)
+    }
+
     private fun surfaceSnapshot(state: HostState, view: View): SurfaceSnapshot {
         surfaceOwners[view] = state
         return state.surfaces[view] ?: SurfaceSnapshot(view).also { state.surfaces[view] = it }
@@ -2990,7 +2977,6 @@ private class BackgroundBeautyRuntime(
     }
 
     private fun restoreSlot(state: HostState, slot: BackgroundBeautySettings.Slot) {
-        if (slot == BackgroundBeautySettings.Slot.CHAT) state.inputUnderlay.restoreAll()
         preparedRoots.entries.removeAll { it.value.first.get() === state }
         state.loadedBitmaps.remove(slot)
         state.surfaces.entries.toList().forEach { (view, snapshot) ->
@@ -3088,6 +3074,9 @@ private class BackgroundBeautyRuntime(
         }
     }
     private fun applySystemBars(state: HostState) {
+        // Bar colors also affect framework color views and inset layout. Skipping
+        // only systemUiVisibility still interferes with BaseConversationUI's policy.
+        if (isConversationActivity(state.activity)) return
         applyWechatStatusMasks(state.activity, "apply-bars")
         val window = state.activity.window
         surfaceMutationDepth++
@@ -3115,6 +3104,7 @@ private class BackgroundBeautyRuntime(
     private fun restoreSystemBars(state: HostState) {
         if (!state.systemBarsApplied) return
         state.systemBarsApplied = false
+        if (isConversationActivity(state.activity)) return
         val window = state.activity.window
         if (!isConversationActivity(state.activity)) {
             window.decorView.systemUiVisibility =
@@ -3162,6 +3152,7 @@ private class BackgroundBeautyRuntime(
     }
 
     private fun forgetActivity(activity: Activity) {
+        conversationWindowProbe.forget(activity)
         framePageSlots.remove(activity)
         synchronized(observedActivities) { observedActivities.remove(activity) }
         synchronized(nativeChatImages) { nativeChatImages.remove(activity) }
@@ -3170,7 +3161,6 @@ private class BackgroundBeautyRuntime(
     }
 
     private fun restoreState(state: HostState) {
-        state.inputUnderlay.restoreAll()
         preparedRoots.entries.removeAll { it.value.first.get() === state }
         state.surfaces.entries.toList().forEach { (view, snapshot) ->
             restoreSurface(view, snapshot)
@@ -3386,6 +3376,9 @@ private class BackgroundBeautyRuntime(
             }
             states.keys.firstOrNull { it.window.decorView === owner }?.let { return it }
         }
+        // A View whose Context chain has no Activity is not a host page. Reflecting
+        // every framework field here makes shared draw/layout hooks scan unrelated UI.
+        if (owner is View) return null
         return findActivity(owner, Collections.newSetFromMap(IdentityHashMap<Any, Boolean>()))
     }
 
