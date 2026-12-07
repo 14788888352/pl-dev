@@ -283,12 +283,6 @@ private class BackgroundBeautyRuntime(
         var originalTintList: ColorStateList? = view.backgroundTintList
         var originalTintMode: PorterDuff.Mode? = view.backgroundTintMode
         var originalForeground: Drawable? = view.foreground
-        var originalPaddingLeft: Int = view.paddingLeft
-        var originalPaddingTop: Int = view.paddingTop
-        var originalPaddingRight: Int = view.paddingRight
-        var originalPaddingBottom: Int = view.paddingBottom
-        var originalMinimumWidth: Int = view.minimumWidth
-        var originalMinimumHeight: Int = view.minimumHeight
         var appliedBackground: Drawable? = null
         var appliedForeground: Drawable? = null
         var appliedBitmap: Bitmap? = null
@@ -1256,8 +1250,7 @@ private class BackgroundBeautyRuntime(
                     }
                     view.backgroundTintList = null
                     view.backgroundTintMode = null
-                    view.background = snapshot.appliedBackground
-                    restoreSurfaceGeometry(view, snapshot)
+                    replaceSurfaceBackground(view, snapshot.appliedBackground)
                     view.invalidate()
                 } finally { surfaceMutationDepth-- }
 
@@ -1297,7 +1290,6 @@ private class BackgroundBeautyRuntime(
                     if (view === state.activity.window.decorView) return@hookOnce
                     if (view.background !== snapshot.appliedBackground) {
                         if (snapshot.slot == BackgroundBeautySettings.Slot.CONTACTS) {
-                            captureContactGeometry(view, snapshot)
                             if (isContactIconSurface(view)) {
                                 snapshot.originalBackground = view.background
                                 snapshot.originalTintList = view.backgroundTintList
@@ -1316,8 +1308,7 @@ private class BackgroundBeautyRuntime(
                             try {
                                 view.backgroundTintList = null
                                 view.backgroundTintMode = null
-                                view.background = applied
-                                restoreSurfaceGeometry(view, snapshot)
+                                replaceSurfaceBackground(view, applied)
                             } finally {
                                 surfaceMutationDepth--
                             }
@@ -1440,14 +1431,6 @@ private class BackgroundBeautyRuntime(
         // Preserve compact drawable-backed icon containers, not full-width rows.
         return view.width > 0 && view.height > 0 && parent.width > 0 &&
             view.width <= maxIcon && view.height <= maxIcon && view.width < parent.width / 2
-    }
-    private fun captureContactGeometry(view: View, snapshot: SurfaceSnapshot) {
-        snapshot.originalPaddingLeft = view.paddingLeft
-        snapshot.originalPaddingTop = view.paddingTop
-        snapshot.originalPaddingRight = view.paddingRight
-        snapshot.originalPaddingBottom = view.paddingBottom
-        snapshot.originalMinimumWidth = view.minimumWidth
-        snapshot.originalMinimumHeight = view.minimumHeight
     }
     private fun isConversationFeedbackRow(row: View): Boolean {
         if (row.height <= 0 || isWechatTaskSurface(row) ||
@@ -1690,14 +1673,6 @@ private class BackgroundBeautyRuntime(
     private fun applyHomeRow(state: HostState, row: View, slot: BackgroundBeautySettings.Slot) {
         if (t.mma.hooks.items.homeextension.HomeExtensionSurface.contains(row)) return
         contactOverlays.remove(row)?.let { row.overlay.remove(it) }
-        state.surfaces[row]?.let { snapshot ->
-            snapshot.originalPaddingLeft = row.paddingLeft
-            snapshot.originalPaddingTop = row.paddingTop
-            snapshot.originalPaddingRight = row.paddingRight
-            snapshot.originalPaddingBottom = row.paddingBottom
-            snapshot.originalMinimumWidth = row.minimumWidth
-            snapshot.originalMinimumHeight = row.minimumHeight
-        }
         setTransparentSurface(state, row, slot, preserveFeedback = true)
         if (isWechatTaskSurface(row)) return
         val queue = ArrayDeque<View>()
@@ -2774,7 +2749,6 @@ private class BackgroundBeautyRuntime(
         try {
             val snapshot = surfaceSnapshot(state, view)
             synchronizeExternalBackground(snapshot, view)
-            if (slot == BackgroundBeautySettings.Slot.CONTACTS) captureContactGeometry(view, snapshot)
             if (snapshot.slot == slot &&
                 snapshot.appliedBitmap === bitmap &&
                 snapshot.appliedOpacity == opacity &&
@@ -2788,8 +2762,7 @@ private class BackgroundBeautyRuntime(
             val applied = image
             view.backgroundTintList = null
             view.backgroundTintMode = null
-            view.background = applied
-            restoreSurfaceGeometry(view, snapshot)
+            replaceSurfaceBackground(view, applied)
             snapshot.appliedBackground = applied
             snapshot.appliedBitmap = bitmap
             snapshot.appliedOpacity = opacity
@@ -2893,13 +2866,11 @@ private class BackgroundBeautyRuntime(
                     finally { surfaceMutationDepth-- }
                 }
                 if (snapshot.appliedBackground != null && view.background === snapshot.appliedBackground) {
-                    captureContactGeometry(view, snapshot)
                     surfaceMutationDepth++
                     try {
-                        view.background = snapshot.originalBackground
+                        replaceSurfaceBackground(view, snapshot.originalBackground)
                         view.backgroundTintList = snapshot.originalTintList
                         view.backgroundTintMode = snapshot.originalTintMode
-                        restoreSurfaceGeometry(view, snapshot)
                         snapshot.appliedBackground = null
                     } finally { surfaceMutationDepth-- }
                 }
@@ -2935,7 +2906,6 @@ private class BackgroundBeautyRuntime(
         try {
             val snapshot = surfaceSnapshot(state, view)
             synchronizeExternalBackground(snapshot, view)
-            if (slot == BackgroundBeautySettings.Slot.CONTACTS) captureContactGeometry(view, snapshot)
             val backgroundMatches = snapshot.slot == slot &&
                 snapshot.appliedBitmap == null &&
                 snapshot.appliedBackground != null &&
@@ -2949,9 +2919,8 @@ private class BackgroundBeautyRuntime(
                 } else BackgroundBeautyTransparentDrawable()
                 view.backgroundTintList = null
                 view.backgroundTintMode = null
-                view.background = marker
+                replaceSurfaceBackground(view, marker)
                 marker.state = view.drawableState
-                restoreSurfaceGeometry(view, snapshot)
                 snapshot.appliedBackground = marker
                 snapshot.appliedBitmap = null
                 snapshot.appliedOpacity = null
@@ -2977,12 +2946,6 @@ private class BackgroundBeautyRuntime(
             snapshot.originalBackground = view.background
             snapshot.originalTintList = view.backgroundTintList
             snapshot.originalTintMode = view.backgroundTintMode
-            snapshot.originalPaddingLeft = view.paddingLeft
-            snapshot.originalPaddingTop = view.paddingTop
-            snapshot.originalPaddingRight = view.paddingRight
-            snapshot.originalPaddingBottom = view.paddingBottom
-            snapshot.originalMinimumWidth = view.minimumWidth
-            snapshot.originalMinimumHeight = view.minimumHeight
             snapshot.appliedBackground = null
             snapshot.appliedBitmap = null
             snapshot.appliedOpacity = null
@@ -3063,10 +3026,9 @@ private class BackgroundBeautyRuntime(
             val appliedBackground = snapshot.appliedBackground
             if (!t.mma.hooks.items.floatingchat.FloatingChatCardVisuals.contains(view) &&
                 appliedBackground != null && view.background === appliedBackground) {
-                view.background = snapshot.originalBackground
+                replaceSurfaceBackground(view, snapshot.originalBackground)
                 view.backgroundTintList = snapshot.originalTintList
                 view.backgroundTintMode = snapshot.originalTintMode
-                restoreSurfaceGeometry(view, snapshot)
             }
             snapshot.appliedForeground?.let { appliedForeground ->
                 if (view.foreground === appliedForeground) {
@@ -3090,26 +3052,25 @@ private class BackgroundBeautyRuntime(
         }
     }
 
-    private fun restoreSurfaceGeometry(view: View, snapshot: SurfaceSnapshot) {
-        // Chat list padding belongs to native insets and the floating header.
-        // A background snapshot predates those owners; replaying it erases their
-        // live avoidance on every background repair (20 -> 400 -> 20 in traces).
-        // Geometry ownership follows the chat list, not the mutable page slot.
-        // A LauncherUI home snapshot must not erase live chat insets either.
-        val chatList = view.javaClass.name == "com.tencent.mm.pluginsdk.ui.tools.ChattingRecyclerView" ||
-            view.javaClass.name == "com.tencent.mm.pluginsdk.ui.tools.ScrollControlRecyclerView"
-        val conversationList = view.javaClass.name == "com.tencent.mm.ui.conversation.ConversationListView" ||
-            view.javaClass.name == "com.tencent.mm.ui.conversation.recycler.ConversationRecyclerView"
-        // Group-bar avoidance and native insets own live homepage list padding.
-        if (!chatList && !conversationList && (view.paddingLeft != snapshot.originalPaddingLeft ||
-            view.paddingTop != snapshot.originalPaddingTop ||
-            view.paddingRight != snapshot.originalPaddingRight ||
-            view.paddingBottom != snapshot.originalPaddingBottom)) {
-            view.setPadding(snapshot.originalPaddingLeft, snapshot.originalPaddingTop,
-                snapshot.originalPaddingRight, snapshot.originalPaddingBottom)
+    private fun replaceSurfaceBackground(view: View, background: Drawable?) {
+        // Drawable setters may overwrite padding. Preserve only the geometry from
+        // this synchronous swap; insets, recycled rows and media own all later changes.
+        val left = view.paddingLeft
+        val top = view.paddingTop
+        val right = view.paddingRight
+        val bottom = view.paddingBottom
+        val minimumWidth = view.minimumWidth
+        val minimumHeight = view.minimumHeight
+        try {
+            view.background = background
+        } finally {
+            if (view.paddingLeft != left || view.paddingTop != top ||
+                view.paddingRight != right || view.paddingBottom != bottom) {
+                view.setPadding(left, top, right, bottom)
+            }
+            if (view.minimumWidth != minimumWidth) view.minimumWidth = minimumWidth
+            if (view.minimumHeight != minimumHeight) view.minimumHeight = minimumHeight
         }
-        if (view.minimumWidth != snapshot.originalMinimumWidth) view.minimumWidth = snapshot.originalMinimumWidth
-        if (view.minimumHeight != snapshot.originalMinimumHeight) view.minimumHeight = snapshot.originalMinimumHeight
     }
     private fun applyWechatStatusMasks(activity: Activity, phase: String) {
         if (destroyed || activity.javaClass.name != LAUNCHER_ACTIVITY ||

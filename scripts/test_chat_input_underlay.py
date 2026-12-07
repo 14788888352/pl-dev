@@ -25,7 +25,7 @@ open class View {
  val bottom get()=top+height
  open fun canScrollVertically(direction:Int)=false
  open fun scrollBy(x:Int,y:Int){}
- var layoutParams:Any?=null
+ var layoutParams:ViewGroup.LayoutParams?=null; var tag:Any?=null
  var background:Any?=null
  var paddingLeft=0;var paddingTop=0;var paddingRight=0;var paddingBottom=0
  val resources=Resources();val context=Context()
@@ -35,14 +35,14 @@ open class View {
  open fun <T:View> findViewById(id:Int):T? { @Suppress("UNCHECKED_CAST") return if(this.id==id)this as T else null }
  companion object {const val VISIBLE=0;const val GONE=8;const val NO_ID=-1}
 }
-open class ViewGroup:View(),ViewParent{var clipToPadding=true;var clipChildren=true;var foreground:Any?=null;val children=mutableListOf<View>();val childCount get()=children.size;fun getChildAt(i:Int)=children[i];fun add(v:View){children.add(v);v.parent=this}
+open class ViewGroup:View(),ViewParent{open class LayoutParams(var width:Int=-2,var height:Int=-2){companion object{const val WRAP_CONTENT=-2;const val MATCH_PARENT=-1}};var clipToPadding=true;var clipChildren=true;var foreground:Any?=null;val children=mutableListOf<View>();val childCount get()=children.size;fun getChildAt(i:Int)=children[i];fun add(v:View){children.add(v);v.parent=this}
  override fun <T:View> findViewById(id:Int):T? {super.findViewById<T>(id)?.let{return it};for(c in children)c.findViewById<T>(id)?.let{return it};return null}}
 class Resources{fun getIdentifier(n:String,t:String,p:String)=n.hashCode().let{if(it==0)1 else it};fun getResourceEntryName(id:Int)=id.toString()}
 class Context{val packageName="com.tencent.mm"}
 ''',
 'Linear.kt':'''package android.widget
 open class EditText:android.view.View()
-open class LinearLayout:android.view.ViewGroup(){class LayoutParams{var bottomMargin=0}}
+open class LinearLayout:android.view.ViewGroup(){class LayoutParams:android.view.ViewGroup.LayoutParams(){var bottomMargin=0}}
 ''',
 'Native.kt':'''package com.tencent.mm.pluginsdk.ui.chat
 class ChattingScrollLayout:android.widget.LinearLayout()
@@ -56,6 +56,16 @@ class MMChattingListView(val list:android.view.ViewGroup):android.view.ViewGroup
 ''',
 'Reflect.kt':'''package t.mma.utils
 object KavaReflector{fun findMethodRecursive(c:Class<*>,n:String)=c.methods.find{it.name==n};fun invokeOrThrow(m:java.lang.reflect.Method,o:Any)=m.invoke(o)}
+''',
+ 'Drawable.kt':'''package android.graphics.drawable
+open class Drawable
+''',
+ 'Image.kt':'''package android.widget
+import android.graphics.drawable.Drawable
+import android.view.View
+open class ImageView:View(){var drawable:Drawable?=null;var desiredWidth=135;var desiredHeight=300
+ override fun measure(w:Int,h:Int){measureCalls++;val lp=layoutParams;measuredWidth=lp?.width?.takeIf{it>0}?:desiredWidth;measuredHeight=lp?.height?.takeIf{it>0}?:desiredHeight}
+}
 ''',
  'Main.kt':'''package t.mma.hooks.items.backgroundbeauty
 import android.view.*
@@ -245,5 +255,5 @@ with tempfile.TemporaryDirectory() as d:
  for n,s in files.items():(d/n).write_text(s)
  std=next(lib.glob('kotlin-stdlib-[0-9]*.jar'))
  jar=d/'test.jar'
- subprocess.run(['java','-Xmx256m','-cp',':'.join(map(str,lib.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-classpath',str(std),'-d',str(jar),*[str(d/n) for n in files],str(root/'app/src/main/java/t/mma/hooks/items/backgroundbeauty/ChatInputMessageUnderlay.kt')],check=True,stdout=subprocess.PIPE)
+ subprocess.run(['java','-Xmx256m','-cp',':'.join(map(str,lib.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-classpath',str(std),'-d',str(jar),*[str(d/n) for n in files],str(root/'app/src/main/java/t/mma/hooks/items/backgroundbeauty/ChatInputMessageUnderlay.kt'),str(root/'app/src/main/java/t/mma/hooks/items/backgroundbeauty/ImageMeasureGuard.kt')],check=True,stdout=subprocess.PIPE)
  subprocess.run(['java','-cp',f'{jar}:{std}','t.mma.hooks.items.backgroundbeauty.MainKt'],check=True)

@@ -117,19 +117,20 @@ internal class ChatInputMessageUnderlay {
     private fun resizeContent(state: State, height: Int) {
         val needsMeasure = state.content.measuredWidth != state.nativeWidth ||
             state.content.measuredHeight != height || state.content.isLayoutRequested
-        if (needsMeasure) {
-             measureContent(state,
-                View.MeasureSpec.makeMeasureSpec(state.nativeWidth, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY)
-            )
-        }
-        if (needsMeasure || state.content.left != state.nativeLeft || state.content.top != state.nativeTop ||
-            state.content.width != state.nativeWidth || state.content.height != height ||
-            state.content.isLayoutRequested) {
-             state.content.layout(state.nativeLeft, state.nativeTop,
+        val needsLayout = needsMeasure || state.content.left != state.nativeLeft ||
+            state.content.top != state.nativeTop || state.content.width != state.nativeWidth ||
+            state.content.height != height || state.content.isLayoutRequested
+        if (!needsLayout) return
+        ImageMeasureGuard.protect(state.content, state.list, state.nativeWidth) {
+            if (needsMeasure) {
+                measureContent(state,
+                    View.MeasureSpec.makeMeasureSpec(state.nativeWidth, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY)
+                )
+            }
+            state.content.layout(state.nativeLeft, state.nativeTop,
                 state.nativeLeft + state.nativeWidth, state.nativeTop + height)
         }
-
     }
 
     private fun measureContent(state: State, widthSpec: Int, heightSpec: Int) {
@@ -162,11 +163,12 @@ internal class ChatInputMessageUnderlay {
         // including a new native size identical to our previous expansion.
         if (state.expandedMeasurement && state.expandedHeight >= 0 && state.content.measuredHeight == state.expandedHeight &&
             state.content.measuredWidth == state.nativeWidth) {
+            ImageMeasureGuard.protect(state.content, state.list, state.nativeWidth) {
                 measureContent(state,
                     View.MeasureSpec.makeMeasureSpec(state.nativeWidth, View.MeasureSpec.EXACTLY),
                     View.MeasureSpec.makeMeasureSpec(state.nativeHeight, View.MeasureSpec.EXACTLY)
                 )
-
+            }
         }
         state.expandedHeight = -1
 

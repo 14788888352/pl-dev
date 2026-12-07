@@ -89,6 +89,7 @@ internal class HeaderRuntime(private val context: FeatureContext) {
     private val headersByLayout = WeakHashMap<View, View>()
     private val headerZoneStates = WeakHashMap<View, HeaderZoneState>()
     private val windowOverlayStates = WeakHashMap<View, Boolean>()
+    private val windowOverlayOwners = WeakHashMap<View, MutableSet<View>>()
     private val statusWrapperBackgrounds = WeakHashMap<View, Drawable?>()
     private val statusWrapperColors = WeakHashMap<View, Int?>()
     private val statusWrappersByLayout = WeakHashMap<ViewGroup, View>()
@@ -385,7 +386,7 @@ internal class HeaderRuntime(private val context: FeatureContext) {
         }
         val state = states[header] ?: createState(header) ?: return
         if (isWindowBar(header, layout)) {
-            enableWindowOverlay(header)
+            enableWindowOverlay(header, layout)
         } else if (!state.reparented && !reparentHeader(layout, header, state)) return
         // ss.xml stacks the native bar above bqh. Reparenting removes that bar's
         // height, but fitSystemWindows still leaves a status-bar-sized top pad.
@@ -397,10 +398,9 @@ internal class HeaderRuntime(private val context: FeatureContext) {
         val side = dp(SIDE_MARGIN_DP)
         val left = side
         val right = side
-        // The header is already reparented into the activity root. Its top margin must
-        // be measured in that root's coordinate space, not inferred from the chat layout's
-        // cached WindowInsets (which can be stale/absent on a collapsed-chat return).
-        val top = floatingHeaderTopMargin(layout, rootForHeader(header))
+        // Margins belong to the actual parent, which may already consume native insets.
+        // Convert the current window target into that parent's padded content coordinates.
+        val top = floatingHeaderTopMargin(layout, header.parent as? ViewGroup)
         if (marginLp.leftMargin != left || marginLp.rightMargin != right || marginLp.topMargin != top) {
             marginLp.leftMargin = left
             marginLp.rightMargin = right
@@ -451,9 +451,9 @@ internal class HeaderRuntime(private val context: FeatureContext) {
         return false
     }
 
-    private fun enableWindowOverlay(header: View) {
+    private fun enableWindowOverlay(header: View, layout: View) {
         if (closed) return
-        var current = header.parent as? View
+        var current: View? = header.parent as? View
         while (current != null) {
             val overlay = current
             if (overlay.javaClass.name == "androidx.appcompat.widget.ActionBarOverlayLayout") {
@@ -461,20 +461,46 @@ internal class HeaderRuntime(private val context: FeatureContext) {
                     runCatching {
                         val original = overlay.javaClass.getMethod("isInOverlayMode").invoke(overlay) as? Boolean
                             ?: return@runCatching
-                        // Save before mutating: even a throwing setter may partially apply.
                         windowOverlayStates[overlay] = original
+                        val owners = java.util.Collections.newSetFromMap(WeakHashMap<View, Boolean>())
+                        owners.add(layout)
+                        windowOverlayOwners[overlay] = owners
                         overlay.javaClass.getMethod("setOverlayMode", Boolean::class.javaPrimitiveType).invoke(overlay, true)
+                    }.onFailure { error ->
+                        HLog.e("[Hchat:$TAG] Window overlay 启用失败", error)
+                        // The setter may mutate before throwing. Keep the snapshot until
+                        // rollback succeeds so detach/close can retry a failed restoration.
+                        restoreWindowOverlay(overlay)
                     }
+                } else {
+                    windowOverlayOwners.getOrPut(overlay) { java.util.Collections.newSetFromMap(WeakHashMap<View, Boolean>()) }.add(layout)
                 }
                 return
             }
             current = overlay.parent as? View
         }
     }
-    private fun restoreWindowOverlays() {
-        releaseEntries(windowOverlayStates) { overlay, original ->
-            overlay.javaClass.getMethod("setOverlayMode", Boolean::class.javaPrimitiveType).invoke(overlay, original)
+    private fun releaseWindowOverlay(layout: View) {
+        val owned = windowOverlayOwners.entries.mapNotNull { (overlay, owners) ->
+            owners.remove(layout)
+            // WeakHashMap-backed owners discard collected layouts without affecting
+            // another live owner (including one attached to a different window).
+            if (owners.isEmpty()) overlay to windowOverlayStates[overlay] else null
         }
+        owned.forEach { (overlay, _) -> restoreWindowOverlay(overlay) }
+    }
+    private fun restoreWindowOverlay(overlay: View) {
+        val original = windowOverlayStates[overlay] ?: return
+        try {
+            overlay.javaClass.getMethod("setOverlayMode", Boolean::class.javaPrimitiveType).invoke(overlay, original)
+            windowOverlayOwners.remove(overlay)
+            windowOverlayStates.remove(overlay)
+        } catch (error: Throwable) {
+            HLog.e("[Hchat:$TAG] Window overlay 恢复失败", error)
+        }
+    }
+    private fun restoreWindowOverlays() {
+        windowOverlayStates.keys.toList().forEach(::restoreWindowOverlay)
     }
 
     private fun createState(header: View): HeaderState? {
@@ -914,7 +940,7 @@ internal class HeaderRuntime(private val context: FeatureContext) {
             }
             releaseSafely { FloatingChatCardVisuals.restore(view) }
         }
-        if (!isEnabled()) restoreWindowOverlays()
+        releaseWindowOverlay(layout)
     }
     private fun restoreView(view: View) {
         (view as? ViewGroup)?.let { statisticsSurface.restore(it); presentationModes.remove(it) }
@@ -1047,19 +1073,15 @@ internal class HeaderRuntime(private val context: FeatureContext) {
         return layout.rootWindowInsets?.getInsets(WindowInsets.Type.statusBars())?.top ?: 0
     }
 
-    private fun rootForHeader(header: View): View? {
-        var current: View? = header
-        while (current != null) {
-            val parent = current.parent as? View ?: return current
-            if (parent is ViewGroup && parent.parent == null) return parent
-            current = parent
-        }
-        return null
-    }
-
-    private fun floatingHeaderTopMargin(layout: View, root: View?): Int {
-        val inset = root?.let(::statusBarInset) ?: statusBarInset(layout)
-        return inset + dp(TOP_GAP_DP)
+    private fun floatingHeaderTopMargin(layout: View, parent: ViewGroup?): Int {
+        val parentView = parent ?: layout
+        val rootView = parentView.rootView
+        // Treat a present root insets object with zero status inset as consumed, not stale.
+        val inset = if (rootView.rootWindowInsets != null) statusBarInset(rootView) else statusBarInset(layout)
+        val rootLocation = IntArray(2).also(rootView::getLocationOnScreen)
+        val parentLocation = IntArray(2).also(parentView::getLocationOnScreen)
+        val targetScreenTop = rootLocation[1] + inset + dp(TOP_GAP_DP)
+        return (targetScreenTop - parentLocation[1] - parentView.paddingTop + parentView.scrollY).coerceAtLeast(0)
     }
 
     private fun statisticsEnabled() = livePrefs.getBoolean(GroupMemberStatisticsRuntime.KEY, false)
