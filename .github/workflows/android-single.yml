@@ -7,6 +7,12 @@ on:
       - dev
       - alt-entry
   workflow_dispatch:
+    inputs:
+      notify_telegram:
+        description: 是否沿用 Telegram 私聊推送
+        required: true
+        default: false
+        type: boolean
 
 # Version selection and release publication share one repository-wide namespace.
 concurrency:
@@ -17,7 +23,7 @@ permissions:
 
 env:
   HCAT_SINGLE_VERSION_NAME_BASE: "5.5.6"
-  HCAT_SINGLE_VERSION_CODE_BASE: "490"
+  HCAT_SINGLE_VERSION_CODE_BASE: "491"
 
 jobs:
   build:
@@ -184,6 +190,18 @@ jobs:
           HCAT_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: sh ./gradlew :app:assembleRelease --build-cache --parallel --no-watch-fs -x lintVitalAnalyzeRelease
 
+      - name: 核对正式包签名与版本
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          tools="$(find "$sdk/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          "$tools/apksigner" verify --verbose --print-certs "dist/${HCAT_APK_NAME}"
+          package_info="$("$tools/aapt" dump badging "dist/${HCAT_APK_NAME}" | sed -n '1p')"
+          printf '%s\n' "$package_info"
+          [[ "$package_info" == *"versionName='${HCAT_VERSION_NAME}'"* ]]
+          [[ "$package_info" == *"versionCode='${HCAT_VERSION_CODE}'"* ]]
+          sha256sum "dist/${HCAT_APK_NAME}"
+
       - name: 发布单频道发行版
         env:
           GH_TOKEN: ${{ github.token }}
@@ -222,7 +240,7 @@ jobs:
           path: app/build/outputs/mapping/release/mapping.txt
           if-no-files-found: warn
       - name: 推送 Telegram 私聊安装包
-        if: ${{ success() }}
+        if: ${{ success() && (github.event_name != 'workflow_dispatch' || inputs.notify_telegram) }}
         env:
           GH_TOKEN: ${{ github.token }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
