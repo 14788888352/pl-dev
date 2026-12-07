@@ -33,7 +33,18 @@ BaseConversationUI 家族完全退出全窗口系统栏颜色、PhoneWindow/Deco
 ## 远端验证
 
 工作流执行当前生产函数/完整 helper 的 JVM 状态模型，覆盖旧 underlay 负对照、原生布局、窗口归属、阴影所有权/监听/备份、观察器 10000 次稳定全局布局和列表扫描预算；保留既有布局及 58 项消息协议回归。
-测试结果和正式包的版本、签名、Latest 与 SHA-256 由实际 GitHub Actions 成功结果交付。
+已核验的远端结果：
+
+- 修复提交：`bb73c519c279fe8c92678746a888b0d7473e630c`；测试夹具修正提交/正式包提交：`92c8fd54295bee21ab59c5e82c64f41a2b298bd0`。
+- [组合回归运行 47787197171](https://github.com/14788888352/pl-dev/actions/runs/47787197171) 全部 16 个布局/视觉状态/配置备份脚本通过，并通过 58 项消息协议反例。
+- [正式构建运行 47787829764](https://github.com/14788888352/pl-dev/actions/runs/47787829764) 的 ARM 双 ABI Native 校验、release 编译、R8、APK 签名/版本检查和发行上传全部成功。
+- [正式发行 v5.6.5](https://github.com/14788888352/pl-dev/releases/tag/v5.6.5) 已通过 Latest 接口回读；tag 和 APK 构建均指向 `92c8fd54295bee21ab59c5e82c64f41a2b298bd0`。
+- APK 包名 `t.mma`，内部 `versionName=5.6.5`、`versionCode=502`，APK v2 签名验证通过，大小 6,628,981 字节。
+- APK SHA-256：`c4c86647484f00c5224177b42e0ac4633e72985bd5a374719c83f3a808127ef7`；构建日志与 GitHub 发行资产 digest 一致。
+- [下载正式 APK](https://github.com/14788888352/pl-dev/releases/download/v5.6.5/Hchat-release-signed.apk)；同一发行包含对应构建的 R8 mapping。
+- 后续整理仅删除仍引用退役控制器的旧 `test_chat_layout_capsule_sdk.py` 并补此验证记录，不改变已发布应用源码。
+
+设备视觉效果、现场根因与实际帧耗时仍需下述复测；上述结果不覆盖真实微信 ViewRoot/Insets 的执行轨迹。
 
 ## 安装复测
 
