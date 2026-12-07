@@ -30,6 +30,17 @@ Capsule不再与统计标签轮流bringToFront：统计已在最后时保留该�
 
 视图/Android框架由替身模拟，Capsule完整apply/create及真实ViewRoot/GPU执行仍以完整APK编译和设备复测确认；保留已有组合回归。全程远端编译，无本机clone/Gradle，没有新增混淆定位。
 
+## 已核验的远端结果
+
+- 修复提交：`f7ee9c3fbb408fbfdb0d51ea199302b7ba769013`；观察器旧回调失效和测试修正后，正式应用提交为 `9d4d3910f6ef139aa06bbbdbb9ccf8895933b385`。
+- [组合回归 47814751681](https://github.com/14788888352/pl-dev/actions/runs/47814751681) 全部26个脚本与58项消息协议测试通过，覆盖标题恢复、统计临时detach、同群host迁移、跨群结果隔离、配置及原有图片/性能回归。
+- 标题watch测试10000稳定帧没有额外repair，胶囊及统计120次稳定顺序测试无新增排序/布局请求；Runtime同群3000次绑定仅一次统计读取。以上是执行生产方法的JVM替身指标，不等同于设备帧率或长期停留验收。
+- [正式构建 47815596532](https://github.com/14788888352/pl-dev/actions/runs/47815596532) 使用同一提交，ARM双ABI Native校验、保留R8的release编译、签名版本检查及发行上传成功。
+- [正式发行 v5.6.7](https://github.com/14788888352/pl-dev/releases/tag/v5.6.7) 已通过Latest接口回读；tag与构建均指向正式应用提交。
+- APK 包名 `t.mma`，内部版本 `5.6.7 / 504`，APK v2签名验证通过，大小 6632769 字节。
+- APK SHA-256：`517f5d89165f7f36f87c8c7fb8c5b2798a3494d91b10ccc6e08150fcd6dd2221`，与GitHub发行资产digest一致；同一发行附有对应R8 mapping。
+- [下载正式 APK](https://github.com/14788888352/pl-dev/releases/download/v5.6.7/Hchat-release-signed.apk)。后续提交仅补本文档记录，不改变已发布应用源码。
+
 ## 设备复测
 
 安装正式更新并重启微信进程，开启悬浮标题与群员性别好友统计，停留会话并滑动；切换聊天、返回再进入、打开群信息再回来，切键盘/表情面板，后台恢复；确认胶囊和统计持续可见，返回/更多及统计点击仍正常。再关闭两个开关，确认原生标题和高度恢复且旧回调不会重新显示。
