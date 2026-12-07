@@ -24,8 +24,10 @@ jobs:
     steps:
       - name: 拉取待验证代码
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: 检查补丁空白
-        run: git show --format= --check HEAD
+        run: git diff --check 9f3b1657ea91deb6aaf4d8047db674a0d6704616 HEAD
       - name: 配置 JDK
         uses: actions/setup-java@v4
         with:
