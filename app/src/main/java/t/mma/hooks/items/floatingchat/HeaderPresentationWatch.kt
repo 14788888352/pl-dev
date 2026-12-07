@@ -73,6 +73,7 @@ internal class HeaderPresentationWatch(
             val count = view.childCount
             val first = if (count > 0) view.getChildAt(0) else null
             val last = if (count > 0) view.getChildAt(count - 1) else null
+            val initialized = lastCount >= 0
             val structureChanged = lastCount != count || lastParent.get() !== view.parent ||
                 lastFirst.get() !== first || lastLast.get() !== last
             if (structureChanged) {
@@ -82,7 +83,10 @@ internal class HeaderPresentationWatch(
                 lastLast = WeakReference(last)
                 requested = false
             }
-            if (!damaged(owner, view)) { requested = false; return true }
+            if (!damaged(owner, view) && !(initialized && structureChanged)) {
+                requested = false
+                return true
+            }
             if (!requested) {
                 requested = true
                 repair(owner)
@@ -96,8 +100,8 @@ internal class HeaderPresentationWatch(
             oldL: Int, oldT: Int, oldR: Int, oldB: Int) {
             val owner = current() ?: return
             attachObserver()
-            val boundsChanged = l != oldL || t != oldT || r != oldR || b != oldB
-            if (!boundsChanged && !damaged(owner, view as ViewGroup)) return
+            // Native menu replacement can keep the header's outer bounds unchanged.
+            // Coalesce that event, then let the healthy preDraw release the latch.
             if (!requested) {
                 requested = true
                 repair(owner)
@@ -106,7 +110,7 @@ internal class HeaderPresentationWatch(
 
         override fun onViewAttachedToWindow(view: View) {
             val owner = current() ?: return
-            requested = false
+            requested = true
             attachObserver()
             repair(owner)
         }

@@ -47,7 +47,7 @@ open class ViewGroup:View() {
  fun removeView(v:View){if(children.remove(v)){v.parent=null;v.attach(false)}}
  fun removeAllViews(){children.toList().forEach{removeView(it)}}
 }
-object Gravity {const val TOP=48;const val CENTER_HORIZONTAL=1}
+object Gravity {const val TOP=48;const val CENTER_HORIZONTAL=1;const val CENTER=17}
 ''',
 'FrameLayout.kt': '''package android.widget
 class FrameLayout {class LayoutParams(w:Int,h:Int,var gravity:Int):android.view.ViewGroup.LayoutParams(w,h)}

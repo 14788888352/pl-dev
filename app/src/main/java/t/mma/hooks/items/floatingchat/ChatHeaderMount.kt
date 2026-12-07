@@ -325,14 +325,13 @@ internal class HeaderRuntime(private val context: FeatureContext) {
         if (!observer.isAlive) return
         val listener = object : android.view.ViewTreeObserver.OnPreDrawListener {
             override fun onPreDraw(): Boolean {
-                if (closed) return true
+                val active = !closed && layoutTrackers[layout] === tracker && tracker.preDraw === this
                 if (observer.isAlive) observer.removeOnPreDrawListener(this)
                 val currentObserver = layout.viewTreeObserver
                 if (currentObserver !== observer && currentObserver.isAlive) currentObserver.removeOnPreDrawListener(this)
-                if (tracker.preDraw === this) {
-                    tracker.preDraw = null
-                    tracker.preDrawObserver = null
-                }
+                if (!active) return true
+                tracker.preDraw = null
+                tracker.preDrawObserver = null
                 if (layout.isAttachedToWindow && layout.isShown) apply(layout) else restore(layout)
                 // Reparenting, top inset and capsule creation request another layout.
                 // Never expose the old bounds in the same frame as these mutations.

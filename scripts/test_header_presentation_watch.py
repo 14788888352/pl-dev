@@ -64,18 +64,23 @@ fun main(){
  val watch=HeaderPresentationWatch({_,_->checks++;broken},{repairs++})
  watch.bind(layout,header);layout.viewTreeObserver.dispatch();check(repairs==0)
  repeat(10000){layout.viewTreeObserver.dispatch()};check(repairs==0&&header.reads==0)
- header.add(View());layout.viewTreeObserver.dispatch();val stableReads=header.reads
- broken=true;layout.viewTreeObserver.dispatch();check(repairs==1&&layout.invalidates==1)
- repeat(500){layout.viewTreeObserver.dispatch()};check(repairs==1)
+ header.add(View());layout.viewTreeObserver.dispatch();check(repairs==1)
+ layout.viewTreeObserver.dispatch() // known healthy presentation releases the request latch
+ val stableReads=header.reads
+ broken=true;layout.viewTreeObserver.dispatch();check(repairs==2&&layout.invalidates==2)
+ repeat(500){layout.viewTreeObserver.dispatch()};check(repairs==2)
  check(header.reads-stableReads==1002) // first/last references only; no descendants visited
- repeat(500){header.fireLayout()};check(repairs==1) // same pending damage is coalesced
- broken=false;layout.viewTreeObserver.dispatch();header.fireLayout();check(repairs==1)
- broken=true;header.fireLayout();check(repairs==2)
- layout.viewTreeObserver.dispatch();check(repairs==2)
- header.fireAttach(false);header.fireAttach(true);check(repairs==3)
+ repeat(500){header.fireLayout()};check(repairs==2) // same pending damage is coalesced
+ broken=false;layout.viewTreeObserver.dispatch();header.fireLayout();check(repairs==3)
+ repeat(500){header.fireLayout()};check(repairs==3) // same-bounds native rebuild refreshes once
+ layout.viewTreeObserver.dispatch();broken=true;header.fireLayout();check(repairs==4)
+ layout.viewTreeObserver.dispatch();check(repairs==4)
+ header.fireAttach(false);header.fireAttach(true);check(repairs==5)
  val oldObserver=layout.viewTreeObserver;oldObserver.isAlive=false
  layout.viewTreeObserver=ViewTreeObserver();header.fireAttach(true)
- check(oldObserver.listeners.isEmpty()&&layout.viewTreeObserver.listeners.size==1)
+ check(!oldObserver.isAlive && layout.viewTreeObserver.listeners.size==1)
+ val beforeOldSnapshot=repairs;oldObserver.listeners.toList().forEach{it.onPreDraw()}
+ check(repairs==beforeOldSnapshot) // pending damage remains coalesced after observer migration
  val retained=layout.viewTreeObserver.listeners.single()
  watch.remove(layout);retained.onPreDraw();check(header.layoutListeners.isEmpty()&&header.attachListeners.isEmpty())
  check(layout.viewTreeObserver.listeners.isEmpty())
@@ -90,7 +95,9 @@ fun main(){
  // A dead observer must not retain tracker.preDraw forever after a root reattachment.
  val scheduled=fixture.ChattingUILayout();runtime.scheduleApply(scheduled)
  val first=scheduled.viewTreeObserver;check(first.listeners.size==1)
+ val retiredCallback=first.listeners.single()
  first.isAlive=false;scheduled.viewTreeObserver=ViewTreeObserver();runtime.scheduleApply(scheduled)
+ retiredCallback.onPreDraw();check(runtime.applies==0)
  check(scheduled.viewTreeObserver.listeners.size==1)
  check(scheduled.viewTreeObserver.dispatch());check(runtime.applies==1)
  check(runtime.layoutTrackers[scheduled]?.preDraw==null)
