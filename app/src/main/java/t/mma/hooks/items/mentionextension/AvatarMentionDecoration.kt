@@ -27,7 +27,7 @@ internal class AvatarMentionDecoration(
     private val avatarRect = Rect()
     private val textBounds = Rect()
     private val intermediateViews = ArrayList<WeakReference<View>>()
-    private val originalPadding = intArrayOf(row.paddingLeft, row.paddingTop, row.paddingRight, row.paddingBottom)
+    private val padding = AvatarMentionPadding()
     private val gap = 3f * row.resources.displayMetrics.density
     private val font = paint.fontMetrics
     private val textHeight = font.descent - font.ascent
@@ -70,10 +70,10 @@ internal class AvatarMentionDecoration(
             colors = stops
             gradientWidth = -1f
         }
-        val top = originalPadding[1] + if (above && text.isNotEmpty()) reserve else 0
-        val bottom = originalPadding[3] + if (!above && text.isNotEmpty()) reserve else 0
+        val (top, bottom) = padding.update(row.paddingTop, row.paddingBottom,
+            above, if (text.isNotEmpty()) reserve else 0)
         if (row.paddingTop != top || row.paddingBottom != bottom) {
-            row.setPadding(originalPadding[0], top, originalPadding[2], bottom)
+            row.setPadding(row.paddingLeft, top, row.paddingRight, bottom)
         }
         if (changed) {
             gradientWidth = -1f
@@ -146,7 +146,10 @@ internal class AvatarMentionDecoration(
             row.removeOnLayoutChangeListener(this)
             row.removeOnAttachStateChangeListener(this)
             row.overlay.remove(this)
-            row.setPadding(originalPadding[0], originalPadding[1], originalPadding[2], originalPadding[3])
+            val (top, bottom) = padding.release(row.paddingTop, row.paddingBottom)
+            if (row.paddingTop != top || row.paddingBottom != bottom) {
+                row.setPadding(row.paddingLeft, top, row.paddingRight, bottom)
+            }
         }
         paint.shader = null
     }

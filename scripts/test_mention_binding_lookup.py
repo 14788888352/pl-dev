@@ -10,6 +10,7 @@ files={'Main.kt':'''import java.lang.reflect.Field
 import java.lang.reflect.Method
 import t.mma.hooks.api.model.*
 import t.mma.hooks.items.mentionhighlight.MentionHighlightScope
+import t.mma.hooks.items.mentionhighlight.MentionBindingLookup
 import t.mma.hooks.api.core.WeChatApis
 import t.mma.utils.KavaReflector
 class Check {
@@ -106,6 +107,8 @@ import t.mma.hooks.api.model.WeChatMessage
 object WeChatApis {
  val store=Store()
  fun messageStore()=store
+ fun account()=Account()
+ class Account{fun selfWxId()="self"}
  fun chatPage()=Page()
  class Page{fun currentTalker()="fallback@chatroom"}
  class Store{var queries=0;var message:WeChatMessage?=null;var fail=false
@@ -135,5 +138,5 @@ with tempfile.TemporaryDirectory() as td:
  scope=scope.replace(end,end+'\n    }')
  (p/'Scope.kt').write_text(scope)
  jar=p/'check.jar'
- subprocess.run(['java','-Xmx256m','-cp',':'.join(map(str,libs.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-classpath',str(std),'-d',str(jar),*[str(p/n) for n in files],*map(str,model),str(p/"Scope.kt")],check=True,timeout=60)
+ subprocess.run(['java','-Xmx256m','-cp',':'.join(map(str,libs.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-classpath',str(std),'-d',str(jar),*[str(p/n) for n in files],*map(str,model),str(p/"Scope.kt"),str(r/"app/src/main/java/t/mma/hooks/items/mentionhighlight/MentionBindingLookup.kt")],check=True,timeout=60)
  subprocess.run(['java','-cp',f'{jar}:{std}','MainKt'],check=True,timeout=15)

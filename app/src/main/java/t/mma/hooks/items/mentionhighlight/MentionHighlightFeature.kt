@@ -347,18 +347,6 @@ private class MentionHighlightRuntime(private val context: FeatureContext) {
         if (text is Spanned && text.getSpans(0, text.length, ProfileSpan::class.java).isNotEmpty()) {
             return BuildResult(text, 0, 0) // Nested text setter; never duplicate our spans.
         }
-        val contacts = WeChatApis.contacts()
-        val names = LinkedHashMap<String, List<String>>()
-        for (user in ids) {
-            names[user] = if (isAtAll(user)) listOf("所有人", "all", "everyone", "全員", "모두") else {
-                val contact = runCatching { contacts?.getContact(user) }.getOrNull()
-                listOf(
-                    runCatching { contacts?.getGroupMemberDisplayName(message.talker, user) }.getOrNull(),
-                    runCatching { contacts?.getGroupMemberRoomDisplayName(message.talker, user) }.getOrNull(),
-                    contact?.nickname, contact?.remarkName, user
-                ).filterNotNull().filter { it.isNotBlank() }.distinct().sortedByDescending { it.length }
-            }
-        }
         val colors = MentionHighlightSettings.parseColors(spec)
         val builder = SpannableStringBuilder(text)
         val raw = text.toString()
@@ -378,6 +366,17 @@ private class MentionHighlightRuntime(private val context: FeatureContext) {
             debugLog { TAG + " 原生艾特范围未对齐: msgId=${message.msgId} " +
                 "ranges=${nativeRanges.size} atUsers=${ids.size} reason=name-fallback" }
             emptyList()
+        }
+        val names = MentionBindingLookup.fallbackNames(ids, orderedNativeRanges.isNotEmpty()) { user ->
+            if (isAtAll(user)) listOf("所有人", "all", "everyone", "全員", "모두") else {
+                val contacts = WeChatApis.contacts()
+                val contact = runCatching { contacts?.getContact(user) }.getOrNull()
+                listOf(
+                    runCatching { contacts?.getGroupMemberDisplayName(message.talker, user) }.getOrNull(),
+                    runCatching { contacts?.getGroupMemberRoomDisplayName(message.talker, user) }.getOrNull(),
+                    contact?.nickname, contact?.remarkName, user
+                ).filterNotNull().filter { it.isNotBlank() }.distinct().sortedByDescending { it.length }
+            }
         }
         var cursor = 0
         var rangeIndex = 0
@@ -555,7 +554,15 @@ private class MentionHighlightRuntime(private val context: FeatureContext) {
         val nativeIsApp = WeChatMessageTypes.isApp(nativeType)
         val nativeSubtype = if (nativeIsApp) MentionHighlightScope.knownAppSubtype(nativeContent) else null
         if (nativeSubtype != null && nativeSubtype != 57) return null
-        val stored = runCatching { WeChatApis.messageStore()?.getMessageById(msgId) }.getOrNull()
+        val nativeMsgSource = stringValue(
+            source, "getMsgSource", "field_msgSource", "msgSource",
+            "getG", "field_G", "G", "g"
+        )
+        // A nonblank source is positive evidence. Missing/blank source still enriches
+        // from storage: empty native fields can precede persisted atuserlist/lvbuffer.
+        val stored = if (MentionBindingLookup.needsStored(nativeType, nativeTalker, nativeContent, nativeMsgSource)) {
+            runCatching { WeChatApis.messageStore()?.getMessageById(msgId) }.getOrNull()
+        } else null
         val content = nativeContent
             .ifBlank { stored?.content.orEmpty() }
         val type = nativeType.takeIf { it > 0 }
@@ -564,11 +571,7 @@ private class MentionHighlightRuntime(private val context: FeatureContext) {
         val talker = nativeTalker
             .ifBlank { stored?.talker.orEmpty() }
             .ifBlank { runCatching { WeChatApis.chatPage()?.currentTalker().orEmpty() }.getOrDefault("") }
-        val msgSource = stringValue(
-            source,
-            "getMsgSource", "field_msgSource", "msgSource",
-            "getG", "field_G", "G", "g"
-        ).ifBlank { stored?.msgSource.orEmpty() }
+        val msgSource = nativeMsgSource.ifBlank { stored?.msgSource.orEmpty() }
         val reserved = stringValue(source, "getReserved", "field_reserved", "reserved")
             .ifBlank { stored?.reserved.orEmpty() }
         val merged = WeChatMessage(
@@ -576,7 +579,7 @@ private class MentionHighlightRuntime(private val context: FeatureContext) {
             numberValue(source, "getIsSend", "field_isSend", "isSend").toInt(),
             stored?.createTime ?: 0L, talker, content, stored?.imagePath.orEmpty(),
             reserved, stored?.translatedContent.orEmpty(), stored?.flag ?: 0,
-            msgSource, stored?.selfWxId.orEmpty()
+            msgSource, stored?.selfWxId ?: WeChatApis.account()?.selfWxId().orEmpty()
         )
         if (!merged.isText() && !merged.isApp()) return null
         if (merged.isApp()) {

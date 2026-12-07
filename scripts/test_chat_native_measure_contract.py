@@ -206,6 +206,8 @@ import android.graphics.drawable.Drawable
 open class LinearLayout:ViewGroup() {class LayoutParams:ViewGroup.LayoutParams(){var bottomMargin=0}}
 open class EditText:View(){var text="native editor"}
 open class Button:View()
+open class AbsListView:ViewGroup()
+open class ScrollView:ViewGroup()
 open class ImageView:View() {
  var drawable:Drawable?=Drawable()
  fun setImageResource(id:Int){drawable=Drawable()}
@@ -447,7 +449,7 @@ fun main(){
 
 def harness_source(source):
     lifecycle, refresh, footer = assert_contract(source)
-    helpers = '\n'.join(method(source, name) for name in ('findAncestor', 'findVisibleDescendant'))
+    helpers = '\n'.join(method(source, name) for name in ('findAncestor', 'findVisibleDescendant', 'isMajorSurface'))
     return r'''package t.mma.hooks.items.backgroundbeauty
 import android.view.*
 import android.widget.*

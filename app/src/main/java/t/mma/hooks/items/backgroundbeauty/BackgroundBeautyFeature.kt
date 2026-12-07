@@ -2262,7 +2262,10 @@ private class BackgroundBeautyRuntime(
                 surfaces.forEach { surface ->
                     setTransparentSurface(state, surface, BackgroundBeautySettings.Slot.CHAT, clearForeground = true)
                 }
+                // Notice rows were handled exactly once above; do not rediscover them.
+                continue
             }
+            if (isMajorSurface(node)) continue
             if (node is ViewGroup) for (i in 0 until node.childCount) queue.add(node.getChildAt(i))
         }
     }
@@ -2290,6 +2293,8 @@ private class BackgroundBeautyRuntime(
                     if (layer is ViewGroup) for (i in 0 until layer.childCount) layers.add(layer.getChildAt(i))
                 }
             }
+            // Voice controls are outside native chat/message lists.
+            if (isMajorSurface(node)) continue
             if (node is ViewGroup) for (i in 0 until node.childCount) queue.add(node.getChildAt(i))
         }
     }
@@ -2462,6 +2467,9 @@ private class BackgroundBeautyRuntime(
                 val area = if (view.getGlobalVisibleRect(rect)) rect.width() * rect.height() else 0
                 if (area > bestArea) { best = view; bestArea = area }
             }
+            // Layout/footer candidates are structural ancestors or siblings of messages.
+            // Never inspect native row trees while selecting the visible chat surface.
+            if (isMajorSurface(view)) continue
             if (view is ViewGroup) for (i in 0 until view.childCount) queue.add(view.getChildAt(i))
         }
         return best
@@ -2592,6 +2600,7 @@ private class BackgroundBeautyRuntime(
             if (view.id in targetIds && !(slot == BackgroundBeautySettings.Slot.CHAT && view === root)) {
                 setTransparentSurface(state, view, slot, clearForeground = true)
             }
+            if (slot == BackgroundBeautySettings.Slot.CHAT && isMajorSurface(view)) continue
             if (view is ViewGroup) {
                 for (index in 0 until view.childCount) {
                     queue.addLast(view.getChildAt(index))
@@ -3334,6 +3343,9 @@ private class BackgroundBeautyRuntime(
         while (queue.isNotEmpty() && visited++ < MAX_SCAN_NODES) {
             val view = queue.removeFirst()
             if (hasClassName(view, className)) return view
+            // Callers seek background/input/window structure, never message descendants.
+            // Match the requested list itself before pruning its native rows.
+            if (isMajorSurface(view)) continue
             if (view is ViewGroup) {
                 for (index in 0 until view.childCount) queue.addLast(view.getChildAt(index))
             }

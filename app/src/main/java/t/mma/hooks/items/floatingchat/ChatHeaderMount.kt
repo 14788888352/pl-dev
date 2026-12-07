@@ -133,7 +133,9 @@ internal class HeaderRuntime(private val context: FeatureContext) {
         val root = t.mma.hooks.api.core.WeChatApis.currentActivity()?.currentActivity()?.window?.decorView ?: return
         fun visit(view: View) {
             if (view.javaClass.name == layoutClass && view is ViewGroup) scheduleApply(view)
-            else if (view is ViewGroup) for (i in 0 until view.childCount) visit(view.getChildAt(i))
+            else if (!isNativeListSurface(view) && view is ViewGroup) {
+                for (i in 0 until view.childCount) visit(view.getChildAt(i))
+            }
         }
         visit(root)
     }
@@ -1097,8 +1099,20 @@ internal class HeaderRuntime(private val context: FeatureContext) {
     private fun mountEnabled() = isEnabled() || (capsule.supportsHost() && statisticsEnabled())
     private fun isEnabled() = context.configStore().getGlobalBoolean("${FloatingChatHeaderFeature.ID}_enabled", false)
     private fun dp(value: Int) = (value * context.hostContext().resources.displayMetrics.density).roundToInt()
+    private fun isNativeListSurface(view: View): Boolean {
+        if (view is android.widget.AbsListView) return true
+        var type: Class<*>? = view.javaClass
+        while (type != null) {
+            if (type.name.contains("RecyclerView")) return true
+            type = type.superclass
+        }
+        return false
+    }
     private fun find(root: View, predicate: (View) -> Boolean): View? {
         if (predicate(root)) return root
+        // Header, input and notice containers are not message row descendants.
+        // Resolve the scrolling child itself before stopping at its native boundary.
+        if (isNativeListSurface(root)) return null
         val group = root as? ViewGroup ?: return null
         for (index in 0 until group.childCount) {
             find(group.getChildAt(index), predicate)?.let { return it }

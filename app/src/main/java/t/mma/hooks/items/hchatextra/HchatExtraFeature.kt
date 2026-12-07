@@ -1498,6 +1498,7 @@ private class HchatExtraHooker(
         preferredLabel: TextView? = null,
         nativeMessage: Any? = null
     ): Boolean {
+        MessageMediaGeometryProbe.capture(root, WeChatMessageTypes.isImage(details.type), nativeMessage)
         val config = messageDetailsConfig
         val position = config.position
         val centeredNotice = isCenteredNotice(details.type)
