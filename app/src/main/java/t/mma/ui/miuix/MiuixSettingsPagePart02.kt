@@ -1268,6 +1268,7 @@ internal fun practicalFeatureGroups(
             providers = practicalProviders.filterByIds(
                 t.mma.hooks.items.backgroundbeauty.MeEntryVisibilityFeature.ID,
                 MessageBubbleFeature.ID,
+                t.mma.hooks.items.encryptedbadge.EncryptedMessageBadgeFeature.ID,
                 MessageTextColorFeature.ID,
                 HomeTextColorFeature.ID,
                 ChatTimeStyleFeature.ID,

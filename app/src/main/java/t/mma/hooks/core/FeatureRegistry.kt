@@ -185,6 +185,7 @@ object FeatureRegistry {
             .register(InputHintFeature())
             .register(MessageBubbleFeature())
             .register(MessageTextColorFeature())
+            .register(t.mma.hooks.items.encryptedbadge.EncryptedMessageBadgeFeature())
             .register(MentionHighlightFeature())
             .register(t.mma.hooks.items.mentionextension.MentionNoticeFeature())
             .register(t.mma.hooks.items.mentionextension.AvatarMentionFeature())

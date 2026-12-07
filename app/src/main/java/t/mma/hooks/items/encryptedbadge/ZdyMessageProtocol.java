@@ -1,0 +1,205 @@
+package t.mma.hooks.items.encryptedbadge;
+
+import java.io.IOException;
+import java.io.StringReader;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import javax.xml.parsers.DocumentBuilderFactory;
+import org.w3c.dom.Element;
+import org.w3c.dom.Node;
+import org.xml.sax.InputSource;
+import org.xml.sax.helpers.DefaultHandler;
+
+/** Read-only recognition of the existing ZDY 1.0.46 transport, independent of Android. */
+public final class ZdyMessageProtocol {
+    private ZdyMessageProtocol() {}
+    public static final long LIMIT = 4L * 1024 * 1024 * 1024;
+    private static final String START = "\u2063\u2063\u2060\u2063";
+    private static final String END = "\u2063\u2060\u2063\u2063";
+    private static final byte[] COMPACT = ascii("HCBIN1\n");
+    private static final byte[] PASSWORD = ascii("HCPWD1\n");
+    private static final byte[] COVER = ascii("WMKCOVER1\0");
+    private static final byte[] COVER_END = ascii("HCHATCOVER2");
+    private static final byte[] VOICE_END = ascii("HCHATVOICE1");
+    private static final Pattern TOKEN = Pattern.compile("\\.hce1_([A-Za-z0-9_-]{87})");
+    private static final Pattern NAME_TOKEN = Pattern.compile("\\.hce1_([A-Za-z0-9_-]{87})(?=\\.[A-Za-z0-9]+$)");
+
+    public interface Bytes extends AutoCloseable {
+        long length() throws IOException;
+        /** Return exactly count bytes, or throw for missing/partial data. */
+        byte[] read(long offset, int count) throws IOException;
+        void close() throws IOException;
+    }
+
+    public static final class Attachment {
+        public final boolean file;
+        public final String token, title, attachId;
+        public final long size;
+        private Attachment(boolean file, String token, String title, String attachId, long size) {
+            this.file = file; this.token = token; this.title = title; this.attachId = attachId; this.size = size;
+        }
+    }
+    private static final Attachment NOT_FILE = new Attachment(false, null, "", "", 0);
+
+    /** Only a current type-1 message is eligible; callers must not pass quoted XML as text. */
+    public static boolean text(String body) {
+        if (body == null || body.length() > 19000) return false;
+        int start = body.indexOf(START);
+        if (start <= 0 || start > 1000) return false;
+        int bitsStart = start + START.length(), end = body.indexOf(END, bitsStart);
+        if (end < 0 || end + END.length() != body.length()) return false;
+        int count = end - bitsStart;
+        if (count < 73 * 8 || count > 2120 * 8 || count % 8 != 0) return false;
+        byte[] decoded = new byte[count / 8];
+        for (int i = 0; i < count; i++) {
+            char c = body.charAt(bitsStart + i);
+            if (c != '\u200B' && c != '\u200C') return false;
+            decoded[i / 8] = (byte) ((decoded[i / 8] << 1) | (c == '\u200C' ? 1 : 0));
+        }
+        return compact(decoded, decoded.length) && decoded[7] == 0;
+    }
+
+    public static boolean token(String value) {
+        if (value == null) return false;
+        Matcher match = TOKEN.matcher(value);
+        if (!match.matches()) return false;
+        try {
+            byte[] meta = Base64.getUrlDecoder().decode(match.group(1));
+            return meta.length == 65 && (meta[0] == 0 || meta[0] == 1) &&
+                Base64.getUrlEncoder().withoutPadding().encodeToString(meta).equals(match.group(1));
+        } catch (IllegalArgumentException ignored) { return false; }
+    }
+
+    /** Current msg/appmsg direct fields only: never inspect description, refermsg, or recorditem. */
+    public static Attachment attachment(String raw) {
+        if (raw == null || raw.length() > 2 * 1024 * 1024) return NOT_FILE;
+        try {
+            int first = raw.indexOf('<');
+            if (first < 0) return NOT_FILE;
+            String preamble = raw.substring(0, first).trim();
+            if (!preamble.isEmpty() && !preamble.matches("[A-Za-z0-9_@.:+\\-]+:")) return NOT_FILE;
+            String xml = raw.substring(first);
+            String upper = xml.toUpperCase(java.util.Locale.ROOT);
+            if (upper.contains("<!DOCTYPE") || upper.contains("<!ENTITY")) return NOT_FILE;
+            DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+            factory.setExpandEntityReferences(false);
+            factory.setNamespaceAware(false);
+            try { factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true); } catch (Exception ignored) {}
+            try { factory.setFeature("http://xml.org/sax/features/external-general-entities", false); } catch (Exception ignored) {}
+            try { factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false); } catch (Exception ignored) {}
+            javax.xml.parsers.DocumentBuilder parser = factory.newDocumentBuilder();
+            parser.setEntityResolver((a, b) -> { throw new org.xml.sax.SAXException("External entity disabled"); });
+            parser.setErrorHandler(new DefaultHandler() {
+                public void error(org.xml.sax.SAXParseException e) throws org.xml.sax.SAXException { throw e; }
+                public void fatalError(org.xml.sax.SAXParseException e) throws org.xml.sax.SAXException { throw e; }
+            });
+            Element root = parser.parse(new InputSource(new StringReader(xml))).getDocumentElement();
+            Element app = root.getTagName().equals("msg") ? child(root, "appmsg") :
+                root.getTagName().equals("appmsg") ? root : null;
+            if (app == null) return NOT_FILE;
+            String type = text(child(app, "type"));
+            Element attach = child(app, "appattach");
+            if ((!type.isEmpty() && !type.equals("6")) || (type.isEmpty() && attach == null)) return NOT_FILE;
+            String title = text(child(app, "title"));
+            String filename = text(child(app, "filename"));
+            String selected = null;
+            for (String name : new String[]{title, filename}) {
+                Matcher m = NAME_TOKEN.matcher(name);
+                if (m.find()) selected = merge(selected, m.group());
+                else if (name.contains(".hce1_")) return NOT_FILE;
+            }
+            for (Element parent : new Element[]{app, root == app ? null : root}) {
+                if (parent == null) continue;
+                String value = text(child(parent, "messageext"));
+                if (value.startsWith(".hce1_")) selected = merge(selected, value);
+            }
+            String attachId = attach == null ? "" : text(child(attach, "attachid"));
+            long size = 0;
+            if (attach != null) {
+                try { size = Long.parseLong(text(child(attach, "totallen"))); } catch (NumberFormatException ignored) {}
+            }
+            return new Attachment(true, selected, filename.isEmpty() ? title : filename, attachId, size);
+        } catch (Exception ignored) { return NOT_FILE; }
+    }
+
+    private static String merge(String current, String next) throws IOException {
+        if (!token(next) || current != null && !current.equals(next)) throw new IOException("Conflicting metadata");
+        return next;
+    }
+    private static Element child(Element parent, String name) throws IOException {
+        Element found = null;
+        for (Node n = parent.getFirstChild(); n != null; n = n.getNextSibling()) {
+            if (n instanceof Element && n.getNodeName().equals(name)) {
+                if (found != null) throw new IOException("Duplicate field");
+                found = (Element) n;
+            }
+        }
+        return found;
+    }
+    private static String text(Element field) throws IOException {
+        if (field == null) return "";
+        for (Node n = field.getFirstChild(); n != null; n = n.getNextSibling()) {
+            if (n instanceof Element) throw new IOException("Nested field");
+        }
+        return field.getTextContent().trim();
+    }
+
+    /** File encryption has a full header or a length-delimited media cover; no extension heuristics. */
+    public static boolean file(Bytes input) throws IOException {
+        long size = input.length();
+        if (size < 1 || size > LIMIT) return false;
+        byte[] head = input.read(0, (int) Math.min(72L, size));
+        if (compact(head, size) || password(head, size)) return true;
+        if (!media(head) || size < 19 + COVER.length + 73) return false;
+        byte[] tail = input.read(size - 19, 19);
+        if (!at(tail, 8, COVER_END)) return false;
+        long count = longAt(tail, 0);
+        long start = size - 19 - count;
+        if (count < 73 || count > LIMIT || start < COVER.length + 4) return false;
+        if (!Arrays.equals(input.read(start - COVER.length, COVER.length), COVER)) return false;
+        byte[] payload = input.read(start, (int) Math.min(count, 72));
+        return compact(payload, count) || password(payload, count);
+    }
+
+    public static boolean voice(Bytes input) throws IOException {
+        long size = input.length();
+        if (size < 12 + 73 + 19 || size > 64L * 1024 * 1024) return false;
+        byte[] head = input.read(0, (int) Math.min(12L, size));
+        boolean audio = at(head, 0, ascii("#!SILK_V3")) || at(head, 1, ascii("#!SILK_V3")) ||
+            at(head, 0, ascii("#!AMR\n")) || at(head, 0, ascii("#!AMR-WB\n"));
+        if (!audio) return false;
+        byte[] tail = input.read(size - 19, 19);
+        if (!at(tail, 8, VOICE_END)) return false;
+        long count = longAt(tail, 0), start = size - 19 - count;
+        if (count < 73 || count > 32L * 1024 * 1024 + 4096 || start < 12) return false;
+        byte[] separator = input.read(start - 2, 2);
+        return separator[0] == (byte) 255 && separator[1] == (byte) 255 &&
+            compact(input.read(start, 72), count);
+    }
+
+    private static boolean compact(byte[] head, long size) {
+        return size > 72 && at(head, 0, COMPACT) && head.length >= 72 && (head[7] == 0 || head[7] == 1);
+    }
+    private static boolean password(byte[] head, long size) { return size >= 52 && at(head, 0, PASSWORD); }
+    private static boolean media(byte[] head) {
+        return at(head, 0, new byte[]{(byte)255, (byte)216, (byte)255}) ||
+            at(head, 0, new byte[]{(byte)137, 80, 78, 71, 13, 10, 26, 10}) ||
+            at(head, 0, ascii("GIF87a")) || at(head, 0, ascii("GIF89a")) ||
+            at(head, 0, ascii("RIFF")) && at(head, 8, ascii("WEBP")) ||
+            at(head, 0, ascii("BM")) || at(head, 4, ascii("ftyp"));
+    }
+    private static boolean at(byte[] data, int offset, byte[] value) {
+        if (offset < 0 || data.length - offset < value.length) return false;
+        for (int i = 0; i < value.length; i++) if (data[offset + i] != value[i]) return false;
+        return true;
+    }
+    private static long longAt(byte[] bytes, int offset) {
+        long n = 0;
+        for (int i = 0; i < 8; i++) n = (n << 8) | (bytes[offset + i] & 255L);
+        return n;
+    }
+    private static byte[] ascii(String value) { return value.getBytes(StandardCharsets.US_ASCII); }
+}

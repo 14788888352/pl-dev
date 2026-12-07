@@ -63,6 +63,7 @@ object FeatureToggleRegistry {
         "message_affix" to Toggle("Hchat_message_affix_config", "message_affix_enable"),
         "message_block" to Toggle("Hchat_message_block_config", "message_block_enable"),
         "message_bubble" to Toggle("Hchat_message_bubble_config", "message_bubble_enable"),
+        "encrypted_message_badge" to Toggle("Hchat_encrypted_message_badge_config", "encrypted_message_badge_enable"),
         "message_forward" to Toggle("Hchat_message_forward_config", "message_forward_enable"),
         "message_text_color" to Toggle("Hchat_message_text_color_config", "message_text_color_enable"),
         "mention_highlight" to Toggle("Hchat_mention_highlight_config", "mention_highlight_enable"),

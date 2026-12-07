@@ -1177,6 +1177,7 @@ internal fun FeatureSettingsPage(
         FakeLocationFeature.ID -> FakeLocationMiuixPage(context, provider, onBack)
         GameEmojiFeature.ID -> GameEmojiMiuixPage(context, provider, onBack)
         MessageBubbleFeature.ID -> MessageBubbleMiuixPage(context, provider, onBack)
+        t.mma.hooks.items.encryptedbadge.EncryptedMessageBadgeFeature.ID -> EncryptedMessageBadgeMiuixPage(context, provider, onBack)
         BackgroundBeautyFeature.ID -> BackgroundBeautyMiuixPage(context, provider, onBack)
         t.mma.hooks.items.backgroundbeauty.MeEntryVisibilityFeature.ID -> MeEntryVisibilityMiuixPage(context, provider, onBack)
         MessageTextColorFeature.ID -> MessageTextColorMiuixPage(context, provider, onBack)
