@@ -22,6 +22,9 @@ internal class FloatingChatHeaderCapsule {
         var backTarget: View? = null
         var moreTarget: View? = null
         var titleTarget: View? = null
+        var backRoot: View? = null
+        var moreRoot: View? = null
+        var titleRoot: View? = null
         val surfaces = arrayOf<View>(back, center, more)
     }
     private val states = WeakHashMap<ViewGroup, State>()
@@ -52,33 +55,21 @@ internal class FloatingChatHeaderCapsule {
     fun apply(header: ViewGroup, transparency: Int = -1, excluded: View? = null, surfaceColor: Int? = null,
               shadowStrength: Int = FloatingChatHeaderShadow.DEFAULT_STRENGTH): Boolean {
         if (closed) return false
-        if (header.width <= 0 || header.height <= 0) return fail(header, shadowStrength)
-        if (!supportsHost()) return fail(header, shadowStrength)
+        if (header.width <= 0 || header.height <= 0) return fail(header, shadowStrength, excluded)
+        if (!supportsHost()) return fail(header, shadowStrength, excluded)
         fun named(name: String): View? {
             val id = resourceId(header, name, "id")
             return if (id == 0) null else header.findViewById<View>(id)
         }
-        val nativeBack = named("actionbar_up_indicator") ?: return fail(header, shadowStrength)
-        val nativeTitle = named("obn") as? TextView ?: return fail(header, shadowStrength)
-        val menu = named("coy") as? ViewGroup ?: return fail(header, shadowStrength)
-        val nativeMore = findVerifiedMore(menu, header) ?: return fail(header, shadowStrength)
-        if (!nativeBack.isClickable || nativeBack.visibility != View.VISIBLE) return fail(header, shadowStrength)
-        if (nativeTitle.text.isNullOrBlank()) return fail(header, shadowStrength)
+        val nativeBack = named("actionbar_up_indicator") ?: return fail(header, shadowStrength, excluded)
+        val nativeTitle = named("obn") as? TextView ?: return fail(header, shadowStrength, excluded)
+        val menu = named("coy") as? ViewGroup ?: return fail(header, shadowStrength, excluded)
+        val nativeMore = findVerifiedMore(menu, header) ?: return fail(header, shadowStrength, excluded)
+        if (!nativeBack.isClickable || nativeBack.visibility != View.VISIBLE) return fail(header, shadowStrength, excluded)
+        if (nativeTitle.text.isNullOrBlank()) return fail(header, shadowStrength, excluded)
         val state = states[header] ?: create(header).also { states[header] = it }
-        if (state.backTarget !== nativeBack) {
-            state.backTarget = nativeBack
-            state.back.setOnClickListener { nativeBack.performClick() }
-        }
-        if (state.moreTarget !== nativeMore) {
-            state.moreTarget = nativeMore
-            state.more.setOnClickListener { nativeMore.performClick() }
-        }
-        val titleAction = clickableAncestor(nativeTitle, header)
-        if (state.titleTarget !== titleAction) {
-            state.titleTarget = titleAction
-            state.center.setOnClickListener { titleAction?.performClick() }
-        }
-        state.center.isClickable = titleAction != null
+        if (!repairPresentation(header, state)) return false
+        bindTargets(header, state, nativeBack, nativeMore, nativeTitle)
         val dark = header.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
         val ink = if (dark) Color.WHITE else 0xFF191D21.toInt()
         state.back.ink = ink; state.more.ink = ink; if (state.title.currentTextColor != ink) state.title.setTextColor(ink)
@@ -94,15 +85,7 @@ internal class FloatingChatHeaderCapsule {
         val suffix = (named("obr") as? TextView)?.takeIf { it.visibility == View.VISIBLE }?.text?.toString().orEmpty()
         val title = rawTitle + suffix
         if (state.title.text.toString() != title) state.title.text = title
-        for (i in 0 until header.childCount) {
-            val child = header.getChildAt(i)
-            if (child === state.row || child === excluded) continue
-            state.hidden.getOrPut(child) { ChildState(child.alpha, child.importantForAccessibility) }
-            if (child.alpha != 0f) child.alpha = 0f
-            if (child.importantForAccessibility != View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS) child.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        }
-        if (header.background != null) header.background = null
-        if (header.getChildAt(header.childCount - 1) !== state.row) state.row.bringToFront()
+        hideNativeChildren(header, state, excluded)
 
         return true
     }
@@ -113,10 +96,124 @@ internal class FloatingChatHeaderCapsule {
             FloatingChatHeaderShadow.apply(surface, strength, (surface.background as GradientDrawable).cornerRadius)
         }
     }
-    private fun fail(header: ViewGroup, shadowStrength: Int): Boolean {
-        // Native menu/title rebuilding is transient. Keep an installed capsule and
-        // apply appearance changes even while its native click targets are rebuilding.
-        val state = states[header]?.takeIf { it.row.parent === header } ?: return false
+    // Ownership survives native removeAllViews. Queries never resolve native trees.
+    fun hasPresentation(header: ViewGroup): Boolean = !closed && states.containsKey(header)
+
+    fun needsRecovery(header: ViewGroup): Boolean {
+        if (closed) return false
+        val state = states[header] ?: return false
+        return header.background != null || nativeRootNeedsRecovery(state.backRoot, header) ||
+            nativeRootNeedsRecovery(state.moreRoot, header) || nativeRootNeedsRecovery(state.titleRoot, header) ||
+            state.row.parent !== header || state.row.visibility != View.VISIBLE ||
+            state.row.alpha != 1f || state.row.layoutParams?.height != state.baseHeight ||
+            (state.row.height <= 0 && !state.row.isLayoutRequested) ||
+            (state.backTarget != null && !isNativeTarget(state.backTarget, header)) ||
+            (state.moreTarget != null && !isNativeTarget(state.moreTarget, header)) ||
+            (state.titleTarget != null && !isNativeTarget(state.titleTarget, header))
+    }
+
+    private fun bindTargets(header: ViewGroup, state: State, nativeBack: View,
+                            nativeMore: View, nativeTitle: View) {
+        state.backRoot = nativeRoot(nativeBack, header)
+        state.moreRoot = nativeRoot(nativeMore, header)
+        state.titleRoot = nativeRoot(nativeTitle, header)
+        if (state.backTarget !== nativeBack) {
+            state.backTarget = nativeBack
+            state.back.setOnClickListener { if (isNativeTarget(nativeBack, header)) nativeBack.performClick() }
+        }
+        if (state.moreTarget !== nativeMore) {
+            state.moreTarget = nativeMore
+            state.more.setOnClickListener { if (isNativeTarget(nativeMore, header)) nativeMore.performClick() }
+        }
+        val titleAction = clickableAncestor(nativeTitle, header)
+        if (state.titleTarget !== titleAction) {
+            state.titleTarget = titleAction
+            state.center.setOnClickListener { if (isNativeTarget(titleAction, header)) titleAction?.performClick() }
+        }
+        state.back.isClickable = true
+        state.more.isClickable = true
+        state.center.isClickable = titleAction != null
+    }
+
+    private fun nativeRoot(target: View, header: ViewGroup): View? {
+        var current = target
+        while (current.parent !== header) current = current.parent as? View ?: return null
+        return current
+    }
+
+    private fun nativeRootNeedsRecovery(root: View?, header: ViewGroup): Boolean =
+        root != null && root.parent === header &&
+            (root.alpha != 0f || root.importantForAccessibility != View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS)
+
+    private fun isNativeTarget(target: View?, header: ViewGroup): Boolean {
+        var current = target ?: return false
+        if (!current.isEnabled || !current.isClickable || current.visibility != View.VISIBLE) return false
+        while (current !== header) {
+            current = current.parent as? View ?: return false
+        }
+        return target !== header
+    }
+
+    private fun repairPresentation(header: ViewGroup, state: State): Boolean {
+        if (closed || states[header] !== state || state.baseHeight <= 0) return false
+        // Move only our own row, never native children or another header's surface.
+        if (state.row.parent !== header) {
+            (state.row.parent as? ViewGroup)?.removeView(state.row)
+            header.addView(state.row, FrameLayout.LayoutParams(-1, state.baseHeight, Gravity.TOP))
+        }
+        val lp = state.row.layoutParams
+        if (lp.height != state.baseHeight) {
+            lp.height = state.baseHeight
+            state.row.layoutParams = lp
+        }
+        if (state.row.visibility != View.VISIBLE) state.row.visibility = View.VISIBLE
+        if (state.row.alpha != 1f) state.row.alpha = 1f
+        // A laid-out zero-height row with correct LP needs one new measure/layout,
+        // not another LP write every frame while that pass is pending.
+        if (state.row.height <= 0 && !state.row.isLayoutRequested) state.row.requestLayout()
+        return true
+    }
+
+    private fun hideNativeChildren(header: ViewGroup, state: State, excluded: View?) {
+        // A statistics label may have been hidden before it became the exclusion.
+        excluded?.let { child ->
+            state.hidden.remove(child)?.let { old ->
+                child.alpha = old.alpha
+                child.importantForAccessibility = old.accessibility
+            }
+        }
+        for (i in 0 until header.childCount) {
+            val child = header.getChildAt(i)
+            if (child === state.row || child === excluded) continue
+            state.hidden.getOrPut(child) { ChildState(child.alpha, child.importantForAccessibility) }
+            if (child.alpha != 0f) child.alpha = 0f
+            if (child.importantForAccessibility != View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS) child.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        }
+        if (header.background != null) header.background = null
+        val last = header.getChildAt(header.childCount - 1)
+        if (last !== state.row && last !== excluded) state.row.bringToFront()
+    }
+
+    private fun fail(header: ViewGroup, shadowStrength: Int, excluded: View?): Boolean {
+        // Missing native anchors are a transient rebuild, not loss of module ownership.
+        val state = states[header] ?: return false
+        if (!repairPresentation(header, state)) return false
+        if ((state.backTarget != null || state.back.isClickable) && !isNativeTarget(state.backTarget, header)) {
+            state.backTarget = null
+            state.back.setOnClickListener(null)
+            state.back.isClickable = false
+        }
+        if ((state.moreTarget != null || state.more.isClickable) && !isNativeTarget(state.moreTarget, header)) {
+            state.moreTarget = null
+            state.more.setOnClickListener(null)
+            state.more.isClickable = false
+        }
+        if ((state.titleTarget != null || state.center.isClickable) && !isNativeTarget(state.titleTarget, header)) {
+            state.titleTarget = null
+            state.center.setOnClickListener(null)
+            state.center.isClickable = false
+        }
+        hideNativeChildren(header, state, excluded)
         applyShadows(header, state, shadowStrength)
         return true
     }
@@ -198,7 +295,7 @@ internal class FloatingChatHeaderCapsule {
         listOf(header, state.row, state.back, state.more, state.center).forEach { view ->
             releaseSafely { FloatingChatCardVisuals.releasePresentation(view) }
         }
-        releaseSafely { header.removeView(state.row) }
+        releaseSafely { (state.row.parent as? ViewGroup)?.removeView(state.row) }
         releaseSafely {
             val lp = header.layoutParams
             if (lp.height != state.originalHeight) { lp.height = state.originalHeight; header.layoutParams = lp }
@@ -210,6 +307,7 @@ internal class FloatingChatHeaderCapsule {
         }
         state.hidden.clear()
         state.backTarget = null; state.moreTarget = null; state.titleTarget = null
+        state.backRoot = null; state.moreRoot = null; state.titleRoot = null
         releaseSafely { state.back.setOnClickListener(null) }
         releaseSafely { state.more.setOnClickListener(null) }
         releaseSafely { state.center.setOnClickListener(null) }

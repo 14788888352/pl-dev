@@ -17,10 +17,12 @@ class HeaderPresentationContracts(unittest.TestCase):
         capsule = source("floatingchat/FloatingChatHeaderCapsule.kt")
         self.assertIn('fun supportsHost(): Boolean = hostVersionName() == "8.0.78"', capsule)
         self.assertIn('fun usesLegacyPresentation(): Boolean = hostVersionName()?.let { it != "8.0.78" } == true', capsule)
-        self.assertIn("if (!supportsHost()) return fail(header, shadowStrength)", capsule)
-        self.assertIn("val state = states[header]?.takeIf { it.row.parent === header } ?: return false", capsule)
+        self.assertIn("if (!supportsHost()) return fail(header, shadowStrength, excluded)", capsule)
+        self.assertIn("if (!repairPresentation(header, state)) return false", capsule)
+        self.assertIn("hideNativeChildren(header, state, excluded)", capsule)
+        self.assertNotIn("takeIf { it.row.parent === header }", capsule)
         self.assertIn("applyShadows(header, state, shadowStrength)", capsule)
-        self.assertIn('val nativeMore = findVerifiedMore(menu, header) ?: return fail(header, shadowStrength)', capsule)
+        self.assertIn('val nativeMore = findVerifiedMore(menu, header) ?: return fail(header, shadowStrength, excluded)', capsule)
 
     def test_single_legacy_gate_controls_surface_shadow_and_clip(self):
         header = source("floatingchat/ChatHeaderMount.kt")
@@ -37,7 +39,7 @@ class HeaderPresentationContracts(unittest.TestCase):
         for fragment in ["nativeBack.performClick()", "nativeMore.performClick()", "titleAction?.performClick()",
                          "Configuration.UI_MODE_NIGHT_YES", "0xE6242424", "0xE6F7F7F7",
                          "FloatingChatOpacity.color(", "header.background = state.background",
-                         "view.alpha = old.alpha", "header.removeView(state.row)"]:
+                         "view.alpha = old.alpha", "(state.row.parent as? ViewGroup)?.removeView(state.row)"]:
             self.assertIn(fragment, capsule)
         self.assertLess(capsule.index("FloatingChatCardVisuals.ownPresentation(header)"),
                         capsule.index("header.addView(row,"))

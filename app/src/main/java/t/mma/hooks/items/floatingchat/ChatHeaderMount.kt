@@ -119,6 +119,14 @@ internal class HeaderRuntime(private val context: FeatureContext) {
     private var installed = false
     private val headerClass = "androidx.appcompat.widget.ActionBarContainer"
     private val layoutClass = "com.tencent.mm.pluginsdk.ui.chat.ChattingUILayout"
+    private val presentationWatch = HeaderPresentationWatch(
+        damaged = { layout, header ->
+            !headerBelongsToLayout(layout, header) || !header.isAttachedToWindow ||
+                (states[header]?.reparented == true && header.parent === layout) ||
+                capsule.needsRecovery(header) || statisticsSurface.needsRecovery(header)
+        },
+        repair = ::scheduleApply
+    )
 
     fun refreshVisibleOnMain() {
         if (!closed) configHandler.post { if (!closed) refreshVisible() }
@@ -305,13 +313,26 @@ internal class HeaderRuntime(private val context: FeatureContext) {
         // Inherited ViewGroup lifecycle hooks can receive unrelated page instances.
         if (layout.javaClass.name != layoutClass) return
         val tracker = layoutTrackers.getOrPut(layout) { HeaderLayoutTracker() }
-        if (tracker.preDraw != null || !layout.isAttachedToWindow) return
+        if (!layout.isAttachedToWindow) return
         val observer = layout.viewTreeObserver
+        tracker.preDraw?.let { queued ->
+            if (tracker.preDrawObserver === observer && observer.isAlive) return
+            tracker.preDrawObserver?.takeIf { it.isAlive }?.removeOnPreDrawListener(queued)
+            if (observer.isAlive) observer.removeOnPreDrawListener(queued)
+            tracker.preDraw = null
+            tracker.preDrawObserver = null
+        }
+        if (!observer.isAlive) return
         val listener = object : android.view.ViewTreeObserver.OnPreDrawListener {
             override fun onPreDraw(): Boolean {
                 if (closed) return true
                 if (observer.isAlive) observer.removeOnPreDrawListener(this)
-                if (tracker.preDraw === this) tracker.preDraw = null
+                val currentObserver = layout.viewTreeObserver
+                if (currentObserver !== observer && currentObserver.isAlive) currentObserver.removeOnPreDrawListener(this)
+                if (tracker.preDraw === this) {
+                    tracker.preDraw = null
+                    tracker.preDrawObserver = null
+                }
                 if (layout.isAttachedToWindow && layout.isShown) apply(layout) else restore(layout)
                 // Reparenting, top inset and capsule creation request another layout.
                 // Never expose the old bounds in the same frame as these mutations.
@@ -326,14 +347,48 @@ internal class HeaderRuntime(private val context: FeatureContext) {
             }
         }
         tracker.preDraw = listener
+        tracker.preDrawObserver = observer
         observer.addOnPreDrawListener(listener)
     }
 
     private fun disposeLayoutTracker(layout: ViewGroup) {
-        layoutTrackers.remove(layout)?.preDraw?.let { listener ->
-            runCatching { layout.viewTreeObserver.removeOnPreDrawListener(listener) }
+        presentationWatch.remove(layout)
+        layoutTrackers.remove(layout)?.let { tracker ->
+            tracker.preDraw?.let { listener ->
+                runCatching {
+                    tracker.preDrawObserver?.takeIf { it.isAlive }?.removeOnPreDrawListener(listener)
+                    val current = layout.viewTreeObserver
+                    if (current.isAlive) current.removeOnPreDrawListener(listener)
+                }
+            }
         }
         tipsCardBottoms.remove(layout)
+    }
+
+    private fun headerBelongsToLayout(layout: ViewGroup, header: View): Boolean {
+        var current: View? = header
+        while (current != null) {
+            if (current === layout) return true
+            current = current.parent as? View
+        }
+        val state = states[header] ?: return false
+        return state.reparented && state.originalParent === layout &&
+            layout.parent != null && header.parent === layout.parent
+    }
+
+    private fun resolveHeader(layout: ViewGroup): View? {
+        val cached = headersByLayout[layout]
+        val native = find(layout) { it.javaClass.name == headerClass }
+        if (native != null && native !== cached) {
+            headersByLayout.remove(layout)
+            // A replacement native bar is authoritative. Never reinsert its retired
+            // predecessor into the rebuilt layout while releasing our presentation.
+            cached?.let { releaseSafely { restoreView(it, reattach = false) } }
+            headersByLayout[layout] = native
+            return native
+        }
+        return cached?.takeIf { it.isAttachedToWindow && headerBelongsToLayout(layout, it) }
+            ?: native?.also { headersByLayout[layout] = it }
     }
 
     private fun apply(sourceLayout: ViewGroup) {
@@ -350,23 +405,22 @@ internal class HeaderRuntime(private val context: FeatureContext) {
             return
         }
         // Never select an activity's shared ActionBarContainer from rootView.
-        val header = headersByLayout[layout]?.takeIf { it.isAttachedToWindow }
-            ?: find(layout) { it.javaClass.name == headerClass }?.also { headersByLayout[layout] = it }
-            ?: run {
-                return
-            }
+        val header = resolveHeader(layout) ?: return
         fun named(name: String): View? {
             val id = resourceId(layout, name)
             return if (id != 0) layout.findViewById<View>(id) else null
         }
         val titleId = resourceId(layout, "obn")
-        val title = if (titleId != 0) header.findViewById<TextView>(titleId) else null
+        val group = header as? ViewGroup ?: return
+        val nativeTitle = if (titleId != 0) header.findViewById<TextView>(titleId) else null
         if (named("bki")?.javaClass?.name != CHATTING_CONTENT_CLASS ||
-            named("k52")?.javaClass?.name != "com.tencent.mm.pluginsdk.ui.chat.ChatFooter" || title == null) {
-            restore(layout)
+            named("k52")?.javaClass?.name != "com.tencent.mm.pluginsdk.ui.chat.ChatFooter") {
+            // Native menu/content replacement is not a chat exit. Keep owned state;
+            // layout/attach and the registered header watch schedule a later repair.
             return
         }
-        val group = header as? ViewGroup ?: return
+        presentationWatch.bind(layout, group)
+        val title = nativeTitle ?: capsule.titleAnchor(group) ?: return
         val floating = isEnabled()
         if (presentationModes[group]?.let { it != floating } == true) {
             statisticsSurface.restore(group)
@@ -392,7 +446,7 @@ internal class HeaderRuntime(private val context: FeatureContext) {
         val state = states[header] ?: createState(header) ?: return
         if (isWindowBar(header, layout)) {
             enableWindowOverlay(header, layout)
-        } else if (!state.reparented && !reparentHeader(layout, header, state)) return
+        } else if ((!state.reparented || header.parent === layout) && !reparentHeader(layout, header, state)) return
         // ss.xml stacks the native bar above bqh. Reparenting removes that bar's
         // height, but fitSystemWindows still leaves a status-bar-sized top pad.
         // Remove that remaining reservation only after the bar is an overlay.
@@ -934,6 +988,7 @@ internal class HeaderRuntime(private val context: FeatureContext) {
     }
 
     private fun restore(layout: ViewGroup) {
+        presentationWatch.remove(layout)
         releaseSafely { restoreChatListTopInset(layout) }
         releaseSafely { restoreChatTopInset(layout) }
         releaseSafely { restoreChatStatusWrapper(layout) }
@@ -951,7 +1006,7 @@ internal class HeaderRuntime(private val context: FeatureContext) {
         }
         releaseWindowOverlay(layout)
     }
-    private fun restoreView(view: View) {
+    private fun restoreView(view: View, reattach: Boolean = true) {
         (view as? ViewGroup)?.let { statisticsSurface.restore(it); presentationModes.remove(it) }
         releaseSafely { (view as? ViewGroup)?.let(capsule::restore) }
         releaseSafely { FloatingChatActionBarBackgrounds.restore(view) }
@@ -961,12 +1016,12 @@ internal class HeaderRuntime(private val context: FeatureContext) {
         releaseSafely {
             if (state.reparented) {
                 (view.parent as? ViewGroup)?.removeView(view)
-                state.originalParent.addView(
+                if (reattach) state.originalParent.addView(
                     view,
                     state.originalIndex.coerceAtMost(state.originalParent.childCount),
                     copyLayoutParams(state.originalLayoutParams)
                 )
-            } else {
+            } else if (reattach) {
                 view.layoutParams = copyLayoutParams(state.originalLayoutParams)
             }
         }
@@ -1001,6 +1056,7 @@ internal class HeaderRuntime(private val context: FeatureContext) {
         else configHandler.post { drainPendingRestores() }
     }
     private fun restoreOwnedViews() {
+        releaseSafely { presentationWatch.close() }
         releaseSafely { memberStatistics.close() }
         releaseSafely { statisticsSurface.clear() }
         presentationModes.clear()
@@ -1066,6 +1122,7 @@ internal class HeaderRuntime(private val context: FeatureContext) {
         releaseEntries(tipsContentBackgrounds) { view, background -> view.background = background }
         releaseEntries(layoutTrackers) { layout, tracker ->
             tracker.preDraw?.let { listener ->
+                tracker.preDrawObserver?.takeIf { it.isAlive }?.removeOnPreDrawListener(listener)
                 val observer = layout.viewTreeObserver
                 if (observer.isAlive) observer.removeOnPreDrawListener(listener)
             }
@@ -1129,7 +1186,8 @@ internal class HeaderRuntime(private val context: FeatureContext) {
     private data class HeaderLayoutTracker(
 
         var settlePasses: Int = 0,
-        var preDraw: android.view.ViewTreeObserver.OnPreDrawListener? = null
+        var preDraw: android.view.ViewTreeObserver.OnPreDrawListener? = null,
+        var preDrawObserver: android.view.ViewTreeObserver? = null
     )
 
     private data class TipsCardState(

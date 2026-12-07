@@ -36,6 +36,10 @@ def main():
     assert 'configHandler.removeCallbacksAndMessages(null)' in mount
     assert 'FloatingChatHeaderShadow.releaseOverflow(header)' in capsule
     assert 'applyShadows(header, state, shadowStrength)' in capsule
+    fail = capsule[capsule.index('    private fun fail('):capsule.index('    private fun findVerifiedMore')]
+    assert 'repairPresentation(header, state)' in fail and 'hideNativeChildren(header, state, excluded)' in fail
+    assert 'applyShadows(header, state, shadowStrength)' in fail
+    assert 'takeIf { it.row.parent === header }' not in fail
     assert '阴影强度' in page and 'steps = 99' in page
     assert 'putInt(FloatingChatHeaderShadow.KEY, shadowStrength)' in page
     assert 'backupPreferenceNames(context)' in backup and '.all.forEach' in backup

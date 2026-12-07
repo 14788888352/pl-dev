@@ -24,7 +24,7 @@ import java.util.WeakHashMap
 
 /** Owns the statistics label and height reservation, never native title/menu presentation. */
 internal class GroupMemberStatisticsSurface {
-    private class State(val statistics: TextView, val baseHeight: Int, val originalHeight: Int, val titleRoot: View, val titleHeight: Int) {
+    private class State(val statistics: TextView, val baseHeight: Int, val originalHeight: Int, var titleRoot: View, var titleHeight: Int, var title: TextView) {
         var iconsLoaded = false
         var maleIcon: Drawable? = null
         var femaleIcon: Drawable? = null
@@ -45,7 +45,13 @@ internal class GroupMemberStatisticsSurface {
     private var closed = false
     fun setMemberLoader(loader: (ViewGroup) -> Unit) { memberLoader = loader }
     fun apply(header: ViewGroup, title: TextView?, text: String?, colorOverride: Int? = null, onClick: (() -> Unit)? = null) {
-        if (text == null || title == null) { restore(header); return }
+        if (closed) return
+        if (text == null) { restore(header); return }
+        // Native title replacement can span more than one traversal. Retain the
+        // last valid state until a title in this host is available again.
+        val currentTitle = title?.takeIf { titleRoot(header, it) != null }
+            ?: states[header]?.title?.takeIf { titleRoot(header, it) != null }
+            ?: return
         val state = states.getOrPut(header) {
             val label = TextView(header.context).apply {
                 setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f)
@@ -54,8 +60,7 @@ internal class GroupMemberStatisticsSurface {
                 background = GradientDrawable().apply { cornerRadius = dp(header, 24).toFloat() }
                 visibility = View.INVISIBLE
             }
-            var titleRoot: View = title
-            while (titleRoot.parent is View && titleRoot.parent !== header) titleRoot = titleRoot.parent as View
+            val titleRoot = titleRoot(header, currentTitle)!!
             val titleHeight = titleRoot.layoutParams.height
             val titleParams = titleRoot.layoutParams
             titleParams.height = header.height
@@ -64,13 +69,29 @@ internal class GroupMemberStatisticsSurface {
             val baseHeight = header.height
             FloatingChatCardVisuals.ownPresentation(label)
             header.addView(label, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
-            State(label, baseHeight, originalHeight, titleRoot, titleHeight)
+            State(label, baseHeight, originalHeight, titleRoot, titleHeight, currentTitle)
         }
+        val currentRoot = titleRoot(header, currentTitle)!!
+        if (state.titleRoot !== currentRoot) {
+            val previousParams = state.titleRoot.layoutParams
+            previousParams.height = state.titleHeight
+            state.titleRoot.layoutParams = previousParams
+            state.titleRoot = currentRoot
+            state.titleHeight = currentRoot.layoutParams.height
+        }
+        // Native layout-param updates can also reuse the same title root.
+        val titleParams = currentRoot.layoutParams
+        if (titleParams.height != state.baseHeight) {
+            titleParams.height = state.baseHeight
+            currentRoot.layoutParams = titleParams
+        }
+        state.title = currentTitle
+        GroupMemberStatisticsLabelHost.ensure(header, state.statistics)
         val dark = header.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
         val prefs = t.mma.preferences.HchatStorage.preferences(header.context, "Hchat_global_config")
         val capsuleColor = colorOverride ?: prefs.getInt(GroupMemberStatisticsRuntime.COLOR_KEY, GroupMemberStatisticsRuntime.DEFAULT_COLOR)
         val friendsOnly = prefs.getBoolean(GroupMemberStatisticsRuntime.FRIENDS_ONLY_KEY, false)
-        applyStatistics(header, state, text, if (dark) Color.WHITE else 0xFF191D21.toInt(), title, capsuleColor)
+        applyStatistics(header, state, text, if (dark) Color.WHITE else 0xFF191D21.toInt(), currentTitle, capsuleColor)
         val memberClick: (() -> Unit)? = onClick ?: if (friendsOnly) {
             { memberLoader?.invoke(header) }
         } else null
@@ -90,9 +111,24 @@ internal class GroupMemberStatisticsSurface {
         val titleParams = state.titleRoot.layoutParams
         titleParams.height = state.titleHeight
         state.titleRoot.layoutParams = titleParams
-        header.removeView(state.statistics)
+        (state.statistics.parent as? ViewGroup)?.removeView(state.statistics)
         val lp = header.layoutParams
         if (lp.height != state.originalHeight) { lp.height = state.originalHeight; header.layoutParams = lp }
+    }
+    /** Constant-time check of owned nodes; the shared mount owns event scheduling. */
+    fun needsRecovery(header: ViewGroup): Boolean {
+        val state = states[header] ?: return false
+        return GroupMemberStatisticsLabelHost.needsRecovery(header, state.statistics) ||
+            state.titleRoot.parent !== header || state.title.parent == null ||
+            state.titleRoot.layoutParams.height != state.baseHeight
+    }
+    private fun titleRoot(header: ViewGroup, title: TextView): View? {
+        var root: View = title
+        repeat(24) {
+            if (root.parent === header) return root
+            root = root.parent as? View ?: return null
+        }
+        return null
     }
     fun label(header: ViewGroup): View? = states[header]?.statistics
     fun clear() {

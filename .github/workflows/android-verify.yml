@@ -11,12 +11,12 @@ on:
       version_name:
         description: 安装包版本名称
         required: true
-        default: '5.6.6'
+        default: '5.6.7'
         type: string
       version_code:
         description: 安装包版本编号
         required: true
-        default: '503'
+        default: '504'
         type: string
 
 permissions:
@@ -32,7 +32,7 @@ jobs:
         with:
           fetch-depth: 0
       - name: 检查补丁空白
-        run: git diff --check cb84d78de56b6f3c96d27562b7294f046eb68a23 HEAD
+        run: git diff --check 44e06cbcf9d38d79773d320b31fc725b876ef1e9 HEAD
       - name: 配置 JDK
         uses: actions/setup-java@v4
         with:
@@ -85,6 +85,10 @@ jobs:
             scripts/test_mention_lazy_readers.py
             scripts/test_native_conversation_window_scope.py
             scripts/test_floating_header_shadow.py
+            scripts/test_header_presentation_watch.py
+            scripts/test_header_capsule_recovery.py
+            scripts/test_group_statistics_recovery.py
+            scripts/test_header_hook_lifecycle.py
             scripts/test_message_details_observer_allocations.py
             scripts/test_background_chrome_scan_budget.py
             scripts/test_background_chrome_scope.py

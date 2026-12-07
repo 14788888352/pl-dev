@@ -37,38 +37,66 @@ internal class GroupMemberStatisticsRuntime(private val changed: () -> Unit) : A
     private var friendsOnly = false
     private var pageApi: WeChatChatPageApi? = null
     private var subscription: WeChatChatPageApi.Subscription? = null
+    private var memberGeneration = 0L
+    private var subscriptionGeneration = 0L
     private val detach = object : View.OnAttachStateChangeListener {
-        override fun onViewAttachedToWindow(view: View) = Unit
-        override fun onViewDetachedFromWindow(view: View) { if (header.get() === view) reset() }
+        override fun onViewAttachedToWindow(view: View) {
+            if (!closed && header.get() === view) changed()
+        }
+        override fun onViewDetachedFromWindow(view: View) {
+            // Reparenting is not a room exit. Keep statistics and the in-flight read.
+            if (header.get() === view) cancelMembers()
+        }
+    }
+    private fun cancelMembers() {
+        memberGeneration++
+        memberTask?.cancel(true)
+        memberTask = null
+        loadingMembers = false
+    }
+    private fun moveHeader(view: ViewGroup) {
+        if (header.get() === view) return
+        cancelMembers()
+        header.get()?.removeOnAttachStateChangeListener(detach)
+        header = WeakReference(view)
+        view.addOnAttachStateChangeListener(detach)
     }
 
     fun bind(view: ViewGroup, enabled: Boolean, friendsOnly: Boolean = false): String? {
         this.friendsOnly = friendsOnly
         if (closed) return null
         if (!enabled) { stop(); return null }
-        val api = WeChatApis.chatPage()
+        val api = WeChatApis.chatPage() ?: return null
         if (pageApi !== api) {
+            reset()
             subscription?.unsubscribe()
             pageApi = api
+            val subscriptionTicket = ++subscriptionGeneration
             subscription = api?.subscribe { event ->
                 main.post {
-                    if (!closed) {
-                        if (event.isExit()) reset()
+                    if (!closed && subscriptionGeneration == subscriptionTicket && pageApi === api) {
+                        // A delayed exit for the previous room must not erase a new binding.
+                        if (event.isExit() && (event.talker.isBlank() || event.talker == room)) reset()
                         changed()
                     }
                 }
             }
         }
         val current = api?.currentTalker().orEmpty()
+        // Unknown identity never exposes the previous room, but does not destroy
+        // its valid snapshot during a transient API gap. Explicit exit still resets.
+        if (current.isBlank()) return null
         if (!current.endsWith("@chatroom") && !current.endsWith("@im.chatroom")) {
             reset()
             return null
         }
-        if (room == current && header.get() === view) return text
+        if (room == current) {
+            moveHeader(view)
+            return text
+        }
         reset()
         room = current
-        header = WeakReference(view)
-        view.addOnAttachStateChangeListener(detach)
+        moveHeader(view)
         text = "男 — · 女 — · 未知 — · 好友 —"
         val ticket = generation
         val worker = executor ?: ThreadPoolExecutor(2, 2, 15, TimeUnit.SECONDS,
@@ -79,8 +107,10 @@ internal class GroupMemberStatisticsRuntime(private val changed: () -> Unit) : A
             val result = try { WeChatApis.contacts()?.getGroupMemberStatistics(current) }
             catch (error: Throwable) { HLog.e("[Hchat:群员性别好友统计] 读取失败", error); null }
             if (!Thread.currentThread().isInterrupted) main.post {
-                if (closed || generation != ticket || room != current || header.get()?.isAttachedToWindow != true) return@post
+                if (closed || generation != ticket || room != current) return@post
+                // Detached headers can reattach after completion; publish into room memory.
                 text = result?.let { "男 ${it.male} · 女 ${it.female} · 未知 ${it.unknown} · 好友 ${it.friends}" }
+                    ?: text?.takeIf { it != "男 — · 女 — · 未知 — · 好友 —" }
                     ?: "群员统计暂不可用"
                 task = null
                 changed()
@@ -96,6 +126,7 @@ internal class GroupMemberStatisticsRuntime(private val changed: () -> Unit) : A
         if (current.isBlank() || owner?.isAttachedToWindow != true) return
         loadingMembers = true
         val ticket = generation
+        val memberTicket = ++memberGeneration
         val onlyFriends = friendsOnly
         val worker = executor ?: ThreadPoolExecutor(2, 2, 15, TimeUnit.SECONDS,
             ArrayBlockingQueue<Runnable>(1), { runnable ->
@@ -109,10 +140,10 @@ internal class GroupMemberStatisticsRuntime(private val changed: () -> Unit) : A
                     if (onlyFriends) members.filter { it.isFriend() } else members
                 }
                 if (!Thread.currentThread().isInterrupted) main.post {
-                    if (closed || generation != ticket || room != current ||
-                        header.get() !== owner || !owner.isAttachedToWindow) return@post
+                    if (closed || generation != ticket || memberGeneration != memberTicket || room != current) return@post
                     loadingMembers = false
                     memberTask = null
+                    if (header.get() !== owner || !owner.isAttachedToWindow || pageApi?.currentTalker() != current) return@post
                     FriendDirectDialogs.guard("成员列表回调") {
                         onLoaded(result.getOrNull(), result.exceptionOrNull())
                     }
@@ -128,9 +159,7 @@ internal class GroupMemberStatisticsRuntime(private val changed: () -> Unit) : A
         generation++
         task?.cancel(true)
         task = null
-        memberTask?.cancel(true)
-        memberTask = null
-        loadingMembers = false
+        cancelMembers()
         executor?.queue?.clear()
         header.get()?.removeOnAttachStateChangeListener(detach)
         header.clear()
@@ -138,6 +167,7 @@ internal class GroupMemberStatisticsRuntime(private val changed: () -> Unit) : A
         text = null
     }
     fun stop() {
+        subscriptionGeneration++
         reset()
         subscription?.unsubscribe()
         subscription = null
