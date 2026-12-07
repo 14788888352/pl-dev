@@ -113,11 +113,12 @@ PASS static: 19 exact ownership hunks round-trip, native window/ancestor exclusi
 
 ## 设备复现操作与日志判读
 
-1. 安装统一构建并重启微信进程。
+1. 安装 5.6.5，在 Hchat 设置页 → 诊断 → 运行日志，打开“开启运行日志”并清空旧记录；然后重启微信进程。保持原有沉浸式聊天背景配置。
 2. 首次进入原生“折叠的聊天”：取得 `visible`。
 3. 打开其中真实聊天，再正常返回和侧滑返回：取得 `close`、`return`。
-4. 对同一 instance 关联日志，比较 root statusTop、content 实际父链屏幕 Y、wrapper padding、ActionBarContainer/Toolbar Y、overlay、Drawable padding。
-5. BaseConversationUI 的 `bars` 应保持 false；native 标题/包装层由宿主负责，目标 chat 子树才产生托管 surface。
-6. 若标题仍下沉，将同一 instance 的三阶段几何与当前截图对照，区分父容器位置、原生 padding/fit 消耗、窗口 color-view 与 overlay 模式；依据实际父坐标/inset 进一步定位，不使用固定像素补偿。
+4. 回到运行日志页面，使用“导出日志”保存 `.log` 文件。`HLog.i` 仅进入默认关闭的模块 `RuntimeLogStore`，不同步到 LSPosed；只导出 LSPosed 通常缺少这些 INFO 记录。探针次数在日志关闭时也会消耗，所以开启记录后应重启再复现。
+5. 对同一 instance 关联日志，比较 root statusTop、content 实际父链屏幕 Y、wrapper padding、ActionBarContainer/Toolbar Y、overlay、Drawable padding。
+6. BaseConversationUI 的 `bars` 应保持 false；native 标题/包装层由宿主负责，目标 chat 子树才产生托管 surface。
+7. 若标题仍下沉，将同一 instance 的三阶段几何与当前截图对照，区分父容器位置、原生 padding/fit 消耗、窗口 color-view 与 overlay 模式；依据实际父坐标/inset 进一步定位，不使用固定像素补偿。
 
 本轮对截图问题的可操作结果是：消除可证明的全窗口干预边界，并建立原生页同次运行的限次几何证据入口；视觉问题是否消失以该包设备复测为准。

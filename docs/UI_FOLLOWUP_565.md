@@ -50,3 +50,7 @@ BaseConversationUI 家族完全退出全窗口系统栏颜色、PhoneWindow/Deco
 
 安装本次正式包后重启微信进程；复测图片异步加载、滑出滑回、图库返回、旋转；原生折叠列表首次进入和打开聊天后返回；悬浮标题阴影 0/50/100、键盘与侧滑。
 若原生标题继续下沉，采集同一实例的 `[Hchat:NativeConversationWindow]` visible/close/return 三阶段日志以确认父坐标、inset 消耗与 overlay，当前补丁不使用固定负偏移掩盖未知宿主状态。
+
+采集前进入 Hchat 设置页 → 诊断 → 运行日志，打开“开启运行日志”并清空旧日志，然后重启微信进程；保持原有沉浸式聊天背景配置，执行“首次进入折叠列表 → 打开聊天 → 返回列表”，再回到运行日志页点击“导出日志”。
+`RuntimeLogStore` 默认关闭，`HLog.i` 只写模块运行日志，不同步到 LSPosed；仅提供 LSPosed 日志可能没有所需 INFO 几何记录。探针每实例限次，先复现再打开日志不会补回已丢弃的快照，所以开启后应重启再复现。
+此采集说明依据实际生产 `HLog.java`、`RuntimeLogStore.kt` 与 `RuntimeLogMiuixPage.kt` 核对，没有修改日志默认值或发布 APK。
