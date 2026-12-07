@@ -103,6 +103,31 @@ public class EncryptedMessageProtocolTest {
         check(!ZdyMessageProtocol.attachment("ordinary text " + xml("image.png", "<messageext>"+token+"</messageext>")).file, "literal XML in text");
         check(!ZdyMessageProtocol.attachment("<!DOCTYPE msg [<!ENTITY x SYSTEM 'file:///etc/passwd'>]>"+xml("file.png", "")).file, "external entity excluded");
         check(!ZdyMessageProtocol.token(".hce1_" + String.join("", Collections.nCopies(87,"Z"))), "token flag/canonical validation");
+        String encryptedText = text(compact);
+        String quoteXml = "<msg><appmsg><title><![CDATA[普通回复]]></title><type>57</type><refermsg>" +
+            "<type>1</type><svrid>98765</svrid><content><![CDATA[" + encryptedText + "]]></content>" +
+            "</refermsg></appmsg></msg>";
+        ZdyMessageProtocol.Quote quote = ZdyMessageProtocol.quoted(quoteXml);
+        check(quote != null && quote.type == 1 && quote.serverId == 98765 && quote.title.equals("普通回复") &&
+            ZdyMessageProtocol.text(quote.content), "encrypted quoted text stays in preview");
+        check(!ZdyMessageProtocol.text(quoteXml) && !ZdyMessageProtocol.attachment(quoteXml).file,
+            "ordinary quote reply is not encrypted");
+        String quotedFile = xml("加密.png", "<messageext>" + token + "</messageext>");
+        String fileQuote = quoteXml.replace("<type>1</type>", "<type>49</type>")
+            .replace(encryptedText, quotedFile.replace("]]>", "]]]]><![CDATA[>"));
+        quote = ZdyMessageProtocol.quoted(fileQuote);
+        check(quote != null && token.equals(ZdyMessageProtocol.attachment(quote.content).token), "quoted encrypted file metadata");
+        check(!ZdyMessageProtocol.attachment(fileQuote).file, "file preview metadata never leaks to reply");
+        String escapedFileQuote = quoteXml.replace("<type>1</type>", "<type>49</type>")
+            .replace("<content><![CDATA[" + encryptedText + "]]></content>", "<content>" +
+                quotedFile.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") + "</content>");
+        quote = ZdyMessageProtocol.quoted(escapedFileQuote);
+        check(quote != null && token.equals(ZdyMessageProtocol.attachment(quote.content).token), "escaped quoted file XML");
+        check(ZdyMessageProtocol.quoted(quoteXml.replace("<type>57</type>", "<type>5</type>")) == null, "link with refermsg is not quote");
+        check(ZdyMessageProtocol.quoted(quoteXml.replace("</refermsg>", "<content>duplicate</content></refermsg>")) == null, "duplicate quote content");
+        check(ZdyMessageProtocol.quoted(quoteXml.replace("<content><![CDATA[" + encryptedText + "]]></content>",
+            "<content><title>nested</title></content>")) == null, "nested quote field");
+        check(ZdyMessageProtocol.quoted("ordinary text " + quoteXml) == null, "literal quote XML in text");
         if (args.length > 0) {
             Path directory = Paths.get(args[0]);
             for (File file : directory.toFile().listFiles()) {

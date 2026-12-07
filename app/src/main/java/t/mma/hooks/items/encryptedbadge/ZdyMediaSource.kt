@@ -18,56 +18,97 @@ internal class ZdyMediaSource(private val feature: FeatureContext) {
         val type: Int,
         val content: String,
         val path: String,
-        val native: Any
+        val outgoing: Boolean,
+        val native: Any?
     )
 
-    fun inspect(message: Message): Boolean {
+    data class Inspection(
+        val current: Boolean = false,
+        val quoted: Boolean = false,
+        val quote: ZdyMessageProtocol.Quote? = null
+    )
+
+    fun inspect(message: Message): Inspection {
         if (message.id <= 0 || message.talker.isBlank() ||
-            message.account != WeChatApis.account()?.selfWxId().orEmpty()) return false
-        return when (message.type and 0xFFFF) {
-            1 -> ZdyMessageProtocol.text(body(message))
-            49 -> {
-                val metadata = ZdyMessageProtocol.attachment(message.content)
-                when {
-                    !metadata.file -> false
-                    metadata.token != null -> true
-                    else -> attachmentPath(message, metadata)?.let { path ->
-                        bytes(path, metadata.size)?.use { ZdyMessageProtocol.file(it) }
-                    } == true
+            message.account != WeChatApis.account()?.selfWxId().orEmpty() || !ownsNative(message)) return Inspection()
+        val quote = if (message.type and 0xFFFF == 49) ZdyMessageProtocol.quoted(message.content) else null
+        return Inspection(inspectCurrent(message), quote?.let { inspectQuote(message, it) } == true, quote)
+    }
+
+    private fun inspectCurrent(message: Message): Boolean = when (message.type and 0xFFFF) {
+        1 -> ZdyMessageProtocol.text(body(message))
+        49 -> {
+            var metadata = ZdyMessageProtocol.attachment(message.content)
+            // A just-sent SDK file can have its messageExt only in the persisted record.
+            if (metadata.file && metadata.token == null) {
+                val stored = WeChatApis.message()?.store()?.getMessageById(message.id)
+                if (stored != null && stored.talker == message.talker && stored.type == message.type &&
+                    (message.serverId <= 0 || stored.msgSvrId == message.serverId)) {
+                    val persisted = ZdyMessageProtocol.attachment(stored.content)
+                    if (persisted.file && persisted.title == metadata.title &&
+                        (metadata.attachId.isBlank() || persisted.attachId == metadata.attachId)) metadata = persisted
                 }
             }
-            34 -> voicePath(message)?.let { path -> bytes(path)?.use { ZdyMessageProtocol.voice(it) } } == true
-            3, 43, 62 -> mediaPath(message)?.let { path -> bytes(path)?.use { ZdyMessageProtocol.file(it) } } == true
-            else -> false
+            when {
+                !metadata.file -> false
+                metadata.token != null -> true
+                else -> attachmentPath(message, metadata)?.let { path ->
+                    bytes(path, metadata.size)?.use { ZdyMessageProtocol.file(it) }
+                } == true
+            }
         }
+        34 -> voicePath(message)?.let { path -> bytes(path)?.use { ZdyMessageProtocol.voice(it) } } == true
+        3, 43, 62 -> mediaPath(message)?.let { path -> bytes(path)?.use { ZdyMessageProtocol.file(it) } } == true
+        else -> false
+    }
+
+    private fun inspectQuote(message: Message, quote: ZdyMessageProtocol.Quote): Boolean {
+        val type = quote.type and 0xFFFF
+        if (type == 1 && ZdyMessageProtocol.text(quote.content)) return true
+        if ((type == 49 || type == 6) && ZdyMessageProtocol.attachment(quote.content).token != null) return true
+        if (quote.serverId <= 0) return false
+        val stored = WeChatApis.message()?.store()?.getMessageBySvrId(message.talker, quote.serverId) ?: return false
+        if (stored.talker != message.talker || stored.msgSvrId != quote.serverId || stored.msgId == message.id) return false
+        val storedType = stored.type and 0xFFFF
+        if (storedType != type && !(type == 6 && storedType == 49)) return false
+        val native = WeChatApis.database()?.nativeMessageById(stored.msgId)
+        val original = Message(message.account, stored.msgId, stored.msgSvrId, stored.talker, stored.type,
+            stored.content, stored.imagePath, stored.isOutgoing(), native)
+        if (!ownsNative(original)) return false
+        // Inspect only the original body; a nested quote never decorates this preview.
+        return inspectCurrent(original)
     }
 
     private fun body(message: Message): String {
-        if (!message.talker.endsWith("@chatroom") && !message.talker.endsWith("@im.chatroom")) return message.content
+        if (message.outgoing || (!message.talker.endsWith("@chatroom") && !message.talker.endsWith("@im.chatroom"))) return message.content
         val separator = message.content.indexOf(":\n")
         return if (separator in 1..128) message.content.substring(separator + 2) else message.content
     }
 
-    private fun ownsNative(message: Message): Boolean =
-        number(message.native, "field_msgId") == message.id &&
-            KavaReflector.readField(message.native, "field_talker") == message.talker &&
-            KavaReflector.readField(message.native, "field_content") == message.content
+    private fun ownsNative(message: Message): Boolean {
+        val native = message.native ?: return true // A quoted record was read by talker + server ID.
+        return number(native, "field_msgId") == message.id &&
+            KavaReflector.readField(native, "field_talker") == message.talker &&
+            KavaReflector.readField(native, "field_content") == message.content
+    }
 
     private fun voicePath(message: Message): String? {
         if (!ownsNative(message)) return null
+        val native = message.native
         val name = message.path.ifBlank {
-            (KavaReflector.invokeMethod(message.native, "x0") as? String).orEmpty()
+            native?.let { KavaReflector.invokeMethod(it, "x0") as? String }.orEmpty()
         }
         if (name.isBlank()) return null
         val api = WeChatApis.media()?.voices() ?: return null
-        return api.resolvePath(message.native, name)?.takeIf { it.isNotBlank() }
+        return (if (native != null) api.resolvePath(native, name) else api.resolvePath(name))?.takeIf { it.isNotBlank() }
     }
 
     private fun mediaPath(message: Message): String? {
         if (!ownsNative(message)) return null
         if (message.path.startsWith('/') && File(message.path).isFile) return message.path
+        val native = message.native ?: return null
         return if (message.type and 0xFFFF == 3) {
-            WeChatApis.media()?.images()?.resolveBestAvailablePath(message.native)?.takeIf { it.isNotBlank() }
+            WeChatApis.media()?.images()?.resolveBestAvailablePath(native)?.takeIf { it.isNotBlank() }
         } else {
             WeChatApis.media()?.videos()?.resolvePathToken(message.path)?.takeIf { it.isNotBlank() }
         }

@@ -73,32 +73,65 @@ public final class ZdyMessageProtocol {
         } catch (IllegalArgumentException ignored) { return false; }
     }
 
+    public static final class Quote {
+        public final int type;
+        public final String content, title;
+        public final long serverId;
+        private Quote(int type, String content, String title, long serverId) {
+            this.type = type; this.content = content; this.title = title; this.serverId = serverId;
+        }
+    }
+
+    /** A quote is a separate preview, not encryption metadata for the reply itself. */
+    public static Quote quoted(String raw) {
+        try {
+            Element root = parse(raw), app = app(root);
+            if (app == null || !text(child(app, "type")).equals("57")) return null;
+            Element refer = child(app, "refermsg");
+            if (refer == null) return null;
+            int type = Integer.parseInt(text(child(refer, "type")));
+            String content = text(child(refer, "content"));
+            long serverId = 0;
+            String id = text(child(refer, "svrid"));
+            if (!id.isEmpty()) serverId = Long.parseLong(id);
+            return new Quote(type, content, text(child(app, "title")), Math.max(0, serverId));
+        } catch (Exception ignored) { return null; }
+    }
+
+    private static Element parse(String raw) throws Exception {
+        if (raw == null || raw.length() > 2 * 1024 * 1024) return null;
+        int first = raw.indexOf('<');
+        if (first < 0) return null;
+        String preamble = raw.substring(0, first).trim();
+        if (!preamble.isEmpty() && !preamble.matches("[A-Za-z0-9_@.:+\\-]+:")) return null;
+        String xml = raw.substring(first);
+        String upper = xml.toUpperCase(java.util.Locale.ROOT);
+        if (upper.contains("<!DOCTYPE") || upper.contains("<!ENTITY")) return null;
+        DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+        factory.setExpandEntityReferences(false);
+        factory.setNamespaceAware(false);
+        try { factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true); } catch (Exception ignored) {}
+        try { factory.setFeature("http://xml.org/sax/features/external-general-entities", false); } catch (Exception ignored) {}
+        try { factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false); } catch (Exception ignored) {}
+        javax.xml.parsers.DocumentBuilder parser = factory.newDocumentBuilder();
+        parser.setEntityResolver((a, b) -> { throw new org.xml.sax.SAXException("External entity disabled"); });
+        parser.setErrorHandler(new DefaultHandler() {
+            public void error(org.xml.sax.SAXParseException e) throws org.xml.sax.SAXException { throw e; }
+            public void fatalError(org.xml.sax.SAXParseException e) throws org.xml.sax.SAXException { throw e; }
+        });
+        return parser.parse(new InputSource(new StringReader(xml))).getDocumentElement();
+    }
+
+    private static Element app(Element root) throws IOException {
+        if (root == null) return null;
+        return root.getTagName().equals("msg") ? child(root, "appmsg") :
+            root.getTagName().equals("appmsg") ? root : null;
+    }
+
     /** Current msg/appmsg direct fields only: never inspect description, refermsg, or recorditem. */
     public static Attachment attachment(String raw) {
-        if (raw == null || raw.length() > 2 * 1024 * 1024) return NOT_FILE;
         try {
-            int first = raw.indexOf('<');
-            if (first < 0) return NOT_FILE;
-            String preamble = raw.substring(0, first).trim();
-            if (!preamble.isEmpty() && !preamble.matches("[A-Za-z0-9_@.:+\\-]+:")) return NOT_FILE;
-            String xml = raw.substring(first);
-            String upper = xml.toUpperCase(java.util.Locale.ROOT);
-            if (upper.contains("<!DOCTYPE") || upper.contains("<!ENTITY")) return NOT_FILE;
-            DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
-            factory.setExpandEntityReferences(false);
-            factory.setNamespaceAware(false);
-            try { factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true); } catch (Exception ignored) {}
-            try { factory.setFeature("http://xml.org/sax/features/external-general-entities", false); } catch (Exception ignored) {}
-            try { factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false); } catch (Exception ignored) {}
-            javax.xml.parsers.DocumentBuilder parser = factory.newDocumentBuilder();
-            parser.setEntityResolver((a, b) -> { throw new org.xml.sax.SAXException("External entity disabled"); });
-            parser.setErrorHandler(new DefaultHandler() {
-                public void error(org.xml.sax.SAXParseException e) throws org.xml.sax.SAXException { throw e; }
-                public void fatalError(org.xml.sax.SAXParseException e) throws org.xml.sax.SAXException { throw e; }
-            });
-            Element root = parser.parse(new InputSource(new StringReader(xml))).getDocumentElement();
-            Element app = root.getTagName().equals("msg") ? child(root, "appmsg") :
-                root.getTagName().equals("appmsg") ? root : null;
+            Element root = parse(raw), app = app(root);
             if (app == null) return NOT_FILE;
             String type = text(child(app, "type"));
             Element attach = child(app, "appattach");

@@ -64,6 +64,7 @@ internal class EncryptedMessageBadgeRenderer(private val feature: FeatureContext
                     if (!enabled()) binding.hide()
                     else {
                         binding.badge?.badgeColor = markerColor()
+                        binding.quoteBadge?.badgeColor = markerColor()
                         binding.checkedAt = 0L
                         binding.requestCheck()
                         binding.position()
@@ -103,8 +104,10 @@ internal class EncryptedMessageBadgeRenderer(private val feature: FeatureContext
 
     private fun bind(args: Array<Any?>?) {
         val root = root(args) ?: return
-        val native = args?.firstNotNullOfOrNull { resolveMessage(it,
-            Collections.newSetFromMap(IdentityHashMap<Any, Boolean>()), 0) } ?: return
+        // A recycled holder still carries the previous row's data. Only inspect the bound item.
+        val native = args?.filterNotNull()?.filter { it !is View && rootField(it.javaClass) == null }
+            ?.firstNotNullOfOrNull { resolveMessage(it,
+                Collections.newSetFromMap(IdentityHashMap<Any, Boolean>()), 0) } ?: return
         val snapshot = snapshot(native) ?: return
         if (snapshot.type and 0xFFFF !in setOf(1, 3, 34, 43, 49, 62)) return
         val holder = root.tag?.takeIf { it.javaClass.name.startsWith("com.tencent.mm.ui.chatting.viewitems.") }
@@ -120,7 +123,7 @@ internal class EncryptedMessageBadgeRenderer(private val feature: FeatureContext
         if (id <= 0 || talker.isBlank()) return null
         return ZdyMediaSource.Message(WeChatApis.account()?.selfWxId().orEmpty(), id,
             number(native, "field_msgSvrId"), talker, number(native, "field_type").toInt(),
-            string(native, "field_content"), string(native, "field_imgPath"), native)
+            string(native, "field_content"), string(native, "field_imgPath"), number(native, "field_isSend") == 1L, native)
     }
 
     private inner class Binding(root: View, holder: Any?, val message: ZdyMediaSource.Message) :
@@ -128,19 +131,24 @@ internal class EncryptedMessageBadgeRenderer(private val feature: FeatureContext
         val view = WeakReference(root)
         val holder = WeakReference(holder)
         var badge: LockBadge? = null
-        var encrypted = false
+        var quoteBadge: LockBadge? = null
+        var inspection = ZdyMediaSource.Inspection()
         var checkedAt = 0L
         var pending = false
         var disposed = false
         private var observer: ViewTreeObserver? = null
         private val rootPosition = IntArray(2)
         private val anchorPosition = IntArray(2)
+        private var quoteTarget = WeakReference<View>(null)
         private val retry = Runnable { requestCheck() }
 
         fun current(): Boolean {
             val root = view.get() ?: return false
+            val native = message.native ?: return false
             return !closed && !disposed && root.getTag(R.id.hchat_encrypted_badge_message_id) === this &&
-                message.account == WeChatApis.account()?.selfWxId().orEmpty()
+                message.account == WeChatApis.account()?.selfWxId().orEmpty() &&
+                number(native, "field_msgId") == message.id && string(native, "field_talker") == message.talker &&
+                string(native, "field_content") == message.content
         }
         fun attach() {
             val root = view.get() ?: return
@@ -163,7 +171,7 @@ internal class EncryptedMessageBadgeRenderer(private val feature: FeatureContext
         override fun onPreDraw(): Boolean {
             if (!current() || !enabled()) hide()
             else {
-                if (encrypted) show()
+                show()
                 if (!pending && SystemClock.uptimeMillis() - checkedAt >= CHECK_INTERVAL_MS) requestCheck()
                 position()
             }
@@ -177,15 +185,17 @@ internal class EncryptedMessageBadgeRenderer(private val feature: FeatureContext
             main.removeCallbacks(retry)
             runCatching {
                 worker.execute {
-                    val result = if (!closed) runCatching { media.inspect(message) }.getOrDefault(false) else false
+                    val result = if (!closed) runCatching { media.inspect(message) }.getOrDefault(ZdyMediaSource.Inspection())
+                        else ZdyMediaSource.Inspection()
                     if (closed) return@execute
                     main.post {
                         pending = false
                         if (!current()) return@post
                         checkedAt = SystemClock.uptimeMillis()
-                        encrypted = result
+                        inspection = result
+                        quoteTarget.clear()
                         if (enabled() && view.get()?.isAttachedToWindow == true) {
-                            if (result) show() else hide()
+                            show()
                             position()
                             main.postDelayed(retry, CHECK_INTERVAL_MS)
                         }
@@ -197,27 +207,43 @@ internal class EncryptedMessageBadgeRenderer(private val feature: FeatureContext
             }
         }
         private fun show() {
-            if (badge != null || !current() || !enabled()) return
+            if (!current() || !enabled()) return
             val root = view.get() ?: return
-            badge = LockBadge(root.resources.displayMetrics.density, markerColor()).also { root.overlay.add(it) }
-            root.setTag(R.id.hchat_encrypted_badge_state, this)
+            fun update(drawable: LockBadge?, visible: Boolean): LockBadge? {
+                if (!visible) { drawable?.let { root.overlay.remove(it) }; return null }
+                return drawable ?: LockBadge(root.resources.displayMetrics.density, markerColor()).also { root.overlay.add(it) }
+            }
+            badge = update(badge, inspection.current)
+            quoteBadge = update(quoteBadge, inspection.quoted)
+            root.setTag(R.id.hchat_encrypted_badge_state, if (badge != null || quoteBadge != null) this else null)
         }
         fun hide() {
             val root = view.get()
             badge?.let { root?.overlay?.remove(it) }
+            quoteBadge?.let { root?.overlay?.remove(it) }
             badge = null
+            quoteBadge = null
             root?.setTag(R.id.hchat_encrypted_badge_state, null)
         }
         fun position() {
-            val drawable = badge ?: return
             val root = view.get() ?: return
-            val anchor = anchor(root, holder.get()) ?: run { drawable.setBounds(0, 0, 0, 0); return }
-            if (!anchor.isShown || root.width <= 0 || root.height <= 0) return
+            if (root.width <= 0 || root.height <= 0) return
+            badge?.let { position(it, root, anchor(root, holder.get())) }
+            quoteBadge?.let { drawable ->
+                val target = quoteTarget.get()?.takeIf { it.isShown && inside(it, root) }
+                    ?: quoteAnchor(root, inspection.quote)?.also { quoteTarget = WeakReference(it) }
+                position(drawable, root, target)
+            }
+        }
+        private fun position(drawable: LockBadge, root: View, target: View?) {
+            val anchor = target?.takeIf { it.isShown && it.width > 0 && it.height > 0 }
+                ?: run { drawable.setBounds(0, 0, 0, 0); return }
             root.getLocationOnScreen(rootPosition)
             anchor.getLocationOnScreen(anchorPosition)
             val size = (22f * root.resources.displayMetrics.density).toInt().coerceAtLeast(1)
             if (root.width < size || root.height < size) return
-            val x = (anchorPosition[0] - rootPosition[0] + anchor.width - size / 2).coerceIn(0, root.width - size)
+            val edge = if (message.outgoing) -size / 2 else anchor.width - size / 2
+            val x = (anchorPosition[0] - rootPosition[0] + edge).coerceIn(0, root.width - size)
             val y = (anchorPosition[1] - rootPosition[1] - size / 3).coerceIn(0, root.height - size)
             if (drawable.bounds.left != x || drawable.bounds.top != y || drawable.bounds.width() != size) {
                 drawable.setBounds(x, y, x + size, y + size)
@@ -257,6 +283,58 @@ internal class EncryptedMessageBadgeRenderer(private val feature: FeatureContext
         bodyIds.forEach { id -> valid(root.findViewById(id))?.let { return it } }
         return null
     }
+    /** Locate the separate quoted preview instead of putting its lock on the ordinary reply. */
+    private fun quoteAnchor(root: View, quote: ZdyMessageProtocol.Quote?): View? {
+        quote ?: return null
+        val candidates = ArrayList<View>()
+        fun collect(view: View) {
+            if (view !== root && view.isShown && view.width > 0 && view.height > 0 &&
+                (view.id in bodyIds || view.background != null || view is android.widget.TextView ||
+                    view.javaClass.name.endsWith("MMNeat7extView"))) candidates += view
+            if (view is ViewGroup) for (i in 0 until view.childCount) collect(view.getChildAt(i))
+        }
+        collect(root)
+        val title = visibleText(quote.title)
+        val reply = candidates.firstOrNull { title.isNotEmpty() && visibleText(viewText(it)) == title }
+        val previews = candidates.filter { candidate ->
+            candidate !== reply && (reply == null || !inside(reply, candidate) && !inside(candidate, reply))
+        }
+        val expected = visibleText(if (quote.type and 0xFFFF == 1) quote.content
+            else ZdyMessageProtocol.attachment(quote.content).title)
+        val matching = if (expected.isNotEmpty()) previews.filter { candidate ->
+            visibleText(viewText(candidate)).let { it == expected || it.endsWith(":$expected") || it.endsWith("：$expected") }
+        } else emptyList()
+        val match = matching.minByOrNull { it.width.toLong() * it.height }
+        if (match != null) {
+            val target = match
+            var parent = target.parent as? View
+            while (parent != null && parent !== root && parent !== reply &&
+                (reply == null || !inside(reply, parent))) {
+                if (parent.background != null) return parent
+                parent = parent.parent as? View
+            }
+            return target
+        }
+        if (reply == null) return null
+        val replyPosition = IntArray(2).also(reply::getLocationOnScreen)
+        return previews.filter { candidate ->
+            if (candidate.background == null || candidate.width < reply.resources.displayMetrics.density * 40) false
+            else IntArray(2).also(candidate::getLocationOnScreen)[1] >= replyPosition[1] + reply.height
+        }.minByOrNull { it.width.toLong() * it.height }
+    }
+    private fun viewText(view: View): String {
+        (KavaReflector.invokeMethod(view, "a") as? CharSequence)?.let { return it.toString() }
+        (view as? android.widget.TextView)?.text?.let { return it.toString() }
+        (KavaReflector.readField(view, "x") as? CharSequence)?.let { return it.toString() }
+        if (view is ViewGroup) {
+            return (0 until view.childCount).joinToString("") { viewText(view.getChildAt(it)) }
+        }
+        return view.contentDescription?.toString().orEmpty()
+    }
+    private fun visibleText(value: String): String = buildString(value.length) {
+        for (char in value) if (char !in '\u200B'..'\u200F' && char !in '\u2060'..'\u2063' &&
+            char != '\uFEFF' && char != '\uFFFC' && !char.isWhitespace()) append(char)
+    }
     private fun inside(view: View, root: View): Boolean {
         var parent = view.parent
         var depth = 0
@@ -289,15 +367,15 @@ internal class EncryptedMessageBadgeRenderer(private val feature: FeatureContext
         return null
     }
     private fun resolveMessage(source: Any?, visited: MutableSet<Any>, depth: Int): Any? {
-        if (source == null || source is View || depth > 4 || !visited.add(source)) return null
+        if (source == null || source is View || source is Collection<*> || source is Map<*, *> ||
+            depth > 4 || !visited.add(source)) return null
         val type = source.javaClass
         if (nativeClasses.getOrPut(type) {
-                KavaReflector.findFieldRecursive(type, "field_msgId") != null &&
-                    KavaReflector.findFieldRecursive(type, "field_content") != null &&
-                    KavaReflector.findFieldRecursive(type, "field_talker") != null
+                listOf("field_msgId", "field_msgSvrId", "field_type", "field_isSend", "field_content", "field_talker")
+                    .all { KavaReflector.findFieldRecursive(type, it) != null }
             }) return source
-        if (source is Collection<*>) return source.firstNotNullOfOrNull { resolveMessage(it, visited, depth + 1) }
-        if (type.name.startsWith("java.") || type.name.startsWith("android.")) return null
+        if (type.name.startsWith("java.") || type.name.startsWith("android.") ||
+            type.name.startsWith("androidx.") || rootField(type) != null) return null
         val fields = nestedFields.getOrPut(type) {
             val result = ArrayList<Field>()
             var current: Class<*>? = type

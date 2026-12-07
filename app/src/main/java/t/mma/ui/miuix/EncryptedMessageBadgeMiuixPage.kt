@@ -57,7 +57,7 @@ internal fun EncryptedMessageBadgeMiuixPage(
                     SwitchRow(
                         checked = enabled,
                         title = "加密消息标记",
-                        summary = "在加密文本、语音、图片和伪装附件右上角显示小锁",
+                        summary = "加密消息和引用中的加密内容显示小锁：收到的在右上角，发出的在左上角",
                         onCheckedChange = {
                             enabled = it
                             prefs.edit().putBoolean(EncryptedMessageBadgeSettings.KEY_ENABLE, it).apply()
@@ -71,7 +71,7 @@ internal fun EncryptedMessageBadgeMiuixPage(
                     SettingsCard {
                         ColorPickerRow(
                             title = "锁标记颜色",
-                            summary = "选择右上角圆形底色",
+                            summary = "选择小锁的圆形底色",
                             value = color,
                             allowGradient = false,
                             onReset = {
