@@ -215,7 +215,7 @@ class HostState(val activity:Activity) {
  val originalNavigationBarDividerColor:Int?=activity.window.navigationBarDividerColor
  val originalNavigationBarContrast:Boolean?=activity.window.isNavigationBarContrastEnforced
 }
-class Runtime {
+internal class Runtime {
  val context=Context();var destroyed=false;var backgroundRenderingEnabled=true
  val hookedMembers=mutableSetOf<java.lang.reflect.Member>();val hookResources=FeatureResourceScope()
  val CHAT_ACTIVITY="com.tencent.mm.ui.chatting.ChattingUI"

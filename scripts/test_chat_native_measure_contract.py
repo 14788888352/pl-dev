@@ -83,7 +83,7 @@ def assert_contract(source, repo=None):
         for filename in RETIRED:
             assert not (repo / PRODUCTION / filename).exists(), f'dead source retained: {filename}'
         workflow = (repo / '.github/workflows/android-verify.yml').read_text(encoding='utf-8')
-        assert 'python3 scripts/test_chat_native_measure_contract.py' in workflow
+        assert 'scripts/test_chat_native_measure_contract.py' in workflow
         for filename in ('test_chat_input_underlay.py', 'test_chat_input_image_measure_guard.py', 'check_chat_input_sdk.py'):
             assert not (repo / 'scripts' / filename).exists(), f'dead test retained: {filename}'
             assert filename not in workflow

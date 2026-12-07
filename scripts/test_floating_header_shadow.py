@@ -65,7 +65,7 @@ internal class RuntimeConfigHarness(val livePrefs: android.content.SharedPrefere
     libs = args.kotlin_lib
     stdlibs = sorted(libs.glob('kotlin-stdlib-[0-9]*.jar'))
     jars = sorted(p for p in libs.glob('*.jar') if re.match(
-        r'(kotlin-compiler-embeddable-|kotlin-stdlib-|kotlin-reflect-|kotlin-script-runtime-|kotlinx-coroutines-core-jvm-|annotations-|trove4j-)', p.name))
+        r'(kotlin-compiler-embeddable-|kotlin-build-tools-api-|kotlin-stdlib-|kotlin-reflect-|kotlin-script-runtime-|kotlinx-coroutines-core-jvm-|annotations-|trove4j-)', p.name))
     assert stdlibs and any(p.name.startswith('kotlin-compiler-embeddable-') for p in jars), 'Prepare /tmp/pl-kotlin-libs on the verification runner'
     sources = sorted((repo / 'scripts/tests/floating_header_shadow').glob('*.kt'))
     assert sources, 'Missing Android state model'

@@ -70,22 +70,37 @@ jobs:
       - name: 执行图片与标题栏布局回归
         run: |
           set -euo pipefail
-          python3 scripts/test_chat_background_padding_owner.py
-          python3 scripts/test_background_repair_trace.py
-          python3 scripts/test_floating_header_parent_margin.py
-          python3 scripts/test_floating_header_overlay_ownership.py
-          python3 scripts/test_chat_native_measure_contract.py
-          python3 scripts/test_native_conversation_window_scope.py
-          python3 scripts/test_floating_header_shadow.py --kotlin-lib /tmp/pl-kotlin-libs
-          python3 scripts/test_message_details_observer_allocations.py
-          python3 scripts/test_background_chrome_scan_budget.py
-          python3 scripts/test_background_chrome_scope.py
-          python3 scripts/test_background_render_gate.py
-          python3 scripts/check_floating_header_presentation_static.py
-          JSON_JAR=/tmp/backup-json.jar python3 scripts/tests/config_backup/archive.py
-          python3 scripts/test_floating_header_top_inset.py
-          python3 scripts/test_floating_header_viewport_inset.py
-          python3 scripts/test_group_bar_background_geometry.py
+          export JSON_JAR=/tmp/backup-json.jar
+          tests=(
+            scripts/test_chat_background_padding_owner.py
+            scripts/test_background_repair_trace.py
+            scripts/test_floating_header_parent_margin.py
+            scripts/test_floating_header_overlay_ownership.py
+            scripts/test_chat_native_measure_contract.py
+            scripts/test_native_conversation_window_scope.py
+            scripts/test_floating_header_shadow.py
+            scripts/test_message_details_observer_allocations.py
+            scripts/test_background_chrome_scan_budget.py
+            scripts/test_background_chrome_scope.py
+            scripts/test_background_render_gate.py
+            scripts/check_floating_header_presentation_static.py
+            scripts/tests/config_backup/archive.py
+            scripts/test_floating_header_top_inset.py
+            scripts/test_floating_header_viewport_inset.py
+            scripts/test_group_bar_background_geometry.py
+          )
+          failed=0
+          for test in "${tests[@]}"; do
+            echo "::group::$test"
+            if python3 "$test"; then
+              echo "PASS suite: $test"
+            else
+              echo "::error::Regression failed: $test"
+              failed=1
+            fi
+            echo "::endgroup::"
+          done
+          exit "$failed"
       - name: 验证既有加密消息协议
         run: |
           mkdir -p /tmp/encrypted-badge-tests
