@@ -29,7 +29,10 @@ class QuoteAiFeature : BaseFeature() {
         fun schedule() {
             ticket.schedule install@ {
                 synchronized(this) {
-                    if (!alive || subscription != null) return@install true
+                    if (!alive) return@install true
+                    // Image-only setup is independent of AutoCache and file/video locators.
+                    val imagesReady = WeChatApis.media()?.images()?.installNativeDownload(context) == true
+                    if (subscription != null) return@install imagesReady
                     val changes = WeChatApis.message().changes() ?: return@install false
                     if (!changes.isAvailable) return@install false
                     changes.install()
@@ -38,7 +41,7 @@ class QuoteAiFeature : BaseFeature() {
                         // UPDATE includes server acknowledgments, reads and media state changes.
                         if (change.isInsert()) synchronized(this) { runtime?.onMessage(change.message) }
                     }
-                    subscription != null
+                    subscription != null && imagesReady
                 }
             }
         }

@@ -103,8 +103,10 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
                         else -> null
                     }
                     if (imageSource != null) {
-                        publishProgress(session, revision, "读取引用图片")
-                        image = QuoteAiImageSource.prepare(imageSource, taskDirectory)
+                        publishProgress(session, revision, "准备引用原图")
+                        image = QuoteAiImageSource.prepare(imageSource, taskDirectory) { progress ->
+                            publishProgress(session, revision, progress)
+                        }
                     }
                     quotedText = when {
                         image != null -> "[引用图片]"

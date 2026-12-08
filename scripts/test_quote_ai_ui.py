@@ -207,7 +207,7 @@ fun InputRow(title:String,summary:String,value:String,minLines:Int=1,onValueChan
 fun ActionRow(title:String,summary:String,onClick:()->Unit){Ui.actions[title]=onClick;Ui.summaries[title]=summary}
 fun InsetDivider(){}
 internal fun <T> SettingsRouteTransition(targetState:T,label:String,depthOf:(T)->Int,content:(T)->Unit){content(targetState)}
-internal fun PopupChoiceRow(title:String,summary:String,options:List<PopupChoice<String>>,currentValue:String,onValueChanged:(String)->Unit){Ui.choices[title]=options.map{it.value};Ui.choiceActions[title]=onValueChanged}
+internal fun PopupChoiceRow(title:String,summary:String,options:List<PopupChoice<String>>,currentValue:String,onValueChanged:(String)->Unit){Ui.choices[title]=options.map{it.value};Ui.choiceActions[title]=onValueChanged;Ui.summaries[title]=summary}
 ''',
         "QuoteFeature.kt": '''package t.mma.hooks.items.quoteai
 class QuoteAiFeature {companion object {const val ID="quote_ai"}}
@@ -415,7 +415,7 @@ fun main(args:Array<String>)=runBlocking {
  check(darkTitles.all{contrast(it.color as Color,MiuixTheme.colorScheme.background)>=4.5f})
  MiuixTheme.colorScheme.background=Color(0xFFFFFFFF);render()
  check(Ui.choices.getValue("聊天协议")==listOf("openai_chat","openai_responses","anthropic","gemini"))
- check(Ui.choices.getValue("图片协议")==listOf("openai_images","gemini","openai_chat","openai_responses"))
+ check(Ui.choices.getValue("图片协议")==listOf("openai_images","ark_images","gemini","openai_chat","openai_responses"))
  Ui.switches.getValue("显示聊天密钥")(true);render();check(Ui.masked==mapOf("聊天 API 密钥" to false,"图片 API 密钥" to true))
  Ui.switches.getValue("显示图片密钥")(true);render();check(Ui.masked.values.all{!it})
  Ui.switches.getValue("显示聊天密钥")(false);render();check(Ui.masked==mapOf("聊天 API 密钥" to true,"图片 API 密钥" to false))
@@ -529,7 +529,7 @@ fun main(args:Array<String>)=runBlocking {
  check(Ui.masked.values.all{it})
  // Boundary validation calls the production functions with every supported combination.
  for(protocol in listOf("openai_chat","openai_responses","anthropic","gemini")){
-  for(imageProtocol in listOf("openai_images","gemini","openai_chat","openai_responses")){
+  for(imageProtocol in listOf("openai_images","ark_images","gemini","openai_chat","openai_responses")){
    check(quoteAiSettingsValidationError("#AI","#图",expected.copy(protocol=protocol,imageProtocol=imageProtocol),"1")==null)
    check(quoteAiSettingsValidationError("#AI","#图",expected.copy(protocol=protocol,imageProtocol=imageProtocol),"900")==null)
   }
@@ -591,6 +591,31 @@ fun main(args:Array<String>)=runBlocking {
   check(QuoteAiSettings.load(restored)==config && !QuoteAiSettings.isEnabled(restored) && QuoteAiSettings.keyword(restored)=="#测试" && QuoteAiSettings.imageKeyword(restored)=="#画图")
  }
  Memory.reset()
+ // Official legacy Images settings display Ark semantics without rewriting storage.
+ val arkContext=Context(File(base,"ark-ui"),"com.quote.ark.ui")
+ val arkLegacy=expected.copy(imageBaseUrl="https://ark.cn-beijing.volces.com/api/v3/images/generations",
+  imageProtocol="openai_images",imageModel="doubao-seedream-5-5-261028")
+ QuoteAiSettings.save(arkContext,arkLegacy);QuoteAiSettings.saveKeywords(arkContext,"#问","#画")
+ Store.preferences(arkContext,QuoteAiSettings.PREFS_NAME).edit().putBoolean("enabled",true).commit()
+ fun renderArk(){Memory.begin();Ui.clear();QuoteAiMiuixPage(arkContext,provider,{});Memory.end()}
+ renderArk()
+ check(quoteAiConnectionKey(arkLegacy,true).protocol==QuoteAiProtocols.ARK_IMAGES)
+ check(Ui.summaries.getValue("图片协议").contains("火山方舟"))
+ check(Ui.texts.any{"JSON" in it && "/images/generations" in it && "引用原图" in it})
+ check(QuoteAiSettings.load(arkContext)==arkLegacy)
+ Ui.choiceActions.getValue("图片协议")(QuoteAiProtocols.ARK_IMAGES);renderArk()
+ check(QuoteAiSettings.load(arkContext)==arkLegacy)
+ Ui.primary!!.invoke()
+ val arkExplicit=arkLegacy.copy(imageProtocol=QuoteAiProtocols.ARK_IMAGES)
+ check(QuoteAiSettings.load(arkContext)==arkExplicit && Toast.shown.last().contains("已保存"))
+ val arkArchive=File(base,"ark-ui.zip")
+ check(HchatConfigBackup.exportToUri(arkContext,Uri(arkArchive)).items==13)
+ val arkRestored=Context(File(base,"ark-ui-restored"),"com.quote.ark.ui.restored")
+ HchatConfigBackup.importFromUri(arkRestored,Uri(arkArchive))
+ check(QuoteAiSettings.load(arkRestored)==arkExplicit)
+ check(QuoteAiSettings.keyword(arkRestored)=="#问" && QuoteAiSettings.imageKeyword(arkRestored)=="#画")
+ Memory.reset()
+ println("PASS quote-AI Ark UI/storage: explicit protocol; effective official legacy selection; unchanged raw legacy settings; draft-only protocol changes; explicit save and all 13 backup fields restored")
  println("PASS quote-AI production page: separate first-item chat/image keywords; blank/conflict atomic preservation and swapped-pair recovery; independent routing text; 22sp bold blue/orange titles with light/dark contrast; credentials/protocols/models; both keys masked; live keyword/toggle; normalized draft save; searchable model subpages/manual IDs; debounce/manual reload; IO/cancel/stale response/disposal; separate non-generating tests; redacted errors")
  println("PASS quote-AI real Storage/Backup: one-time legacy migration; 13 fields; old custom chat preserved; default image keyword persisted; custom dual keywords and collision migration; independent image fields; enabled/disabled/custom image/explicit blanks round trips; runtime exclusion")
 }

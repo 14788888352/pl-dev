@@ -31,6 +31,23 @@ data class QuoteAiResult(
     val images: List<File> = emptyList()
 )
 
+/** Resolve legacy Images selections only for the official Ark data-plane hosts. */
+object QuoteAiProtocols {
+    const val ARK_IMAGES = "ark_images"
+
+    @JvmStatic
+    fun isOfficialArkHost(host: String): Boolean = host.lowercase() in setOf(
+        "ark.cn-beijing.volces.com", "ark.ap-southeast.bytepluses.com"
+    )
+
+    @JvmStatic
+    fun imageProtocol(protocol: String, baseUrl: String): String {
+        if (protocol != "openai_images") return protocol
+        val host = runCatching { java.net.URI(baseUrl.trim()).host }.getOrNull().orEmpty()
+        return if (isOfficialArkHost(host)) ARK_IMAGES else protocol
+    }
+}
+
 /**
  * Persistent quote-AI settings.
  *

@@ -8,6 +8,9 @@ All generated Kotlin, classes, images and downloaded JARs live in one temporary
 folder. The only host substitutes are Android Context/Storage, Android Base64
 (backed by java.util.Base64), and BitmapFactory (backed by real ImageIO decode).
 The production client, JSON library and OkHttp/okio execute without substitutes.
+Ark cases validate JSON generations, original-image data URLs, endpoint/catalog
+normalization, legacy official-host routing, and one inference on HTTP failure;
+OpenAI multipart edits remain separately covered.
 """
 from __future__ import annotations
 

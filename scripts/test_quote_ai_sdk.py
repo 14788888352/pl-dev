@@ -53,8 +53,17 @@ public final class WeChatMediaApi {public WeChatImageApi images(){return null;}}
 """,
     "WeChatImageApi.java": """package t.mma.hooks.api.media;
 import java.io.File;
+import t.mma.hooks.api.model.WeChatMessage;
+import t.mma.hooks.core.FeatureContext;
 public final class WeChatImageApi {
  public interface DownloadCallback {void onSuccess(File file);void onError(String message);}
+ public synchronized boolean installNativeDownload(FeatureContext context){return false;}
+ public boolean canDownloadForMessage(){return false;}
+ public boolean downloadForMessage(WeChatMessage message){return false;}
+ public boolean downloadForMessage(WeChatMessage message,boolean requireOriginal){return false;}
+ public boolean isDownloadedForMessage(WeChatMessage message){return false;}
+ public boolean isDownloadedForMessage(WeChatMessage message,boolean requireOriginal){return false;}
+ public long originalLengthForMessage(WeChatMessage message){return 0L;}
  public boolean canDownloadCdn(){return false;}
  public boolean sendOriginal(String talker,String imagePath){return false;}
  public String resolveBestAvailablePath(Object nativeMessage){return null;}
@@ -172,6 +181,12 @@ def check_public_signatures() -> int:
         "hooks/api/media/WeChatMediaApi.java": ["public WeChatImageApi images()"],
         "hooks/api/media/WeChatImageApi.java": [
             "public interface DownloadCallback", "void onSuccess(File file)", "void onError(String message)",
+            "public synchronized boolean installNativeDownload(FeatureContext context)",
+            "public boolean canDownloadForMessage()", "public boolean downloadForMessage(WeChatMessage message)",
+            "public boolean downloadForMessage(WeChatMessage message, boolean requireOriginal)",
+            "public boolean isDownloadedForMessage(WeChatMessage message)",
+            "public boolean isDownloadedForMessage(WeChatMessage message, boolean requireOriginal)",
+            "public long originalLengthForMessage(WeChatMessage message)",
             "public boolean canDownloadCdn()", "public boolean sendOriginal(String talker, String imagePath)",
             "public String resolveBestAvailablePath(Object nativeMessage)", "public String resolvePathToken(String token)",
             "public boolean downloadCdn(String md5, String cdnUrl, String aesKey, String savePath, int fileType, int totalLen, DownloadCallback callback)"],

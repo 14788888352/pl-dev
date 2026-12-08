@@ -17,7 +17,6 @@ import java.lang.reflect.Proxy
 /** 微信原生媒体下载入口；描述符由源码锚点定位并按微信运行时缓存。 */
 internal class NativeMediaCache(private val context: FeatureContext) {
     private val cache = DexMethodCache.prefs(context.hostContext(), "Hchat_native_media_cache_v4")
-    @Volatile private var imageConstructor: Constructor<*>? = null
     @Volatile private var fileConstructor: Constructor<*>? = null
     @Volatile private var initAttach: Method? = null
     @Volatile private var downloadVideo: Method? = null
@@ -46,10 +45,7 @@ internal class NativeMediaCache(private val context: FeatureContext) {
     fun install(): Boolean {
         val long = java.lang.Long.TYPE
         val int = Integer.TYPE
-        imageConstructor = constructor("MicroMsg.NetSceneGetMsgImg", "image") {
-            it.size == 6 && it[0] == long && it[1] == long && it[2] == String::class.java &&
-                it[3] == int && it[4].isInterface && it[5] == int
-        }
+        val imageReady = WeChatApis.media()?.images()?.installNativeDownload(context) == true
         fileConstructor = constructor("MicroMsg.NetSceneDownloadAppAttach", "file") {
             it.size == 4 && it[0] == long && it[1] == String::class.java &&
                 it[2] == String::class.java && it[3].isInterface
@@ -109,8 +105,8 @@ internal class NativeMediaCache(private val context: FeatureContext) {
                         DexMethodCache.save(cache, runtime, "attach_file_length", it)
                     }
         }
-        report("原生入口 image=${imageConstructor?.toGenericString()} file=${fileConstructor?.toGenericString()} init=${initAttach?.toGenericString()} video=${downloadVideo?.toGenericString()}")
-        return imageConstructor != null && fileConstructor != null && initAttach != null && downloadVideo != null
+        report("原生入口 image=$imageReady file=${fileConstructor?.toGenericString()} init=${initAttach?.toGenericString()} video=${downloadVideo?.toGenericString()}")
+        return imageReady && fileConstructor != null && initAttach != null && downloadVideo != null
     }
 
     private fun callback(type: Class<*>): Any = Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { proxy, method, args ->
@@ -170,7 +166,7 @@ internal class NativeMediaCache(private val context: FeatureContext) {
     }
     fun complete(message: WeChatMessage): Boolean {
         if (message.msgId <= 0 || message.msgSvrId <= 0) return false
-        val db = WeChatApis.database() ?: return false
+        if (WeChatApis.database() == null) return false
         if (message.isVideo()) {
             val info = WeChatApis.media()?.videos()?.resolveDownloadInfo(message.imagePath) ?: return false
             return info.totalLength > 0 && info.currentLength >= info.totalLength
@@ -184,23 +180,14 @@ internal class NativeMediaCache(private val context: FeatureContext) {
             return attachmentReady(record, message)
         }
         if (message.isImage()) {
-            val cursor = db.rawQuery("SELECT id, reserved1, offset, totalLen FROM ImgInfo2 WHERE msgSvrId=?",
-                arrayOf(message.msgSvrId.toString())) ?: return false
-            val values = cursor.use {
-                if (!it.moveToFirst()) return false
-                longArrayOf(it.getLong(0), it.getLong(1), it.getLong(2), it.getLong(3))
-            }
-            if (values[1] <= 0) return values[3] > 0 && values[2] >= values[3]
-            val hd = db.rawQuery("SELECT offset, totalLen FROM ImgInfo2 WHERE id=?",
-                arrayOf(values[1].toString())) ?: return false
-            return hd.use { it.moveToFirst() && it.getLong(1) > 0 && it.getLong(0) >= it.getLong(1) }
+            return WeChatApis.media()?.images()?.isDownloadedForMessage(message, false) == true
         }
         return false
     }
 
     fun submit(message: WeChatMessage): Boolean {
         if (message.msgId <= 0 || message.msgSvrId <= 0) return false
-        val database = WeChatApis.database() ?: return false
+        if (WeChatApis.database() == null) return false
         if (message.isVideo()) {
             if (message.imagePath.isBlank()) return false
             val info = WeChatApis.media()?.videos()?.resolveDownloadInfo(message.imagePath) ?: return false
@@ -208,23 +195,8 @@ internal class NativeMediaCache(private val context: FeatureContext) {
             return (KavaReflector.invokeOrThrow(downloadVideo, null, message.imagePath) as? Int) == 0
         }
         if (message.isImage()) {
-            // 8.0.78 ImgInfoStorage 的持久化结构和接收查询均已确认：
-            // 入站按 msgSvrId 取 ImgInfo2，reserved1 是高清父图 id。
-            val cursor = database.rawQuery(
-                "SELECT id, reserved1, offset, totalLen FROM ImgInfo2 WHERE msgSvrId=?",
-                arrayOf(message.msgSvrId.toString())
-            ) ?: return false
-            val values = cursor.use {
-                if (!it.moveToFirst()) return false
-                longArrayOf(it.getLong(0), it.getLong(1), it.getLong(2), it.getLong(3))
-            }
-            if (values[0] <= 0) return false
-            val original = values[1] > 0
-            if (!original && values[3] > 0 && values[2] >= values[3]) return true
-            val ctor = imageConstructor ?: return false
-            val scene = KavaReflector.newInstance(ctor, values[0], message.msgId, message.talker,
-                if (original) 1 else 0, callback(ctor.parameterTypes[4]), 0) ?: return false
-            return WeChatApis.network().sendRequest(scene)
+            // Preserve AutoCache's original-or-normal policy through the single public service.
+            return WeChatApis.media()?.images()?.downloadForMessage(message, false) == true
         }
         if (!message.isFile()) return false
         if (fileConstructor == null) return waiting(message, "附件下载构造器未定位")

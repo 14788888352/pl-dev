@@ -7,6 +7,8 @@ import android.text.TextUtils;
 
 import t.mma.dexkit.DexFinder;
 import t.mma.hooks.api.core.WeChatApis;
+import t.mma.hooks.api.model.WeChatMessage;
+import t.mma.hooks.core.FeatureContext;
 import t.mma.hooks.core.HookRegistry;
 import t.mma.utils.KavaReflector;
 
@@ -50,6 +52,8 @@ public final class WeChatImageApi {
     private final Context hostContext;
     private final DexFinder dexFinder;
     private final Logger logger;
+    private volatile WeChatImageDownloadApi nativeDownloads;
+    private final Set<String> nativeDownloadLoggedFailures = ConcurrentHashMap.newKeySet();
     private static final ConcurrentMap<Class<?>, Boolean> marsHookedManagerClasses =
             new ConcurrentHashMap<>();
     private static final ConcurrentMap<Class<?>, java.lang.ref.WeakReference<Object>> marsCdnManagers =
@@ -92,6 +96,67 @@ public final class WeChatImageApi {
         return hostContext != null
                 && dexFinder != null
                 && (dexFinder.sendImageMethod != null || canSendAsyncAppInfo());
+    }
+
+    /** Call from a WARMUP installer under DexInstallScheduler's unified serial gate. */
+    public synchronized boolean installNativeDownload(FeatureContext context) {
+        if (context == null) return false;
+        if (nativeDownloads == null) nativeDownloads = new WeChatImageDownloadApi(context);
+        try {
+            return nativeDownloads.install();
+        } catch (Throwable error) {
+            nativeDownloadFailure("install", error);
+            return false;
+        }
+    }
+
+    public boolean canDownloadForMessage() {
+        WeChatImageDownloadApi downloads = nativeDownloads;
+        return downloads != null && downloads.isAvailable();
+    }
+
+    /** Native original mode is the default; no Activity or gallery preview is required. */
+    public boolean downloadForMessage(WeChatMessage message) {
+        return downloadForMessage(message, true);
+    }
+
+    public boolean downloadForMessage(WeChatMessage message, boolean requireOriginal) {
+        WeChatImageDownloadApi downloads = nativeDownloads;
+        if (downloads == null || message == null) return false;
+        try { return downloads.submit(message, requireOriginal); }
+        catch (Throwable error) {
+            nativeDownloadFailure("submit", error);
+            return false;
+        }
+    }
+
+    public boolean isDownloadedForMessage(WeChatMessage message) {
+        return isDownloadedForMessage(message, true);
+    }
+
+    public boolean isDownloadedForMessage(WeChatMessage message, boolean requireOriginal) {
+        WeChatImageDownloadApi downloads = nativeDownloads;
+        if (downloads == null || message == null) return false;
+        try { return downloads.isDownloaded(message, requireOriginal); }
+        catch (Throwable error) {
+            nativeDownloadFailure("status", error);
+            return false;
+        }
+    }
+
+    /** Positive only for a fully downloaded HD parent, never a completed normal image. */
+    public long originalLengthForMessage(WeChatMessage message) {
+        WeChatImageDownloadApi downloads = nativeDownloads;
+        if (downloads == null || message == null) return 0L;
+        try { return downloads.downloadedLength(message, true); }
+        catch (Throwable error) { nativeDownloadFailure("length", error); return 0L; }
+    }
+
+    private void nativeDownloadFailure(String stage, Throwable error) {
+        // One original stack per stage and API lifetime, never a stack on every 250ms poll.
+        if (nativeDownloadLoggedFailures.add(stage)) {
+            t.mma.utils.HLog.e("[Hchat:NativeImageDownload] stage=" + stage, error);
+        }
     }
 
     public boolean canDownloadCdn() {

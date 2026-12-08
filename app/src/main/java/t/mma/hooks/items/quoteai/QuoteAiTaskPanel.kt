@@ -248,7 +248,7 @@ internal class QuoteAiTaskPanel private constructor(
         errorText.text = task.error
         errorText.visibility = if (task.error.isBlank()) View.GONE else View.VISIBLE
         val isSending = state.sendRequested || task.phase == QuoteAiTaskPhase.SENDING
-        generateToggle.visibility = if (task.imageTask) View.VISIBLE else View.GONE
+        generateToggle.visibility = if (task.imageTask && !state.promptExpanded) View.VISIBLE else View.GONE
         generateToggle.isEnabled = !isSending && task.phase != QuoteAiTaskPhase.SENT
         generateToggle.alpha = if (generateToggle.isEnabled) 1f else .45f
         promptBox.visibility = if (task.imageTask && state.promptExpanded) View.VISIBLE else View.GONE

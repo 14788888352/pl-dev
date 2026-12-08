@@ -43,6 +43,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import t.mma.hooks.items.quoteai.QuoteAiClient
 import t.mma.hooks.items.quoteai.QuoteAiConfig
+import t.mma.hooks.items.quoteai.QuoteAiProtocols
 import t.mma.hooks.items.quoteai.QuoteAiSettings
 import t.mma.preferences.HchatStorage
 import t.mma.ui.FeatureSettingsProvider
@@ -61,6 +62,7 @@ private val quoteAiProtocols = listOf(
 
 private val quoteAiImageProtocols = listOf(
     PopupChoice("OpenAI Images（生图 / 改图）", "openai_images"),
+    PopupChoice("火山方舟 Images（豆包 Seedream）", QuoteAiProtocols.ARK_IMAGES),
     PopupChoice("Gemini 图片", "gemini"),
     PopupChoice("OpenAI Chat 图片", "openai_chat"),
     PopupChoice("OpenAI Responses 图片", "openai_responses")
@@ -70,7 +72,8 @@ private val quoteAiImageProtocols = listOf(
 internal data class QuoteAiConnectionKey(val baseUrl: String, val apiKey: String, val protocol: String)
 
 internal fun quoteAiConnectionKey(config: QuoteAiConfig, image: Boolean) = if (image) {
-    QuoteAiConnectionKey(config.imageBaseUrl.trim(), config.imageApiKey.trim(), config.imageProtocol)
+    QuoteAiConnectionKey(config.imageBaseUrl.trim(), config.imageApiKey.trim(),
+        QuoteAiProtocols.imageProtocol(config.imageProtocol, config.imageBaseUrl))
 } else {
     QuoteAiConnectionKey(config.baseUrl.trim(), config.apiKey.trim(), config.protocol)
 }
@@ -473,6 +476,11 @@ private fun QuoteAiConnectionCard(
             options = protocols, currentValue = key.protocol,
             onValueChanged = { onConfigChange(if (image) config.copy(imageProtocol = it) else config.copy(protocol = it)) }
         )
+        if (image) QuoteAiNote(if (key.protocol == QuoteAiProtocols.ARK_IMAGES) {
+            "方舟生图与改图均发送 JSON 到 /images/generations；改图携带引用原图。官方站点自动使用 /api/v3，旧 OpenAI Images 配置自动兼容；完整接口或网关前缀也可填写。"
+        } else {
+            "方舟 / 豆包 Seedream 服务请选择“火山方舟 Images”；OpenAI 原生改图使用 multipart /images/edits，两种协议分别处理。"
+        })
         InsetDivider()
         InputRow("${label}模型", if (image) "填写图片服务模型 ID，需支持所选协议的生图或改图能力" else "可手动填写模型 ID；询问图片时需支持图像输入", if (image) config.imageModel else config.model) {
             onConfigChange(if (image) config.copy(imageModel = it) else config.copy(model = it))

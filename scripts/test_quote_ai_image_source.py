@@ -48,12 +48,25 @@ class Database {
 ''',
     "WeChatImageApi.kt": '''package t.mma.hooks.api.media
 import java.io.File
+import t.mma.hooks.api.model.WeChatMessage
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 class WeChatImageApi {
     interface DownloadCallback { fun onSuccess(file:File);fun onError(message:String) }
     data class Request(val md5:String,val url:String,val key:String,val path:String,val type:Int,val length:Int)
-    var bestPath=""
+    @Volatile var bestPath=""
+    var nativeReady=false
+    var nativeSubmit=true
+    @Volatile var nativeLength=0L
+    val nativeStatusCalls=java.util.concurrent.atomic.AtomicInteger()
+    var nativeBeforeDownload:(()->Unit)?=null
+    var nativeSubmitted=CountDownLatch(1)
+    val nativeRequests=CopyOnWriteArrayList<WeChatMessage>()
+    fun canDownloadForMessage():Boolean=nativeReady
+    fun originalLengthForMessage(message:WeChatMessage):Long { nativeStatusCalls.incrementAndGet();return nativeLength }
+    fun downloadForMessage(message:WeChatMessage):Boolean {
+        nativeRequests+=message;nativeSubmitted.countDown();nativeBeforeDownload?.invoke();return nativeSubmit
+    }
     var tokenPath=""
     var bestCalls=0
     var tokenCalls=0
@@ -85,6 +98,8 @@ class WeChatImageApi {
     }
     fun reset() {
         bestPath="";tokenPath="";bestCalls=0;tokenCalls=0;canDownload=true;downloadReadyCalls=0
+        nativeReady=false;nativeSubmit=true;nativeLength=0L;nativeBeforeDownload=null
+        nativeSubmitted=CountDownLatch(1);nativeRequests.clear();nativeStatusCalls.set(0)
         submit=true;payload=null;downloadError=false;pending=false;beforeDownload=null;callback=null
         submitted=CountDownLatch(1);requests.clear()
     }

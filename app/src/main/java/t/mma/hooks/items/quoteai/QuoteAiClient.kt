@@ -89,6 +89,14 @@ class QuoteAiClient {
                 }
                 val client = newClient(config) { progress("模型处理中") }
                 val request = when (connection.protocol) {
+                    QuoteAiProtocols.ARK_IMAGES -> {
+                        require(imageTask) { "图像协议需要生成或编辑任务" }
+                        // Ark uses one JSON generations endpoint for both text-to-image and editing.
+                        // Source bytes are sent as a data URL; no edits probe or inference retry is made.
+                        val body = JSONObject().put("model", connection.model).put("prompt", prompt(input))
+                        if (editImage) body.put("image", requireNotNull(image) { "改图需要引用图片" }.dataUrl())
+                        jsonRequest(connection, endpoint(connection.baseUrl, "/images/generations", "/api/v3"), body)
+                    }
                     "openai_images" -> {
                         require(imageTask) { "图像协议需要生成或编辑任务" }
                         if (editImage) {
@@ -183,12 +191,13 @@ class QuoteAiClient {
     }
 
     private fun connection(config: QuoteAiConfig, image: Boolean, requireModel: Boolean = true): Connection {
-        val result = if (image) Connection(config.imageBaseUrl.trim(), config.imageApiKey, config.imageProtocol, config.imageModel.trim())
+        val result = if (image) Connection(config.imageBaseUrl.trim(), config.imageApiKey,
+            QuoteAiProtocols.imageProtocol(config.imageProtocol, config.imageBaseUrl), config.imageModel.trim())
         else Connection(config.baseUrl.trim(), config.apiKey, config.protocol, config.model.trim())
         require(result.baseUrl.isNotBlank()) { if (image) "请配置图像API站点" else "请配置API站点" }
         require(result.key.isNotBlank()) { if (image) "请配置图像API密钥" else "请配置API密钥" }
         if (requireModel) require(result.model.isNotBlank()) { if (image) "请配置图像模型" else "请配置聊天模型" }
-        require(result.protocol in setOf("openai_chat", "openai_responses", "gemini", "openai_images", "anthropic")) { "所选协议暂未支持" }
+        require(result.protocol in setOf("openai_chat", "openai_responses", "gemini", "openai_images", QuoteAiProtocols.ARK_IMAGES, "anthropic")) { "所选协议暂未支持" }
         require(!image || result.protocol != "anthropic") { "Anthropic协议仅支持正文与识图" }
         return result
     }
@@ -292,7 +301,7 @@ class QuoteAiClient {
             checkCancelled()
             val gemini = connection.protocol == "gemini"
             val anthropic = connection.protocol == "anthropic"
-            val url = modelsEndpoint(connection.baseUrl, gemini).newBuilder().apply {
+            val url = modelsEndpoint(connection.baseUrl, gemini, connection.protocol == QuoteAiProtocols.ARK_IMAGES).newBuilder().apply {
                 if (gemini) {
                     setQueryParameter("pageSize", "100")
                     if (cursor.isNotBlank()) setQueryParameter("pageToken", cursor)
@@ -515,14 +524,22 @@ class QuoteAiClient {
         return parsed to prefix
     }
 
-    private fun endpoint(base: String, suffix: String): HttpUrl {
-        val (parsed, path) = cleanPrefix(base)
-        return parsed.newBuilder().encodedPath(path.ifBlank { "/v1" } + suffix).fragment(null).build()
+    private fun apiPrefix(parsed: HttpUrl, path: String, defaultPrefix: String): String {
+        // Official Ark hosts have no /v1 data-plane root. Preserve explicit gateway prefixes
+        // on all other hosts, including gateways exposing Ark JSON at /v1.
+        if (defaultPrefix != "/v1beta" && QuoteAiProtocols.isOfficialArkHost(parsed.host) &&
+            path in setOf("", "/v1")) return "/api/v3"
+        return path.ifBlank { defaultPrefix }
     }
 
-    private fun modelsEndpoint(base: String, gemini: Boolean): HttpUrl {
+    private fun endpoint(base: String, suffix: String, defaultPrefix: String = "/v1"): HttpUrl {
         val (parsed, path) = cleanPrefix(base)
-        return parsed.newBuilder().encodedPath(path.ifBlank { if (gemini) "/v1beta" else "/v1" } + "/models").fragment(null).build()
+        return parsed.newBuilder().encodedPath(apiPrefix(parsed, path, defaultPrefix) + suffix).fragment(null).build()
+    }
+
+    private fun modelsEndpoint(base: String, gemini: Boolean, ark: Boolean): HttpUrl {
+        val defaultPrefix = when { gemini -> "/v1beta"; ark -> "/api/v3"; else -> "/v1" }
+        return endpoint(base, "/models", defaultPrefix)
     }
 
     private fun geminiEndpoint(base: String, model: String): HttpUrl {

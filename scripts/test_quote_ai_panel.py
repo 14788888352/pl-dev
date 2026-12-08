@@ -102,6 +102,7 @@ fun main(args:Array<String>) {
  val second=File(directory,"second").apply{writeText("new2")}
  val image=QuoteAiPanelState(base.copy(imageTask=true,phase=QuoteAiTaskPhase.READY,
   originalImage=old,resultImages=listOf(first,second)))
+ check(!image.promptExpanded)
  check(image.originalImage==old && image.selectedImage==first && image.canSend(first.isFile))
  check(!image.canSend(false))
  check(image.select(1) && image.selectedImage==second && image.selectedIndex==1)
@@ -113,11 +114,11 @@ fun main(args:Array<String>) {
  check(image.busy && image.resultImages.isEmpty())
  // Old same-revision progress/completion must not restore a cleared preview.
  check(image.accept(base.copy(imageTask=true,phase=QuoteAiTaskPhase.READY,originalImage=old,resultImages=listOf(first))))
- check(image.previewCleared && image.originalImage==null && image.resultImages.isEmpty() && !image.canSend(true))
+ check(image.promptExpanded && image.previewCleared && image.originalImage==null && image.resultImages.isEmpty() && !image.canSend(true))
  check(image.accept(base.copy(revision=1,imageTask=true,generationMode=true,originalImage=old)))
  check(!image.previewCleared && !image.generationRequested && image.originalImage==null && image.resultImages.isEmpty())
  check(image.accept(base.copy(revision=1,imageTask=true,generationMode=true,phase=QuoteAiTaskPhase.READY,resultImages=listOf(second))))
- check(image.originalImage==null && image.selectedImage==second && image.canSend(second.isFile))
+ check(image.promptExpanded && image.originalImage==null && image.selectedImage==second && image.canSend(second.isFile))
  check(image.beginSend(true) && !image.beginSend(true) && !image.expandPrompt())
  check(image.accept(image.snapshot.copy(phase=QuoteAiTaskPhase.SENDING)))
  check(image.dismissShouldCancel() && !image.dismissShouldCancel())
@@ -125,6 +126,20 @@ fun main(args:Array<String>) {
  retry.edit("保留");check(retry.beginSend(false))
  check(retry.accept(retry.snapshot.copy(phase=QuoteAiTaskPhase.FAILED)))
  check(retry.draft=="保留" && !retry.sendRequested)
+ // The entry stays hidden after expansion, including rejected startup and failed network retries.
+ val generationRetry=QuoteAiPanelState(base.copy(imageTask=true,phase=QuoteAiTaskPhase.READY,resultImages=listOf(first)))
+ check(!generationRetry.promptExpanded && generationRetry.expandPrompt())
+ check(generationRetry.beginGeneration("初次描述"))
+ generationRetry.generationRejected()
+ check(generationRetry.promptExpanded && !generationRetry.generationRequested && generationRetry.beginGeneration("启动失败重试"))
+ check(generationRetry.accept(base.copy(revision=2,imageTask=true,generationMode=true)))
+ check(generationRetry.promptExpanded && !generationRetry.generationRequested)
+ check(generationRetry.accept(generationRetry.snapshot.copy(phase=QuoteAiTaskPhase.FAILED,error="网络失败")))
+ check(generationRetry.promptExpanded && generationRetry.beginGeneration("网络失败重试"))
+ check(generationRetry.accept(base.copy(revision=3,imageTask=true,generationMode=true,phase=QuoteAiTaskPhase.READY,resultImages=listOf(second))))
+ check(generationRetry.promptExpanded && generationRetry.selectedImage==second && generationRetry.canSend(true))
+ check(!generationRetry.accept(base.copy(revision=2,imageTask=true,phase=QuoteAiTaskPhase.FAILED)) && generationRetry.promptExpanded)
+ check(generationRetry.dismissShouldCancel() && !generationRetry.beginGeneration("已关闭"))
  println("PASS panel production logic: wipe endpoints/middle/clamp + fit-center + sample bounds; busy attach/ready/detach/release; READY/send-once; edit retention; revision isolation; generation clear; selected index; dismiss-once/SENT/CANCELLED")
 }
 '''
@@ -256,6 +271,8 @@ def source_contracts() -> None:
     assert "View.MeasureSpec.AT_MOST" in panel and "ViewGroup.LayoutParams.WRAP_CONTENT" in panel
     assert "setBackgroundBlurRadius" not in panel
     assert "onActivityDestroyed" in panel and "unregisterActivityLifecycleCallbacks" in panel
+    assert "generateToggle.visibility = if (task.imageTask && !state.promptExpanded) View.VISIBLE else View.GONE" in panel
+    assert "promptBox.visibility = if (task.imageTask && state.promptExpanded) View.VISIBLE else View.GONE" in panel
     assert "bitmaps.close()" in panel and "compare.release()" in panel
     assert "inJustDecodeBounds = true" in decoder and "slot.ticket != ticket" in decoder
     assert "worker.shutdownNow()" in decoder and "main.removeCallbacksAndMessages(null)" in decoder

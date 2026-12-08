@@ -90,6 +90,7 @@ jobs:
           export ANDROID_JAR="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/platforms/android-36/android.jar"
           export KOTLIN_LIB_DIR=/tmp/pl-kotlin-libs
           python3 scripts/test_quote_ai_sdk.py
+          python3 scripts/test_wechat_image_download.py
           python3 scripts/test_quote_ai_panel.py
           python3 scripts/test_quote_ai_preview_layout.py
           python3 scripts/test_friend_direct_row_contract.py --self-test

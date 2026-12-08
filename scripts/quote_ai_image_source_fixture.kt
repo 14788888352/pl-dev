@@ -122,6 +122,7 @@ fun main(args: Array<String>) {
     }
     test("trusted native HD parent works with no original CDN metadata", filter) {
         api.bestPath = file(original).absolutePath
+        api.nativeLength = original.size.toLong()
         bytes(prepare(msg(big = "", key = "", hd = 0)))
         eq(api.requests.size, 0, "native original survives absent CDN metadata")
     }
@@ -156,7 +157,7 @@ fun main(args: Array<String>) {
     test("no original gives actionable retry instead of medium fallback", filter) {
         api.tokenPath = file(thumbnail).absolutePath
         val error = failure(msg(big = "", hd = 0))
-        expect(error.message!!.contains("先点开原图") && error.message!!.contains("重试"), "actionable open-original guidance")
+        expect(error.message!!.contains("重试") && !error.message!!.contains("先点开原图"), "automatic-original retry guidance never requires gallery preview")
         eq(api.tokenCalls, 0, "no token fallback")
         eq(api.requests.size, 0, "no medium CDN fallback")
     }
@@ -240,6 +241,7 @@ fun main(args: Array<String>) {
         val oversized = File(directory(), "oversized.png")
         RandomAccessFile(oversized, "rw").use { it.write(thumbnail); it.setLength(LIMIT + 1) }
         api.bestPath = oversized.absolutePath
+        api.nativeLength = LIMIT + 1
         failure(msg(hd = 0), text = "20MB")
         eq(api.requests.size, 0, "oversized native fails before network")
     }
@@ -331,7 +333,7 @@ fun main(args: Array<String>) {
         val error = failure(msg(), output, "超时")
         val elapsed = (System.nanoTime() - start) / 1_000_000
         expect(elapsed in 44_000..50_000, "native CDN wait is 45 seconds, actual ${elapsed}ms")
-        expect(error.message!!.contains("先点开原图"), "timeout retains original retry action")
+        expect(error.message!!.contains("重试"), "timeout retains original retry action")
         api.completeLate(original)
         expect(output.listFiles().orEmpty().isEmpty(), "late timeout callback cleans owned native download")
         oneDownload()
@@ -358,6 +360,101 @@ fun main(args: Array<String>) {
             eq(api.requests.size, 0, "cancel never falls through to CDN")
         } finally { release.countDown(); worker.interrupt(); worker.join(2000) }
     }
+
+    test("native complete HD parent with absent XML length avoids CDN", filter) {
+        api.nativeReady = true
+        api.nativeLength = original.size.toLong()
+        val source = file(original, "native-original")
+        api.bestPath = source.absolutePath
+        bytes(prepare(msg(hd = 0, big = "", key = "")))
+        eq(api.nativeRequests.size, 0, "complete original avoids native resubmission")
+        eq(api.requests.size, 0, "complete original avoids CDN")
+        bytes(source)
+    }
+    test("native download starts with no original XML URL or AES and no gallery preview", filter) {
+        api.nativeReady = true
+        val source = File(directory(), "host-original.png")
+        api.nativeBeforeDownload = { source.writeBytes(original);api.bestPath=source.absolutePath;api.nativeLength=original.size.toLong() }
+        val progress = mutableListOf<String>()
+        val prepared = QuoteAiImageSource.prepare(msg(hd = 0, big = "", key = ""), directory(), progress::add)
+        bytes(prepared)
+        eq(api.nativeRequests.size, 1, "single public message download")
+        eq(api.requests.size, 0, "native download works without CDN metadata")
+        expect(progress.any { it.contains("自动下载") }, "native download progress exposed")
+        bytes(source)
+    }
+    test("native original pending never accepts cached medium with unknown hdlength", filter) {
+        api.nativeReady = true
+        val medium = file(thumbnail, "cached-medium")
+        api.bestPath = medium.absolutePath
+        val output = directory()
+        val result = AtomicReference<File?>()
+        val error = AtomicReference<Throwable?>()
+        val worker = Thread { try { result.set(prepare(msg(hd = 0, big = "", key = ""), output)) } catch (failure:Throwable) { error.set(failure) } }
+        worker.start()
+        try {
+            expect(api.nativeSubmitted.await(2, TimeUnit.SECONDS), "native original request admitted")
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+            while (api.nativeStatusCalls.get() < 3) { expect(System.nanoTime() < deadline, "native worker enters bounded polling");Thread.yield() }
+            expect(worker.isAlive && result.get() == null, "cached medium cannot end pending original wait")
+            eq(api.bestCalls, 0, "medium path is not even resolved before HD completion")
+            val source = file(original, "completed-host-original")
+            api.bestPath = source.absolutePath;api.nativeLength = original.size.toLong()
+            worker.join(3000)
+            expect(!worker.isAlive && error.get() == null, "native completion releases background wait")
+            bytes(result.get()!!)
+            eq(api.requests.size, 0, "no CDN duplicate after native success")
+            expect(medium.readBytes().contentEquals(thumbnail), "host medium cache untouched")
+            eq(output.listFiles().orEmpty().size, 1, "only owned complete snapshot remains")
+        } finally { worker.interrupt();worker.join(2000) }
+    }
+    test("unknown incoming cached source without native HD status uses full CDN", filter) {
+        api.bestPath = file(thumbnail, "unknown-medium").absolutePath
+        bytes(prepare(msg(hd = 0)))
+        oneDownload(0)
+        eq(api.bestCalls, 0, "unknown hdlength never trusts incoming medium")
+    }
+    test("native submission refusal still downloads original CDN", filter) {
+        api.nativeReady = true;api.nativeSubmit = false
+        bytes(prepare(msg()))
+        eq(api.nativeRequests.size, 1, "native original tried exactly once")
+        oneDownload()
+    }
+    test("native cancellation preserves host cache and creates no late task snapshot", filter) {
+        api.nativeReady = true
+        val host = file(thumbnail, "host-owned-medium")
+        api.bestPath = host.absolutePath
+        val output = directory()
+        val error = AtomicReference<Throwable?>()
+        val worker = Thread { try { prepare(msg(hd = 0, big = "", key = ""), output) } catch (failure:Throwable) { error.set(failure) } }
+        worker.start()
+        try {
+            expect(api.nativeSubmitted.await(2, TimeUnit.SECONDS), "native wait entered")
+            worker.interrupt();worker.join(2000)
+            expect(!worker.isAlive && error.get() is InterruptedIOException, "cancel stops native original wait promptly")
+            expect(output.listFiles().orEmpty().isEmpty(), "cancel leaves no owned download/snapshot")
+            expect(host.isFile && host.readBytes().contentEquals(thumbnail), "cancel never deletes WeChat-owned cache")
+            host.writeBytes(original);api.nativeLength = original.size.toLong()
+            expect(output.listFiles().orEmpty().isEmpty(), "late native success never resurrects canceled task")
+            eq(api.requests.size, 0, "cancel never uploads or starts CDN fallback")
+        } finally { worker.interrupt();worker.join(2000) }
+    }
+    test("native 45 second timeout retains full original CDN fallback", filter) {
+        api.nativeReady = true
+        api.bestPath = file(thumbnail, "still-medium").absolutePath
+        val output = directory()
+        val progress = mutableListOf<String>()
+        val start = System.nanoTime()
+        val prepared = QuoteAiImageSource.prepare(msg(), output, progress::add)
+        val elapsed = (System.nanoTime() - start) / 1_000_000
+        expect(elapsed in 44_000..50_000, "native bounded 45 second wait before CDN, actual ${elapsed}ms")
+        bytes(prepared)
+        eq(api.nativeRequests.size, 1, "single native original attempt")
+        oneDownload()
+        expect(progress.any { it.contains("原生下载超时") }, "fallback is visible in task progress")
+        eq(output.listFiles().orEmpty().size, 1, "native timeout/CDN success retains only complete snapshot")
+    }
+
     expect(cases > 0, "test filter matched cases")
     println("RESULT quote AI original source: $cases cases, $assertions assertions, ${failures.size} failures")
     if (failures.isNotEmpty()) throw AssertionError(failures.joinToString("\n"))

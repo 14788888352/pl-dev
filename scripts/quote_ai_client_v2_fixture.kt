@@ -71,6 +71,7 @@ private fun originalInput(): QuoteAiInput = input().copy(imageFile = File(root, 
 
 private fun assertOriginalBody(body: JSONObject, protocol: String) {
     val actual = when (protocol) {
+        QuoteAiProtocols.ARK_IMAGES -> Base64.getDecoder().decode(body.getString("image").substringAfter(','))
         "openai_chat" -> {
             val image = body.getJSONArray("messages").getJSONObject(1).getJSONArray("content")
                 .getJSONObject(1).getJSONObject("image_url")
@@ -105,7 +106,151 @@ private fun assertOriginalBody(body: JSONObject, protocol: String) {
     expect(validation.all { it.sample > 1 }, "validation stays memory-bounded instead of decoding a transmitted thumbnail")
 }
 
+private fun arkEndpoint(base: String, suffix: String): String {
+    val method = QuoteAiClient::class.java.getDeclaredMethod("endpoint", String::class.java, String::class.java, String::class.java)
+    method.isAccessible = true
+    return method.invoke(QuoteAiClient(), base, suffix, "/api/v3").toString()
+}
+
+private fun resolvedImageProtocol(cfg: QuoteAiConfig): String {
+    val method = QuoteAiClient::class.java.getDeclaredMethod("connection", QuoteAiConfig::class.java,
+        Boolean::class.javaPrimitiveType, Boolean::class.javaPrimitiveType)
+    method.isAccessible = true
+    val connection = method.invoke(QuoteAiClient(), cfg, true, false)
+    val field = connection.javaClass.getDeclaredField("protocol")
+    field.isAccessible = true
+    return field.get(connection) as String
+}
+
+private fun runArkCases(filter: String) {
+    val bases = listOf(
+        "" to "/api/v3/images/generations", "/" to "/api/v3/images/generations",
+        "/api/v3" to "/api/v3/images/generations", "/api/v3/" to "/api/v3/images/generations",
+        "/api/v3/images/generations" to "/api/v3/images/generations",
+        "/api/v3/images/edits" to "/api/v3/images/generations",
+        "/gateway/api/v3/images/generations?tenant=one" to "/gateway/api/v3/images/generations?tenant=one",
+        "/v1/images/generations" to "/v1/images/generations"
+    )
+    for ((base, expected) in bases) for (edit in listOf(false, true)) {
+        test("ark JSON ${if (edit) "edit" else "generate"} actual HTTP $base", filter) {
+            LocalHttp { json("""{"data":[{"b64_json":"$b64"}]}""") }.use { server ->
+                val cfg = config(server.url).copy(imageBaseUrl = server.url + base,
+                    imageProtocol = QuoteAiProtocols.ARK_IMAGES, imageApiKey = IMAGE_SECRET)
+                val value = if (edit) input(true, true) else input().copy(generateImage = true,
+                    imageFile = File(root, "ark-quoted-source-that-does-not-exist.png"))
+                images(QuoteAiClient().execute(cfg, value, output()))
+                val request = only(server)
+                eq(request.method, "POST", "Ark inference HTTP method")
+                eq(request.path, expected, "Ark normalized generations path")
+                expect(!request.path.substringBefore('?').endsWith("/images/edits"), "Ark never probes edits")
+                eq(request.header("Authorization"), "Bearer $IMAGE_SECRET", "independent Ark image bearer")
+                expect(request.header("Content-Type").startsWith("application/json"), "Ark always sends JSON, never multipart")
+                val body = request.json()
+                eq(body.getString("model"), "edit-model", "Ark selected image model")
+                prompt(body.getString("prompt"))
+                expect(!body.has("response_format"), "Ark provider-default output format preserved")
+                if (edit) dataUrl(body.getString("image")) else expect(!body.has("image"), "new image omits every quoted source")
+                expect(!body.has("messages") && !body.has("tools") && !body.has("n"), "Ark uses only supported generations fields")
+            }
+        }
+    }
+    for (host in listOf("ark.cn-beijing.volces.com", "ARK.CN-BEIJING.VOLCES.COM", "ark.ap-southeast.bytepluses.com")) {
+        test("ark legacy official Images protocol $host", filter) {
+            val base = "https://$host"
+            val cfg = config(base).copy(imageProtocol = "openai_images")
+            eq(QuoteAiProtocols.imageProtocol("openai_images", base), QuoteAiProtocols.ARK_IMAGES, "official legacy selection resolves before inference")
+            eq(resolvedImageProtocol(cfg), QuoteAiProtocols.ARK_IMAGES, "production connection selects the Ark JSON branch")
+            eq(cfg.imageProtocol, "openai_images", "runtime compatibility leaves existing stored configuration unchanged")
+            for (path in listOf("", "/", "/v1", "/v1/images/edits", "/api/v3", "/api/v3/images/generations", "/api/v3/images/edits")) {
+                eq(arkEndpoint(base + path, "/images/generations"), "https://${host.lowercase()}/api/v3/images/generations", "official bare/root/full endpoint normalization")
+                eq(arkEndpoint(base + path, "/models"), "https://${host.lowercase()}/api/v3/models", "official model list shares the API v3 root")
+            }
+        }
+    }
+    test("ark official URL query and exact host boundary", filter) {
+        eq(arkEndpoint("https://ark.cn-beijing.volces.com/api/v3/images/edits?tenant=one", "/images/generations"),
+            "https://ark.cn-beijing.volces.com/api/v3/images/generations?tenant=one", "existing endpoint query preserved")
+        for (base in listOf("https://ark.cn-beijing.volces.com.evil.invalid/api/v3", "https://notark.cn-beijing.volces.com",
+            "https://relay.example/?upstream=ark.cn-beijing.volces.com", "https://relay.example/ark.cn-beijing.volces.com",
+            "https://ark.cn-beijing.volcengineapi.com")) {
+            eq(QuoteAiProtocols.imageProtocol("openai_images", base), "openai_images", "only official data-plane host triggers compatibility")
+            eq(resolvedImageProtocol(config(base)), "openai_images", "similar URLs retain OpenAI multipart semantics")
+        }
+        eq(QuoteAiProtocols.imageProtocol("gemini", "https://ark.cn-beijing.volces.com"), "gemini", "explicit unrelated protocol stays explicit")
+    }
+    test("ark path alone never converts a third-party OpenAI edit", filter) {
+        LocalHttp { json("""{"data":[{"b64_json":"$b64"}]}""") }.use { server ->
+            images(QuoteAiClient().execute(config(server.url).copy(imageBaseUrl = server.url + "/api/v3"), input(true, true), output()))
+            val request = only(server)
+            eq(request.path, "/api/v3/images/edits", "third-party explicit prefix preserved")
+            expect(request.header("Content-Type").startsWith("multipart/form-data"), "genuine OpenAI multipart edit preserved")
+        }
+    }
+    test("ark missing edit image fails before HTTP and generate flag wins", filter) {
+        LocalHttp { json("""{"data":[{"b64_json":"$b64"}]}""") }.use { server ->
+            val cfg = config(server.url).copy(imageProtocol = QuoteAiProtocols.ARK_IMAGES)
+            failure(cfg, input(false, true))
+            eq(server.requests.size, 0, "Ark missing edit source makes zero inference calls")
+            images(QuoteAiClient().execute(cfg, QuoteAiInput("/generate 新图片", "", File(root, "missing-ark.png"), true, true), output()))
+            val request = only(server)
+            eq(request.path, "/api/v3/images/generations", "explicit generate takes precedence")
+            expect(!request.json().has("image"), "generate never reads the missing quote source")
+        }
+    }
+    for (status in listOf(400, 404, 408, 503, 307)) test("ark HTTP $status never falls back retries or duplicates inference", filter) {
+        LocalHttp { json("""{"data":[{"b64_json":"$b64"}]}""") }.use { target ->
+            LocalHttp { json("""{"error":{"message":"temporary"}}""", status)
+                .copy(headers = mapOf("Retry-After" to "0", "Location" to target.url + "/images/edits")) }.use { server ->
+                val cfg = config(server.url).copy(imageProtocol = QuoteAiProtocols.ARK_IMAGES)
+                expect(failure(cfg, input(true, true)).contains(status.toString()), "Ark HTTP status remains truthful")
+                eq(only(server).path, "/api/v3/images/generations", "one generations request even on failure")
+                eq(target.requests.size, 0, "no redirected or fallback inference")
+            }
+        }
+    }
+    test("ark disconnect never repeats generation", filter) {
+        LocalHttp { Reply(disconnect = true) }.use { server ->
+            failure(config(server.url).copy(imageProtocol = QuoteAiProtocols.ARK_IMAGES), input(true, true))
+            eq(only(server).path, "/api/v3/images/generations", "disconnected Ark inference occurs once")
+        }
+    }
+    for ((base, expected) in listOf("" to "/api/v3/models", "/api/v3" to "/api/v3/models",
+        "/api/v3/images/generations" to "/api/v3/models", "/api/v3/images/edits" to "/api/v3/models",
+        "/gateway/api/v3/images/generations?tenant=one" to "/gateway/api/v3/models?tenant=one",
+        "/v1/images/generations" to "/v1/models")) {
+        test("ark actual model discovery and test GET only $base", filter) {
+            LocalHttp { json(catalog("ark_images", listOf("edit-model", "second-image", "edit-model"))) }.use { server ->
+                val cfg = config(server.url).copy(imageProtocol = QuoteAiProtocols.ARK_IMAGES,
+                    imageBaseUrl = server.url + base, imageApiKey = IMAGE_SECRET)
+                eq(QuoteAiClient().fetchModels(cfg.copy(imageModel = ""), true), listOf("edit-model", "second-image"), "Ark models normalize and deduplicate")
+                expect(QuoteAiClient().testConnection(cfg, true).contains("连接成功"), "Ark test validates selected catalog model")
+                eq(server.requests.size, 2, "only fetch and test catalog requests")
+                server.requests.forEach { request ->
+                    eq(request.path, expected, "same Ark model-list root")
+                    modelAuth(request, "ark_images", IMAGE_SECRET)
+                }
+            }
+        }
+    }
+    test("ark settings save load preserve explicit and legacy image protocol", filter) {
+        HchatStorage.reset()
+        val context = Context()
+        for (protocol in listOf("openai_images", QuoteAiProtocols.ARK_IMAGES)) {
+            val cfg = config("https://chat.example/v1").copy(imageBaseUrl = "https://ark.cn-beijing.volces.com/api/v3",
+                imageProtocol = protocol, imageApiKey = IMAGE_SECRET)
+            QuoteAiSettings.save(context, cfg)
+            QuoteAiSettings.saveKeywords(context, "#问", "#画")
+            val before = HchatStorage.preferences(context, QuoteAiSettings.PREFS_NAME).commits
+            eq(QuoteAiSettings.load(context), cfg, "all saved fields and raw image protocol survive")
+            eq(resolvedImageProtocol(cfg), QuoteAiProtocols.ARK_IMAGES, "both new and legacy Ark configuration execute the JSON branch")
+            eq(HchatStorage.preferences(context, QuoteAiSettings.PREFS_NAME).commits, before, "runtime alias resolution makes no silent persistent migration")
+        }
+        HchatStorage.reset()
+    }
+}
+
 internal fun runV2Cases(filter: String) {
+    runArkCases(filter)
     for (protocol in listOf("openai_chat", "openai_responses", "anthropic", "gemini")) {
         test("original full-resolution $protocol HTTP input preserves every byte", filter) {
             BitmapFactory.reset()
@@ -117,7 +262,7 @@ internal fun runV2Cases(filter: String) {
             }
         }
     }
-    for (protocol in listOf("openai_chat", "openai_responses", "gemini", "openai_images")) {
+    for (protocol in listOf("openai_chat", "openai_responses", "gemini", "openai_images", QuoteAiProtocols.ARK_IMAGES)) {
         test("original full-resolution $protocol edit input preserves every byte", filter) {
             BitmapFactory.reset()
             LocalHttp { json("""{"data":[{"b64_json":"$b64"}]}""") }.use { server ->

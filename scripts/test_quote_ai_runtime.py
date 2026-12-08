@@ -171,7 +171,7 @@ class QuoteAiClient {
 }
 object QuoteAiImageSource {
  val prepared=CopyOnWriteArrayList<WeChatMessage>()
- fun prepare(message:WeChatMessage,dir:File):File {prepared+=message;return File(dir,"quoted").also{it.writeText("original image")}}
+ fun prepare(message:WeChatMessage,dir:File,onProgress:(String)->Unit={}):File {prepared+=message;onProgress("正在自动下载引用原图");return File(dir,"quoted").also{it.writeText("original image")}}
 }
 ''',
     "Panel.kt": '''package t.mma.hooks.items.quoteai
@@ -692,6 +692,9 @@ def main() -> None:
         feature = (BASE / "QuoteAiFeature.kt").read_text(encoding="utf-8")
         assert "changes.subscribe" in feature and "change.isInsert()" in feature
         assert "message().observe()" not in feature and "MessageMenu" not in feature
+        assert "DexInstallScheduler.Stage.WARMUP" in feature and "installNativeDownload(context)" in feature
+        assert "subscription != null && imagesReady" in feature
+        assert "if (subscription != null) return@install imagesReady" in feature
         print("PASS one insert-only observation source, no message menu")
     finally:
         after = source_hashes(checked)

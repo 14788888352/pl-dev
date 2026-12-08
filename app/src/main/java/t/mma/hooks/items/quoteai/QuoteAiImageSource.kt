@@ -12,27 +12,33 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
-/** Uses only the account-aware original/HD image API, never an imgPath thumbnail resolver. */
+/** Uses only complete originals/HD parents; a cached medium image is never a download result. */
 internal object QuoteAiImageSource {
     private const val LIMIT = 20L * 1024 * 1024
 
-    fun prepare(message: WeChatMessage, directory: File): File {
+    fun prepare(message: WeChatMessage, directory: File, onProgress: (String) -> Unit = {}): File {
         checkInterrupted()
-        val api = WeChatApis.media()?.images() ?: throw IOException("原图接口未就绪，请先点开原图后重试")
+        val api = WeChatApis.media()?.images() ?: throw IOException("原图接口未就绪，请稍后重试")
         val image = message.getImageMsg()
         val expectedLength = image?.bigLength?.coerceAtLeast(0)?.toLong() ?: 0L
         if (expectedLength > LIMIT) throw ImageTooLargeException()
         if (!directory.isDirectory && !directory.mkdirs()) throw IOException("原图缓存目录创建失败")
-
-        if (message.msgId > 0) {
+        val nativeReady = message.msgId > 0 && message.msgSvrId > 0 && api.canDownloadForMessage()
+        var native = if (message.msgId > 0) WeChatApis.database()?.nativeMessageById(message.msgId) else null
+        fun nativeSnapshot(): File? {
             checkInterrupted()
-            val native = WeChatApis.database()?.nativeMessageById(message.msgId)
-            if (native != null) {
-                // This API resolves an original or its HD parent, including materialized VFS paths.
-                val path = api.resolveBestAvailablePath(native)
-                if (!path.isNullOrBlank()) snapshot(File(path), directory, expectedLength)?.let { return it }
-            }
+            val completeLength = if (message.msgId > 0) api.originalLengthForMessage(message) else 0L
+            // An incoming cached medium file must not win while the original is still downloading.
+            if (nativeReady && completeLength <= 0) return null
+            if (expectedLength <= 0 && completeLength <= 0 && !message.isOutgoing()) return null
+            if (completeLength > LIMIT) throw ImageTooLargeException()
+            if (completeLength > 0 && expectedLength > 0 && completeLength != expectedLength) return null
+            if (native == null && message.msgId > 0) native = WeChatApis.database()?.nativeMessageById(message.msgId)
+            val path = native?.let(api::resolveBestAvailablePath)
+            if (path.isNullOrBlank()) return null
+            return snapshot(File(path), directory, if (completeLength > 0) completeLength else expectedLength)
         }
+        nativeSnapshot()?.let { return it }
         // Only an outgoing message's explicit absolute source is trusted without native resolution.
         // Incoming imgPath tokens and resolvePathToken can point to medium images or thumbnails.
         if (message.isOutgoing() && message.imagePath.isNotBlank()) {
@@ -41,10 +47,30 @@ internal object QuoteAiImageSource {
         }
 
         checkInterrupted()
+        if (nativeReady && api.downloadForMessage(message)) {
+            onProgress("正在自动下载引用原图")
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(45)
+            val pause = CountDownLatch(1)
+            while (true) {
+                checkInterrupted()
+                nativeSnapshot()?.let { return it }
+                val remaining = deadline - System.nanoTime()
+                if (remaining <= 0) break
+                await(pause, minOf(remaining, TimeUnit.MILLISECONDS.toNanos(250)), TimeUnit.NANOSECONDS)
+            }
+            // No invented native-cancel method: admitted downloads belong to WeChat's own cache.
+            // If they finish later they are harmless; this task owns only its validated snapshot.
+            if (image == null || image.bigImgUrl.isBlank() || image.key.isBlank()) {
+                throw IOException("原图自动下载超时，请重试")
+            }
+            onProgress("原生下载超时，正在尝试原图 CDN")
+        } else onProgress("正在自动下载引用原图")
+
+        checkInterrupted()
         if (image == null || image.bigImgUrl.isBlank() || image.key.isBlank()) {
-            throw IOException("原图未就绪，请先点开原图后重试")
+            throw IOException("原图下载信息未就绪，请稍后重试")
         }
-        if (!api.canDownloadCdn()) throw IOException("原图下载未就绪，请先点开原图后重试")
+        if (!api.canDownloadCdn()) throw IOException("原图下载接口未就绪，请稍后重试")
         val downloaded = File.createTempFile("quoted-download-", ".bin", directory)
         val completed = CountDownLatch(1)
         val result = AtomicReference<File?>()
@@ -64,22 +90,25 @@ internal object QuoteAiImageSource {
                         if (closed.get()) downloaded.delete()
                     }
                 })
-            if (!submitted) throw IOException("原图下载失败，请先点开原图后重试")
+            if (!submitted) throw IOException("原图下载提交失败，请重试")
             checkInterrupted()
-            val done = try { completed.await(45, TimeUnit.SECONDS) }
-            catch (_: InterruptedException) {
-                Thread.currentThread().interrupt()
-                throw InterruptedIOException("原图读取已取消")
-            }
+            val done = await(completed, 45, TimeUnit.SECONDS)
             checkInterrupted()
-            if (!done) throw IOException("原图下载超时，请先点开原图后重试")
+            if (!done) throw IOException("原图下载超时，请重试")
             return result.get()?.let { snapshot(it, directory, expectedLength) }
-                ?: throw IOException("原图缺失或不完整，请先点开原图后重试")
+                ?: throw IOException("原图缺失或不完整，请重试")
         } finally {
             closed.set(true)
             // A late native callback also cleans this owned download after cancellation/timeout.
             downloaded.delete()
         }
+    }
+
+    private fun await(latch: CountDownLatch, duration: Long, unit: TimeUnit): Boolean = try {
+        latch.await(duration, unit)
+    } catch (_: InterruptedException) {
+        Thread.currentThread().interrupt()
+        throw InterruptedIOException("原图读取已取消")
     }
 
     /** Copy the complete encoded file unchanged; decoding below is validation only. */
