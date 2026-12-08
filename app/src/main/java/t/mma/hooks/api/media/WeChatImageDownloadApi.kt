@@ -35,14 +35,14 @@ internal class WeChatImageDownloadApi(private val context: FeatureContext) {
         return isAvailable()
     }
 
-    /** requireOriginal=false is only the existing AutoCache original-or-normal policy. */
+    /** requireOriginal=false keeps WeChat's existing original-or-normal policy. */
     fun submit(message: WeChatMessage, requireOriginal: Boolean): Boolean {
         if (!validMessage(message)) return false
         val constructor = imageConstructor ?: return false
-        val record = imageRecord(message) ?: return false
-        if (record.id <= 0) return false
+        val record = WeChatImageApi.readImageDownloadInfo(message) ?: return false
         val original = requireOriginal || record.originalId > 0
-        if (!original && completeLength(record, false) > 0) return true
+        // The caller has already rejected any missing/partial cache file. A complete database
+        // row alone must not suppress the native request that repairs that file.
         val callbackType = constructor.parameterTypes[4]
         val callback = Proxy.newProxyInstance(callbackType.classLoader, arrayOf(callbackType)) { proxy, method, args ->
             when (method.name) {
@@ -57,7 +57,7 @@ internal class WeChatImageDownloadApi(private val context: FeatureContext) {
                 }
             }
         }
-        val scene = KavaReflector.newInstance(constructor, record.id, message.msgId, message.talker,
+        val scene = KavaReflector.newInstance(constructor, record.imageId, message.msgId, message.talker,
             if (original) 1 else 0, callback, 0) ?: return false
         return WeChatApis.network().sendRequest(scene)
     }
@@ -67,36 +67,12 @@ internal class WeChatImageDownloadApi(private val context: FeatureContext) {
 
     fun downloadedLength(message: WeChatMessage, requireOriginal: Boolean): Long {
         if (!validMessage(message)) return 0L
-        val record = imageRecord(message) ?: return 0L
-        return completeLength(record, requireOriginal || record.originalId > 0)
+        val record = WeChatImageApi.readImageDownloadInfo(message) ?: return 0L
+        return record.completeLength(requireOriginal || record.originalId > 0)
     }
 
     private fun validMessage(message: WeChatMessage): Boolean = message.isImage() &&
         message.msgId > 0 && message.msgSvrId > 0 && message.talker.isNotBlank()
-
-    private data class ImageRecord(val id: Long, val originalId: Long, val offset: Long, val total: Long)
-
-    private fun imageRecord(message: WeChatMessage): ImageRecord? {
-        val database = WeChatApis.database() ?: return null
-        val cursor = database.rawQuery("SELECT id, reserved1, offset, totalLen FROM ImgInfo2 WHERE msgSvrId=?",
-            arrayOf(message.msgSvrId.toString())) ?: return null
-        return cursor.use {
-            if (!it.moveToFirst()) null else ImageRecord(it.getLong(0), it.getLong(1), it.getLong(2), it.getLong(3))
-        }
-    }
-
-    private fun completeLength(record: ImageRecord, original: Boolean): Long {
-        if (record.id <= 0) return 0L
-        if (!original) return record.total.takeIf { it > 0 && record.offset == it } ?: 0L
-        // A completed normal image is never proof of an original. The HD parent must be complete.
-        if (record.originalId <= 0) return 0L
-        val database = WeChatApis.database() ?: return 0L
-        val cursor = database.rawQuery("SELECT offset, totalLen FROM ImgInfo2 WHERE id=?",
-            arrayOf(record.originalId.toString())) ?: return 0L
-        return cursor.use {
-            if (!it.moveToFirst()) 0L else it.getLong(1).takeIf { length -> length > 0 && it.getLong(0) == length } ?: 0L
-        }
-    }
 
     private fun validShape(types: Array<Class<*>>): Boolean = types.size == 6 &&
         types[0] == java.lang.Long.TYPE && types[1] == java.lang.Long.TYPE && types[2] == String::class.java &&

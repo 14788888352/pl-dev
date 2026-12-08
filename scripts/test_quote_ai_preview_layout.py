@@ -66,7 +66,34 @@ fun main(){
   val scale=minOf(mw.toDouble()/iw,mh.toDouble()/ih)
   expect(abs(s.width-iw*scale)<1.00001 && abs(s.height-ih*scale)<1.00001,"aspect-fit quantisation: $s")
  }
- println("PASS preview production geometry: $checks assertions; portrait/landscape/square/21:9/9:16/extreme/huge/tiny/missing/low viewport; fill one bound, preserve ratio within one pixel, minimum one; 90% integer-floor limits")
+ fun available(w:Int,h:Int,i:QuoteAiPanelGeometry.Insets?,f:QuoteAiCompareGeometry.Size?=null)=QuoteAiPanelGeometry.availableSize(w,h,i,f)
+ val full=QuoteAiCompareGeometry.Size(1080,2200)
+ val keyboard=QuoteAiCompareGeometry.Size(1080,1420)
+ expect(available(1080,2400,QuoteAiPanelGeometry.Insets(0,80,0,120))==full,"system bars deducted once")
+ expect(available(1080,2400,QuoteAiPanelGeometry.Insets(0,80,0,900))==keyboard,"dialog IME height")
+ expect(available(1080,2400,QuoteAiPanelGeometry.Insets(0,80,0,900),full)==keyboard,"stale pre-IME activity frame ignored")
+ expect(available(1080,2400,QuoteAiPanelGeometry.Insets(0,80,0,120),QuoteAiCompareGeometry.Size(520,400))==full,
+  "wrap-content decor frame cannot shrink WindowMetrics budget repeatedly")
+ expect(available(1080,2400,null,keyboard)==keyboard,"legacy dialog visible frame includes IME")
+ expect(available(1080,2400,null,QuoteAiCompareGeometry.Size(0,0))==QuoteAiCompareGeometry.Size(1080,2400),"invalid frame fallback")
+ expect(available(0,-1,null)==QuoteAiCompareGeometry.Size(1,1),"unavailable metrics minimum one")
+ expect(available(Int.MAX_VALUE,Int.MAX_VALUE,QuoteAiPanelGeometry.Insets(Int.MAX_VALUE,Int.MAX_VALUE,Int.MAX_VALUE,Int.MAX_VALUE))==
+  QuoteAiCompareGeometry.Size(1,1),"inset subtraction cannot overflow")
+ expect(available(400,300,QuoteAiPanelGeometry.Insets(-5,-5,-5,-5))==QuoteAiCompareGeometry.Size(400,300),"negative insets clamped")
+ val width=QuoteAiPanelGeometry.panelWidth(full.width,520)
+ expect(width==520 && QuoteAiPanelGeometry.panelWidth(keyboard.width,520)==width,"keyboard only changes height")
+ expect(QuoteAiPanelGeometry.panelWidth(320,520)==288,"small window width <=90%")
+ expect(QuoteAiPanelGeometry.panelWidth(4000,1040)==1040,"tablet density-scaled readable width")
+ expect(QuoteAiPanelGeometry.previewHeight(1000,300,48)==700,"normal preview uses remaining chrome budget")
+ expect(QuoteAiPanelGeometry.previewHeight(1000,1200,48)==48,"overflow chrome keeps small scrollable preview")
+ expect(QuoteAiPanelGeometry.previewHeight(100,1000,48)==25,"small viewport bounds scrollable preview minimum")
+ expect(QuoteAiPanelGeometry.previewHeight(1,Int.MAX_VALUE,48)==1,"tiny viewport preview minimum")
+ expect(QuoteAiPanelGeometry.previewHeight(Int.MAX_VALUE,Int.MAX_VALUE,48)==48,"large chrome no overflow")
+ for(repeat in 0..20){
+  expect(available(1080,2400,QuoteAiPanelGeometry.Insets(0,80,0,900))==keyboard,"IME open stable $repeat")
+  expect(available(1080,2400,QuoteAiPanelGeometry.Insets(0,80,0,120))==full,"IME close restores budget $repeat")
+ }
+ println("PASS preview production geometry: $checks assertions; aspect/limits; WindowMetrics+dialog IME, legacy visible frame, stale frame and floating-window feedback isolation; keyboard toggles restore bounds; stable readable width; remaining chrome and scrollable preview budget")
 }
 '''
 
@@ -80,7 +107,7 @@ class Resources(val displayMetrics:android.util.DisplayMetrics=android.util.Disp
     "DisplayMetrics.kt": r'''package android.util
 class DisplayMetrics {var density=1f;var scaledDensity=1f;var widthPixels=1080;var heightPixels=1920}
 ''',
-    "Bundle.kt": "package android.os\nclass Bundle\n",
+    "Bundle.kt": "package android.os\nclass Bundle\nobject Build {object VERSION {var SDK_INT=36}}\n",
     "Animator.kt": r'''package android.animation
 class ValueAnimator {
  var duration=0L;var repeatCount=0;var repeatMode=0;var interpolator:Any?=null
@@ -103,19 +130,40 @@ open class View(val context:Context) {
  var isAttachedToWindow=false;var parent:ViewParent?=null;var visibility=VISIBLE
  var layoutParams:ViewGroup.LayoutParams=ViewGroup.LayoutParams(-1,-2)
  var paddingLeft=0;var paddingTop=0;var paddingRight=0;var paddingBottom=0
- var measuredWidth=0;var measuredHeight=0;var width=0;var height=0
+ var measuredWidth=0;var measuredHeight=0;var width=0;var height=0;var left=0;var top=0;var right=0;var bottom=0
+ var rootWindowInsets:WindowInsets?=null
+ var visibleFrame=android.graphics.Rect(0,0,1080,1920)
+ fun getWindowVisibleDisplayFrame(target:android.graphics.Rect){target.set(visibleFrame.left,visibleFrame.top,visibleFrame.right,visibleFrame.bottom)}
  var suggestedMinimumWidth=0;var suggestedMinimumHeight=0
  var minimumWidth=0;var minimumHeight=0
  var layoutRequests=0;var invalidations=0;var forcedLayouts=0
  private var needsMeasure=true;private var lastWidthSpec:Int?=null;private var lastHeightSpec:Int?=null
- fun forceLayout(){forcedLayouts++;needsMeasure=true}
- fun requestLayout(){layoutRequests++;forceLayout()};fun invalidate(){invalidations++};fun postInvalidateOnAnimation(){invalidations++}
+ private val measureCache=mutableMapOf<Pair<Int,Int>,Pair<Int,Int>>()
+ private var measureBeforeLayout=false
+ private var layoutRequired=true
+ fun forceLayout(){forcedLayouts++;needsMeasure=true;layoutRequired=true;measureCache.clear()}
+ fun requestLayout(){layoutRequests++;forceLayout();(parent as? View)?.requestLayout()};fun invalidate(){invalidations++};fun postInvalidateOnAnimation(){invalidations++}
  fun setPadding(left:Int,top:Int,right:Int,bottom:Int){paddingLeft=left;paddingTop=top;paddingRight=right;paddingBottom=bottom}
  fun setMeasuredDimension(w:Int,h:Int){measuredWidth=w;measuredHeight=h}
  fun measure(w:Int,h:Int){
-  if(needsMeasure || lastWidthSpec!=w || lastHeightSpec!=h){onMeasure(w,h);lastWidthSpec=w;lastHeightSpec=h;needsMeasure=false}
+  if(needsMeasure || lastWidthSpec!=w || lastHeightSpec!=h){
+   val cached=if(needsMeasure)null else measureCache[w to h]
+   if(cached!=null){setMeasuredDimension(cached.first,cached.second);measureBeforeLayout=true}
+   else {onMeasure(w,h);measureBeforeLayout=false}
+   measureCache[w to h]=measuredWidth to measuredHeight
+   lastWidthSpec=w;lastHeightSpec=h;needsMeasure=false;layoutRequired=true
+  }
  }
- fun layout(l:Int,t:Int,r:Int,b:Int){val ow=width;val oh=height;width=r-l;height=b-t;if(ow!=width || oh!=height)onSizeChanged(width,height,ow,oh)}
+ fun layout(l:Int,t:Int,r:Int,b:Int){
+  // Android View.layout replays onMeasure for a cache hit before laying out descendants.
+  if(measureBeforeLayout){onMeasure(lastWidthSpec!!,lastHeightSpec!!);measureBeforeLayout=false}
+  val ow=width;val oh=height;val changed=left!=l || top!=t || right!=r || bottom!=b
+  left=l;top=t;right=r;bottom=b;width=r-l;height=b-t
+  if(ow!=width || oh!=height)onSizeChanged(width,height,ow,oh)
+  if(changed || layoutRequired)onLayout(l,t,r,b)
+  layoutRequired=false
+ }
+ open fun onLayout(l:Int,t:Int,r:Int,b:Int){}
  fun draw(canvas:Canvas){onDraw(canvas)}
  open fun onMeasure(w:Int,h:Int){setMeasuredDimension(resolveSize(0,w),resolveSize(0,h))}
  open fun onSizeChanged(w:Int,h:Int,oldw:Int,oldh:Int){}
@@ -139,11 +187,12 @@ open class View(val context:Context) {
   fun resolveSize(size:Int,spec:Int)=when(MeasureSpec.getMode(spec)){MeasureSpec.EXACTLY->MeasureSpec.getSize(spec);MeasureSpec.AT_MOST->minOf(size,MeasureSpec.getSize(spec));else->size}
  }
 }
-open class ViewGroup(context:Context):View(context) {
- open class LayoutParams(var width:Int,var height:Int)
+open class ViewGroup(context:Context):View(context),ViewParent {
+ override fun requestDisallowInterceptTouchEvent(disallow:Boolean){}
+ open class LayoutParams(var width:Int,var height:Int){companion object {const val WRAP_CONTENT=-2;const val MATCH_PARENT=-1}}
  open class MarginLayoutParams(width:Int,height:Int):LayoutParams(width,height){var topMargin=0;var bottomMargin=0;var leftMargin=0;var rightMargin=0}
  val children=mutableListOf<View>()
- fun addView(view:View,params:LayoutParams=LayoutParams(-1,-2)){view.layoutParams=params;children+=view}
+ fun addView(view:View,params:LayoutParams=LayoutParams(-1,-2)){view.layoutParams=params;view.parent=this;children+=view}
 }
 interface ViewParent {fun requestDisallowInterceptTouchEvent(disallow:Boolean)}
 class ViewConfiguration {val scaledTouchSlop=8;companion object {fun get(c:Context)=ViewConfiguration()}}
@@ -162,7 +211,10 @@ class AccessibilityNodeInfo {
     "Graphics.kt": r'''package android.graphics
 class Bitmap(val width:Int,val height:Int,val tag:String="") {var isRecycled=false;fun recycle(){isRecycled=true}}
 object Color {const val WHITE=-1;const val BLACK=-16777216;const val TRANSPARENT=0}
-class Rect(var left:Int=0,var top:Int=0,var right:Int=0,var bottom:Int=0){fun set(l:Int,t:Int,r:Int,b:Int){left=l;top=t;right=r;bottom=b}}
+class Rect(var left:Int=0,var top:Int=0,var right:Int=0,var bottom:Int=0){
+ fun set(l:Int,t:Int,r:Int,b:Int){left=l;top=t;right=r;bottom=b}
+ fun width()=right-left;fun height()=bottom-top;fun setEmpty(){set(0,0,0,0)}
+}
 class RectF(var left:Float=0f,var top:Float=0f,var right:Float=0f,var bottom:Float=0f){
  fun set(l:Float,t:Float,r:Float,b:Float){left=l;top=t;right=r;bottom=b}
  fun set(other:RectF)=set(other.left,other.top,other.right,other.bottom)
@@ -318,7 +370,24 @@ fun main(){
 
 
 PANEL_STUBS = {
-    "Activity.kt": "package android.app\nclass Activity:android.content.Context()\n",
+    "Activity.kt": "package android.app\nclass Activity:android.content.Context(){val window=android.view.Window(this)}\nclass Dialog(context:android.content.Context){val window=android.view.Window(context);var isShowing=true}\n",
+    "Window.kt": r'''package android.view
+import android.content.Context
+import android.graphics.Rect
+class Window(context:Context){
+ val decorView=View(context);val windowManager=WindowManager();var layoutCalls=0;var requestedWidth=0
+ fun setLayout(width:Int,height:Int){layoutCalls++;requestedWidth=width}
+}
+class WindowManager {
+ var currentWindowMetrics=WindowMetrics(Rect(0,0,1080,2400),WindowInsets(0,80,0,120,0))
+}
+class WindowMetrics(val bounds:Rect,val windowInsets:WindowInsets)
+class EdgeInsets(val left:Int,val top:Int,val right:Int,val bottom:Int)
+class WindowInsets(val left:Int=0,val top:Int=0,val right:Int=0,val bottom:Int=0,val imeBottom:Int=0){
+ fun getInsets(types:Int)=if(types and Type.ime()!=0)EdgeInsets(0,0,0,imeBottom) else EdgeInsets(left,top,right,bottom)
+ object Type {fun systemBars()=1;fun displayCutout()=2;fun ime()=4}
+}
+''',
     "Widgets.kt": r'''package android.widget
 import android.content.Context
 import android.view.View
@@ -340,6 +409,16 @@ open class LinearLayout(context:Context):ViewGroup(context){
   }
   setMeasuredDimension(w,View.resolveSize(h,heightMeasureSpec))
  }
+ override fun onLayout(l:Int,t:Int,r:Int,b:Int){
+  var y=paddingTop
+  for(child in children.filter{it.visibility!=View.GONE}){
+   val p=child.layoutParams as? ViewGroup.MarginLayoutParams
+   y+=p?.topMargin?:0
+   val x=paddingLeft+(p?.leftMargin?:0)
+   child.layout(x,y,x+child.measuredWidth,y+child.measuredHeight)
+   y+=child.measuredHeight+(p?.bottomMargin?:0)
+  }
+ }
  class LayoutParams(width:Int,height:Int):ViewGroup.MarginLayoutParams(width,height)
  companion object {const val VERTICAL=1}
 }
@@ -351,24 +430,38 @@ open class ScrollView(context:Context):ViewGroup(context){
   child.measure(View.MeasureSpec.makeMeasureSpec(w,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED))
   setMeasuredDimension(w,View.resolveSize(child.measuredHeight,heightMeasureSpec))
  }
+ override fun onLayout(l:Int,t:Int,r:Int,b:Int){children.single().let{it.layout(0,0,it.measuredWidth,it.measuredHeight)}}
 }
 ''',
 }
 
 PANEL_HARNESS = r'''package t.mma.hooks.items.quoteai
 import android.app.Activity
+import android.app.Dialog
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Rect
+import android.os.Build
 import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowMetrics
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import kotlin.math.abs
 private var checks=0
 private fun expect(ok:Boolean,label:String){check(ok){label};checks++}
 private class Chrome(context:Activity,var characters:Int,val lineHeight:Int,val minimum:Int=0):View(context){
+ var fontScale=1f
+ var cachedTextWidth=0
+ var measures=0
  override fun onMeasure(w:Int,h:Int){
+  measures++
   val width=MeasureSpec.getSize(w).coerceAtLeast(1)
-  val charsPerLine=(width/8).coerceAtLeast(1)
+  cachedTextWidth=width
+  val charsPerLine=(width/(8*fontScale)).toInt().coerceAtLeast(1)
   val lines=((characters+charsPerLine-1)/charsPerLine).coerceAtLeast(1)
-  setMeasuredDimension(width,resolveSize(maxOf(minimum,lines*lineHeight),h))
+  setMeasuredDimension(width,resolveSize(maxOf(minimum,(lines*lineHeight*fontScale).toInt()),h))
  }
 }
 private class PanelMeasureHarness(private val activity:Activity){
@@ -381,77 +474,168 @@ private class PanelMeasureHarness(private val activity:Activity){
  private val prompt=Chrome(activity,80,20,88)
  private val pager=Chrome(activity,20,20,48)
  private val save=Chrome(activity,6,20,48)
+ private val generate=Chrome(activity,10,20,48)
+ private val cancel=Chrome(activity,10,20,48)
+ private val controls=listOf(title,description,prompt,pager,save,generate,cancel)
+ private val dialog=Dialog(activity)
+ private var disposed=false
+ private var lastWidth=0
+ private var lastMaxHeight=0
+ private val frame=Rect()
  init {
   content.orientation=LinearLayout.VERTICAL;content.setPadding(22,22,22,18)
   content.addView(title,row(0));content.addView(description,row(9))
-  content.addView(Chrome(activity,9,20),row(12));content.addView(Chrome(activity,10,20,48),row(16))
+  content.addView(Chrome(activity,9,20),row(12));content.addView(generate,row(16))
   content.addView(prompt,row(10));imageSection.addView(compare,row(0))
   imageSection.addView(Chrome(activity,24,16),row(8));imageSection.addView(pager,row(10))
-  content.addView(imageSection,row(16));content.addView(save,row(18));content.addView(Chrome(activity,10,20,48),row(18))
+  content.addView(imageSection,row(16));content.addView(save,row(18));content.addView(cancel,row(18))
   scroll.addView(content)
  }
  private fun dp(value:Int)=(value*activity.resources.displayMetrics.density+.5f).toInt()
  private fun row(top:Int)=LinearLayout.LayoutParams(-1,-2).apply{topMargin=top}
- fun run(iw:Int,ih:Int,viewportWidth:Int,viewportHeight:Int,descriptionCharacters:Int=25,
-  promptVisible:Boolean=false,pagerVisible:Boolean=false,saveVisible:Boolean=false):Triple<Int,Int,Int>{
+ fun configure(iw:Int,ih:Int,descriptionCharacters:Int=25,promptVisible:Boolean=false,
+  pagerVisible:Boolean=false,saveVisible:Boolean=false,fontScale:Float=1f){
   compare.clearPreviews();if(iw>0 && ih>0)compare.setOriginal(Bitmap(iw,ih))
   description.characters=descriptionCharacters
   prompt.visibility=if(promptVisible)View.VISIBLE else View.GONE
   pager.visibility=if(pagerVisible)View.VISIBLE else View.GONE
   save.visibility=if(saveVisible)View.VISIBLE else View.GONE
-  val maxWidth=QuoteAiCompareGeometry.windowLimit(viewportWidth)
-  val maxHeight=QuoteAiCompareGeometry.windowLimit(viewportHeight)
-  val width=content.preferredWidth(maxWidth,maxHeight)
-  scroll.maxHeight=maxHeight
+  for(control in controls){control.fontScale=fontScale;control.requestLayout()}
+  content.requestLayout();imageSection.requestLayout();scroll.requestLayout()
+ }
+ fun resize(viewportWidth:Int,viewportHeight:Int,imeHeight:Int=0,legacy:Boolean=false):Triple<Int,Int,Int>{
+  Build.VERSION.SDK_INT=if(legacy)28 else 36
+  activity.resources.displayMetrics.widthPixels=viewportWidth
+  activity.resources.displayMetrics.heightPixels=viewportHeight
+  val oldFrame=Rect(0,0,viewportWidth,viewportHeight)
+  activity.window.decorView.visibleFrame=oldFrame // Activity deliberately keeps its pre-IME frame.
+  dialog.window.windowManager.currentWindowMetrics=WindowMetrics(oldFrame,WindowInsets())
+  dialog.window.decorView.rootWindowInsets=WindowInsets(imeBottom=imeHeight)
+  dialog.window.decorView.visibleFrame=Rect(0,0,viewportWidth,(viewportHeight-imeHeight).coerceAtLeast(1))
+  val before=controls.sumOf{it.measures}
+  updateBounds()
+  expect(controls.sumOf{it.measures}==before,"geometry listener never probes/changes child text layouts")
+  val width=lastWidth
   val requestedBefore=compare.layoutRequests
   scroll.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),
    View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED))
+  scroll.layout(0,0,scroll.measuredWidth,scroll.measuredHeight)
   val chrome=content.measuredHeight-compare.measuredHeight
-  expect(width in 1..maxWidth && scroll.measuredWidth<=maxWidth,"panel width <=90% for ${iw}x$ih viewport ${viewportWidth}x$viewportHeight")
-  expect(scroll.measuredHeight in 1..maxHeight,"panel complete height <=90% with chrome=$chrome image=${compare.measuredHeight}")
-  expect(compare.maxPreviewHeight==(maxHeight-chrome).coerceAtLeast(1),"image height budget uses measured chrome=$chrome")
+  val maxHeight=QuoteAiCompareGeometry.windowLimit((viewportHeight-imeHeight).coerceAtLeast(1))
+  expect(width in 1..QuoteAiCompareGeometry.windowLimit(viewportWidth),"complete panel width <=90%")
+  expect(scroll.measuredHeight in 1..maxHeight && scroll.maxHeight==maxHeight,"complete panel height <=90% usable IME viewport")
+  expect(compare.maxPreviewHeight==QuoteAiPanelGeometry.previewHeight(maxHeight,chrome,dp(48)),"preview uses real measured chrome=$chrome")
   expect(compare.measuredHeight in 1..compare.maxPreviewHeight,"preview outer height respects remaining budget")
-  expect(compare.layoutRequests==requestedBefore,"measure probes avoid relayout loop")
+  expect(compare.layoutRequests==requestedBefore,"two real-width measurement passes never enqueue another layout")
+  for(control in controls.filter{it.visibility!=View.GONE}){
+   expect(control.width==control.measuredWidth && control.width==control.cachedTextWidth,"text cache width matches laid-out control width")
+  }
+  expect(generate.width==(width-44).coerceAtLeast(1) && cancel.width==generate.width,"actions measure at full content width")
+  expect(cancel.bottom+content.paddingBottom==content.measuredHeight,"bottom action inside scroll content")
+  val scrollRange=(content.measuredHeight-scroll.measuredHeight).coerceAtLeast(0)
+  expect(cancel.bottom-scrollRange<=scroll.measuredHeight,"bottom action reachable by scrolling")
+  if(chrome>maxHeight){
+   expect(scrollRange>0,"long chrome scrolls in small window")
+   expect(compare.measuredHeight<=maxOf(1,maxHeight/4),"overflow preview uses <=quarter viewport")
+  }
+  // The fallback frame may resemble the floating dialog. Metrics/insets must remain authoritative.
+  if(!legacy)dialog.window.decorView.visibleFrame=Rect(0,0,scroll.width,scroll.height)
+  val calls=dialog.window.layoutCalls
+  val requests=scroll.layoutRequests
+  val measured=controls.sumOf{it.measures}
+  repeat(5){updateBounds()}
+  expect(dialog.window.layoutCalls==calls && scroll.layoutRequests==requests && controls.sumOf{it.measures}==measured,
+   "unchanged global layouts neither resize, remeasure, nor shrink floating dialog")
   val afterFirst=compare.measuredHeight
-  content.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED))
-  expect(compare.measuredHeight==afterFirst,"repeat measurement stable after probe")
+  scroll.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED))
+  expect(compare.measuredHeight==afterFirst,"same-spec measure cache remains stable")
+  val canvas=Canvas();compare.draw(canvas)
+  for(image in canvas.images){
+   val b=image.bounds
+   expect(abs(b.centerX()-compare.width/2f)<.1f && abs(b.centerY()-compare.height/2f)<.1f,"preview centred at real view size")
+   if(b.height()>0f)expect(abs(b.width()/b.height()-image.bitmap.width.toFloat()/image.bitmap.height)<.02f,"preview drawing preserves image ratio")
+  }
   return Triple(width,compare.measuredHeight,chrome)
  }
+ fun run(iw:Int,ih:Int,w:Int,h:Int,descriptionCharacters:Int=25,promptVisible:Boolean=false,
+  pagerVisible:Boolean=false,saveVisible:Boolean=false,fontScale:Float=1f):Triple<Int,Int,Int>{
+  configure(iw,ih,descriptionCharacters,promptVisible,pagerVisible,saveVisible,fontScale)
+  return resize(w,h)
+ }
+ /*PRODUCTION_BOUNDS_METHODS*/
  /*PRODUCTION_MEASUREMENT_CLASSES*/
 }
 fun main(){
+ // A legacy direct onMeasure probe can leave TextView's internal layout at a wider
+ // spec while View.measure restores only a cached narrow measured dimension.
+ val context=Activity()
+ val cachedButton=Chrome(context,10,20,48)
+ val holder=object:LinearLayout(context){fun directProbe(width:Int){super.onMeasure(
+  View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED))}}
+ holder.addView(cachedButton,LinearLayout.LayoutParams(-1,-2))
+ val narrow=View.MeasureSpec.makeMeasureSpec(280,View.MeasureSpec.EXACTLY)
+ val unspecified=View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED)
+ holder.measure(narrow,unspecified);holder.layout(0,0,holder.measuredWidth,holder.measuredHeight)
+ expect(cachedButton.cachedTextWidth==cachedButton.width,"negative control starts with consistent text layout")
+ holder.directProbe(900)
+ holder.directProbe(280)
+ holder.layout(0,0,holder.measuredWidth,holder.measuredHeight)
+ expect(cachedButton.width==280 && cachedButton.cachedTextWidth==900,
+  "negative control reproduces old preferredWidth child cache drift: button 280px, text layout 900px")
+ println("PASS negative control: old out-of-traversal direct probe reproduces 280px button / 900px cached text width")
  val panel=PanelMeasureHarness(Activity())
  val portrait=panel.run(1000,2000,1000,1600)
  val landscape=panel.run(2000,1000,1000,1600)
- expect(portrait.first<landscape.first,"portrait dialog narrows to image budget")
+ expect(portrait.first==landscape.first,"stable readable dialog width independent of image ratio")
  val short=panel.run(1000,2000,1000,700)
  expect(short.second<portrait.second,"short viewport lowers preview budget")
  val longText=panel.run(1000,2000,1000,1600,descriptionCharacters=800)
- expect(longText.third>portrait.third && longText.second<portrait.second,"wrapped description height reduces image budget")
- val extras=panel.run(1000,2000,1000,1600,promptVisible=true,pagerVisible=true)
- expect(extras.third>portrait.third && extras.second<portrait.second,"visible prompt and pager reduce image budget")
- val withSave=panel.run(1000,2000,1000,1600,saveVisible=true)
- expect(withSave.third>portrait.third && withSave.second<portrait.second,"save button above bottom row reduces image budget")
- val savedLandscape=panel.run(2000,1000,1000,700,pagerVisible=true,saveVisible=true)
- expect(savedLandscape.first>0 && savedLandscape.second>0,"landscape result with pager and save keeps bounded preview")
+ expect(longText.third>portrait.third && longText.second<portrait.second,"wrapped description/error height reduces image budget")
+ val constrained=panel.run(1000,2000,1000,1200)
+ val extras=panel.run(1000,2000,1000,1200,promptVisible=true,pagerVisible=true)
+ expect(extras.third>constrained.third && extras.second<constrained.second,"visible prompt and pager reduce image budget")
+ val withSave=panel.run(1000,2000,1000,1200,saveVisible=true)
+ expect(withSave.third>constrained.third && withSave.second<constrained.second,"save button reduces image budget")
+ panel.run(2000,1000,1000,700,pagerVisible=true,saveVisible=true)
  panel.run(0,0,1000,1600)
  panel.run(100,100000,1000,1600)
  panel.run(100000,100,1000,1600)
  panel.run(1000,2000,320,220,descriptionCharacters=1000,promptVisible=true,pagerVisible=true,saveVisible=true)
  panel.run(1000,2000,41,37,descriptionCharacters=1000,promptVisible=true,pagerVisible=true,saveVisible=true)
- println("PASS production PreviewContent/BoundedScroll measurement methods: $checks assertions; variable measured chrome, prompt/pager, portrait dialog width=$portrait vs landscape=$landscape, short viewport=$short, 90% complete-window bounds, probe restoration/no relayout loop")
+ val normalFont=panel.run(1000,2000,1000,1600,promptVisible=true)
+ val largeFont=panel.run(1000,2000,1000,1600,promptVisible=true,fontScale=2.5f)
+ expect(largeFont.third>normalFont.third && largeFont.second<normalFont.second,"large font gets measured budget and scroll access")
+ panel.configure(1000,2000,promptVisible=true,pagerVisible=true,saveVisible=true)
+ val closed=panel.resize(1000,1600)
+ for(cycle in 0..10){
+  val opened=panel.resize(1000,1600,imeHeight=850)
+  expect(opened.first==closed.first && opened.second<closed.second,"keyboard changes height only, cycle $cycle")
+  val restored=panel.resize(1000,1600)
+  expect(restored==closed,"same width/spec IME close restores original preview, cycle $cycle")
+ }
+ val rotated=panel.resize(1600,1000,imeHeight=450)
+ expect(rotated.second<closed.second,"landscape keyboard uses smaller height")
+ val returned=panel.resize(1000,1600)
+ expect(returned==closed,"orientation return restores portrait metrics")
+ val small=panel.resize(320,420,imeHeight=180)
+ expect(small.first==288,"small/multiwindow uses current metrics width")
+ panel.resize(1000,1600,imeHeight=850,legacy=true)
+ expect(panel.resize(1000,1600,legacy=true)==closed,"legacy own-window frame restores after keyboard")
+ println("PASS production visibleSize/updateBounds/PreviewContent/BoundedScroll methods: $checks assertions; full-width text cache, stable width, IME loops and restoration, orientation/multiwindow, stale activity/own dialog frames, floating dialog feedback isolation, large font/long text, remaining image budget and scroll-reachable actions, no layout/measure loop")
 }
 '''
 
 
 def panel_harness() -> str:
-    # The two measurement classes are inserted verbatim, not reimplemented in the test.
+    # Bounds/update and both measurement classes run verbatim, rather than reproducing their policy.
     source = (BASE / "QuoteAiTaskPanel.kt").read_text(encoding="utf-8")
     begin = source.index("    private inner class PreviewContent(")
     end = source.index("    private fun label(", begin)
     methods = source[begin:end]
-    assert "measuredChrome" in methods and "class BoundedScroll" in methods
-    return PANEL_HARNESS.replace(" /*PRODUCTION_MEASUREMENT_CLASSES*/", methods)
+    bounds = source[source.index("    private fun visibleSize()"):source.index("    /** Both passes use the real width;")]
+    assert "val chrome" in methods and "class BoundedScroll" in methods
+    assert "currentWindowMetrics" in bounds and "Type.ime()" in bounds
+    return PANEL_HARNESS.replace(" /*PRODUCTION_MEASUREMENT_CLASSES*/", methods).replace(" /*PRODUCTION_BOUNDS_METHODS*/", bounds)
 
 
 def hashes(paths: list[Path]) -> dict[str, str]:
@@ -464,6 +648,12 @@ def source_contracts() -> None:
     assert "previewSize(" in view and "windowLimit(" in panel
     assert "maxPreviewHeight" in view and "setPreviewHeightLimit" in panel
     assert "PreviewContent" in panel and "measuredHeight" in panel
+    assert "preferredWidth" not in panel
+    bounds = panel[panel.index("    private fun visibleSize()"):panel.index("    /** Both passes use the real width;")]
+    assert ".measure(" not in bounds and ".onMeasure(" not in bounds
+    assert "decor?.getWindowVisibleDisplayFrame(frame)" in bounds and "WindowInsets.Type.ime()" in bounds
+    assert "setOnApplyWindowInsetsListener" in panel
+    assert "textAlignment = View.TEXT_ALIGNMENT_CENTER" in panel
 
 
 def main() -> None:
@@ -482,14 +672,14 @@ def main() -> None:
             subprocess.run([java, "-cp", os.pathsep.join(map(str, [geometry, std])),
                             "t.mma.hooks.items.quoteai.MainKt"], check=True, timeout=25)
             view = compile_kotlin(java, lib, std, temp / "view", [state, policy, BASE / "QuoteAiCompareView.kt"],
-                                  VIEW_STUBS | {"Result.kt": _HELPERS["RESULT"], "Main.kt": VIEW_MAIN})
+                                  VIEW_STUBS | {"Window.kt": PANEL_STUBS["Window.kt"], "Result.kt": _HELPERS["RESULT"], "Main.kt": VIEW_MAIN})
             subprocess.run([java, "-cp", os.pathsep.join(map(str, [view, std])),
                             "t.mma.hooks.items.quoteai.MainKt"], check=True, timeout=25)
             panel = compile_kotlin(java, lib, std, temp / "panel-measure", [state, policy, BASE / "QuoteAiCompareView.kt"],
                                    VIEW_STUBS | PANEL_STUBS | {"Result.kt": _HELPERS["RESULT"], "Main.kt": panel_harness()})
             subprocess.run([java, "-cp", os.pathsep.join(map(str, [panel, std])),
                             "t.mma.hooks.items.quoteai.MainKt"], check=True, timeout=25)
-        print("PASS preview layout wiring: production PreviewContent measured chrome/maxPreviewHeight + windowLimit cap")
+        print("PASS preview layout wiring: production dialog bounds/update + real-width PreviewContent/BoundedScroll; stable width, no out-of-traversal measurement, remaining image budget and 90% usable-window cap")
         print("Boundary: exact production Kotlin executed with deterministic View/Canvas command doubles; real SDK signatures checked by test_quote_ai_panel.py; no rendered pixels, screenshot, Android runtime, APK, R8, Gradle or device execution")
     finally:
         after = hashes(checked)

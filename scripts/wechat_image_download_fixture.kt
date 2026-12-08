@@ -123,7 +123,7 @@ fun main() {
         installed(); expect(api.downloadForMessage(message(), false) && nativeScene().mode == 1, "HD parent forces original for AutoCache")
         queue.requests.clear(); db.images["987"] = longArrayOf(17, 0, 12, 12)
         expect(api.isDownloadedForMessage(message(), false), "legacy completed normal image allowed only for AutoCache")
-        expect(api.downloadForMessage(message(), false) && queue.requests.isEmpty(), "legacy complete image avoids duplicate submission")
+        expect(api.downloadForMessage(message(), false) && nativeScene().mode == 0, "explicit normal repair submits even when its database row is complete")
     }
     test("original throwable is logged once per install stage") {
         val error = IllegalStateException("fixture install failure")
@@ -140,6 +140,32 @@ fun main() {
         installed(); val error = IllegalStateException("fixture queue failure"); queue.error = error
         repeat(3) { expect(!api.downloadForMessage(message()), "submit error returned false") }
         expect(RuntimeLogStore.errors.size == 1 && RuntimeLogStore.errors.single() === error, "original submit throwable limited")
+    }
+    test("received normal mode zero preserves exact six scene arguments") {
+        installed(); db.images["987"] = longArrayOf(17, 0, 0, 100)
+        expect(api.downloadForMessage(message(), false), "normal receive request admitted")
+        val scene = nativeScene()
+        expect(scene.imageId == 17L && scene.messageId == 123L && scene.talker == "room@chatroom", "normal scene uses normal id/local message/talker")
+        expect(scene.mode == 0 && scene.source == 0, "normal scene receives mode zero, source zero")
+        expect(!api.isDownloadedForMessage(message(), false), "partial normal remains pending")
+        db.images["987"] = longArrayOf(17, 0, 100, 100)
+        expect(api.isDownloadedForMessage(message(), false), "exact full normal row completes")
+        expect(api.originalLengthForMessage(message()) == 0L, "normal status never masquerades as original")
+    }
+    test("shared snapshot records normal and partial HD without conflating completion") {
+        installed(); db.images["987"] = longArrayOf(17, 29, 12, 12); db.parents["29"] = longArrayOf(50, 100)
+        val info = api.imageDownloadInfoForMessage(message())!!
+        expect(info.imageId == 17L && info.originalId == 29L, "both native row ids retained")
+        expect(info.normalOffset == 12L && info.normalLength == 12L, "normal metadata retained")
+        expect(info.originalOffset == 50L && info.originalLength == 100L, "HD progress retained")
+        expect(info.completeLength(false) == 12L && info.completeLength(true) == 0L, "quality-specific completion")
+        expect(db.closed == db.queries.size, "snapshot closes both cursors")
+    }
+    test("invalid self HD link cannot force normal request into HD") {
+        installed(); db.images["987"] = longArrayOf(17, 17, 100, 100)
+        val info = api.imageDownloadInfoForMessage(message())!!
+        expect(info.originalId == 0L && info.completeLength(true) == 0L, "self reference normalized to absent HD")
+        expect(api.downloadForMessage(message(), false) && nativeScene().mode == 0, "normal repair remains mode zero")
     }
     println("RESULT native image API: $cases cases, $assertions assertions, ${failures.size} failures")
     if (failures.isNotEmpty()) throw AssertionError(failures.joinToString("\n"))

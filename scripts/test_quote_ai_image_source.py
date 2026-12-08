@@ -58,18 +58,36 @@ class WeChatImageApi {
     var nativeReady=false
     var nativeSubmit=true
     @Volatile var nativeLength=0L
+    @Volatile var nativeInfo:ImageDownloadInfo?=null
+    class ImageDownloadInfo(val imageId:Long,val originalId:Long,val normalOffset:Long,val normalLength:Long,
+        val originalOffset:Long,val originalLength:Long) {
+        fun completeLength(original:Boolean):Long {
+            if(imageId<=0 || (original && (originalId<=0 || originalId==imageId))) return 0L
+            val length=if(original) originalLength else normalLength
+            val offset=if(original) originalOffset else normalOffset
+            return if(length>0 && offset==length) length else 0L
+        }
+    }
     val nativeStatusCalls=java.util.concurrent.atomic.AtomicInteger()
     var nativeBeforeDownload:(()->Unit)?=null
     var nativeSubmitted=CountDownLatch(1)
     val nativeRequests=CopyOnWriteArrayList<WeChatMessage>()
     fun canDownloadForMessage():Boolean=nativeReady
-    fun originalLengthForMessage(message:WeChatMessage):Long { nativeStatusCalls.incrementAndGet();return nativeLength }
-    fun downloadForMessage(message:WeChatMessage):Boolean {
-        nativeRequests+=message;nativeSubmitted.countDown();nativeBeforeDownload?.invoke();return nativeSubmit
+    fun imageDownloadInfoForMessage(message:WeChatMessage):ImageDownloadInfo? {
+        nativeStatusCalls.incrementAndGet()
+        return nativeInfo ?: nativeLength.takeIf { it>0 }?.let { ImageDownloadInfo(17,29,0,0,it,it) }
+    }
+    fun originalLengthForMessage(message:WeChatMessage):Long=imageDownloadInfoForMessage(message)?.completeLength(true) ?: 0L
+    val nativeModes=CopyOnWriteArrayList<Boolean>()
+    fun downloadForMessage(message:WeChatMessage,requireOriginal:Boolean=true):Boolean {
+        nativeRequests+=message;nativeModes+=requireOriginal;nativeBeforeDownload?.invoke();nativeSubmitted.countDown();return nativeSubmit
     }
     var tokenPath=""
     @Volatile var originalTokenPath=""
     var originalTokenCalls=0
+    @Volatile var normalTokenPath=""
+    val imageTokenModes=CopyOnWriteArrayList<Boolean>()
+    var beforeNormalToken:(()->Unit)?=null
     var beforeOriginalToken:(()->Unit)?=null
     var bestCalls=0
     var tokenCalls=0
@@ -78,6 +96,7 @@ class WeChatImageApi {
     var submit=true
     var payload:ByteArray?=null
     var downloadError=false
+    var downloadErrorMessage="fixture error"
     var pending=false
     var beforeDownload:(()->Unit)?=null
     var callback:DownloadCallback?=null
@@ -86,13 +105,17 @@ class WeChatImageApi {
     fun resolveBestAvailablePath(native:Any):String { bestCalls++;return bestPath }
     fun resolvePathToken(token:String):String { tokenCalls++;return tokenPath }
     fun resolveOriginalPathToken(token:String):String { originalTokenCalls++;beforeOriginalToken?.invoke();return originalTokenPath }
+    fun resolveImagePathToken(token:String,original:Boolean):String {
+        imageTokenModes+=original
+        return if(original) resolveOriginalPathToken(token) else { beforeNormalToken?.invoke();normalTokenPath }
+    }
     fun canDownloadCdn():Boolean { downloadReadyCalls++;return canDownload }
     fun downloadCdn(md5:String,url:String,key:String,path:String,type:Int,length:Int,cb:DownloadCallback):Boolean {
         val request=Request(md5,url,key,path,type,length)
         requests+=request;callback=cb;submitted.countDown();beforeDownload?.invoke()
         if(!submit) return false
         if(pending) return true
-        if(downloadError) cb.onError("fixture error")
+        if(downloadError) cb.onError(downloadErrorMessage)
         else { File(path).writeBytes(payload?:byteArrayOf());cb.onSuccess(File(path)) }
         return true
     }
@@ -102,9 +125,10 @@ class WeChatImageApi {
     }
     fun reset() {
         bestPath="";tokenPath="";originalTokenPath="";originalTokenCalls=0;beforeOriginalToken=null;bestCalls=0;tokenCalls=0;canDownload=true;downloadReadyCalls=0
-        nativeReady=false;nativeSubmit=true;nativeLength=0L;nativeBeforeDownload=null
-        nativeSubmitted=CountDownLatch(1);nativeRequests.clear();nativeStatusCalls.set(0)
-        submit=true;payload=null;downloadError=false;pending=false;beforeDownload=null;callback=null
+        nativeReady=false;nativeSubmit=true;nativeLength=0L;nativeInfo=null;nativeBeforeDownload=null
+        normalTokenPath="";imageTokenModes.clear();beforeNormalToken=null
+        nativeSubmitted=CountDownLatch(1);nativeRequests.clear();nativeModes.clear();nativeStatusCalls.set(0)
+        submit=true;payload=null;downloadError=false;downloadErrorMessage="fixture error";pending=false;beforeDownload=null;callback=null
         submitted=CountDownLatch(1);requests.clear()
     }
 }

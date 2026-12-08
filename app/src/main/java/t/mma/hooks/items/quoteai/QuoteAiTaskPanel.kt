@@ -9,6 +9,7 @@ import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Bundle
 import android.text.Editable
 import android.text.InputType
@@ -18,6 +19,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.Window
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
@@ -235,7 +237,7 @@ internal class QuoteAiTaskPanel private constructor(
             dialog.show()
             dialog.window?.apply {
                 decorView.setPadding(0, 0, 0, 0)
-                setLayout(dialogWidth(), ViewGroup.LayoutParams.WRAP_CONTENT)
+                decorView.setOnApplyWindowInsetsListener { _, insets -> updateBounds(); insets }
                 setGravity(Gravity.CENTER)
             }
             activity.application.registerActivityLifecycleCallbacks(lifecycle)
@@ -343,6 +345,7 @@ internal class QuoteAiTaskPanel private constructor(
         disposed = true
         val cancel = state.dismissShouldCancel()
         if (scroll.viewTreeObserver.isAlive) scroll.viewTreeObserver.removeOnGlobalLayoutListener(geometryListener)
+        dialog.window?.decorView?.setOnApplyWindowInsetsListener(null)
         if (registeredLifecycle) {
             activity.application.unregisterActivityLifecycleCallbacks(lifecycle)
             registeredLifecycle = false
@@ -361,19 +364,26 @@ internal class QuoteAiTaskPanel private constructor(
     }
 
     private fun visibleSize(): QuoteAiCompareGeometry.Size {
-        activity.window.decorView.getWindowVisibleDisplayFrame(frame)
+        val window = dialog.window
+        val decor = window?.decorView
         val metrics = activity.resources.displayMetrics
-        return QuoteAiCompareGeometry.Size(
-            (if (frame.width() > 0) frame.width() else metrics.widthPixels).coerceAtMost(metrics.widthPixels).coerceAtLeast(1),
-            (if (frame.height() > 0) frame.height() else metrics.heightPixels).coerceAtMost(metrics.heightPixels).coerceAtLeast(1))
-    }
-
-    private fun dialogWidth(): Int {
-        val visible = visibleSize()
-        val maximumWidth = QuoteAiCompareGeometry.windowLimit(visible.width)
-        if (!state.snapshot.imageTask) return minOf(maximumWidth, dp(520))
-        val maximumHeight = QuoteAiCompareGeometry.windowLimit(visible.height)
-        return content.preferredWidth(maximumWidth, maximumHeight)
+        val windowMetrics = if (Build.VERSION.SDK_INT >= 30) window?.windowManager?.currentWindowMetrics else null
+        val bounds = windowMetrics?.bounds
+        val insets = if (Build.VERSION.SDK_INT >= 30) {
+            val bars = windowMetrics?.windowInsets?.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            val ime = (decor?.rootWindowInsets ?: windowMetrics?.windowInsets)?.getInsets(WindowInsets.Type.ime())
+            if (bars != null) QuoteAiPanelGeometry.Insets(maxOf(bars.left, ime?.left ?: 0),
+                maxOf(bars.top, ime?.top ?: 0), maxOf(bars.right, ime?.right ?: 0), maxOf(bars.bottom, ime?.bottom ?: 0)) else null
+        } else null
+        // The display frame is a fallback for API 27-29/OEMs without current WindowMetrics.
+        // Query our own window first: the activity may retain its pre-keyboard frame.
+        frame.setEmpty()
+        decor?.getWindowVisibleDisplayFrame(frame)
+        if (frame.width() <= 0 || frame.height() <= 0) activity.window.decorView.getWindowVisibleDisplayFrame(frame)
+        val visibleFrame = if (frame.width() > 0 && frame.height() > 0)
+            QuoteAiCompareGeometry.Size(frame.width(), frame.height()) else null
+        return QuoteAiPanelGeometry.availableSize(bounds?.width() ?: metrics.widthPixels,
+            bounds?.height() ?: metrics.heightPixels, insets, visibleFrame)
     }
 
     private fun updateBounds() {
@@ -383,51 +393,31 @@ internal class QuoteAiTaskPanel private constructor(
         if (lastMaxHeight != availableHeight) {
             lastMaxHeight = availableHeight
             scroll.maxHeight = availableHeight
-            content.heightBudget = availableHeight
             scroll.requestLayout()
         }
-        val width = dialogWidth()
+        // Width depends only on the usable window, never on a speculative child measurement.
+        val width = QuoteAiPanelGeometry.panelWidth(visible.width, dp(520))
         if (lastWidth != width) {
             lastWidth = width
             dialog.window?.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
     }
 
-    /** Measure real text/buttons first, then aspect-fit the image into the remaining budget. */
+    /** Both passes use the real width; only the preview's height changes between them. */
     private inner class PreviewContent(activity: Activity) : LinearLayout(activity) {
         var heightBudget = QuoteAiCompareGeometry.windowLimit(activity.resources.displayMetrics.heightPixels)
-        private var measuring = false
-
-        private fun measuredChrome(width: Int): Int {
-            compare.setPreviewHeightLimit(1, relayout = false)
-            imageSection.forceLayout()
-            super.onMeasure(View.MeasureSpec.makeMeasureSpec(width.coerceAtLeast(1), View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
-            return (measuredHeight - compare.measuredHeight).coerceAtLeast(0)
-        }
-
-        fun preferredWidth(maxWidth: Int, maxHeight: Int): Int {
-            heightBudget = maxHeight.coerceAtLeast(1)
-            if (measuring || imageSection.visibility != View.VISIBLE) return maxWidth
-            measuring = true
-            try {
-                val chrome = measuredChrome(maxWidth)
-                val padding = paddingLeft + paddingRight
-                val fitted = compare.previewSize((maxWidth - padding).coerceAtLeast(1), (maxHeight - chrome).coerceAtLeast(1))
-                val minimumWidth = minOf(maxWidth, dp(280))
-                val width = (fitted.width + padding).coerceIn(minimumWidth, maxWidth)
-                // Never leave a probe measurement on children; final width gets a full measure.
-                onMeasure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
-                return width
-            } finally { measuring = false }
-        }
+            set(value) {
+                val next = value.coerceAtLeast(1)
+                if (field != next) { field = next; forceLayout() }
+            }
 
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             if (imageSection.visibility == View.VISIBLE) {
-                val width = View.MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(1)
-                val chrome = measuredChrome(width)
-                compare.setPreviewHeightLimit((heightBudget - chrome).coerceAtLeast(1), relayout = false)
+                compare.setPreviewHeightLimit(1, relayout = false)
+                imageSection.forceLayout()
+                super.onMeasure(widthMeasureSpec, View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+                val chrome = (measuredHeight - compare.measuredHeight).coerceAtLeast(0)
+                compare.setPreviewHeightLimit(QuoteAiPanelGeometry.previewHeight(heightBudget, chrome, dp(48)), relayout = false)
                 imageSection.forceLayout()
             }
             super.onMeasure(widthMeasureSpec, heightMeasureSpec)
@@ -477,6 +467,8 @@ internal class QuoteAiTaskPanel private constructor(
 
     private fun pill(text: String, color: Int) = label(text, 15f, true).apply {
         gravity = Gravity.CENTER
+        textAlignment = View.TEXT_ALIGNMENT_CENTER
+        setHorizontallyScrolling(false)
         minHeight = dp(48)
         setPadding(dp(16), dp(12), dp(16), dp(12))
         background = rounded(color, 80, 0x27ffffff)

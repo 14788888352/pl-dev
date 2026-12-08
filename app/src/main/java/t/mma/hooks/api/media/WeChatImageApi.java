@@ -144,33 +144,67 @@ public final class WeChatImageApi {
         }
     }
 
-    /** Positive only for a fully downloaded HD parent, never a completed normal image. */
-    public long originalLengthForMessage(WeChatMessage message) {
-        if (message == null) return 0L;
-        try {
-            WeChatImageDownloadApi downloads = nativeDownloads;
-            if (downloads != null) return downloads.downloadedLength(message, true);
-            // Cached originals remain usable before the optional NetScene installer is ready.
-            // Read the same verified metadata without requiring its constructor/DexKit lookup.
-            if (!message.isImage() || message.msgId <= 0 || message.msgSvrId <= 0
-                    || TextUtils.isEmpty(message.talker)) return 0L;
-            var database = WeChatApis.database();
-            if (database == null) return 0L;
-            long originalId;
-            try (var cursor = database.rawQuery(
-                    "SELECT id, reserved1, offset, totalLen FROM ImgInfo2 WHERE msgSvrId=?",
-                    new String[]{Long.toString(message.msgSvrId)})) {
-                if (cursor == null || !cursor.moveToFirst() || cursor.getLong(0) <= 0) return 0L;
-                originalId = cursor.getLong(1);
-            }
-            if (originalId <= 0) return 0L;
+    /** One honest snapshot of the received normal row and its optional reserved1 HD parent. */
+    public static final class ImageDownloadInfo {
+        public final long imageId, originalId, normalOffset, normalLength, originalOffset, originalLength;
+
+        public ImageDownloadInfo(long imageId, long originalId, long normalOffset, long normalLength,
+                                 long originalOffset, long originalLength) {
+            this.imageId = imageId;
+            this.originalId = originalId;
+            this.normalOffset = normalOffset;
+            this.normalLength = normalLength;
+            this.originalOffset = originalOffset;
+            this.originalLength = originalLength;
+        }
+
+        public long completeLength(boolean original) {
+            if (imageId <= 0 || (original && (originalId <= 0 || originalId == imageId))) return 0L;
+            long length = original ? originalLength : normalLength;
+            long offset = original ? originalOffset : normalOffset;
+            return length > 0 && offset == length ? length : 0L;
+        }
+    }
+
+    /** Cache status is available even before the optional native constructor has been installed. */
+    public ImageDownloadInfo imageDownloadInfoForMessage(WeChatMessage message) {
+        try { return readImageDownloadInfo(message); }
+        catch (Throwable error) { nativeDownloadFailure("length", error); return null; }
+    }
+
+    static ImageDownloadInfo readImageDownloadInfo(WeChatMessage message) {
+        if (message == null || !message.isImage() || message.msgId <= 0 || message.msgSvrId <= 0
+                || message.talker.trim().isEmpty()) return null;
+        var database = WeChatApis.database();
+        if (database == null) return null;
+        long id, originalId, offset, length;
+        try (var cursor = database.rawQuery(
+                "SELECT id, reserved1, offset, totalLen FROM ImgInfo2 WHERE msgSvrId=?",
+                new String[]{Long.toString(message.msgSvrId)})) {
+            if (cursor == null || !cursor.moveToFirst() || cursor.getLong(0) <= 0) return null;
+            id = cursor.getLong(0);
+            originalId = cursor.getLong(1);
+            if (originalId == id) originalId = 0L; // An invalid self-link cannot certify a separate HD.
+            offset = cursor.getLong(2);
+            length = cursor.getLong(3);
+        }
+        long originalOffset = 0L, originalLength = 0L;
+        if (originalId > 0 && originalId != id) {
             try (var cursor = database.rawQuery("SELECT offset, totalLen FROM ImgInfo2 WHERE id=?",
                     new String[]{Long.toString(originalId)})) {
-                if (cursor == null || !cursor.moveToFirst()) return 0L;
-                long length = cursor.getLong(1);
-                return length > 0 && cursor.getLong(0) == length ? length : 0L;
+                if (cursor != null && cursor.moveToFirst()) {
+                    originalOffset = cursor.getLong(0);
+                    originalLength = cursor.getLong(1);
+                }
             }
-        } catch (Throwable error) { nativeDownloadFailure("length", error); return 0L; }
+        }
+        return new ImageDownloadInfo(id, originalId, offset, length, originalOffset, originalLength);
+    }
+
+    /** Positive only for a fully downloaded HD parent, never a completed normal image. */
+    public long originalLengthForMessage(WeChatMessage message) {
+        ImageDownloadInfo info = imageDownloadInfoForMessage(message);
+        return info != null ? info.completeLength(true) : 0L;
     }
 
     private void nativeDownloadFailure(String stage, Throwable error) {
@@ -363,15 +397,20 @@ public final class WeChatImageApi {
 
     /** Original branch only; callers must still validate exact HD length and image contents. */
     public String resolveOriginalPathToken(String token) {
+        return resolveImagePathToken(token, true);
+    }
+
+    /** Select one verified token branch and refresh its VFS copy; never compare by file size. */
+    public String resolveImagePathToken(String token, boolean original) {
         Method method = dexFinder != null ? dexFinder.imageTokenPathMethod : null;
         if (TextUtils.isEmpty(token) || method == null) return "";
         try {
             Object target = imageStorage(method.getDeclaringClass());
             if (target == null) return "";
-            String path = (String) KavaReflector.invoke(method, target, token, true);
+            String path = (String) KavaReflector.invoke(method, target, token, original);
             return materializeImagePath(path, method.getDeclaringClass().getClassLoader(), true);
         } catch (Throwable e) {
-            log("解析原图路径标识异常: " + e.getMessage());
+            log("解析图片路径标识异常: " + e.getMessage());
             return "";
         }
     }

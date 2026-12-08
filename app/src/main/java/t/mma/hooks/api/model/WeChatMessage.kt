@@ -245,18 +245,40 @@ class WeChatMessage(
 
     fun nativeUrl(): String = xmlTag(bodyContent(), "nativeurl")
 
-    fun getImageMsg(): WeChatImageMsg? {
+    fun getImageMsg(): WeChatImageMsg? = getImageMsg("")
+
+    /** The fallback belongs to this already identity-checked quote; the database message wins. */
+    fun getImageMsg(fallbackContent: String): WeChatImageMsg? {
         if (!isImage()) return null
-        val raw = bodyContent()
+        fun imageXml(value: String): String {
+            val raw = extractXml(value).trim()
+            // Quoted content may still have one XML-escaped/CDATA envelope around its image XML.
+            return unescapeXml(raw.removePrefix("<![CDATA[").removeSuffix("]]>"))
+        }
+        val primary = imageXml(bodyContent())
+        val fallback = imageXml(fallbackContent)
+        fun value(name: String): String = firstNotBlank(
+            xmlAttr(primary, name), xmlTag(primary, name), xmlAttr(fallback, name), xmlTag(fallback, name)
+        ).trim()
+        fun length(name: String): Int {
+            // Keep malformed/overflowing declarations positive so callers enforce their size limit.
+            fun parsed(raw: String): Int? = raw.trim().takeIf { it.isNotEmpty() }?.let {
+                it.toLongOrNull()?.coerceIn(0, Int.MAX_VALUE.toLong())?.toInt()
+                    ?: if (it.all(Char::isDigit)) Int.MAX_VALUE else null
+            }
+            val primaryLength = parsed(firstNotBlank(xmlAttr(primary, name), xmlTag(primary, name)))
+            val fallbackLength = parsed(firstNotBlank(xmlAttr(fallback, name), xmlTag(fallback, name)))
+            return primaryLength?.takeIf { it > 0 } ?: fallbackLength ?: primaryLength ?: 0
+        }
         return WeChatImageMsg(
-            md5 = firstNotBlank(xmlAttr(raw, "md5"), xmlTag(raw, "md5")),
-            bigImgUrl = firstNotBlank(xmlAttr(raw, "cdnbigimgurl"), xmlTag(raw, "cdnbigimgurl")),
-            midImgUrl = firstNotBlank(xmlAttr(raw, "cdnmidimgurl"), xmlTag(raw, "cdnmidimgurl")),
-            thumbUrl = firstNotBlank(xmlAttr(raw, "cdnthumburl"), xmlTag(raw, "cdnthumburl")),
-            key = firstNotBlank(xmlAttr(raw, "aeskey"), xmlTag(raw, "aeskey")),
-            bigLength = firstNotBlank(xmlAttr(raw, "hdlength"), xmlTag(raw, "hdlength")).toIntOrNull() ?: 0,
-            midLength = firstNotBlank(xmlAttr(raw, "length"), xmlTag(raw, "length")).toIntOrNull() ?: 0,
-            thumbLength = firstNotBlank(xmlAttr(raw, "cdnthumblength"), xmlTag(raw, "cdnthumblength")).toIntOrNull() ?: 0
+            md5 = value("md5"),
+            bigImgUrl = value("cdnbigimgurl"),
+            midImgUrl = value("cdnmidimgurl"),
+            thumbUrl = value("cdnthumburl"),
+            key = value("aeskey"),
+            bigLength = length("hdlength"),
+            midLength = length("length"),
+            thumbLength = length("cdnthumblength")
         )
     }
 

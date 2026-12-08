@@ -57,6 +57,11 @@ import t.mma.hooks.api.model.WeChatMessage;
 import t.mma.hooks.core.FeatureContext;
 public final class WeChatImageApi {
  public interface DownloadCallback {void onSuccess(File file);void onError(String message);}
+ public static final class ImageDownloadInfo {
+  public final long imageId=0L,originalId=0L,normalOffset=0L,normalLength=0L,originalOffset=0L,originalLength=0L;
+  public long completeLength(boolean original){return 0L;}
+ }
+ public ImageDownloadInfo imageDownloadInfoForMessage(WeChatMessage message){return null;}
  public synchronized boolean installNativeDownload(FeatureContext context){return false;}
  public boolean canDownloadForMessage(){return false;}
  public boolean downloadForMessage(WeChatMessage message){return false;}
@@ -69,6 +74,7 @@ public final class WeChatImageApi {
  public String resolveBestAvailablePath(Object nativeMessage){return null;}
  public String resolvePathToken(String token){return null;}
  public String resolveOriginalPathToken(String token){return null;}
+ public String resolveImagePathToken(String token,boolean original){return null;}
  public boolean downloadCdn(String md5,String cdnUrl,String aesKey,String savePath,int fileType,int totalLen,DownloadCallback callback){return false;}
 }
 """,
@@ -188,9 +194,13 @@ def check_public_signatures() -> int:
             "public boolean isDownloadedForMessage(WeChatMessage message)",
             "public boolean isDownloadedForMessage(WeChatMessage message, boolean requireOriginal)",
             "public long originalLengthForMessage(WeChatMessage message)",
+            "public static final class ImageDownloadInfo",
+            "public ImageDownloadInfo imageDownloadInfoForMessage(WeChatMessage message)",
+            "public long completeLength(boolean original)",
             "public boolean canDownloadCdn()", "public boolean sendOriginal(String talker, String imagePath)",
             "public String resolveBestAvailablePath(Object nativeMessage)", "public String resolvePathToken(String token)",
             "public String resolveOriginalPathToken(String token)",
+            "public String resolveImagePathToken(String token, boolean original)",
             "public boolean downloadCdn(String md5, String cdnUrl, String aesKey, String savePath, int fileType, int totalLen, DownloadCallback callback)"],
         "hooks/api/message/WeChatMessageApi.java": ["public boolean sendText(String talker, String text)"],
         "hooks/api/message/WeChatMessageStoreApi.java": ["public WeChatMessage getMessageBySvrId(String talker, long msgSvrId)"],

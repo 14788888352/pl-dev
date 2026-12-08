@@ -166,7 +166,30 @@ fun main(args:Array<String>){
   expect(File(previous).readBytes().contentEquals(complete),"previous materialization survives interrupted refresh")
   expect(File(previous).parentFile.listFiles()!!.none{it.name.startsWith("image-copy-")},"interrupted intermediate copy removed")
  }
- println("RESULT original cache Java API: $cases cases, $assertions assertions, ${failures.size} failures")
+ test("normal snapshot is complete before native installer without certifying HD"){
+   db.images["987"]=longArrayOf(17,0,100,100)
+   val info=api.imageDownloadInfoForMessage(msg())!!
+   expect(info.imageId==17L && info.originalId==0L,"normal-only row retained")
+   expect(info.completeLength(false)==100L && info.completeLength(true)==0L,"normal completion and absent HD stay separate")
+   expect(db.closed==db.queries.size && db.closed==1,"one query/cursor for normal-only snapshot")
+  }
+  test("normal-only token explicitly refreshes false VFS branch"){
+   storage.mediumPath="vfs://normal/image-d";storage.originalPath="vfs://HD/absent"
+   z6.files[storage.mediumPath]=byteArrayOf(1,2)
+   val first=api.resolveImagePathToken("THUMBNAIL://normal",false)
+   z6.files[storage.mediumPath]=byteArrayOf(1,2,3,4)
+   val second=api.resolveImagePathToken("THUMBNAIL://normal",false)
+   expect(first==second && File(second).readBytes().contentEquals(byteArrayOf(1,2,3,4)),"normal VFS copy refreshes after completion")
+   expect(storage.originalFlags==listOf(false,false),"normal branch has no HD or size-selection fallback")
+   expect(File(second).parentFile.listFiles()!!.none{it.name.startsWith("image-copy-")},"normal copy intermediates cleaned")
+  }
+  test("self-referential HD metadata is treated as absent HD"){
+   db.images["987"]=longArrayOf(17,17,100,100)
+   val info=api.imageDownloadInfoForMessage(msg())!!
+   expect(info.originalId==0L && info.completeLength(true)==0L,"self row never certifies HD")
+   expect(info.completeLength(false)==100L,"valid normal completion preserved")
+  }
+  println("RESULT original cache Java API: $cases cases, $assertions assertions, ${failures.size} failures")
  if(failures.isNotEmpty())throw AssertionError(failures.joinToString("\n"))
 }
 ''',

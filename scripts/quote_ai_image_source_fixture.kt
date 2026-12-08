@@ -2,6 +2,7 @@ package t.mma.hooks.items.quoteai
 
 import android.graphics.BitmapFactory
 import t.mma.hooks.api.core.WeChatApis
+import t.mma.hooks.api.media.WeChatImageApi.ImageDownloadInfo
 import t.mma.hooks.api.model.WeChatMessage
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
@@ -28,9 +29,10 @@ private fun eq(actual: Any?, expected: Any?, message: String) = expect(actual ==
 private fun directory() = File(root, "case-${System.nanoTime()}").also { check(it.mkdirs()) }
 private fun file(bytes: ByteArray, label: String = "source") = File(directory(), "$label.png").also { it.writeBytes(bytes) }
 private fun msg(path: String = "THUMBNAIL://message-token", send: Int = 0, big: String = "original-cdn",
-    hd: Int = original.size, mid: String = "medium-cdn", key: String = "aes-secret", id: Long = 123) = WeChatMessage(
+    hd: Int = original.size, mid: String = "medium-cdn", key: String = "aes-secret", id: Long = 123,
+    normal: Int = 0) = WeChatMessage(
     id, 987, 3, 2, send, 1, "room@chatroom",
-    "<msg><img md5=\"image-md5\" cdnbigimgurl=\"$big\" cdnmidimgurl=\"$mid\" cdnthumburl=\"thumbnail-cdn\" aeskey=\"$key\" hdlength=\"$hd\" length=\"${thumbnail.size}\" /></msg>",
+    "<msg><img md5=\"image-md5\" cdnbigimgurl=\"$big\" cdnmidimgurl=\"$mid\" cdnthumburl=\"thumbnail-cdn\" aeskey=\"$key\" hdlength=\"$hd\" length=\"$normal\" /></msg>",
     path, "", "", 0
 )
 private fun prepare(message: WeChatMessage, output: File = directory(), quotedContent: String = "") =
@@ -102,7 +104,7 @@ fun main(args: Array<String>) {
         expect(!File(api.requests.single().path).exists(), "native download temp removed after snapshot")
         expect(tiny.readBytes().contentEquals(thumbnail), "incoming thumbnail untouched")
     }
-    test("bad medium token never used or downloaded when original CDN missing", filter) {
+    test("bad medium token never used or downloaded when declared original CDN missing", filter) {
         val invalid = file(thumbnail.copyOf(40), "broken-medium")
         api.tokenPath = invalid.absolutePath
         failure(msg(big = "", path = "THUMBNAIL://bad-medium"))
@@ -597,6 +599,125 @@ fun main(args: Array<String>) {
         oneDownload()
         api.completeLate(original)
         expect(output.listFiles().orEmpty().isEmpty(), "late shared-deadline callback cleaned")
+    }
+
+    test("group incoming prefix preserves HD XML and original CDN arguments", filter) {
+        val base = msg()
+        val incoming = WeChatMessage(base.msgId, base.msgSvrId, 3, 2, 0, 1, base.talker,
+            "wxid_other:\n${base.content}", base.imagePath, "", "", 0)
+        eq(incoming.sendTalker(), "wxid_other", "group sender extracted before image parse")
+        eq(incoming.getImageMsg()!!.bigLength, original.size, "group prefix does not hide HD length")
+        bytes(prepare(incoming)); oneDownload()
+    }
+    test("normal-only complete received row uses full local image immediately", filter) {
+        val source = file(original, "received-normal")
+        api.nativeInfo = ImageDownloadInfo(17, 0, original.size.toLong(), original.size.toLong(), 0, 0)
+        api.bestPath = source.absolutePath
+        val progress = mutableListOf<String>()
+        val start = System.nanoTime()
+        bytes(QuoteAiImageSource.prepare(msg(hd = 0, big = "", normal = original.size), directory(), progress::add))
+        expect((System.nanoTime() - start) / 1_000_000 < 2000, "complete normal never enters 45-second HD wait")
+        expect(progress.any { it.contains("发送者未上传原图") }, "normal quality explained")
+        eq(api.nativeRequests.size, 0, "complete normal avoids native scene")
+        eq(api.requests.size, 0, "complete normal avoids CDN")
+    }
+    test("normal-only complete native row supplies missing XML length", filter) {
+        api.nativeInfo = ImageDownloadInfo(17, 0, original.size.toLong(), original.size.toLong(), 0, 0)
+        api.bestPath = file(original, "normal-without-xml-length").absolutePath
+        bytes(prepare(msg(hd = 0, big = "", key = "", normal = 0)))
+        eq(api.requests.size, 0, "verified normal length works independently of XML")
+    }
+    test("normal-only transient group image downloads normal CDN without database", filter) {
+        WeChatApis.databaseReady = false
+        val incoming = WeChatMessage.fromTransient("room@chatroom", "wxid_other",
+            "<msg><img md5=\"image-md5\" cdnmidimgurl=\"medium-cdn\" cdnthumburl=\"thumbnail-cdn\" aeskey=\"aes-secret\" hdlength=\"0\" length=\"${original.size}\" cdnthumblength=\"${thumbnail.size}\" /></msg>",
+            1, false, 3, 987)
+        bytes(prepare(incoming))
+        val request = api.requests.single()
+        eq(request.url, "medium-cdn", "normal-only requests the full normal URL")
+        eq(request.type, 2, "normal CDN fileType=2")
+        eq(request.length, original.size, "normal download uses length, never thumb length")
+        eq(api.nativeRequests.size, 0, "transient image needs no native local id")
+        eq(api.tokenCalls, 0, "generic thumbnail resolver excluded")
+    }
+    test("normal-only native request uses mode zero and waits for complete received row", filter) {
+        api.nativeReady = true
+        api.nativeInfo = ImageDownloadInfo(17, 0, 10, original.size.toLong(), 0, 0)
+        val source = file(thumbnail, "partial-normal")
+        api.bestPath = source.absolutePath
+        api.nativeBeforeDownload = {
+            source.writeBytes(original)
+            api.nativeInfo = ImageDownloadInfo(17, 0, original.size.toLong(), original.size.toLong(), 0, 0)
+        }
+        bytes(prepare(msg(hd = 0, big = "", key = "", normal = original.size)))
+        eq(api.nativeModes.toList(), listOf(false), "normal-only submits mode zero policy")
+        eq(api.requests.size, 0, "native normal success avoids CDN")
+    }
+    test("normal-only token selects normal branch with full length proof", filter) {
+        api.nativeInfo = ImageDownloadInfo(17, 0, original.size.toLong(), original.size.toLong(), 0, 0)
+        api.bestPath = file(thumbnail, "normal-thumb").absolutePath
+        api.originalTokenPath = file(thumbnail, "wrong-HD-branch").absolutePath
+        api.normalTokenPath = file(original, "full-normal-token").absolutePath
+        bytes(prepare(msg(hd = 0, big = "", normal = original.size)))
+        eq(api.imageTokenModes.toList(), listOf(false), "normal-only selects exactly false branch")
+        eq(api.originalTokenCalls, 0, "normal-only does not select HD token")
+        eq(api.requests.size, 0, "normal token avoids download")
+    }
+    test("normal-only thumbnail CDN result fails exact full normal length", filter) {
+        api.payload = thumbnail
+        failure(msg(hd = 0, big = "", normal = original.size), text = "完整图片")
+        eq(api.requests.single().type, 2, "normal URL has normal type")
+        eq(api.requests.single().url, "medium-cdn", "thumb URL is never downloaded")
+    }
+    test("normal-only partial row never accepts leftover full-size cache", filter) {
+        api.nativeInfo = ImageDownloadInfo(17, 0, original.size - 1L, original.size.toLong(), 0, 0)
+        api.bestPath = file(original, "stale-complete-looking-normal").absolutePath
+        bytes(prepare(msg(hd = 0, big = "", normal = original.size)))
+        eq(api.bestCalls, 0, "partial normal status prevents cached-file acceptance")
+        eq(api.requests.single().type, 2, "full normal CDN can complete independently of host partial status")
+    }
+    test("declared HD never downgrades to complete received normal", filter) {
+        api.nativeInfo = ImageDownloadInfo(17, 0, thumbnail.size.toLong(), thumbnail.size.toLong(), 0, 0)
+        api.bestPath = file(thumbnail, "complete-normal-with-declared-HD").absolutePath
+        bytes(prepare(msg(normal = thumbnail.size))); oneDownload()
+        eq(api.imageTokenModes.size, 0, "HD never asks normal token")
+    }
+    test("complete HD parent without XML length resolves original-only token", filter) {
+        api.nativeInfo = ImageDownloadInfo(17, 29, thumbnail.size.toLong(), thumbnail.size.toLong(),
+            original.size.toLong(), original.size.toLong())
+        api.bestPath = file(thumbnail, "best-is-normal").absolutePath
+        api.originalTokenPath = file(original, "complete-HD-token").absolutePath
+        bytes(prepare(msg(hd = 0, big = "", key = "", normal = thumbnail.size)))
+        expect(api.originalTokenCalls > 0, "HD parent independently proves token length")
+        eq(api.requests.size, 0, "verified HD token avoids duplicate download")
+        eq(api.imageTokenModes.size, 0, "HD does not ask normal token")
+    }
+    test("quoted image XML supplements absent original metadata after group prefix", filter) {
+        val base = msg(hd = 0, big = "", mid = "", key = "", normal = 0)
+        val quoted = "wxid_other:\n&lt;msg&gt;&lt;img md5=&quot;image-md5&quot; cdnbigimgurl=&quot;original-cdn&quot; aeskey=&quot;aes-secret&quot; hdlength=&quot;${original.size}&quot; /&gt;&lt;/msg&gt;"
+        bytes(prepare(base, quotedContent = quoted)); oneDownload()
+    }
+    test("primary image metadata wins over contradictory quoted metadata", filter) {
+        val fallback = "<msg><img cdnbigimgurl=\"wrong-cdn\" aeskey=\"wrong-key\" hdlength=\"1\" /></msg>"
+        bytes(prepare(msg(), quotedContent = fallback)); oneDownload()
+    }
+    test("overflowing HD XML length cannot become unknown and bypass image limit", filter) {
+        val incoming = WeChatMessage(123, 987, 3, 2, 0, 1, "room@chatroom",
+            "wxid_other:\n<msg><img cdnbigimgurl=\"original-cdn\" aeskey=\"aes-secret\" hdlength=\"999999999999999999999999\" /></msg>", "", "", "", 0)
+        failure(incoming, text = "20MB")
+        eq(api.requests.size, 0, "oversized declared original never downloads")
+    }
+    test("CDN failure preserves sanitized native error code", filter) {
+        api.downloadError = true
+        api.downloadErrorMessage = "CDN下载失败 errorCode=-510305 aes-secret original-cdn"
+        val error = failure(msg())
+        expect(error.message!!.contains("-510305"), "native CDN code identifies failure without credentials")
+    }
+    test("outgoing normal metadata retains original-only source policy", filter) {
+        api.bestPath = file(thumbnail, "outgoing-unknown-normal").absolutePath
+        val source = file(original, "outgoing-source")
+        bytes(prepare(msg(send = 1, path = source.absolutePath, hd = 0, big = "", key = "", normal = thumbnail.size)), thumbnail)
+        eq(api.imageTokenModes.size, 0, "outgoing does not enter received normal token branch")
     }
 
     expect(cases > 0, "test filter matched cases")

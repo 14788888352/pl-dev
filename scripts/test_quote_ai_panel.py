@@ -303,6 +303,10 @@ def source_contracts() -> None:
     assert "removeAllUpdateListeners(); cancel(); removeAllListeners()" in view
     assert "setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE" in panel
     assert "View.MeasureSpec.AT_MOST" in panel and "ViewGroup.LayoutParams.WRAP_CONTENT" in panel
+    assert "preferredWidth" not in panel
+    assert "window?.windowManager?.currentWindowMetrics" in panel and "WindowInsets.Type.ime()" in panel
+    assert "decor?.getWindowVisibleDisplayFrame(frame)" in panel
+    assert "setOnApplyWindowInsetsListener" in panel and "textAlignment = View.TEXT_ALIGNMENT_CENTER" in panel
     assert "setBackgroundBlurRadius" not in panel
     assert "onActivityDestroyed" in panel and "unregisterActivityLifecycleCallbacks" in panel
     assert "generateToggle.visibility = if (state.canDescribeNewImage) View.VISIBLE else View.GONE" in panel

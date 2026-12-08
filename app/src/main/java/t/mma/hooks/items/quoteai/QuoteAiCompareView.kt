@@ -167,9 +167,11 @@ internal class QuoteAiCompareView(context: Context) : View(context) {
     }
 
     private fun updateFrame() {
-        val inset = density
-        val availableWidth = (width - paddingLeft - paddingRight - inset * 2).coerceAtLeast(1f)
-        val availableHeight = (height - paddingTop - paddingBottom - inset * 2).coerceAtLeast(1f)
+        val innerWidth = (width - paddingLeft - paddingRight).coerceAtLeast(1).toFloat()
+        val innerHeight = (height - paddingTop - paddingBottom).coerceAtLeast(1).toFloat()
+        val inset = minOf(density, (minOf(innerWidth, innerHeight) - 1f) / 2f)
+        val availableWidth = innerWidth - inset * 2
+        val availableHeight = innerHeight - inset * 2
         val image = original?.takeUnless { it.isRecycled } ?: result?.takeUnless { it.isRecycled }
         val fitted = QuoteAiCompareGeometry.fitCenter(image?.width ?: 4, image?.height ?: 3,
             QuoteAiCompareGeometry.Bounds(paddingLeft + inset, paddingTop + inset,

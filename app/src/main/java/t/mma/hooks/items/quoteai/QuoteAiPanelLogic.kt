@@ -69,6 +69,37 @@ internal object QuoteAiCompareGeometry {
     }
 }
 
+/** Dialog bounds are display/window bounds, never the wrap-content decor's own size. */
+internal object QuoteAiPanelGeometry {
+    data class Insets(val left: Int = 0, val top: Int = 0, val right: Int = 0, val bottom: Int = 0)
+
+    fun availableSize(windowWidth: Int, windowHeight: Int, insets: Insets?, visibleFrame: QuoteAiCompareGeometry.Size?): QuoteAiCompareGeometry.Size {
+        val width = windowWidth.coerceAtLeast(1)
+        val height = windowHeight.coerceAtLeast(1)
+        // WindowMetrics + insets are authoritative; a floating decor size must never feed back
+        // into the next window cap. The display frame is the fallback for older platforms.
+        val visible = if (insets == null) visibleFrame?.takeIf { it.width > 0 && it.height > 0 } else null
+        fun axis(size: Int, leading: Int, trailing: Int, frame: Int?): Int {
+            val insetSize = (size.toLong() - leading.coerceAtLeast(0).toLong() - trailing.coerceAtLeast(0).toLong())
+                .coerceIn(1L, size.toLong()).toInt()
+            return minOf(insetSize, frame?.coerceIn(1, size) ?: size)
+        }
+        return QuoteAiCompareGeometry.Size(axis(width, insets?.left ?: 0, insets?.right ?: 0, visible?.width),
+            axis(height, insets?.top ?: 0, insets?.bottom ?: 0, visible?.height))
+    }
+
+    fun panelWidth(availableWidth: Int, readableWidth: Int): Int =
+        minOf(QuoteAiCompareGeometry.windowLimit(availableWidth), readableWidth.coerceAtLeast(1))
+
+    /** Leave a small usable comparison target when chrome itself needs scrolling. */
+    fun previewHeight(availableHeight: Int, chromeHeight: Int, minimumHeight: Int): Int {
+        val available = availableHeight.coerceAtLeast(1)
+        val minimum = minOf(minimumHeight.coerceAtLeast(1), (available / 4).coerceAtLeast(1))
+        return (available.toLong() - chromeHeight.coerceAtLeast(0).toLong())
+            .coerceIn(minimum.toLong(), available.toLong()).toInt()
+    }
+}
+
 /** No invented progress: animation describes activity, while task phases carry status. */
 internal class QuoteAiCompareMotion {
     var position = .5f

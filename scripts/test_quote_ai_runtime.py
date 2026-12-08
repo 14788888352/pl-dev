@@ -88,7 +88,11 @@ class Sender {
  @Volatile var hook:((String,String)->Boolean)?=null
  fun sendText(talker:String,text:String):Boolean {sent+=talker to text;return hook?.invoke(talker,text)?:accepted}
 }
-class Store {@Volatile var original:WeChatMessage?=null;fun getMessageBySvrId(talker:String,id:Long)=original}
+class Store {
+ @Volatile var original:WeChatMessage?=null
+ val requests=java.util.concurrent.CopyOnWriteArrayList<Pair<String,Long>>()
+ fun getMessageBySvrId(talker:String,id:Long):WeChatMessage? {requests+=talker to id;return original}
+}
 class Media {val api=Images();fun images():Images?=api}
 class Images {
  val sent=java.util.concurrent.CopyOnWriteArrayList<Pair<String,String>>()
@@ -245,7 +249,7 @@ private fun ready(runtime:QuoteAiRuntime,panel:QuoteAiTaskPanel){until("panel RE
 fun output(directory:File,name:String)=File(directory,name).also{it.writeText("result image $name")}
 private fun withRuntime(name:String,action:(QuoteAiRuntime,Context)->Unit){
  group=name;Handler.drain();sender.sent.clear();sender.accepted=true;sender.hook=null;images.sent.clear();images.accepted=true
- WeChatApis.accountApi.id="account-a";WeChatApis.accountApi.fields.clear();WeChatApis.messages.storeApi.original=null
+ WeChatApis.accountApi.id="account-a";WeChatApis.accountApi.fields.clear();WeChatApis.messages.storeApi.original=null;WeChatApis.messages.storeApi.requests.clear()
  WeChatApis.activityApi.value=Activity();WeChatApis.chatApi.talker="source-chat";QuoteAiSettings.enabled=true
  QuoteAiSettings.chatValue=QuoteAiSettings.DEFAULT_KEYWORD;QuoteAiSettings.imageValue=QuoteAiSettings.DEFAULT_IMAGE_KEYWORD
  QuoteAiTaskPanel.shown.clear();QuoteAiTaskPanel.reject=false;QuoteAiClient.plans.clear();QuoteAiClient.calls.clear();QuoteAiImageSource.prepared.clear();QuoteAiImageSource.quotedContents.clear()
@@ -417,6 +421,26 @@ fun testImages(){withRuntime("images") {runtime,_ ->
  expect(images.sent.toList()==listOf("source-chat" to selected.absolutePath),"only selected image manually sent once")
  expect(sender.sent.isEmpty(),"image caption is not auto sent")
  expect(selected.isFile&&p.input!!.imageFile!!.isFile&&p.directory!!.isDirectory,"async host-send paths retained after send")
+}}
+fun testReceivedImageRouting(){withRuntime("received-image-routing") {runtime,_ ->
+ val room="fixture@chatroom"
+ val content="<msg><img cdnmidimgurl=\"normal-cdn\" aeskey=\"fixture-key\" length=\"1234\" /></msg>"
+ WeChatApis.chatApi.talker=room
+ for(outgoing in listOf(false,true)){
+  val stored=WeChatMessage(901L+(if(outgoing)1 else 0),88,3,1,if(outgoing)1 else 0,
+   System.currentTimeMillis(),room,if(outgoing)content else "other-member:\n$content","image-token","","",0,"","account-a")
+  WeChatApis.messages.storeApi.original=stored
+  val start=QuoteAiImageSource.prepared.size
+  val p=plan(Plan(result={dir->QuoteAiResult(images=listOf(output(dir,"result-${stored.msgId}.png")))}))
+  val ui=panel(runtime,quote(title="#豆饱 蓝色头发",type=3,talker=room,quoteContent=content));ready(runtime,ui)
+  expect(QuoteAiImageSource.prepared.size==start+1&&QuoteAiImageSource.prepared.last()===stored,"same stored image reaches resolver for outgoing=$outgoing")
+  expect(WeChatApis.messages.storeApi.requests.last()==(room to 88L),"image lookup uses original room and server ID for outgoing=$outgoing")
+  expect(QuoteAiImageSource.prepared.last().isOutgoing()==outgoing,"source direction preserved for outgoing=$outgoing")
+  expect(stored.bodyContent()==content&&stored.getImageMsg()?.midImgUrl=="normal-cdn","incoming group prefix does not hide image XML")
+  expect(p.input?.editImage==true&&p.input?.imageFile?.isFile==true,"received or self image uses same editing route")
+  expect(sender.sent.isEmpty()&&images.sent.isEmpty(),"image preview does not auto send")
+  ui.actions.cancel();idle(runtime)
+ }
 }}
 fun testCancel(){withRuntime("cancel") {runtime,_ ->
  val p=plan(Plan(gated=true,ignoreInterrupt=true,result={QuoteAiResult("late answer")}));val ui=panel(runtime);entered(p)
@@ -692,7 +716,7 @@ fun testFiles(){
 }
 fun main(args:Array<String>){
  root=File(args[0]).also{it.mkdirs()}
- testTrigger();testState();testReview();testFilterAndOriginal();testImages();testCancel();testRegenerate();testReadyRegenerate()
+ testTrigger();testState();testReview();testFilterAndOriginal();testImages();testReceivedImageRouting();testCancel();testRegenerate();testReadyRegenerate()
  testRepeatedQuotedEdit();testMissingQuotedEdit();testInitialGeneration();testKeywordRouting();testCustomKeywords();testInvalidKeywords();testFailures();testSendFailure();testAccountAndLifecycle();testClose();testHostAdmission()
  testCapacityAndRejection();testQueuedFailureInvalidation();testFiles()
  println("PASS quote AI runtime/state/trigger: $assertions assertions")
