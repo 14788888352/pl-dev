@@ -144,13 +144,16 @@ jobs:
             echo "::endgroup::"
           done
           exit "$failed"
-      - name: 验证既有加密消息协议
+      - name: 验证加密协议与小锁绑定生命周期
         run: |
+          set -euo pipefail
           mkdir -p /tmp/encrypted-badge-tests
-          javac --release 8 -d /tmp/encrypted-badge-tests \
+          javac --release 8 -encoding UTF-8 -d /tmp/encrypted-badge-tests \
             app/src/main/java/t/mma/hooks/items/encryptedbadge/ZdyMessageProtocol.java \
             scripts/EncryptedMessageProtocolTest.java
           java -cp /tmp/encrypted-badge-tests EncryptedMessageProtocolTest
+          export KOTLIN_LIB_DIR=/tmp/pl-kotlin-libs
+          python3 scripts/test_encrypted_badge_runtime.py
       - name: 还原签名证书
         if: ${{ !inputs.regression_only }}
         env:

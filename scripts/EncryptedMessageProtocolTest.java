@@ -30,6 +30,7 @@ public class EncryptedMessageProtocolTest {
         return new ZdyMessageProtocol.Bytes() {
             public long length() { return bytes.length; }
             public byte[] read(long start, int size) throws IOException {
+                if (size > 4096) throw new AssertionError("unbounded media read: " + size);
                 if (start < 0 || start + size > bytes.length) throw new EOFException();
                 return Arrays.copyOfRange(bytes, (int)start, (int)start + size);
             }
@@ -44,6 +45,9 @@ public class EncryptedMessageProtocolTest {
     private static String token(boolean password) {
         byte[] meta = new byte[65]; new Random(44).nextBytes(meta); meta[0] = (byte)(password ? 1 : 0);
         return ".hce1_" + Base64.getUrlEncoder().withoutPadding().encodeToString(meta);
+    }
+    private static String escapedCipher(byte[] bytes) {
+        return Base64.getEncoder().encodeToString(bytes).replace("+", "%2B").replace("=", "%3D");
     }
     private static String xml(String title, String metadata) {
         return "<msg><appmsg><title><![CDATA[" + title + "]]></title><type>6</type><appattach><totallen>300</totallen><attachid>selected-file</attachid></appattach>" + metadata + "</appmsg></msg>";
@@ -66,6 +70,66 @@ public class EncryptedMessageProtocolTest {
         }
         byte[] compact = compact(false, 180);
         check(ZdyMessageProtocol.text(text(compact)), "text bit stream");
+        byte[] opaque = new byte[512];
+        Random opaqueRandom = new Random(777);
+        String escaped = "";
+        while (!escaped.contains("%2B") && !escaped.contains("%3D")) {
+            opaqueRandom.nextBytes(opaque);
+            escaped = escapedCipher(opaque);
+        }
+        check(ZdyMessageProtocol.text(escaped), "percent-escaped Base64 ciphertext text");
+        check(file(escaped.getBytes("US-ASCII")), "percent-escaped Base64 ciphertext file");
+        check(!ZdyMessageProtocol.text(Base64.getEncoder().encodeToString(opaque)), "ordinary Base64 is not encrypted");
+        check(!file(Base64.getEncoder().encodeToString(opaque).getBytes("US-ASCII")), "ordinary Base64 file is not encrypted");
+        check(ZdyMessageProtocol.text(escaped.replace("%2B", "%2b").replace("%3D", "%3d")), "lowercase percent digits");
+        check(!ZdyMessageProtocol.text(escaped + "suffix"), "trailing data is outside cipher envelope");
+        check(!ZdyMessageProtocol.text(escaped.substring(0, escaped.length() - 1)), "truncated cipher envelope");
+        check(!ZdyMessageProtocol.text(escaped.replaceFirst("%2B", "%2F")), "unrecognized URL escape");
+        check(!ZdyMessageProtocol.text(escaped.replaceFirst("%2B", "+")), "mixed raw and escaped plus rejected");
+        check(!ZdyMessageProtocol.text("https://example.test/?data=" + escaped), "URL is not a cipher message");
+        check(!ZdyMessageProtocol.text(escapedCipher(new byte[512])), "encoded zeros rejected");
+        byte[] readable = new byte[512]; Arrays.fill(readable, (byte)'a');
+        check(!ZdyMessageProtocol.text(escapedCipher(readable)), "encoded ordinary text rejected");
+        byte[] unaligned = new byte[513]; new Random(777).nextBytes(unaligned);
+        check(!ZdyMessageProtocol.text(escapedCipher(unaligned)), "cipher block length rejected");
+        for (byte[] magic : new byte[][] { ascii("PK"), ascii("%PDF"), ascii("BSHS"), ascii("dex\n"),
+                new byte[]{31,(byte)139}, new byte[]{(byte)172,(byte)237},
+                new byte[]{(byte)255,(byte)216,(byte)255}, new byte[]{(byte)137,80,78,71,13,10,26,10},
+                ascii("GIF89a"), ascii("RIFFxxxxWEBP"), ascii("RIFFxxxxWAVE"), ascii("RIFFxxxxAVI "),
+                ascii("BM"), ascii("HCBIN1\n"), ascii("HCPWD1\n") }) {
+            byte[] ordinary = opaque.clone(); System.arraycopy(magic, 0, ordinary, 0, magic.length);
+            check(!ZdyMessageProtocol.text(escapedCipher(ordinary)), "encoded ordinary file header rejected");
+        }
+        // Force both possible '%' escape splits at the 4 KiB read boundary.
+        byte[] big = new byte[30000]; Random boundaryRandom = new Random(77);
+        for (int split : new int[]{4094, 4095}) {
+            String boundary = "";
+            for (int attempt = 0; attempt < 4096; attempt++) {
+                boundaryRandom.nextBytes(big); boundary = escapedCipher(big);
+                if (boundary.charAt(split) == '%') break;
+            }
+            check(boundary.charAt(split) == '%', "fixture forces percent escape across chunk boundary");
+            check(file(boundary.getBytes("US-ASCII")), "cipher envelope spans bounded file reads");
+            check(!file((boundary.substring(0, boundary.length() - 1) + "!").getBytes("US-ASCII")),
+                "invalid last byte rejects large envelope");
+        }
+        byte[] minimum = Arrays.copyOf(opaque, 256);
+        check(ZdyMessageProtocol.text(escapedCipher(minimum)), "minimum 256 decoded bytes");
+        check(!ZdyMessageProtocol.text(escapedCipher(Arrays.copyOf(opaque, 255))), "255 decoded bytes rejected");
+        String canonicalMinimum = Base64.getEncoder().encodeToString(minimum);
+        int padBitsIndex = canonicalMinimum.length() - 3;
+        String alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        int last = alphabet.indexOf(canonicalMinimum.charAt(padBitsIndex));
+        String badPadBits = canonicalMinimum.substring(0, padBitsIndex) + alphabet.charAt(last | 1) + "==";
+        check(!ZdyMessageProtocol.text(badPadBits.replace("+", "%2B").replace("=", "%3D")), "nonzero padding bits rejected");
+        check(!ZdyMessageProtocol.file(new ZdyMessageProtocol.Bytes() {
+            public long length() { return 8L * 1024 * 1024 + 1; }
+            public byte[] read(long offset, int count) {
+                check(offset == 0 && count <= 72, "oversized cipher envelope is not scanned");
+                return new byte[count];
+            }
+            public void close() {}
+        }), "over-limit envelope rejected without allocation");
         check(!ZdyMessageProtocol.text("ordinary message"), "ordinary text");
         check(!ZdyMessageProtocol.text("marker\u2063\u2063\u2060\u2063"), "start string alone");
         check(!ZdyMessageProtocol.text(text(compact).replaceFirst("\u200B", "x")), "invalid bit alphabet");
@@ -112,6 +176,10 @@ public class EncryptedMessageProtocolTest {
             ZdyMessageProtocol.text(quote.content), "encrypted quoted text stays in preview");
         check(!ZdyMessageProtocol.text(quoteXml) && !ZdyMessageProtocol.attachment(quoteXml).file,
             "ordinary quote reply is not encrypted");
+        String cipherQuote = quoteXml.replace(encryptedText, escaped);
+        quote = ZdyMessageProtocol.quoted(cipherQuote);
+        check(quote != null && ZdyMessageProtocol.text(quote.content), "escaped cipher quote detected in preview");
+        check(!ZdyMessageProtocol.text(cipherQuote), "escaped cipher quote does not mark ordinary reply");
         String quotedFile = xml("加密.png", "<messageext>" + token + "</messageext>");
         String fileQuote = quoteXml.replace("<type>1</type>", "<type>49</type>")
             .replace(encryptedText, quotedFile.replace("]]>", "]]]]><![CDATA[>"));
@@ -129,8 +197,12 @@ public class EncryptedMessageProtocolTest {
             "<content><title>nested</title></content>")) == null, "nested quote field");
         check(ZdyMessageProtocol.quoted("ordinary text " + quoteXml) == null, "literal quote XML in text");
         if (args.length > 0) {
-            Path directory = Paths.get(args[0]);
-            for (File file : directory.toFile().listFiles()) {
+            Path fixture = Paths.get(args[0]);
+            if (Files.isRegularFile(fixture)) {
+                byte[] supplied = Files.readAllBytes(fixture);
+                check(file(supplied), "supplied encrypted file envelope");
+                check(ZdyMessageProtocol.text(new String(supplied, "US-ASCII")), "supplied encrypted text envelope");
+            } else for (File file : fixture.toFile().listFiles()) {
                 if (file.getName().endsWith(".text")) check(ZdyMessageProtocol.text(new String(Files.readAllBytes(file.toPath()), "UTF-8")), "original plugin text");
                 else if (file.getName().endsWith(".voice")) check(voice(Files.readAllBytes(file.toPath())), "original plugin voice");
                 else if (file.getName().endsWith(".cover")) check(file(Files.readAllBytes(file.toPath())), "original plugin cover");

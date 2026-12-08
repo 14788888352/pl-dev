@@ -20,23 +20,39 @@ internal class ZdyMediaSource(private val feature: FeatureContext) {
         val path: String,
         val outgoing: Boolean,
         val native: Any?
-    )
+    ) {
+        // Native records are mutable and may be replaced by an equivalent instance on a payload bind.
+        fun sameIdentity(other: Message): Boolean = account == other.account && id == other.id &&
+            serverId == other.serverId && talker == other.talker && type == other.type &&
+            content == other.content && path == other.path && outgoing == other.outgoing
+    }
+
+    enum class Decision { UNKNOWN, PLAIN, ENCRYPTED }
 
     data class Inspection(
-        val current: Boolean = false,
-        val quoted: Boolean = false,
+        val current: Decision = Decision.UNKNOWN,
+        val quoted: Decision = Decision.UNKNOWN,
         val quote: ZdyMessageProtocol.Quote? = null
-    )
+    ) {
+        fun merge(next: Inspection): Inspection = Inspection(
+            if (next.current == Decision.UNKNOWN) current else next.current,
+            if (next.quoted == Decision.UNKNOWN) quoted else next.quoted,
+            next.quote ?: quote
+        )
+    }
 
     fun inspect(message: Message): Inspection {
         if (message.id <= 0 || message.talker.isBlank() ||
             message.account != WeChatApis.account()?.selfWxId().orEmpty() || !ownsNative(message)) return Inspection()
         val quote = if (message.type and 0xFFFF == 49) ZdyMessageProtocol.quoted(message.content) else null
-        return Inspection(inspectCurrent(message), quote?.let { inspectQuote(message, it) } == true, quote)
+        val current = runCatching { inspectCurrent(message) }.getOrElse { Decision.UNKNOWN }
+        val quoted = if (quote == null) Decision.PLAIN else runCatching { inspectQuote(message, quote) }
+            .getOrElse { Decision.UNKNOWN }
+        return Inspection(current, quoted, quote)
     }
 
-    private fun inspectCurrent(message: Message): Boolean = when (message.type and 0xFFFF) {
-        1 -> ZdyMessageProtocol.text(body(message))
+    private fun inspectCurrent(message: Message): Decision = when (message.type and 0xFFFF) {
+        1 -> if (ZdyMessageProtocol.text(body(message))) Decision.ENCRYPTED else Decision.PLAIN
         49 -> {
             var metadata = ZdyMessageProtocol.attachment(message.content)
             // A just-sent SDK file can have its messageExt only in the persisted record.
@@ -50,31 +66,40 @@ internal class ZdyMediaSource(private val feature: FeatureContext) {
                 }
             }
             when {
-                !metadata.file -> false
-                metadata.token != null -> true
+                !metadata.file -> Decision.PLAIN
+                metadata.token != null -> Decision.ENCRYPTED
                 else -> attachmentPath(message, metadata)?.let { path ->
-                    bytes(path, metadata.size)?.use { ZdyMessageProtocol.file(it) }
-                } == true
+                    bytes(path, metadata.size)?.use {
+                        if (ZdyMessageProtocol.file(it)) Decision.ENCRYPTED else Decision.PLAIN
+                    }
+                } ?: Decision.UNKNOWN
             }
         }
-        34 -> voicePath(message)?.let { path -> bytes(path)?.use { ZdyMessageProtocol.voice(it) } } == true
-        3, 43, 62 -> mediaPath(message)?.let { path -> bytes(path)?.use { ZdyMessageProtocol.file(it) } } == true
-        else -> false
+        34 -> voicePath(message)?.let { path -> bytes(path)?.use {
+            if (ZdyMessageProtocol.voice(it)) Decision.ENCRYPTED else Decision.PLAIN
+        } } ?: Decision.UNKNOWN
+        3, 43, 62 -> mediaPath(message)?.let { path -> bytes(path)?.use {
+            if (ZdyMessageProtocol.file(it)) Decision.ENCRYPTED else Decision.PLAIN
+        } } ?: Decision.UNKNOWN
+        else -> Decision.PLAIN
     }
 
-    private fun inspectQuote(message: Message, quote: ZdyMessageProtocol.Quote): Boolean {
+    private fun inspectQuote(message: Message, quote: ZdyMessageProtocol.Quote): Decision {
         val type = quote.type and 0xFFFF
-        if (type == 1 && ZdyMessageProtocol.text(quote.content)) return true
-        if ((type == 49 || type == 6) && ZdyMessageProtocol.attachment(quote.content).token != null) return true
-        if (quote.serverId <= 0) return false
-        val stored = WeChatApis.message()?.store()?.getMessageBySvrId(message.talker, quote.serverId) ?: return false
-        if (stored.talker != message.talker || stored.msgSvrId != quote.serverId || stored.msgId == message.id) return false
+        if (type == 1 && ZdyMessageProtocol.text(quote.content)) return Decision.ENCRYPTED
+        if (type == 49 || type == 6) {
+            val metadata = ZdyMessageProtocol.attachment(quote.content)
+            if (metadata.token != null) return Decision.ENCRYPTED
+        }
+        if (quote.serverId <= 0) return Decision.UNKNOWN
+        val stored = WeChatApis.message()?.store()?.getMessageBySvrId(message.talker, quote.serverId) ?: return Decision.UNKNOWN
+        if (stored.talker != message.talker || stored.msgSvrId != quote.serverId || stored.msgId == message.id) return Decision.UNKNOWN
         val storedType = stored.type and 0xFFFF
-        if (storedType != type && !(type == 6 && storedType == 49)) return false
+        if (storedType != type && !(type == 6 && storedType == 49)) return Decision.UNKNOWN
         val native = WeChatApis.database()?.nativeMessageById(stored.msgId)
         val original = Message(message.account, stored.msgId, stored.msgSvrId, stored.talker, stored.type,
             stored.content, stored.imagePath, stored.isOutgoing(), native)
-        if (!ownsNative(original)) return false
+        if (!ownsNative(original)) return Decision.UNKNOWN
         // Inspect only the original body; a nested quote never decorates this preview.
         return inspectCurrent(original)
     }
@@ -162,31 +187,38 @@ internal class ZdyMediaSource(private val feature: FeatureContext) {
         if (length <= 0 || length > ZdyMessageProtocol.LIMIT || expected > 0 && length != expected) return null
         val size = length
         return object : ZdyMessageProtocol.Bytes {
+            private var stream: InputStream? = null
+            private var position = 0L
             override fun length(): Long = size
             override fun read(offset: Long, count: Int): ByteArray {
                 require(offset >= 0 && count in 0..4096 && offset <= size - count)
-                val stream = if (path.startsWith("content://")) {
-                    feature.hostContext().contentResolver.openInputStream(Uri.parse(path))
-                } else KavaReflector.invokeStaticMethod(vfs, "E", path) as? InputStream
-                return (stream ?: throw java.io.IOException("Media unavailable")).use { input ->
-                    var remaining = offset
-                    while (remaining > 0) {
-                        if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException()
-                        val skipped = input.skip(remaining)
-                        if (skipped > 0) remaining -= skipped
-                        else if (input.read() < 0) throw java.io.EOFException() else remaining--
-                    }
-                    val result = ByteArray(count)
-                    var filled = 0
-                    while (filled < count) {
-                        val n = input.read(result, filled, count - filled)
-                        if (n <= 0) throw java.io.EOFException()
-                        filled += n
-                    }
-                    result
+                if (stream == null || offset < position) {
+                    stream?.close()
+                    stream = if (path.startsWith("content://")) {
+                        feature.hostContext().contentResolver.openInputStream(Uri.parse(path))
+                    } else KavaReflector.invokeStaticMethod(vfs, "E", path) as? InputStream
+                    position = 0L
                 }
+                val input = stream ?: throw java.io.IOException("Media unavailable")
+                // Sequential cipher-envelope chunks share one VFS stream; never reread every prefix.
+                while (position < offset) {
+                    if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException()
+                    val skipped = input.skip(offset - position)
+                    if (skipped > 0) position += skipped
+                    else if (input.read() < 0) throw java.io.EOFException() else position++
+                }
+                val result = ByteArray(count)
+                var filled = 0
+                while (filled < count) {
+                    if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException()
+                    val n = input.read(result, filled, count - filled)
+                    if (n <= 0) throw java.io.EOFException()
+                    filled += n
+                    position += n
+                }
+                return result
             }
-            override fun close() = Unit
+            override fun close() { stream?.close(); stream = null }
         }
     }
 

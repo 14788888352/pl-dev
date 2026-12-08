@@ -26,6 +26,7 @@ public final class ZdyMessageProtocol {
     private static final byte[] VOICE_END = ascii("HCHATVOICE1");
     private static final Pattern TOKEN = Pattern.compile("\\.hce1_([A-Za-z0-9_-]{87})");
     private static final Pattern NAME_TOKEN = Pattern.compile("\\.hce1_([A-Za-z0-9_-]{87})(?=\\.[A-Za-z0-9]+$)");
+    private static final int ENCODED_CIPHER_LIMIT = 8 * 1024 * 1024;
 
     public interface Bytes extends AutoCloseable {
         long length() throws IOException;
@@ -46,6 +47,7 @@ public final class ZdyMessageProtocol {
 
     /** Only a current type-1 message is eligible; callers must not pass quoted XML as text. */
     public static boolean text(String body) {
+        if (encodedCiphertext(body)) return true;
         if (body == null || body.length() > 19000) return false;
         int start = body.indexOf(START);
         if (start <= 0 || start > 1000) return false;
@@ -180,12 +182,13 @@ public final class ZdyMessageProtocol {
         return field.getTextContent().trim();
     }
 
-    /** File encryption has a full header or a length-delimited media cover; no extension heuristics. */
+    /** Full binary headers, a length-delimited media cover, or a validated escaped ciphertext envelope. */
     public static boolean file(Bytes input) throws IOException {
         long size = input.length();
         if (size < 1 || size > LIMIT) return false;
         byte[] head = input.read(0, (int) Math.min(72L, size));
         if (compact(head, size) || password(head, size)) return true;
+        if (encodedCiphertext(input)) return true;
         if (!media(head) || size < 19 + COVER.length + 73) return false;
         byte[] tail = input.read(size - 19, 19);
         if (!at(tail, 8, COVER_END)) return false;
@@ -211,6 +214,110 @@ public final class ZdyMessageProtocol {
         byte[] separator = input.read(start - 2, 2);
         return separator[0] == (byte) 255 && separator[1] == (byte) 255 &&
             compact(input.read(start, 72), count);
+    }
+
+    /**
+     * Structural recognition of the user-supplied escaped-Base64 ciphertext transport.
+     * It has no cryptographic magic: require the complete escaped, canonical block envelope,
+     * reject ordinary decoded file formats, and keep all file reads bounded to 4 KiB.
+     */
+    private static boolean encodedCiphertext(Bytes input) throws IOException {
+        long size = input.length();
+        if (size < 344 || size > ENCODED_CIPHER_LIMIT) return false;
+        CipherEnvelope envelope = new CipherEnvelope();
+        for (long offset = 0; offset < size; ) {
+            int count = (int) Math.min(4096, size - offset);
+            byte[] chunk = input.read(offset, count);
+            if (chunk.length != count) throw new IOException("Partial cipher envelope");
+            for (byte b : chunk) if (!envelope.accept(b & 255)) return false;
+            offset += count;
+        }
+        return envelope.finish();
+    }
+
+    private static boolean encodedCiphertext(String value) {
+        if (value == null || value.length() < 344 || value.length() > ENCODED_CIPHER_LIMIT) return false;
+        CipherEnvelope envelope = new CipherEnvelope();
+        for (int i = 0; i < value.length(); i++) if (!envelope.accept(value.charAt(i))) return false;
+        return envelope.finish();
+    }
+
+    /** Small streaming validator; neither materializes the ciphertext nor uses entropy as its sole signal. */
+    private static final class CipherEnvelope {
+        private final int[] quartet = new int[4];
+        private final byte[] prefix = new byte[256];
+        private final int[] frequency = new int[256];
+        private int escape, digits, decoded, escapedPlus, escapedPadding, slash, rawSpecial;
+        private boolean padded;
+
+        boolean accept(int c) {
+            if (escape == 1) {
+                if (c != '2' && c != '3') return false;
+                escape = c;
+                return true;
+            }
+            if (escape == '2' || escape == '3') {
+                int h = escape;
+                escape = 0;
+                if (h == '2' && (c == 'B' || c == 'b')) { escapedPlus++; return symbol('+'); }
+                if (h == '3' && (c == 'D' || c == 'd')) { escapedPadding++; return symbol('='); }
+                return false;
+            }
+            if (c == '%') { escape = 1; return true; }
+            if (c == '+' || c == '=') rawSpecial++;
+            if (c == '/') slash++;
+            return symbol(c);
+        }
+
+        private boolean symbol(int c) {
+            if (padded) return false;
+            int value = c >= 'A' && c <= 'Z' ? c - 'A' :
+                c >= 'a' && c <= 'z' ? c - 'a' + 26 :
+                c >= '0' && c <= '9' ? c - '0' + 52 : c == '+' ? 62 : c == '/' ? 63 : c == '=' ? -1 : -2;
+            if (value == -2) return false;
+            quartet[digits++] = value;
+            if (digits != 4) return true;
+            digits = 0;
+            int a = quartet[0], b = quartet[1], d = quartet[2], e = quartet[3];
+            if (a < 0 || b < 0) return false;
+            emit((a << 2) | (b >> 4));
+            if (d < 0) {
+                if (e >= 0 || (b & 15) != 0) return false;
+                padded = true;
+            } else {
+                emit((b << 4) | (d >> 2));
+                if (e < 0) {
+                    if ((d & 3) != 0) return false;
+                    padded = true;
+                } else emit((d << 6) | e);
+            }
+            return true;
+        }
+
+        private void emit(int value) {
+            if (decoded < prefix.length) {
+                prefix[decoded] = (byte) value;
+                frequency[value & 255]++;
+            }
+            decoded++;
+        }
+
+        boolean finish() {
+            if (escape != 0 || digits != 0 || rawSpecial != 0 || escapedPlus < 2 || slash == 0 ||
+                decoded < 256 || (decoded & 15) != 0 || escapedPadding > 2) return false;
+            // Random-looking transport is supporting evidence only; common Base64-wrapped files stay ordinary.
+            if (media(prefix) || at(prefix, 0, ascii("RIFF")) || at(prefix, 0, ascii("PK")) || at(prefix, 0, ascii("%PDF")) ||
+                at(prefix, 0, ascii("BSHS")) || at(prefix, 0, ascii("dex\n")) ||
+                at(prefix, 0, new byte[]{31, (byte)139}) || at(prefix, 0, new byte[]{(byte)172, (byte)237}) ||
+                at(prefix, 0, COMPACT) || at(prefix, 0, PASSWORD)) return false;
+            int distinct = 0, printable = 0, maxFrequency = 0;
+            for (int i = 0; i < frequency.length; i++) {
+                if (frequency[i] > 0) distinct++;
+                maxFrequency = Math.max(maxFrequency, frequency[i]);
+                if (i >= 32 && i <= 126 || i == 9 || i == 10 || i == 13) printable += frequency[i];
+            }
+            return distinct >= 128 && printable < 192 && maxFrequency <= 8;
+        }
     }
 
     private static boolean compact(byte[] head, long size) {
