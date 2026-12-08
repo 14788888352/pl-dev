@@ -1,10 +1,15 @@
 package t.mma.hooks.items.quoteai
 
 import android.content.Context
+import android.graphics.BitmapFactory
 import org.json.JSONArray
 import org.json.JSONObject
 import t.mma.preferences.HchatStorage
+import java.awt.image.BufferedImage
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.Base64
+import javax.imageio.ImageIO
 import java.net.URLDecoder
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -47,7 +52,87 @@ private fun expectCancelled(error: Throwable?, cfg: QuoteAiConfig) {
     expect(QuoteAiClient.failureReason(error!!, cfg).contains("取消"), "cancelled task has a truthful short error")
 }
 
+private val originalPng: ByteArray by lazy {
+    val image = BufferedImage(3072, 2048, BufferedImage.TYPE_INT_RGB)
+    try {
+        for (y in 0 until image.height) {
+            val row = IntArray(image.width) { x ->
+                (((x * 13 + y * 7) and 255) shl 16) or (((x / 5 + y * 11) and 255) shl 8) or ((x * 3 xor y * 17) and 255)
+            }
+            image.setRGB(0, y, image.width, 1, row, 0, image.width)
+        }
+        ByteArrayOutputStream().also { ImageIO.write(image, "png", it) }.toByteArray()
+    } finally { image.flush() }
+}
+
+private fun originalInput(): QuoteAiInput = input().copy(imageFile = File(root, "full-resolution-original.png").also {
+    it.writeBytes(originalPng)
+})
+
+private fun assertOriginalBody(body: JSONObject, protocol: String) {
+    val actual = when (protocol) {
+        "openai_chat" -> {
+            val image = body.getJSONArray("messages").getJSONObject(1).getJSONArray("content")
+                .getJSONObject(1).getJSONObject("image_url")
+            eq(image.getString("detail"), "high", "Chat explicitly requests high detail")
+            Base64.getDecoder().decode(image.getString("url").substringAfter(','))
+        }
+        "openai_responses" -> {
+            val image = body.getJSONArray("input").getJSONObject(0).getJSONArray("content").getJSONObject(1)
+            eq(image.getString("detail"), "high", "Responses explicitly requests high detail")
+            Base64.getDecoder().decode(image.getString("image_url").substringAfter(','))
+        }
+        "anthropic" -> {
+            val image = body.getJSONArray("messages").getJSONObject(0).getJSONArray("content")
+                .getJSONObject(0).getJSONObject("source")
+            eq(image.getString("media_type"), "image/png", "Anthropic full-resolution MIME")
+            Base64.getDecoder().decode(image.getString("data"))
+        }
+        else -> {
+            val image = body.getJSONArray("contents").getJSONObject(0).getJSONArray("parts")
+                .getJSONObject(1).getJSONObject("inlineData")
+            eq(image.getString("mimeType"), "image/png", "Gemini full-resolution MIME")
+            Base64.getDecoder().decode(image.getString("data"))
+        }
+    }
+    expect(actual.contentEquals(originalPng), "$protocol sends every original encoded byte unchanged")
+    ImageIO.read(actual.inputStream()).let { decoded ->
+        expect(decoded != null && decoded.width == 3072 && decoded.height == 2048, "$protocol HTTP body retains full source resolution")
+        decoded?.flush()
+    }
+    val validation = BitmapFactory.decodes.filter { !it.boundsOnly && it.width == 3072 && it.height == 2048 }
+    expect(validation.any { it.sample > 1 }, "real sampled decode validates high-resolution input")
+    expect(validation.all { it.sample > 1 }, "validation stays memory-bounded instead of decoding a transmitted thumbnail")
+}
+
 internal fun runV2Cases(filter: String) {
+    for (protocol in listOf("openai_chat", "openai_responses", "anthropic", "gemini")) {
+        test("original full-resolution $protocol HTTP input preserves every byte", filter) {
+            BitmapFactory.reset()
+            LocalHttp { json(success(protocol)) }.use { server ->
+                hasTexts(QuoteAiClient().execute(config(server.url, protocol), originalInput(), output()).text)
+                val request = only(server)
+                eq(request.path, nativeSuffix(protocol), "original input native endpoint")
+                assertOriginalBody(request.json(), protocol)
+            }
+        }
+    }
+    for (protocol in listOf("openai_chat", "openai_responses", "gemini", "openai_images")) {
+        test("original full-resolution $protocol edit input preserves every byte", filter) {
+            BitmapFactory.reset()
+            LocalHttp { json("""{"data":[{"b64_json":"$b64"}]}""") }.use { server ->
+                val cfg = config(server.url).copy(imageProtocol = protocol)
+                images(QuoteAiClient().execute(cfg, originalInput().copy(editImage = true), output()))
+                val request = only(server)
+                if (protocol == "openai_images") {
+                    val boundary = request.header("Content-Type").substringAfter("boundary=").trim('"')
+                    val part = request.bytes.toString(Charsets.ISO_8859_1).split("--$boundary")
+                        .single { it.contains("name=\"image\"") }.substringAfter("\r\n\r\n").removeSuffix("\r\n")
+                    expect(part.toByteArray(Charsets.ISO_8859_1).contentEquals(originalPng), "image edit multipart preserves every original byte")
+                } else assertOriginalBody(request.json(), protocol)
+            }
+        }
+    }
     test("v2 config positional source compatibility", filter) {
         val cfg = QuoteAiConfig("url", "key", "openai_chat", "chat", "gemini", "image", "system", 7)
         eq(cfg.timeoutSeconds, 7, "original eighth config argument")
@@ -67,12 +152,13 @@ internal fun runV2Cases(filter: String) {
         eq(cfg.imageBaseUrl, "https://old.example/v1", "legacy image URL migrated")
         eq(cfg.imageApiKey, SECRET, "legacy image key migrated")
         eq(cfg.imageModel, "legacy-chat", "legacy blank image model migrated")
-        eq(prefs.commits, before + 1, "migration commits synchronously")
+        eq(prefs.commits, before + 2, "keyword and image-connection migrations commit synchronously")
+        eq(QuoteAiSettings.imageKeyword(context), QuoteAiSettings.DEFAULT_IMAGE_KEYWORD, "legacy image keyword initialized once")
         expect(prefs.contains("image_base_url") && prefs.contains("image_api_key"), "new key presence persisted")
         expect(QuoteAiSettings.isEnabled(context), "enabled preserved")
         eq(QuoteAiSettings.keyword(context), "#旧词", "keyword preserved")
         QuoteAiSettings.load(context)
-        eq(prefs.commits, before + 1, "migration never repeats")
+        eq(prefs.commits, before + 2, "neither keyword nor connection migration repeats")
         QuoteAiSettings.save(context, cfg.copy(imageBaseUrl = "", imageApiKey = "", imageModel = ""))
         val empty = QuoteAiSettings.load(context)
         eq(empty.imageBaseUrl, "", "explicit saved empty image URL preserved")

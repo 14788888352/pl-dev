@@ -6,71 +6,139 @@ import t.mma.hooks.api.media.WeChatImageApi
 import t.mma.hooks.api.model.WeChatMessage
 import java.io.File
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
-/** Uses the existing account-aware native image API; no new host reflection. */
+/** Uses only the account-aware original/HD image API, never an imgPath thumbnail resolver. */
 internal object QuoteAiImageSource {
     private const val LIMIT = 20L * 1024 * 1024
 
     fun prepare(message: WeChatMessage, directory: File): File {
-        val api = WeChatApis.media()?.images() ?: throw IOException("图片接口尚未就绪")
-        val local = LinkedHashSet<String>()
+        checkInterrupted()
+        val api = WeChatApis.media()?.images() ?: throw IOException("原图接口未就绪，请先点开原图后重试")
+        val image = message.getImageMsg()
+        val expectedLength = image?.bigLength?.coerceAtLeast(0)?.toLong() ?: 0L
+        if (expectedLength > LIMIT) throw ImageTooLargeException()
+        if (!directory.isDirectory && !directory.mkdirs()) throw IOException("原图缓存目录创建失败")
+
         if (message.msgId > 0) {
-            WeChatApis.database()?.nativeMessageById(message.msgId)?.let { native ->
-                api.resolveBestAvailablePath(native)?.takeIf { it.isNotBlank() }?.let(local::add)
+            checkInterrupted()
+            val native = WeChatApis.database()?.nativeMessageById(message.msgId)
+            if (native != null) {
+                // This API resolves an original or its HD parent, including materialized VFS paths.
+                val path = api.resolveBestAvailablePath(native)
+                if (!path.isNullOrBlank()) snapshot(File(path), directory, expectedLength)?.let { return it }
             }
         }
-        message.imagePath.takeIf { it.isNotBlank() }?.let { token ->
-            if (File(token).isAbsolute) local += token
-            api.resolvePathToken(token)?.takeIf { it.isNotBlank() }?.let(local::add)
+        // Only an outgoing message's explicit absolute source is trusted without native resolution.
+        // Incoming imgPath tokens and resolvePathToken can point to medium images or thumbnails.
+        if (message.isOutgoing() && message.imagePath.isNotBlank()) {
+            val source = File(message.imagePath)
+            if (source.isAbsolute) snapshot(source, directory, expectedLength)?.let { return it }
         }
-        local.map(::File).filter { it.isFile && it.canRead() && it.length() in 1..LIMIT }
-            .sortedByDescending { it.length() }.firstOrNull(::validImage)?.let { file ->
-                val snapshot = File(directory, "quoted-image")
-                file.inputStream().use { input ->
-                    snapshot.outputStream().use { output ->
-                        val buffer = ByteArray(8192)
-                        var total = 0L
-                        while (true) {
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            total += count
-                            if (total > LIMIT) throw IOException("引用图片超过20MB")
-                            output.write(buffer, 0, count)
-                        }
-                    }
-                }
-                if (validImage(snapshot)) return snapshot
-            }
-        val image = message.getImageMsg() ?: throw IOException("引用图片信息为空，请先打开原图")
-        val original = image.bigImgUrl.isNotBlank()
-        val url = if (original) image.bigImgUrl else image.midImgUrl
-        val length = if (original) image.bigLength else image.midLength
-        if (url.isBlank() || image.key.isBlank()) throw IOException("原图未缓存，请先打开图片后重试")
-        if (length > LIMIT) throw IOException("引用图片超过20MB")
-        if (!api.canDownloadCdn()) throw IOException("原图下载未就绪，请先打开图片后重试")
-        val downloaded = File(directory, "quoted-download")
+
+        checkInterrupted()
+        if (image == null || image.bigImgUrl.isBlank() || image.key.isBlank()) {
+            throw IOException("原图未就绪，请先点开原图后重试")
+        }
+        if (!api.canDownloadCdn()) throw IOException("原图下载未就绪，请先点开原图后重试")
+        val downloaded = File.createTempFile("quoted-download-", ".bin", directory)
         val completed = CountDownLatch(1)
         val result = AtomicReference<File?>()
-        val submitted = api.downloadCdn(image.md5, url, image.key, downloaded.absolutePath,
-            if (original) 1 else 2, length,
-            object : WeChatImageApi.DownloadCallback {
-                override fun onSuccess(file: File) { result.set(file); completed.countDown() }
-                override fun onError(message: String) { completed.countDown() }
-            })
-        if (!submitted) throw IOException("引用图片下载失败")
-        if (!completed.await(45, TimeUnit.SECONDS)) throw IOException("引用图片下载超时")
-        return result.get()?.takeIf(::validImage) ?: throw IOException("引用图片下载失败或内容无效")
+        val closed = AtomicBoolean(false)
+        try {
+            checkInterrupted()
+            val submitted = api.downloadCdn(image.md5, image.bigImgUrl, image.key, downloaded.absolutePath,
+                1, image.bigLength.coerceAtLeast(0),
+                object : WeChatImageApi.DownloadCallback {
+                    override fun onSuccess(file: File) {
+                        if (!closed.get()) result.set(file)
+                        completed.countDown()
+                        if (closed.get()) downloaded.delete()
+                    }
+                    override fun onError(message: String) {
+                        completed.countDown()
+                        if (closed.get()) downloaded.delete()
+                    }
+                })
+            if (!submitted) throw IOException("原图下载失败，请先点开原图后重试")
+            checkInterrupted()
+            val done = try { completed.await(45, TimeUnit.SECONDS) }
+            catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw InterruptedIOException("原图读取已取消")
+            }
+            checkInterrupted()
+            if (!done) throw IOException("原图下载超时，请先点开原图后重试")
+            return result.get()?.let { snapshot(it, directory, expectedLength) }
+                ?: throw IOException("原图缺失或不完整，请先点开原图后重试")
+        } finally {
+            closed.set(true)
+            // A late native callback also cleans this owned download after cancellation/timeout.
+            downloaded.delete()
+        }
+    }
+
+    /** Copy the complete encoded file unchanged; decoding below is validation only. */
+    private fun snapshot(source: File, directory: File, expectedLength: Long): File? {
+        checkInterrupted()
+        if (!source.isFile || !source.canRead()) return null
+        val length = source.length()
+        if (length <= 0 || (expectedLength > 0 && length != expectedLength)) return null
+        if (length > LIMIT) throw ImageTooLargeException()
+        val target = File.createTempFile("quoted-image-", ".bin", directory)
+        var complete = false
+        try {
+            var total = 0L
+            source.inputStream().use { input ->
+                target.outputStream().use { output ->
+                    val buffer = ByteArray(8192)
+                    while (true) {
+                        checkInterrupted()
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        total += count
+                        if (total > LIMIT) throw ImageTooLargeException()
+                        output.write(buffer, 0, count)
+                    }
+                }
+            }
+            checkInterrupted()
+            if (total != length || (expectedLength > 0 && total != expectedLength) || !validImage(target)) return null
+            complete = true
+            return target
+        } catch (error: IOException) {
+            if (error is InterruptedIOException || error is ImageTooLargeException) throw error
+            return null
+        } finally {
+            if (!complete) target.delete()
+        }
     }
 
     private fun validImage(file: File): Boolean {
-        if (!file.isFile || file.length() !in 1..LIMIT) return false
+        checkInterrupted()
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
-        return bounds.outWidth in 1..16384 && bounds.outHeight in 1..16384 &&
-            bounds.outWidth.toLong() * bounds.outHeight <= 80_000_000L &&
-            bounds.outMimeType?.startsWith("image/") == true
+        if (bounds.outWidth !in 1..16384 || bounds.outHeight !in 1..16384 ||
+            bounds.outWidth.toLong() * bounds.outHeight > 80_000_000L ||
+            bounds.outMimeType?.startsWith("image/") != true) return false
+        val sample = BitmapFactory.Options().apply {
+            inSampleSize = 1
+            while (bounds.outWidth / inSampleSize > 512 || bounds.outHeight / inSampleSize > 512) inSampleSize *= 2
+        }
+        checkInterrupted()
+        val decoded = BitmapFactory.decodeFile(file.absolutePath, sample) ?: return false
+        decoded.recycle()
+        checkInterrupted()
+        return true
     }
+
+    private fun checkInterrupted() {
+        if (Thread.currentThread().isInterrupted) throw InterruptedIOException("原图读取已取消")
+    }
+
+    private class ImageTooLargeException : IOException("引用原图超过20MB")
 }

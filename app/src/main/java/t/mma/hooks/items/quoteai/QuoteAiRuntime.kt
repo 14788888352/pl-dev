@@ -37,7 +37,7 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
             !QuoteAiSettings.isEnabled(context)) return
         val now = System.currentTimeMillis()
         if (!QuoteAiTrigger.isFresh(message.createTime, startedAt, now)) return
-        val command = QuoteAiTrigger.match(message, QuoteAiSettings.keyword(context)) ?: return
+        val command = QuoteAiTrigger.match(message, QuoteAiSettings.keyword(context), QuoteAiSettings.imageKeyword(context)) ?: return
         val account = currentAccount()
         if (account.isBlank() || message.selfWxId.isNotBlank() && message.selfWxId != account) return
         if (!QuoteAiClaims.claim(account, message.talker, message.msgId, now)) return

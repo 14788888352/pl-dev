@@ -107,7 +107,7 @@ class QuoteAiClient {
                     "openai_chat" -> {
                         val parts = JSONArray().put(JSONObject().put("type", "text").put("text", prompt(input)))
                         if (image != null) parts.put(JSONObject().put("type", "image_url")
-                            .put("image_url", JSONObject().put("url", image.dataUrl())))
+                            .put("image_url", JSONObject().put("url", image.dataUrl()).put("detail", "high")))
                         val messages = JSONArray()
                         if (config.systemPrompt.isNotBlank()) messages.put(JSONObject().put("role", "system").put("content", config.systemPrompt))
                         messages.put(JSONObject().put("role", "user").put("content", if (image == null) prompt(input) else parts))
@@ -116,7 +116,7 @@ class QuoteAiClient {
                     }
                     "openai_responses" -> {
                         val parts = JSONArray().put(JSONObject().put("type", "input_text").put("text", prompt(input)))
-                        if (image != null) parts.put(JSONObject().put("type", "input_image").put("image_url", image.dataUrl()))
+                        if (image != null) parts.put(JSONObject().put("type", "input_image").put("image_url", image.dataUrl()).put("detail", "high"))
                         val body = JSONObject().put("model", connection.model).put("input", JSONArray()
                             .put(JSONObject().put("role", "user").put("content", parts)))
                         if (config.systemPrompt.isNotBlank()) body.put("instructions", config.systemPrompt)
@@ -485,6 +485,7 @@ class QuoteAiClient {
         if (options.outWidth !in 1..16384 || options.outHeight !in 1..16384 ||
             options.outWidth.toLong() * options.outHeight > 80_000_000) throw QuoteAiException("图片内容无效或尺寸过大")
         val mime = options.outMimeType?.takeIf { it.startsWith("image/") } ?: throw QuoteAiException("图片格式无效")
+        // Sampling bounds validation memory only; every protocol sends the original encoded bytes.
         val sample = BitmapFactory.Options()
         sample.inSampleSize = 1
         while (options.outWidth / sample.inSampleSize > 512 || options.outHeight / sample.inSampleSize > 512) sample.inSampleSize *= 2

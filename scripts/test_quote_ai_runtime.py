@@ -124,9 +124,26 @@ data class QuoteAiConfig(val apiKey:String="secret-key",val imageApiKey:String="
 data class QuoteAiInput(val question:String,val quotedText:String,val imageFile:File?=null,val editImage:Boolean=false,val generateImage:Boolean=false)
 data class QuoteAiResult(val text:String="",val images:List<File> = emptyList())
 object QuoteAiSettings {
+ const val DEFAULT_KEYWORD="#豆包"
+ const val DEFAULT_IMAGE_KEYWORD="#豆饱"
  @Volatile var enabled=true
+ @Volatile var chatValue=DEFAULT_KEYWORD
+ @Volatile var imageValue=DEFAULT_IMAGE_KEYWORD
  fun isEnabled(c:Context)=enabled
- fun keyword(c:Context)="#豆包"
+ fun keyword(c:Context)=chatValue
+ fun imageKeyword(c:Context)=imageValue
+ // Only Settings is doubled: production Trigger owns all matching and routing decisions.
+ fun keywordsValidationError(chatKeyword:String,imageKeyword:String):String? {
+  val chat=chatKeyword.trim();val image=imageKeyword.trim()
+  if(chat.isBlank()||chat.any(Char::isWhitespace))return "invalid chat keyword"
+  if(image.isBlank()||image.any(Char::isWhitespace))return "invalid image keyword"
+  fun overlaps(first:String,second:String):Boolean {
+   if(!second.startsWith(first))return false
+   val suffix=second.substring(first.length)
+   return suffix.isEmpty()||suffix.first() in "：:，,"
+  }
+  return if(overlaps(chat,image)||overlaps(image,chat))"ambiguous keywords" else null
+ }
  fun load(c:Context)=QuoteAiConfig()
 }
 class Plan(val gated:Boolean=false,val ignoreInterrupt:Boolean=false,
@@ -207,8 +224,8 @@ fun quote(id:Long=++identity,title:String="#豆包 问题",out:Int=1,type:Int=1,
  id,0,49,1,out,time,talker,
  "<msg><appmsg><title><![CDATA[$title]]></title><type>57</type><refermsg><type>$type</type><svrid>88</svrid><content><![CDATA[quoted text]]></content></refermsg></appmsg></msg>",
  "","","",0,"",account)
-fun original(talker:String="source-chat",account:String="account-a",svr:Long=88,type:Int=1,id:Long=900)=
- WeChatMessage(id,svr,type,1,0,System.currentTimeMillis(),talker,"native original text","","","",0,"",account)
+fun original(talker:String="source-chat",account:String="account-a",svr:Long=88,type:Int=1,id:Long=900,out:Int=0)=
+ WeChatMessage(id,svr,type,1,out,System.currentTimeMillis(),talker,"native original text","","","",0,"",account)
 fun field(target:Any,name:String):Any?=target.javaClass.getDeclaredField(name).let{it.isAccessible=true;it.get(target)}
 private fun executor(runtime:QuoteAiRuntime,name:String="worker")=field(runtime,name) as ThreadPoolExecutor
 @Suppress("UNCHECKED_CAST") private fun sessions(runtime:QuoteAiRuntime)=field(runtime,"sessions") as Map<String,Any>
@@ -229,6 +246,7 @@ private fun withRuntime(name:String,action:(QuoteAiRuntime,Context)->Unit){
  group=name;Handler.drain();sender.sent.clear();sender.accepted=true;sender.hook=null;images.sent.clear();images.accepted=true
  WeChatApis.accountApi.id="account-a";WeChatApis.accountApi.fields.clear();WeChatApis.messages.storeApi.original=null
  WeChatApis.activityApi.value=Activity();WeChatApis.chatApi.talker="source-chat";QuoteAiSettings.enabled=true
+ QuoteAiSettings.chatValue=QuoteAiSettings.DEFAULT_KEYWORD;QuoteAiSettings.imageValue=QuoteAiSettings.DEFAULT_IMAGE_KEYWORD
  QuoteAiTaskPanel.shown.clear();QuoteAiTaskPanel.reject=false;QuoteAiClient.plans.clear();QuoteAiClient.calls.clear();QuoteAiImageSource.prepared.clear()
  val context=Context(File(root,name).also{it.mkdirs()});val runtime=QuoteAiRuntime(context)
  try{action(runtime,context)}finally{
@@ -239,23 +257,60 @@ private fun withRuntime(name:String,action:(QuoteAiRuntime,Context)->Unit){
 }
 fun testTrigger(){
  group="trigger";val now=System.currentTimeMillis()
- expect(QuoteAiTrigger.match(quote(),"#豆包")?.question=="问题","strip keyword")
- for(title in listOf("#豆包子 请总结","前文#豆包 请总结","#豆包/生成","#豆包。总结"))
-  expect(QuoteAiTrigger.match(quote(title=title),"#豆包")==null,"keyword boundary $title")
- for(separator in listOf(" ","：",":",",","，","\n","\t"))
-  expect(QuoteAiTrigger.match(quote(title=" #豆包${separator}请总结")," #豆包 ")?.question=="请总结","separator $separator")
- expect(QuoteAiTrigger.match(quote(out=0),"#豆包")==null,"incoming rejected")
- expect(QuoteAiTrigger.match(original(),"#豆包")==null,"non quote rejected")
- expect(QuoteAiTrigger.match(quote(),"")==null,"empty keyword rejected")
- expect(QuoteAiTrigger.match(quote(title="#豆包"),"#豆包")?.question=="","empty question reaches runtime failure")
- for(question in listOf("图片的风格是什么？","为什么这里添加了文字？","这张图片是什么","怎么修改图片","如何生成图片","这是什么颜色","有没有去掉文字"))
-  expect(QuoteAiTrigger.match(quote(title="#豆包 $question"),"#豆包")?.editImage==false,"vision question $question")
- for(question in listOf("把背景换成蓝色","/edit please","/EDIT","戴上红鼻子","穿上红外套","换上蓝帽子"))
-  expect(QuoteAiTrigger.match(quote(title="#豆包 $question"),"#豆包")?.editImage==true,"edit request $question")
- for(question in listOf("/generate blue sky","/GENERATE","生新图 红色星球","生图 红色星球","生成新图 红色星球","请画一张猫","帮我从零生成星空"))
-  expect(QuoteAiTrigger.match(quote(title="#豆包 $question"),"#豆包")?.generateImage==true,"generation request $question")
- for(question in listOf("/generatex sky","为什么生成图片","这张图片是什么","生物图是什么"))
-  expect(QuoteAiTrigger.match(quote(title="#豆包 $question"),"#豆包")?.generateImage==false,"generation boundary $question")
+ fun route(title:String,type:Int,chat:String="#豆包",image:String="#豆饱",question:String,
+  edit:Boolean=false,generate:Boolean=false,label:String=title){
+  val command=QuoteAiTrigger.match(quote(title=title,type=type),chat,image)
+  expect(command==QuoteAiTrigger.Command(question,edit,generate),"route $label: $command")
+ }
+ expect(QuoteAiSettings.DEFAULT_KEYWORD=="#豆包"&&QuoteAiSettings.DEFAULT_IMAGE_KEYWORD=="#豆饱","distinct default keyword contract")
+ expect(QuoteAiTrigger.match(quote(),"#豆包")==QuoteAiTrigger.Command("问题",false,false),"two-argument chat compatibility")
+ expect(QuoteAiTrigger.match(quote(title="#豆饱 城市",type=3),"#豆包")==QuoteAiTrigger.Command("城市",true,false),"two-argument default image edit")
+ expect(QuoteAiTrigger.match(quote(title="#豆饱 城市"),"#豆包")==QuoteAiTrigger.Command("城市",false,true),"two-argument default image generation")
+ for(keyword in listOf("#豆包","#豆饱")){
+  for(title in listOf("${keyword}子 请总结","前文$keyword 请总结","$keyword/生成","$keyword。总结","$keyword!总结","$keyword?总结"))
+   expect(QuoteAiTrigger.match(quote(title=title),"#豆包","#豆饱")==null,"strict keyword boundary $title")
+  for(separator in listOf(" ","：",":",",","，","\n","\t","\r\n","\u3000"))
+   route(" \t$keyword${separator}请总结",3," #豆包 "," #豆饱 ","请总结",edit=keyword=="#豆饱",label="separator $keyword/$separator")
+  expect(QuoteAiTrigger.match(quote(title="$keyword question",out=0),"#豆包","#豆饱")==null,"incoming rejected $keyword")
+  expect(QuoteAiTrigger.match(original(out=1),"#豆包","#豆饱")==null,"outgoing non quote rejected $keyword")
+ }
+ for((chat,image) in listOf("" to "#豆饱"," " to "#豆饱","#豆包" to "","#豆包" to "\t"))
+  for(title in listOf("#豆包 问题","#豆饱 图片"))
+   expect(QuoteAiTrigger.match(quote(title=title),chat,image)==null,"empty pair fails closed $chat/$image")
+ route("#豆包",1,question="",label="empty chat question reaches runtime failure")
+ route("#豆饱",3,question="",edit=true,label="empty image edit reaches runtime failure")
+ route("#豆饱",1,question="",generate=true,label="empty image generation reaches runtime failure")
+ val chatQuestions=listOf("图片的风格是什么？","为什么这里添加了文字？","这张图片是什么","怎么修改图片","如何生成图片","这是什么颜色","有没有去掉文字",
+  "把背景换成蓝色","/edit please","/EDIT","戴上红鼻子","穿上红外套","换上蓝帽子","改图","生成一张猫","/generate blue sky","/GENERATE","生新图 红色星球","生图 红色星球","生成新图 红色星球","请画一张猫","帮我从零生成星空")
+ for(type in listOf(1,3))for(question in chatQuestions)
+  route("#豆包 $question",type,question=question,label="chat never infers image task type=$type/$question")
+ val editQuestions=listOf("蓝色背景","红鼻子","问题","图片的风格是什么？","为什么生成图片","怎么修改图片","改图","/edit please","/EDIT","戴上红鼻子","穿上红外套","换上蓝帽子",
+  "/generatex sky","这张图片是什么","生物图是什么","先聊一聊 /generate sky","豆包 生成图片")
+ for(question in editQuestions)
+  route("#豆饱 $question",3,question=question,edit=true,label="quoted image selects edit without guessing $question")
+ val generateQuestions=listOf("/generate blue sky","/GENERATE","生新图 红色星球","生图 红色星球","生成新图 红色星球","生成一张猫","请画一张猫","帮我从零生成星空")
+ for(question in generateQuestions)
+  route("#豆饱 $question",3,question=question,generate=true,label="explicit new image bypasses quote $question")
+ for(type in listOf(0,1,34,43,49))for(question in listOf("蓝色城市","改图","/edit please","为什么生成图片","/generate blue sky"))
+  route("#豆饱 $question",type,question=question,generate=true,label="non-image quote selects generation type=$type/$question")
+ route("#豆饱 蓝色背景",0x10003,question="蓝色背景",edit=true,label="image quote subtype lower bits")
+ for((chat,image) in listOf("@聊天" to "@画图","chat" to "image","#豆" to "#豆饱","#豆饱" to "#豆","#豆饱" to "#豆包")){
+  route("$chat 改图",3,chat,image,"改图",label="custom chat exact $chat/$image")
+  route("$image 蓝色背景",3,chat,image,"蓝色背景",edit=true,label="custom image exact $chat/$image")
+  route("$image 城市",1,chat,image,"城市",generate=true,label="custom generation $chat/$image")
+  expect(QuoteAiTrigger.match(quote(title="${chat}子 问题"),chat,image)==null,"custom chat prefix boundary $chat/$image")
+  expect(QuoteAiTrigger.match(quote(title="${image}子 图片"),chat,image)==null,"custom image prefix boundary $chat/$image")
+ }
+ route("#对话 改图",3," #对话 "," #绘图 ","改图",label="trim custom chat")
+ route("#绘图 蓝色背景",3," #对话 "," #绘图 ","蓝色背景",edit=true,label="trim custom image")
+ for(title in listOf("#豆包 改图","#豆饱 蓝色背景"))
+  expect(QuoteAiTrigger.match(quote(title=title,type=3),"#对话","#绘图")==null,"custom values replace defaults $title")
+ for((chat,image) in listOf("#相同" to "#相同"," #相同 " to "#相同","#豆" to "#豆:图","#豆:图" to "#豆","#豆" to "#豆：图","#豆" to "#豆,图","#豆" to "#豆，图","#bad chat" to "#图片","#聊天" to "#bad\timage")){
+  for(title in listOf("$chat 改图","$image 蓝色背景"))
+   expect(QuoteAiTrigger.match(quote(title=title,type=3),chat,image)==null,"ambiguous or invalid pair fails closed $chat/$image")
+ }
+ route("#豆包 #豆饱 城市",3,question="#豆饱 城市",label="chat keyword only selected from title start")
+ route("#豆饱 #豆包 城市",3,question="#豆包 城市",edit=true,label="image keyword only selected from title start")
  expect(!QuoteAiTrigger.isFresh(now-120_000,now,now),"historical quote")
  expect(QuoteAiTrigger.isFresh(now/1000,now,now),"seconds timestamp")
  expect(!QuoteAiTrigger.isFresh(0,now,now),"missing timestamp")
@@ -350,7 +405,7 @@ fun testFilterAndOriginal(){withRuntime("filter-original") {runtime,_ ->
 }}
 fun testImages(){withRuntime("images") {runtime,_ ->
  val p=plan(Plan(gated=true,result={dir->QuoteAiResult("caption",listOf(output(dir,"a.png"),output(dir,"b.png")))}))
- val ui=panel(runtime,quote(title="#豆包 戴上红鼻子",type=3));entered(p)
+ val ui=panel(runtime,quote(title="#豆饱 戴上红鼻子",type=3));entered(p)
  expect(p.input?.editImage==true&&p.input?.imageFile?.isFile==true&&!p.input!!.generateImage,"image edit input routed")
  expect(p.input?.quotedText=="[引用图片]"&&QuoteAiImageSource.prepared.size==1,"original image prepared once")
  expect(ui.latest().originalImage==p.input?.imageFile,"original preview published")
@@ -374,7 +429,7 @@ fun testCancel(){withRuntime("cancel") {runtime,_ ->
 }}
 fun testRegenerate(){withRuntime("regenerate") {runtime,_ ->
  val old=plan(Plan(gated=true,ignoreInterrupt=true,result={dir->QuoteAiResult("obsolete",listOf(output(dir,"obsolete.png")))}))
- val ui=panel(runtime,quote(title="#豆包 改图",type=3));entered(old);val previous=future(runtime,ui)
+ val ui=panel(runtime,quote(title="#豆饱 改图",type=3));entered(old);val previous=future(runtime,ui)
  expect(ui.latest().originalImage!=null,"editing holds original before regeneration")
  val fresh=plan(Plan(gated=true,result={dir->QuoteAiResult(images=listOf(output(dir,"fresh.png")))}))
  ui.actions.generate("  new planet  ");Handler.drain();entered(fresh)
@@ -404,12 +459,68 @@ fun testReadyRegenerate(){withRuntime("ready-regenerate") {runtime,_ ->
 }}
 fun testInitialGeneration(){withRuntime("generation-command") {runtime,_ ->
  for(command in listOf("/generate red planet","生新图 蓝色星球")){
-  val p=plan(Plan(result={dir->QuoteAiResult(images=listOf(output(dir,"generated.png")))}));val ui=panel(runtime,quote(title="#豆包 $command",type=3));ready(runtime,ui)
+  val p=plan(Plan(result={dir->QuoteAiResult(images=listOf(output(dir,"generated.png")))}));val ui=panel(runtime,quote(title="#豆饱 $command",type=3));ready(runtime,ui)
   expect(p.input?.generateImage==true&&p.input?.imageFile==null&&p.input?.quotedText==""&&p.input?.editImage==false,"initial generation bypasses original $command")
   expect(QuoteAiImageSource.prepared.isEmpty()&&ui.latest().originalImage==null,"generation has no source preview")
   ui.actions.cancel();Handler.drain()
  }
  expect(sender.sent.isEmpty()&&images.sent.isEmpty(),"generation never auto sends")
+}}
+private fun routingTask(runtime:QuoteAiRuntime,title:String,type:Int,question:String,edit:Boolean=false,generate:Boolean=false){
+ val preparedBefore=QuoteAiImageSource.prepared.size
+ val p=plan(Plan(result={dir->if(edit||generate)QuoteAiResult(images=listOf(output(dir,"routed.png")))else QuoteAiResult("chat answer")}))
+ val ui=panel(runtime,quote(title=title,type=type));ready(runtime,ui)
+ val input=p.input!!;val hasImage=!generate&&type and 0xffff==3
+ expect(input.question==question,"keyword stripped once: $title")
+ expect(input.editImage==edit&&input.generateImage==generate,"keyword selects client mode: $title/$type")
+ expect((input.imageFile?.isFile==true)==hasImage,"quoted image prepared only for vision/edit: $title/$type")
+ expect(input.quotedText==when{generate->"";hasImage->"[引用图片]";else->"quoted text"},"quoted context matches mode: $title/$type")
+ expect(QuoteAiImageSource.prepared.size-preparedBefore==if(hasImage)1 else 0,"source preparation count: $title/$type")
+ expect(ui.latest().imageTask==(edit||generate)&&ui.latest().generationMode==generate,"review mode matches keyword: $title/$type")
+ expect(ui.latest().originalImage==input.imageFile,"review source preview matches request: $title/$type")
+ expect(sender.sent.isEmpty()&&images.sent.isEmpty(),"routing never auto sends: $title/$type")
+ ui.actions.cancel();Handler.drain()
+}
+fun testKeywordRouting(){withRuntime("keyword-routing") {runtime,_ ->
+ for(type in listOf(1,3))for(question in listOf("改图","把背景换成蓝色","生成一张猫","/generate blue sky","红鼻子"))
+  routingTask(runtime,"#豆包 $question",type,question)
+ for(question in listOf("蓝色背景","红鼻子","问题","怎么修改图片","/generatex sky"))
+  routingTask(runtime,"#豆饱 $question",3,question,edit=true)
+ for(question in listOf("蓝色城市","/edit please","改图"))
+  routingTask(runtime,"#豆饱 $question",1,question,generate=true)
+ for(question in listOf("/generate blue sky","生新图 蓝色星球","生成一张猫"))
+  routingTask(runtime,"#豆饱 $question",3,question,generate=true)
+}}
+fun testCustomKeywords(){withRuntime("keyword-custom") {runtime,_ ->
+ QuoteAiSettings.chatValue="@对话";QuoteAiSettings.imageValue="@绘图"
+ for(title in listOf("#豆包 改图","#豆饱 蓝色背景","@对话外 问题","@绘图外 城市","前文@对话 问题"))runtime.onMessage(quote(title=title,type=3))
+ idle(runtime);expect(QuoteAiTaskPanel.shown.isEmpty()&&QuoteAiClient.calls.isEmpty()&&sender.sent.isEmpty(),"custom keywords replace defaults and retain strict boundary")
+ routingTask(runtime," @对话：改图",3,"改图")
+ routingTask(runtime,"@绘图，蓝色背景",3,"蓝色背景",edit=true)
+ routingTask(runtime,"@绘图 城市",1,"城市",generate=true)
+ QuoteAiSettings.chatValue="#豆饱";QuoteAiSettings.imageValue="#豆包"
+ routingTask(runtime,"#豆饱 /generate blue sky",3,"/generate blue sky")
+ routingTask(runtime,"#豆包 蓝色背景",3,"蓝色背景",edit=true)
+ for((chat,image) in listOf("#豆" to "#豆饱","#豆饱" to "#豆")){
+  QuoteAiSettings.chatValue=chat;QuoteAiSettings.imageValue=image
+  routingTask(runtime,"$chat 改图",3,"改图")
+  routingTask(runtime,"$image 蓝色背景",3,"蓝色背景",edit=true)
+ }
+}}
+fun testInvalidKeywords(){withRuntime("keyword-invalid") {runtime,_ ->
+ for((chat,image) in listOf("#相同" to "#相同","#豆" to "#豆:图","#豆：图" to "#豆","" to "#豆饱","#豆包" to " ","#bad chat" to "#绘图")){
+  QuoteAiSettings.chatValue=chat;QuoteAiSettings.imageValue=image
+  for(title in listOf("$chat 问题","$image 蓝色背景"))runtime.onMessage(quote(title=title,type=3))
+  idle(runtime)
+  expect(QuoteAiTaskPanel.shown.isEmpty()&&QuoteAiClient.calls.isEmpty()&&QuoteAiImageSource.prepared.isEmpty()&&sender.sent.isEmpty(),"invalid settings fail closed before panel/client/notice: $chat/$image")
+ }
+ QuoteAiSettings.chatValue="#同词";QuoteAiSettings.imageValue="#同词"
+ val retry=quote(title="#同词 改图",type=3);runtime.onMessage(retry);idle(runtime)
+ expect(QuoteAiTaskPanel.shown.isEmpty(),"colliding stored keywords produce no task")
+ QuoteAiSettings.imageValue="#绘图"
+ val p=plan();val ui=panel(runtime,retry);ready(runtime,ui)
+ expect(p.input?.question=="改图"&&p.input?.editImage==false&&p.input?.generateImage==false,"corrected configuration admits previously ignored identity as chat")
+ ui.actions.cancel();Handler.drain()
 }}
 fun testFailures(){withRuntime("failures") {runtime,_ ->
  data class Failure(val name:String,val error:Exception?,val expected:String,val result:QuoteAiResult=QuoteAiResult("answer"),val image:Boolean=false)
@@ -425,7 +536,7 @@ fun testFailures(){withRuntime("failures") {runtime,_ ->
   Failure("image has text only",null,"模型没有返回图片",QuoteAiResult("text"),true)
  )
  for(case in cases){
-  val count=sender.sent.size;plan(Plan(error=case.error,result={case.result}));val ui=panel(runtime,quote(title=if(case.image)"#豆包 改图" else "#豆包 query",type=if(case.image)3 else 1))
+  val count=sender.sent.size;plan(Plan(error=case.error,result={case.result}));val ui=panel(runtime,quote(title=if(case.image)"#豆饱 改图" else "#豆包 query",type=if(case.image)3 else 1))
   until("failure ${case.name}"){ui.latest().phase==QuoteAiTaskPhase.FAILED};idle(runtime)
   val notices=sender.sent.drop(count)
   expect(notices.size==1&&notices.single().first=="source-chat"&&notices.single().second.startsWith("AI失败：")&&notices.single().second.contains(case.expected),"short failure ${case.name}")
@@ -443,7 +554,7 @@ fun testSendFailure(){withRuntime("send-failure") {runtime,_ ->
  expect(ui.latest().phase==QuoteAiTaskPhase.FAILED&&sender.sent.any{it.second.contains("文字结果发送失败")},"text send rejection is a short failed state")
  val before=sender.sent.size;ui.actions.send("double",0);idle(runtime);expect(sender.sent.size==before,"rejected send cannot be double submitted")
  ui.actions.cancel();Handler.drain();sender.accepted=true
- plan(Plan(result={dir->QuoteAiResult(images=listOf(output(dir,"send.png")))}));val image=panel(runtime,quote(title="#豆包 改图",type=3));ready(runtime,image);images.accepted=false
+ plan(Plan(result={dir->QuoteAiResult(images=listOf(output(dir,"send.png")))}));val image=panel(runtime,quote(title="#豆饱 改图",type=3));ready(runtime,image);images.accepted=false
  image.actions.send("",0);idle(runtime)
  expect(image.latest().phase==QuoteAiTaskPhase.FAILED&&sender.sent.last().second.contains("图片发送失败"),"image send rejection is a short failure")
  image.actions.cancel();Handler.drain()
@@ -546,7 +657,7 @@ fun testFiles(){
 fun main(args:Array<String>){
  root=File(args[0]).also{it.mkdirs()}
  testTrigger();testState();testReview();testFilterAndOriginal();testImages();testCancel();testRegenerate();testReadyRegenerate()
- testInitialGeneration();testFailures();testSendFailure();testAccountAndLifecycle();testClose();testHostAdmission()
+ testInitialGeneration();testKeywordRouting();testCustomKeywords();testInvalidKeywords();testFailures();testSendFailure();testAccountAndLifecycle();testClose();testHostAdmission()
  testCapacityAndRejection();testQueuedFailureInvalidation();testFiles()
  println("PASS quote AI runtime/state/trigger: $assertions assertions")
  counts.forEach{(name,count)->println("  $name: $count")}

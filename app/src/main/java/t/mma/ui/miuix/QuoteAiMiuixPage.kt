@@ -23,6 +23,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -88,14 +90,9 @@ internal fun quoteAiConnectionValidationError(config: QuoteAiConfig, image: Bool
     return null
 }
 
-private fun quoteAiKeywordError(keyword: String): String? =
-    if (keyword.trim().isEmpty() || keyword.trim().any { it.isWhitespace() }) {
-        "触发关键词请填写为一段连续文字，例如 #豆包"
-    } else null
-
 /** A text-only setup is valid; a partially entered image setup must be completed independently. */
-internal fun quoteAiSettingsValidationError(keyword: String, config: QuoteAiConfig, timeoutText: String): String? {
-    quoteAiKeywordError(keyword)?.let { return it }
+internal fun quoteAiSettingsValidationError(chatKeyword: String, imageKeyword: String, config: QuoteAiConfig, timeoutText: String): String? {
+    QuoteAiSettings.keywordsValidationError(chatKeyword, imageKeyword)?.let { return it }
     quoteAiConnectionValidationError(config, image = false, requireModel = true)?.let { return it }
     if (config.imageBaseUrl.isNotBlank() || config.imageApiKey.isNotBlank() || config.imageModel.isNotBlank()) {
         quoteAiConnectionValidationError(config, image = true, requireModel = true)?.let { return it }
@@ -241,6 +238,7 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
     val prefs = remember(context) { HchatStorage.preferences(context, QuoteAiSettings.PREFS_NAME) }
     var enabled by remember(context) { mutableStateOf(QuoteAiSettings.isEnabled(context)) }
     var keyword by remember(context) { mutableStateOf(QuoteAiSettings.keyword(context)) }
+    var imageKeyword by remember(context) { mutableStateOf(QuoteAiSettings.imageKeyword(context)) }
     var config by remember(context) { mutableStateOf(QuoteAiSettings.load(context)) }
     var timeoutText by remember(context) { mutableStateOf(config.timeoutSeconds.toString()) }
     var chatKeyVisible by remember(context) { mutableStateOf(false) }
@@ -284,12 +282,12 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
         }
     }
 
-    fun saveKeyword(value: String) {
-        keyword = value
-        validationError = quoteAiKeywordError(value)
+    fun saveKeywords(value: String, forImage: Boolean) {
+        if (forImage) imageKeyword = value else keyword = value
+        validationError = QuoteAiSettings.keywordsValidationError(keyword, imageKeyword)
         if (validationError != null) return
         try {
-            check(prefs.edit().putString(QuoteAiSettings.KEY_KEYWORD, value.trim()).commit())
+            QuoteAiSettings.saveKeywords(context, keyword, imageKeyword)
         } catch (error: Throwable) {
             HLog.e("[Hchat:QuoteAi] 保存关键词失败", error)
             validationError = "关键词保存失败，请重试"
@@ -303,7 +301,7 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
             imageBaseUrl = config.imageBaseUrl.trim(), imageApiKey = config.imageApiKey.trim(), imageModel = config.imageModel.trim(),
             timeoutSeconds = timeoutText.trim().toIntOrNull() ?: config.timeoutSeconds
         )
-        val error = quoteAiSettingsValidationError(keyword, draft, timeoutText)
+        val error = quoteAiSettingsValidationError(keyword, imageKeyword, draft, timeoutText)
         validationError = error
         if (error != null) {
             Toast.makeText(context, error, Toast.LENGTH_SHORT).show()
@@ -311,10 +309,12 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
         }
         try {
             QuoteAiSettings.save(context, draft)
-            check(prefs.edit().putString(QuoteAiSettings.KEY_KEYWORD, keyword.trim()).commit())
-            check(QuoteAiSettings.load(context) == draft && QuoteAiSettings.keyword(context) == keyword.trim())
+            QuoteAiSettings.saveKeywords(context, keyword, imageKeyword)
+            check(QuoteAiSettings.load(context) == draft && QuoteAiSettings.keyword(context) == keyword.trim() &&
+                QuoteAiSettings.imageKeyword(context) == imageKeyword.trim())
             updateConfig(draft)
             keyword = keyword.trim()
+            imageKeyword = imageKeyword.trim()
             timeoutText = draft.timeoutSeconds.toString()
             Toast.makeText(context, "设置已保存，下次引用提问生效", Toast.LENGTH_SHORT).show()
         } catch (error: Throwable) {
@@ -353,7 +353,7 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
                     item { SmallTitle(text = "功能开关") }
                     item {
                         SettingsCard {
-                            SwitchRow(enabled, "引用问 AI", "引用消息后发送 ${QuoteAiSettings.keyword(context)} 问题/改图要求；开关立即生效") { checked ->
+                            SwitchRow(enabled, "引用问 AI", "引用消息后，${QuoteAiSettings.keyword(context)} 用于文字回答/识图，${QuoteAiSettings.imageKeyword(context)} 用于生图/改图；开关立即生效") { checked ->
                                 try {
                                     check(prefs.edit().putBoolean(QuoteAiSettings.KEY_ENABLE, checked).commit())
                                     enabled = checked
@@ -372,20 +372,12 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
                         }
                     }
                     if (enabled) {
-                        item { SmallTitle(text = "触发方式") }
-                        item {
-                            SettingsCard {
-                                Column {
-                                    InputRow("触发关键词", "默认 ${QuoteAiSettings.DEFAULT_KEYWORD}；有效关键词立即保存", keyword, onValueChange = ::saveKeyword)
-                                    QuoteAiNote("先引用消息，再发送“${keyword.trim().ifBlank { QuoteAiSettings.DEFAULT_KEYWORD }} 请解释这条消息”；引用图片可提问或提出改图要求，也可直接提出生图要求。")
-                                }
-                            }
-                        }
-                        item { SmallTitle(text = "聊天模型设置") }
+                        item { QuoteAiModelTitle(image = false) }
                         item {
                             SettingsCard {
                                 QuoteAiConnectionCard(
-                                    image = false, config = config, keyVisible = chatKeyVisible, state = chat,
+                                    image = false, keyword = keyword, config = config, keyVisible = chatKeyVisible, state = chat,
+                                    onKeywordChange = { saveKeywords(it, forImage = false) },
                                     onKeyVisible = { chatKeyVisible = it }, onConfigChange = ::updateConfig,
                                     onSelectModel = { pickerImage = false },
                                     onLoad = { chat.loadModels(scope, requestConfig(), false) },
@@ -393,11 +385,12 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
                                 )
                             }
                         }
-                        item { SmallTitle(text = "图片模型设置") }
+                        item { QuoteAiModelTitle(image = true) }
                         item {
                             SettingsCard {
                                 QuoteAiConnectionCard(
-                                    image = true, config = config, keyVisible = imageKeyVisible, state = image,
+                                    image = true, keyword = imageKeyword, config = config, keyVisible = imageKeyVisible, state = image,
+                                    onKeywordChange = { saveKeywords(it, forImage = true) },
                                     onKeyVisible = { imageKeyVisible = it }, onConfigChange = ::updateConfig,
                                     onSelectModel = { pickerImage = true },
                                     onLoad = { image.loadModels(scope, requestConfig(), true) },
@@ -425,11 +418,28 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
 }
 
 @Composable
+private fun QuoteAiModelTitle(image: Boolean) {
+    val dark = MiuixTheme.colorScheme.background.luminance() < 0.5f
+    Text(
+        text = if (image) "图片模型设置" else "聊天模型设置",
+        color = if (image) {
+            if (dark) Color(0xFFFFAB91) else Color(0xFFB53D00)
+        } else {
+            if (dark) Color(0xFF90CAF9) else Color(0xFF1565C0)
+        },
+        fontSize = 22.sp, fontWeight = FontWeight.Bold,
+        modifier = Modifier.padding(horizontal = 24.dp, vertical = 14.dp)
+    )
+}
+
+@Composable
 private fun QuoteAiConnectionCard(
     image: Boolean,
+    keyword: String,
     config: QuoteAiConfig,
     keyVisible: Boolean,
     state: QuoteAiConnectionUiState,
+    onKeywordChange: (String) -> Unit,
     onKeyVisible: (Boolean) -> Unit,
     onConfigChange: (QuoteAiConfig) -> Unit,
     onSelectModel: () -> Unit,
@@ -439,8 +449,16 @@ private fun QuoteAiConnectionCard(
     val label = if (image) "图片" else "聊天"
     val key = quoteAiConnectionKey(config, image)
     val protocols = if (image) quoteAiImageProtocols else quoteAiProtocols
+    val defaultKeyword = if (image) QuoteAiSettings.DEFAULT_IMAGE_KEYWORD else QuoteAiSettings.DEFAULT_KEYWORD
+    val trigger = keyword.trim().ifBlank { defaultKeyword }
     Column {
-        if (image) QuoteAiNote("独立填写图片服务的站点、密钥与模型。按服务商能力选择生图 / 改图协议；仅使用聊天时可将图片配置全部留空。")
+        InputRow("${label}触发关键词", "默认 $defaultKeyword；两组关键词需独立，有效组合立即保存", keyword, onValueChange = onKeywordChange)
+        QuoteAiNote(if (image) {
+            "引用图片后发送“$trigger 改成水彩画”，默认修改原图；明确要求生成新图或引用文字时生成新图。独立填写图片服务；仅用聊天时可将图片配置全部留空。"
+        } else {
+            "引用消息后发送“$trigger 请解释这条消息”；引用图片时识图并用文字回答，始终走聊天模型，不自动生图。"
+        })
+        InsetDivider()
         InputRow("${label} API 站点", "填写此服务的 HTTP(S) 站点或接口地址，按协议补全路径", if (image) config.imageBaseUrl else config.baseUrl) {
             onConfigChange(if (image) config.copy(imageBaseUrl = it) else config.copy(baseUrl = it))
         }

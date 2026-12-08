@@ -82,6 +82,10 @@ class Bitmap(val width:Int,val height:Int) {
     enum class Config { ARGB_8888, RGB_565 }
 }
 object BitmapFactory {
+    data class Decode(val width:Int,val height:Int,val sample:Int,val boundsOnly:Boolean)
+    val decodes=java.util.concurrent.CopyOnWriteArrayList<Decode>()
+    @Volatile var beforeDecodeFile:((String,Options?)->Unit)?=null
+    fun reset() { decodes.clear();beforeDecodeFile=null }
     class Options {
         var inJustDecodeBounds=false
         var outWidth=-1; var outHeight=-1; var outMimeType:String?=null
@@ -100,8 +104,12 @@ object BitmapFactory {
                     reader.input=input
                     val width=reader.getWidth(0); val height=reader.getHeight(0)
                     options?.apply { outWidth=width;outHeight=height;outMimeType="image/"+reader.formatName.lowercase() }
+                    val sample=(options?.inSampleSize ?: 1).coerceAtLeast(1)
+                    decodes += Decode(width,height,sample,options?.inJustDecodeBounds==true)
                     if(options?.inJustDecodeBounds==true) null else {
-                        val decoded=reader.read(0) ?: return null
+                        val param=reader.defaultReadParam
+                        param.setSourceSubsampling(sample,sample,0,0)
+                        val decoded=reader.read(0,param) ?: return null
                         Bitmap(decoded.width,decoded.height).also { decoded.flush() }
                     }
                 } finally { reader.dispose() }
@@ -109,6 +117,7 @@ object BitmapFactory {
         } catch (_:Exception) { options?.apply { outWidth=-1;outHeight=-1 };null }
     }
     @JvmStatic fun decodeFile(path:String,options:Options?=null):Bitmap? {
+        beforeDecodeFile?.invoke(path,options)
         val bytes=java.io.File(path).readBytes();return decodeByteArray(bytes,0,bytes.size,options)
     }
 }
@@ -277,7 +286,9 @@ internal fun runCases(filter:String) {
                             val parts=user.getJSONArray("content");eq(parts.length(),2,"multimodal part count")
                             eq(parts.getJSONObject(0).getString("type"),"text","text type");prompt(parts.getJSONObject(0).getString("text"))
                             eq(parts.getJSONObject(1).getString("type"),"image_url","image type")
-                            dataUrl(parts.getJSONObject(1).getJSONObject("image_url").getString("url"))
+                            val imagePart=parts.getJSONObject(1).getJSONObject("image_url")
+                            eq(imagePart.getString("detail"),"high","original image high detail")
+                            dataUrl(imagePart.getString("url"))
                         } else prompt(user.getString("content"))
                     }
                     "openai_responses" -> {
@@ -285,7 +296,12 @@ internal fun runCases(filter:String) {
                         val user=body.getJSONArray("input").getJSONObject(0);eq(user.getString("role"),"user","user role")
                         val parts=user.getJSONArray("content");eq(parts.length(),if(withImage)2 else 1,"input parts")
                         eq(parts.getJSONObject(0).getString("type"),"input_text","input text type");prompt(parts.getJSONObject(0).getString("text"))
-                        if(withImage) { eq(parts.getJSONObject(1).getString("type"),"input_image","input image type");dataUrl(parts.getJSONObject(1).getString("image_url")) }
+                        if(withImage) {
+                            val imagePart=parts.getJSONObject(1)
+                            eq(imagePart.getString("type"),"input_image","input image type")
+                            eq(imagePart.getString("detail"),"high","original input high detail")
+                            dataUrl(imagePart.getString("image_url"))
+                        }
                     }
                     "anthropic" -> {
                         eq(body.getString("model"),"test-model","model");eq(body.getString("system"),SYSTEM,"system prompt")
@@ -571,7 +587,7 @@ def main() -> None:
     java, libraries, dependencies = toolchain()
     # Windows JVM file writes to the system temp may be restricted; the short
     # workspace ancestor also keeps generated class paths below MAX_PATH.
-    temporary_root = args.temp_root or (ROOT.parent.parent if os.name == "nt" else None)
+    temporary_root = args.temp_root or os.environ.get("HCHAT_TEST_TMP") or (ROOT.parent if os.name == "nt" else None)
     with tempfile.TemporaryDirectory(prefix="quote-ai-client-", dir=temporary_root) as temporary:
         temp = Path(temporary)
         json_jar = Path(os.environ["JSON_JAR"]) if os.environ.get("JSON_JAR") else temp / "json-20240303.jar"

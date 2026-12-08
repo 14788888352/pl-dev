@@ -6,7 +6,7 @@ import t.mma.ui.SimpleFeatureSettingsProvider
 class QuoteAiSettingsProvider : SimpleFeatureSettingsProvider(
     QuoteAiFeature.ID,
     "引用问 AI",
-    "引用消息后发送 #豆包 问题/改图要求，支持文字、识图与图片编辑",
+    "引用后 #豆包 聊天/识图，#豆饱 生图/改图；两组关键词可独立设置",
     FeatureSettingsProvider.CATEGORY_ENHANCE,
     true
 )

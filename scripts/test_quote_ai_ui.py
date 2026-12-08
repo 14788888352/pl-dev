@@ -133,7 +133,18 @@ fun androidx.compose.ui.Modifier.nestedScroll(connection:Any)=this
 class TextStyle(val color:Any,val fontSize:Any)
 ''',
         "Font.kt": '''package androidx.compose.ui.text.font
-object FontWeight {val Medium=1}
+object FontWeight {val Medium=1;val Bold=2}
+''',
+        "Color.kt": '''package androidx.compose.ui.graphics
+import kotlin.math.pow
+data class Color(val argb:Long)
+fun Color.luminance():Float {
+ fun channel(shift:Int):Double {
+  val c=((argb shr shift) and 255).toDouble()/255
+  return if(c<=0.04045)c/12.92 else ((c+0.055)/1.055).pow(2.4)
+ }
+ return (0.2126*channel(16)+0.7152*channel(8)+0.0722*channel(0)).toFloat()
+}
 ''',
         "Input.kt": '''package androidx.compose.ui.text.input
 open class VisualTransformation {companion object {val None=VisualTransformation()}}
@@ -154,33 +165,45 @@ fun BasicTextField(value:String,onValueChange:(String)->Unit,singleLine:Boolean,
 import androidx.compose.ui.Modifier
 class MiuixScrollBehavior {val nestedScrollConnection=Any()}
 fun Text(text:String,color:Any,fontWeight:Any?=null,fontSize:Any?=null,modifier:Modifier=Modifier){
- val ui=t.mma.ui.miuix.Ui;ui.texts.add(text);if(text.endsWith("API 密钥"))ui.keyTitle=text
+ val ui=t.mma.ui.miuix.Ui;ui.texts.add(text);ui.textStyles[text]=t.mma.ui.miuix.Ui.TextStyle(color,fontWeight,fontSize)
+ if(text.endsWith("API 密钥"))ui.keyTitle=text
 }
 fun SmallTitle(text:String){t.mma.ui.miuix.Ui.titles.add(text)}
 ''',
         "Theme.kt": '''package top.yukonga.miuix.kmp.theme
+import androidx.compose.ui.graphics.Color
 object MiuixTheme {val colorScheme=Colors()}
-class Colors {val onSurface=1;val onSurfaceVariantSummary=2;val secondaryVariant=3;val primary=4}
+class Colors {
+ val onSurface=1;val onSurfaceVariantSummary=2;val secondaryVariant=3;val primary=4
+ var background=Color(0xFFFFFFFF)
+}
 ''',
         "Page.kt": '''package t.mma.ui.miuix
 import androidx.compose.foundation.layout.PaddingValues
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 internal data class PopupChoice<T>(val label:String,val value:T)
 object Ui {
+ data class TextStyle(val color:Any,val fontWeight:Any?,val fontSize:Any?)
+ val textStyles=linkedMapOf<String,TextStyle>();val cards=mutableListOf<List<String>>();var cardInputs:MutableList<String>?=null
  val inputs=linkedMapOf<String,(String)->Unit>();val values=linkedMapOf<String,String>()
  val switches=linkedMapOf<String,(Boolean)->Unit>();val choices=linkedMapOf<String,List<String>>()
  val choiceActions=linkedMapOf<String,(String)->Unit>();val actions=linkedMapOf<String,()->Unit>();val summaries=linkedMapOf<String,String>()
  val masked=linkedMapOf<String,Boolean>();val texts=mutableListOf<String>();val titles=mutableListOf<String>()
  var primary:(()->Unit)?=null;var back:(()->Unit)?=null;var keyTitle="";var pageTitle=""
- fun clear(){inputs.clear();values.clear();switches.clear();choices.clear();choiceActions.clear();actions.clear();summaries.clear();masked.clear();texts.clear();titles.clear();primary=null;back=null}
+ fun clear(){inputs.clear();values.clear();switches.clear();choices.clear();choiceActions.clear();actions.clear();summaries.clear();masked.clear();texts.clear();titles.clear();textStyles.clear();cards.clear();cardInputs=null;primary=null;back=null}
 }
 fun PageScaffold(title:String,largeTitle:String,scrollBehavior:MiuixScrollBehavior,onBack:(()->Unit)?=null,bottomBar:()->Unit,content:(PaddingValues)->Unit){Ui.pageTitle=title;Ui.back=onBack;bottomBar();content(PaddingValues())}
 fun BottomActionBar(primaryText:String,onPrimaryClick:()->Unit,secondaryText:String?=null,onSecondaryClick:(()->Unit)?=null){
  if(primaryText=="保存设置")Ui.primary=onPrimaryClick else Ui.back=onPrimaryClick
 }
-fun SettingsCard(content:()->Unit){content()}
-fun SwitchRow(checked:Boolean,title:String,summary:String,enabled:Boolean=true,onCheckedChange:(Boolean)->Unit){Ui.switches[title]=onCheckedChange}
-fun InputRow(title:String,summary:String,value:String,minLines:Int=1,onValueChange:(String)->Unit){Ui.inputs[title]=onValueChange;Ui.values[title]=value}
+fun SettingsCard(content:()->Unit){
+ val previous=Ui.cardInputs;val inputs=mutableListOf<String>();Ui.cardInputs=inputs
+ content();Ui.cards.add(inputs.toList());Ui.cardInputs=previous
+}
+fun SwitchRow(checked:Boolean,title:String,summary:String,enabled:Boolean=true,onCheckedChange:(Boolean)->Unit){Ui.switches[title]=onCheckedChange;Ui.summaries[title]=summary}
+fun InputRow(title:String,summary:String,value:String,minLines:Int=1,onValueChange:(String)->Unit){
+ Ui.inputs[title]=onValueChange;Ui.values[title]=value;Ui.summaries[title]=summary;Ui.cardInputs?.add(title)
+}
 fun ActionRow(title:String,summary:String,onClick:()->Unit){Ui.actions[title]=onClick;Ui.summaries[title]=summary}
 fun InsetDivider(){}
 internal fun <T> SettingsRouteTransition(targetState:T,label:String,depthOf:(T)->Int,content:(T)->Unit){content(targetState)}
@@ -298,6 +321,10 @@ import android.content.Context
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.runtime.Memory
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.text.font.FontWeight
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.io.File
 import java.util.zip.ZipFile
 import kotlinx.coroutines.*
@@ -316,28 +343,38 @@ fun main(args:Array<String>)=runBlocking {
  // Run the real migration and Storage adapter before rendering a fresh production page.
  val legacy=Context(File(base,"legacy"),"com.quote.legacy")
  val old=Store.preferences(legacy,QuoteAiSettings.PREFS_NAME)
- check(old.edit().putBoolean("enabled",true).putString("keyword","#豆包")
+ check(old.edit().putBoolean("enabled",true).putString("keyword","#旧助手")
   .putString("base_url","https://legacy.example/v1").putString("api_key","legacy-secret")
   .putString("protocol","anthropic").putString("model","legacy-chat").putString("image_protocol","gemini")
   .putString("image_model","").putString("system_prompt","old prompt").putInt("timeout_seconds",222).commit())
  val migrated=QuoteAiSettings.load(legacy)
  check(migrated.imageBaseUrl==migrated.baseUrl && migrated.imageApiKey==migrated.apiKey && migrated.imageModel=="legacy-chat")
- check(old.all.size==12 && old.contains("image_base_url") && old.contains("image_api_key"))
+ check(old.all.size==13 && old.contains("image_base_url") && old.contains("image_api_key") && old.contains("image_keyword"))
+ check(QuoteAiSettings.keyword(legacy)=="#旧助手" && QuoteAiSettings.imageKeyword(legacy)=="#豆饱")
+ QuoteAiSettings.saveKeywords(legacy,"#旧助手","#旧画师")
+ check(QuoteAiSettings.load(legacy)==migrated && QuoteAiSettings.keyword(legacy)=="#旧助手" && QuoteAiSettings.imageKeyword(legacy)=="#旧画师")
+ val legacyConflict=Context(File(base,"legacy-keyword-conflict"),"com.quote.legacy.conflict")
+ Store.preferences(legacyConflict,QuoteAiSettings.PREFS_NAME).edit().putString("keyword","#豆饱").commit()
+ QuoteAiSettings.load(legacyConflict)
+ val conflictImage=QuoteAiSettings.imageKeyword(legacyConflict)
+ check(QuoteAiSettings.keyword(legacyConflict)=="#豆饱" && conflictImage!="#豆饱")
+ check(QuoteAiSettings.keywordsValidationError("#豆饱",conflictImage)==null)
+ check(QuoteAiSettings.imageKeyword(legacyConflict)==conflictImage)
  check(old.edit().putString("base_url","https://changed.example").putString("api_key","changed-secret").putString("model","changed-chat").commit())
  check(QuoteAiSettings.load(legacy).let{it.imageBaseUrl==migrated.imageBaseUrl && it.imageApiKey==migrated.imageApiKey && it.imageModel==migrated.imageModel})
  val explicitBlank=QuoteAiSettings.load(legacy).copy(imageBaseUrl="",imageApiKey="",imageModel="")
  QuoteAiSettings.save(legacy,explicitBlank);check(QuoteAiSettings.load(legacy)==explicitBlank)
  val migrationArchive=File(base,"legacy.zip")
- check(HchatConfigBackup.exportToUri(legacy,Uri(migrationArchive)).items==12)
+ check(HchatConfigBackup.exportToUri(legacy,Uri(migrationArchive)).items==13)
  val migratedRestore=Context(File(base,"legacy-restored"),"com.quote.legacy.restored")
  HchatConfigBackup.importFromUri(migratedRestore,Uri(migrationArchive))
- check(QuoteAiSettings.load(migratedRestore)==explicitBlank && QuoteAiSettings.keyword(migratedRestore)=="#豆包")
+ check(QuoteAiSettings.load(migratedRestore)==explicitBlank && QuoteAiSettings.keyword(migratedRestore)=="#旧助手" && QuoteAiSettings.imageKeyword(migratedRestore)=="#旧画师")
 
  val prefs=Store.preferences(context,QuoteAiSettings.PREFS_NAME)
  val provider=QuoteAiSettingsProvider()
  check(provider.featureId()=="quote_ai" && provider.category()==FeatureSettingsProvider.CATEGORY_ENHANCE)
  check(provider.isNewFeature() && "#豆包" in provider.subtitle())
- check(!QuoteAiSettings.isEnabled(context) && QuoteAiSettings.keyword(context)=="#豆包")
+ check(!QuoteAiSettings.isEnabled(context) && QuoteAiSettings.keyword(context)=="#豆包" && QuoteAiSettings.imageKeyword(context)=="#豆饱")
  check(!FeatureToggleRegistry.isEnabled(context,QuoteAiFeature.ID))
  check(t.mma.hooks.core.FeatureRegistry.createDefaultManager().features.count{it is QuoteAiFeature}==1)
  UIRegistry.get().registerProvider(provider){FeatureToggleRegistry.isEnabled(context,provider.featureId())}
@@ -355,8 +392,28 @@ fun main(args:Array<String>)=runBlocking {
  check(QuoteAiSettings.isEnabled(context) && FeatureToggleRegistry.isEnabled(context,QuoteAiFeature.ID))
  check(refreshedFeatureGroup(enabledGroup).providers.single()===provider && enabledFeatureProviders(listOf(provider,provider)).size==1)
  render();check(Ui.masked==mapOf("聊天 API 密钥" to true,"图片 API 密钥" to true))
- check(Ui.values.getValue("触发关键词")=="#豆包")
- check("聊天模型设置" in Ui.titles && "图片模型设置" in Ui.titles)
+ check(Ui.values.getValue("聊天触发关键词")=="#豆包" && Ui.values.getValue("图片触发关键词")=="#豆饱")
+ check("触发关键词" !in Ui.inputs && "触发方式" !in Ui.titles)
+ check(Ui.cards.single{"聊天触发关键词" in it}.first()=="聊天触发关键词")
+ check(Ui.cards.single{"图片触发关键词" in it}.first()=="图片触发关键词")
+ check(Ui.summaries.getValue("引用问 AI").let{"#豆包 用于文字回答/识图" in it && "#豆饱 用于生图/改图" in it})
+ check(Ui.texts.any{"#豆包 请解释" in it && "始终走聊天模型" in it && "不自动生图" in it})
+ check(Ui.texts.any{"#豆饱 改成" in it && "默认修改原图" in it && "明确要求生成新图或引用文字时生成新图" in it})
+ fun titleStyles()=listOf(Ui.textStyles.getValue("聊天模型设置"),Ui.textStyles.getValue("图片模型设置"))
+ val lightTitles=titleStyles()
+ check(lightTitles.all{it.fontSize==22 && it.fontWeight==FontWeight.Bold})
+ check(lightTitles[0].color!=lightTitles[1].color)
+ check("聊天模型设置" !in Ui.titles && "图片模型设置" !in Ui.titles)
+ fun contrast(first:Color,second:Color):Float {
+  val a=first.luminance();val b=second.luminance();return (maxOf(a,b)+0.05f)/(minOf(a,b)+0.05f)
+ }
+ check(lightTitles.all{contrast(it.color as Color,MiuixTheme.colorScheme.background)>=4.5f})
+ MiuixTheme.colorScheme.background=Color(0xFF121212);render()
+ val darkTitles=titleStyles()
+ check(darkTitles.all{it.fontSize==22 && it.fontWeight==FontWeight.Bold})
+ check(darkTitles[0].color!=darkTitles[1].color && darkTitles.indices.all{darkTitles[it].color!=lightTitles[it].color})
+ check(darkTitles.all{contrast(it.color as Color,MiuixTheme.colorScheme.background)>=4.5f})
+ MiuixTheme.colorScheme.background=Color(0xFFFFFFFF);render()
  check(Ui.choices.getValue("聊天协议")==listOf("openai_chat","openai_responses","anthropic","gemini"))
  check(Ui.choices.getValue("图片协议")==listOf("openai_images","gemini","openai_chat","openai_responses"))
  Ui.switches.getValue("显示聊天密钥")(true);render();check(Ui.masked==mapOf("聊天 API 密钥" to false,"图片 API 密钥" to true))
@@ -371,11 +428,28 @@ fun main(args:Array<String>)=runBlocking {
  input("图片 API 站点","bad-image-url");input("图片 API 密钥","  image-test-secret  ");input("图片模型","  image-custom  ")
  Ui.primary!!.invoke();check(prefs.all==beforeDraft && Toast.shown.last().contains("图片站点"))
  input("图片 API 站点","  https://images.example/v1  ")
- input("触发关键词","  #测试  ");check(QuoteAiSettings.keyword(context)=="#测试")
- input("触发关键词","#A B");check(QuoteAiSettings.keyword(context)=="#测试")
+ input("聊天触发关键词","  #测试  ");input("图片触发关键词","  #画图  ")
+ check(QuoteAiSettings.keyword(context)=="#测试" && QuoteAiSettings.imageKeyword(context)=="#画图")
+ check(Ui.summaries.getValue("引用问 AI").let{"#测试 用于文字回答/识图" in it && "#画图 用于生图/改图" in it})
+ check(Ui.texts.any{"#测试 请解释" in it} && Ui.texts.any{"#画图 改成" in it})
+ val savedKeywords=prefs.all
+ for(invalid in listOf("", " ", "#A B", "#A\nB")){
+  input("聊天触发关键词",invalid);check(prefs.all==savedKeywords)
+  Ui.primary!!.invoke();check(prefs.all==savedKeywords && Toast.shown.last().contains("聊天关键词"))
+ }
+ input("聊天触发关键词","#测试")
+ for(invalid in listOf("", " ", "#A B", "#A\nB", "#测试", "#测试：画", "#测试,图")){
+  input("图片触发关键词",invalid);check(prefs.all==savedKeywords)
+  check(Ui.texts.any{it==QuoteAiSettings.keywordsValidationError("#测试",invalid)})
+  Ui.primary!!.invoke();check(prefs.all==savedKeywords)
+ }
+ input("图片触发关键词","#画图")
+ input("聊天触发关键词","#画图:文");check(prefs.all==savedKeywords)
+ input("聊天触发关键词","#测试")
  io.fastkv.FastKV.failName=QuoteAiSettings.PREFS_NAME;io.fastkv.FastKV.failOnce=true
- input("触发关键词","#失败");check(QuoteAiSettings.keyword(context)=="#测试" && Toast.shown.last().contains("关键词保存失败"))
- input("触发关键词","#测试")
+ input("聊天触发关键词","#失败")
+ check(prefs.all==savedKeywords && Toast.shown.last().contains("关键词保存失败"))
+ input("聊天触发关键词","#测试")
  val keywordOnly=prefs.all;check(QuoteAiSettings.load(context).baseUrl.isBlank())
  input("请求超时（秒）","0");Ui.primary!!.invoke();check(prefs.all==keywordOnly && Toast.shown.last().contains("1–900"))
  input("请求超时（秒）","180")
@@ -384,8 +458,18 @@ fun main(args:Array<String>)=runBlocking {
  Ui.primary!!.invoke()
  val expected=QuoteAiConfig(baseUrl="https://quote.example/v1",apiKey="quote-test-secret",model="vision-test",timeoutSeconds=180,
   imageBaseUrl="https://images.example/v1",imageApiKey="image-test-secret",imageModel="image-custom")
- check(QuoteAiSettings.load(context)==expected && QuoteAiSettings.keyword(context)=="#测试" && QuoteAiSettings.isEnabled(context))
- check(prefs.all.size==12 && Toast.shown.last().contains("已保存"))
+ check(QuoteAiSettings.load(context)==expected && QuoteAiSettings.keyword(context)=="#测试" && QuoteAiSettings.imageKeyword(context)=="#画图" && QuoteAiSettings.isEnabled(context))
+ check(prefs.all.size==13 && Toast.shown.last().contains("已保存"))
+ // A complete pair remains recoverable after a transient atomic keyword commit failure.
+ io.fastkv.FastKV.failName=QuoteAiSettings.PREFS_NAME;io.fastkv.FastKV.failOnce=true
+ input("聊天触发关键词","#画图");check(QuoteAiSettings.keyword(context)=="#测试")
+ input("图片触发关键词","#测试");check(QuoteAiSettings.keyword(context)=="#测试" && QuoteAiSettings.imageKeyword(context)=="#画图")
+ check(Toast.shown.last().contains("关键词保存失败"))
+ Ui.primary!!.invoke()
+ check(QuoteAiSettings.keyword(context)=="#画图" && QuoteAiSettings.imageKeyword(context)=="#测试" && Toast.shown.last().contains("已保存"))
+ // Swap back through an invalid intermediate draft; the first valid pair is saved together.
+ input("聊天触发关键词","#测试");check(QuoteAiSettings.keyword(context)=="#画图" && QuoteAiSettings.imageKeyword(context)=="#测试")
+ input("图片触发关键词","#画图");check(QuoteAiSettings.keyword(context)=="#测试" && QuoteAiSettings.imageKeyword(context)=="#画图")
  render();delay(800);until("automatic model fetch"){calls("models",false)==1 && calls("models",true)==1}
  render();check(Ui.values.getValue("聊天模型")=="vision-test" && Ui.values.getValue("图片模型")=="image-custom")
  check(Ui.summaries.getValue("拉取聊天模型").contains("3 个模型") && Ui.summaries.getValue("拉取图片模型").contains("2 个模型"))
@@ -446,25 +530,37 @@ fun main(args:Array<String>)=runBlocking {
  // Boundary validation calls the production functions with every supported combination.
  for(protocol in listOf("openai_chat","openai_responses","anthropic","gemini")){
   for(imageProtocol in listOf("openai_images","gemini","openai_chat","openai_responses")){
-   check(quoteAiSettingsValidationError("#AI",expected.copy(protocol=protocol,imageProtocol=imageProtocol),"1")==null)
-   check(quoteAiSettingsValidationError("#AI",expected.copy(protocol=protocol,imageProtocol=imageProtocol),"900")==null)
+   check(quoteAiSettingsValidationError("#AI","#图",expected.copy(protocol=protocol,imageProtocol=imageProtocol),"1")==null)
+   check(quoteAiSettingsValidationError("#AI","#图",expected.copy(protocol=protocol,imageProtocol=imageProtocol),"900")==null)
   }
  }
  for(url in listOf("", "ftp://quote.example", "https://", "https://user:secret@quote.example", "https://quote.example/#fragment", "https://quote .example", "https://quote.example:99999")){
-  check(quoteAiSettingsValidationError("#AI",expected.copy(baseUrl=url),"120")!=null)
-  check(quoteAiSettingsValidationError("#AI",expected.copy(imageBaseUrl=url),"120")!=null)
+  check(quoteAiSettingsValidationError("#AI","#图",expected.copy(baseUrl=url),"120")!=null)
+  check(quoteAiSettingsValidationError("#AI","#图",expected.copy(imageBaseUrl=url),"120")!=null)
  }
  for(url in listOf("http://127.0.0.1:8080/v1", "https://quote.example/api/v1?tenant=one")){
-  check(quoteAiSettingsValidationError("#AI",expected.copy(baseUrl=url,imageBaseUrl=url),"120")==null)
+  check(quoteAiSettingsValidationError("#AI","#图",expected.copy(baseUrl=url,imageBaseUrl=url),"120")==null)
  }
- for(keyword in listOf("", " ", "#A B", "#A\nB"))check(quoteAiSettingsValidationError(keyword,expected,"120")!=null)
- for(timeout in listOf("0","901","no","1.5","999999999999"))check(quoteAiSettingsValidationError("#AI",expected,timeout)!=null)
+ for(keyword in listOf("", " ", "#A B", "#A\nB")){
+  check(quoteAiSettingsValidationError(keyword,"#图",expected,"120")!=null)
+  check(quoteAiSettingsValidationError("#AI",keyword,expected,"120")!=null)
+ }
+ for((chatKeyword,imageKeyword) in listOf("#AI" to "#AI","#AI" to "#AI：画","#AI:文" to "#AI","#AI" to "#AI,画")){
+  check(quoteAiSettingsValidationError(chatKeyword,imageKeyword,expected,"120")!=null)
+  val before=prefs.all
+  check(runCatching{QuoteAiSettings.saveKeywords(context,chatKeyword,imageKeyword)}.isFailure)
+  check(prefs.all==before)
+ }
+ for(pair in listOf("#AI" to "#AImage","#豆包" to "#豆饱"," #问 " to " #画 ")){
+  check(quoteAiSettingsValidationError(pair.first,pair.second,expected,"120")==null)
+ }
+ for(timeout in listOf("0","901","no","1.5","999999999999"))check(quoteAiSettingsValidationError("#AI","#图",expected,timeout)!=null)
  for(invalid in listOf(expected.copy(apiKey=" "),expected.copy(model=" "),expected.copy(protocol="unknown"),
   expected.copy(imageProtocol="unknown"),expected.copy(imageApiKey=" "),expected.copy(imageModel=" "))){
-  check(quoteAiSettingsValidationError("#AI",invalid,"120")!=null)
+  check(quoteAiSettingsValidationError("#AI","#图",invalid,"120")!=null)
  }
  val textOnly=expected.copy(imageBaseUrl="",imageApiKey="",imageModel="")
- check(quoteAiSettingsValidationError("#AI",textOnly,"120")==null)
+ check(quoteAiSettingsValidationError("#AI","#图",textOnly,"120")==null)
  check(quoteAiConnectionValidationError(textOnly,true,requireModel=false)!=null)
  check(quoteAiConnectionKey(expected,false)==quoteAiConnectionKey(expected.copy(model="changed",imageModel="changed"),false))
  check(quoteAiConnectionKey(expected,true)==quoteAiConnectionKey(expected.copy(model="changed",imageModel="changed"),true))
@@ -472,16 +568,16 @@ fun main(args:Array<String>)=runBlocking {
  val runtimeName="Hchat_quote_ai_test_runtime"
  Store.runtimePreferences(context,runtimeName).edit().putString("pending","ignore").commit()
  val archive=File(base,"quote.zip");val exported=HchatConfigBackup.exportToUri(context,Uri(archive))
- check(exported.stores==1 && exported.items==12)
+ check(exported.stores==1 && exported.items==13)
  ZipFile(archive).use { zip ->
   val manifest=JSONObject(zip.getInputStream(zip.getEntry("config.json")).reader().readText())
   check(manifest.getJSONObject("prefs").has(QuoteAiSettings.PREFS_NAME) && !manifest.getJSONObject("prefs").has(runtimeName))
   val entries=manifest.getJSONObject("prefs").getJSONObject(QuoteAiSettings.PREFS_NAME)
-  check(entries.has("image_base_url") && entries.has("image_api_key") && entries.has("image_model"))
+  check(entries.has("image_base_url") && entries.has("image_api_key") && entries.has("image_model") && entries.has("image_keyword"))
  }
  val restored=Context(File(base,"restored"),"com.quote.restored")
  HchatConfigBackup.importFromUri(restored,Uri(archive))
- check(QuoteAiSettings.load(restored)==expected && QuoteAiSettings.keyword(restored)=="#测试" && QuoteAiSettings.isEnabled(restored))
+ check(QuoteAiSettings.load(restored)==expected && QuoteAiSettings.keyword(restored)=="#测试" && QuoteAiSettings.imageKeyword(restored)=="#画图" && QuoteAiSettings.isEnabled(restored))
  Ui.switches.getValue("引用问 AI")(false);check(!QuoteAiSettings.isEnabled(context))
  check(!FeatureToggleRegistry.isEnabled(context,QuoteAiFeature.ID) && refreshedFeatureGroup(enabledGroup).providers.isEmpty())
  render();check(Ui.inputs.isEmpty() && Ui.choices.isEmpty() && Ui.primary==null && QuoteAiSettings.load(context)==expected)
@@ -490,13 +586,13 @@ fun main(args:Array<String>)=runBlocking {
   imageBaseUrl="https://independent.example/v1beta",imageApiKey="independent-image-key",systemPrompt="简洁回答\n保留引用语义",timeoutSeconds=900)
  for(config in listOf(imageConfig,textOnly)){
   QuoteAiSettings.save(context,config)
-  check(HchatConfigBackup.exportToUri(context,Uri(archive)).items==12)
+  check(HchatConfigBackup.exportToUri(context,Uri(archive)).items==13)
   HchatConfigBackup.importFromUri(restored,Uri(archive))
-  check(QuoteAiSettings.load(restored)==config && !QuoteAiSettings.isEnabled(restored) && QuoteAiSettings.keyword(restored)=="#测试")
+  check(QuoteAiSettings.load(restored)==config && !QuoteAiSettings.isEnabled(restored) && QuoteAiSettings.keyword(restored)=="#测试" && QuoteAiSettings.imageKeyword(restored)=="#画图")
  }
  Memory.reset()
- println("PASS quote-AI production page: separate cards/credentials/protocols/models; both keys masked; live keyword/toggle; normalized draft save; searchable model subpages/manual IDs; debounce/manual reload; IO/cancel/stale response/disposal; separate non-generating tests; redacted errors")
- println("PASS quote-AI real Storage/Backup: one-time legacy migration; 12 fields; independent image fields; enabled/disabled/custom image/explicit blanks round trips; runtime exclusion")
+ println("PASS quote-AI production page: separate first-item chat/image keywords; blank/conflict atomic preservation and swapped-pair recovery; independent routing text; 22sp bold blue/orange titles with light/dark contrast; credentials/protocols/models; both keys masked; live keyword/toggle; normalized draft save; searchable model subpages/manual IDs; debounce/manual reload; IO/cancel/stale response/disposal; separate non-generating tests; redacted errors")
+ println("PASS quote-AI real Storage/Backup: one-time legacy migration; 13 fields; old custom chat preserved; default image keyword persisted; custom dual keywords and collision migration; independent image fields; enabled/disabled/custom image/explicit blanks round trips; runtime exclusion")
 }
 '''
 

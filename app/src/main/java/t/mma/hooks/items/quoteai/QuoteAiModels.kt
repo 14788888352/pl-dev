@@ -42,6 +42,48 @@ object QuoteAiSettings {
     const val KEY_ENABLE = "enabled"
     const val KEY_KEYWORD = "keyword"
     const val DEFAULT_KEYWORD = "#豆包"
+    const val KEY_IMAGE_KEYWORD = "image_keyword"
+    const val DEFAULT_IMAGE_KEYWORD = "#豆饱"
+
+    @JvmStatic
+    @Synchronized
+    fun imageKeyword(context: Context): String {
+        val p = prefs(context)
+        if (!p.contains(KEY_IMAGE_KEYWORD)) {
+            // Preserve the old custom chat token, even if it already used the new image default.
+            val chat = keyword(context)
+            var candidate = DEFAULT_IMAGE_KEYWORD
+            var suffix = 0
+            while (overlaps(chat, candidate) || overlaps(candidate, chat)) {
+                suffix++
+                candidate = DEFAULT_IMAGE_KEYWORD + "图片" + if (suffix == 1) "" else suffix.toString()
+            }
+            check(p.edit().putString(KEY_IMAGE_KEYWORD, candidate).commit()) { "图片关键词初始化失败" }
+        }
+        return p.getString(KEY_IMAGE_KEYWORD, DEFAULT_IMAGE_KEYWORD).orEmpty().trim().ifBlank { DEFAULT_IMAGE_KEYWORD }
+    }
+
+    private fun overlaps(first: String, second: String): Boolean {
+        if (first.isEmpty() || !second.startsWith(first)) return false
+        val suffix = second.substring(first.length)
+        return suffix.isEmpty() || suffix.first() in "：:，,"
+    }
+
+    @JvmStatic
+    fun keywordsValidationError(chatKeyword: String, imageKeyword: String): String? {
+        val chat = chatKeyword.trim()
+        val image = imageKeyword.trim()
+        if (chat.isBlank() || chat.any(Char::isWhitespace)) return "聊天关键词请填写为连续文字"
+        if (image.isBlank() || image.any(Char::isWhitespace)) return "图片关键词请填写为连续文字"
+        return if (overlaps(chat, image) || overlaps(image, chat)) "聊天和图片关键词需要不同，且不能产生歧义" else null
+    }
+
+    @JvmStatic
+    fun saveKeywords(context: Context, chatKeyword: String, imageKeyword: String) {
+        require(keywordsValidationError(chatKeyword, imageKeyword) == null) { keywordsValidationError(chatKeyword, imageKeyword).orEmpty() }
+        check(prefs(context).edit().putString(KEY_KEYWORD, chatKeyword.trim())
+            .putString(KEY_IMAGE_KEYWORD, imageKeyword.trim()).commit()) { "触发关键词保存失败" }
+    }
 
     @JvmStatic
     fun keyword(context: Context): String = prefs(context).getString(KEY_KEYWORD, DEFAULT_KEYWORD)
@@ -65,6 +107,7 @@ object QuoteAiSettings {
     @JvmStatic
     fun load(context: Context): QuoteAiConfig {
         val p = prefs(context)
+        imageKeyword(context)
         // New key presence is the migration marker. Saved blanks are intentional.
         val migrateBaseUrl = !p.contains(KEY_IMAGE_BASE_URL)
         val migrateApiKey = !p.contains(KEY_IMAGE_API_KEY)
