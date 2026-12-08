@@ -68,6 +68,7 @@ public final class WeChatImageApi {
  public boolean sendOriginal(String talker,String imagePath){return false;}
  public String resolveBestAvailablePath(Object nativeMessage){return null;}
  public String resolvePathToken(String token){return null;}
+ public String resolveOriginalPathToken(String token){return null;}
  public boolean downloadCdn(String md5,String cdnUrl,String aesKey,String savePath,int fileType,int totalLen,DownloadCallback callback){return false;}
 }
 """,
@@ -189,6 +190,7 @@ def check_public_signatures() -> int:
             "public long originalLengthForMessage(WeChatMessage message)",
             "public boolean canDownloadCdn()", "public boolean sendOriginal(String talker, String imagePath)",
             "public String resolveBestAvailablePath(Object nativeMessage)", "public String resolvePathToken(String token)",
+            "public String resolveOriginalPathToken(String token)",
             "public boolean downloadCdn(String md5, String cdnUrl, String aesKey, String savePath, int fileType, int totalLen, DownloadCallback callback)"],
         "hooks/api/message/WeChatMessageApi.java": ["public boolean sendText(String talker, String text)"],
         "hooks/api/message/WeChatMessageStoreApi.java": ["public WeChatMessage getMessageBySvrId(String talker, long msgSvrId)"],

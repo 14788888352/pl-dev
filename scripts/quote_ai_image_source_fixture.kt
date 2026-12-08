@@ -439,7 +439,7 @@ fun main(args: Array<String>) {
             eq(api.requests.size, 0, "cancel never uploads or starts CDN fallback")
         } finally { worker.interrupt();worker.join(2000) }
     }
-    test("native 45 second timeout retains full original CDN fallback", filter) {
+    test("pending native starts independent original CDN immediately", filter) {
         api.nativeReady = true
         api.bestPath = file(thumbnail, "still-medium").absolutePath
         val output = directory()
@@ -447,12 +447,125 @@ fun main(args: Array<String>) {
         val start = System.nanoTime()
         val prepared = QuoteAiImageSource.prepare(msg(), output, progress::add)
         val elapsed = (System.nanoTime() - start) / 1_000_000
-        expect(elapsed in 44_000..50_000, "native bounded 45 second wait before CDN, actual ${elapsed}ms")
+        expect(elapsed < 2000, "native pending never delays ready CDN, actual ${elapsed}ms")
         bytes(prepared)
         eq(api.nativeRequests.size, 1, "single native original attempt")
         oneDownload()
-        expect(progress.any { it.contains("原生下载超时") }, "fallback is visible in task progress")
-        eq(output.listFiles().orEmpty().size, 1, "native timeout/CDN success retains only complete snapshot")
+        expect(progress.any { it.contains("自动下载") }, "automatic-original progress is visible")
+        eq(output.listFiles().orEmpty().size, 1, "only complete snapshot retained after CDN win")
+    }
+    test("native-ready cache with missing HD parent reuses exact XML original length", filter) {
+        api.nativeReady = true
+        api.bestPath = file(original, "complete-cached-original").absolutePath
+        api.nativeLength = 0
+        val start = System.nanoTime()
+        bytes(prepare(msg()))
+        expect((System.nanoTime() - start) / 1_000_000 < 2000, "complete cached original returns promptly")
+        eq(api.nativeRequests.size, 0, "complete original avoids duplicate native scene")
+        eq(api.requests.size, 0, "complete original avoids CDN")
+    }
+    test("stale HD metadata does not veto a complete exact XML original", filter) {
+        api.nativeReady = true
+        api.nativeLength = thumbnail.size.toLong()
+        api.bestPath = file(original).absolutePath
+        bytes(prepare(msg()))
+        eq(api.nativeRequests.size, 0, "exact cached original takes priority over stale HD status")
+        eq(api.requests.size, 0, "stale status does not force redownload")
+    }
+    test("original-only token can recover complete original when best path is medium", filter) {
+        api.nativeReady = true
+        api.bestPath = file(thumbnail, "host-medium").absolutePath
+        api.originalTokenPath = file(original, "host-original-token").absolutePath
+        bytes(prepare(msg()))
+        expect(api.originalTokenCalls > 0, "original-only token branch consulted")
+        eq(api.tokenCalls, 0, "generic thumbnail/medium resolver excluded")
+        eq(api.nativeRequests.size, 0, "token original avoids native download")
+        eq(api.requests.size, 0, "token original avoids CDN")
+    }
+    test("original token refresh can complete same materialized best path", filter) {
+        val shared = file(thumbnail, "same-vfs-materialized-path")
+        api.bestPath = shared.absolutePath
+        api.originalTokenPath = shared.absolutePath
+        api.beforeOriginalToken = { shared.writeBytes(original) }
+        bytes(prepare(msg()))
+        eq(api.requests.size, 0, "fresh original at same path avoids CDN")
+        eq(api.nativeRequests.size, 0, "fresh original at same path avoids native download")
+    }
+    test("incoming absolute cache is usable only with exact original length", filter) {
+        val source = file(original)
+        bytes(prepare(msg(path = source.absolutePath)))
+        eq(api.nativeRequests.size, 0, "complete exact absolute cache avoids native request")
+        eq(api.requests.size, 0, "complete exact absolute cache avoids CDN")
+        bytes(source)
+    }
+    test("original-only token never accepts partial or thumbnail files", filter) {
+        api.nativeReady = true
+        api.originalTokenPath = file(thumbnail, "partial-token").absolutePath
+        bytes(prepare(msg()))
+        oneDownload()
+        expect(api.originalTokenCalls > 0, "candidate original path checked against exact HD length")
+    }
+    test("unknown original length does not trust original-only token", filter) {
+        api.originalTokenPath = file(thumbnail, "unknown-token").absolutePath
+        bytes(prepare(msg(hd = 0)))
+        oneDownload(0)
+        eq(api.originalTokenCalls, 0, "token without independent original length stays untrusted")
+    }
+    test("native winner cleans owned pending CDN and its late success", filter) {
+        api.nativeReady = true
+        api.pending = true
+        val host = file(original, "host-original")
+        api.beforeDownload = { api.bestPath = host.absolutePath; api.nativeLength = original.size.toLong() }
+        val output = directory()
+        bytes(prepare(msg(), output))
+        eq(api.nativeRequests.size, 1, "native original requested once")
+        oneDownload()
+        expect(!File(api.requests.single().path).exists(), "pending CDN removed after native wins")
+        api.completeLate(original)
+        eq(output.listFiles().orEmpty().size, 1, "late CDN callback leaves only validated snapshot")
+        bytes(host)
+    }
+    test("CDN error still allows native original to win", filter) {
+        api.nativeReady = true
+        api.downloadError = true
+        val host = file(original, "host-original-after-CDN-error")
+        api.beforeDownload = { api.bestPath = host.absolutePath; api.nativeLength = original.size.toLong() }
+        bytes(prepare(msg()))
+        oneDownload()
+        bytes(host)
+    }
+    test("cancel racing native and CDN cleans late success and preserves host cache", filter) {
+        api.nativeReady = true
+        api.pending = true
+        val host = file(thumbnail, "host-medium")
+        api.bestPath = host.absolutePath
+        val output = directory()
+        val error = AtomicReference<Throwable?>()
+        val worker = Thread { try { prepare(msg(), output) } catch (failure: Throwable) { error.set(failure) } }
+        worker.start()
+        try {
+            expect(api.submitted.await(2, TimeUnit.SECONDS), "CDN starts while native is pending")
+            worker.interrupt(); worker.join(2000)
+            expect(!worker.isAlive && error.get() is InterruptedIOException, "racing downloads cancel promptly")
+            expect(output.listFiles().orEmpty().isEmpty(), "cancel removes owned download and snapshots")
+            api.completeLate(original)
+            expect(output.listFiles().orEmpty().isEmpty(), "late CDN cannot resurrect cancelled task")
+            expect(host.readBytes().contentEquals(thumbnail), "cancel preserves host-owned cache")
+        } finally { worker.interrupt(); worker.join(2000) }
+    }
+    test("native and CDN share one 45 second deadline", filter) {
+        api.nativeReady = true
+        api.pending = true
+        api.bestPath = file(thumbnail, "pending-medium").absolutePath
+        val output = directory()
+        val start = System.nanoTime()
+        failure(msg(), output, "超时")
+        val elapsed = (System.nanoTime() - start) / 1_000_000
+        expect(elapsed in 44_000..50_000, "both pending have one 45 second budget, actual ${elapsed}ms")
+        eq(api.nativeRequests.size, 1, "one native submission")
+        oneDownload()
+        api.completeLate(original)
+        expect(output.listFiles().orEmpty().isEmpty(), "late shared-deadline callback cleaned")
     }
 
     expect(cases > 0, "test filter matched cases")

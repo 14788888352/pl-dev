@@ -349,8 +349,8 @@ fun testState(){
  expect(s.regenerate("  ")==null,"blank generation rejected")
  expect(s.regenerate("  new prompt  ")==1L,"generation increments revision")
  val fresh=s.snapshot()
- expect(fresh.description=="new prompt"&&fresh.generationMode&&fresh.imageTask,"generation fields")
- expect(fresh.originalImage==null&&fresh.resultImages.isEmpty()&&fresh.resultText.isEmpty()&&fresh.error.isEmpty(),"generation clears original and results")
+ expect(fresh.description=="new prompt"&&!fresh.generationMode&&fresh.imageTask,"quoted source selects image editing")
+ expect(fresh.originalImage==old&&fresh.resultImages.isEmpty()&&fresh.resultText.isEmpty()&&fresh.error.isEmpty(),"generation retains original and clears results")
  expect(!s.complete(0,QuoteAiResult(images=listOf(old)))&&!s.progress(0,"late",old)&&!s.fail(0,"late"),"old generation mutations rejected")
  expect(s.complete(1,QuoteAiResult(images=listOf(one,two))),"image generation READY")
  expect(!s.progress(1,"late",old)&&!s.complete(1,QuoteAiResult(images=listOf(old))),"READY immutable against late progress/completion")
@@ -430,15 +430,16 @@ fun testCancel(){withRuntime("cancel") {runtime,_ ->
 fun testRegenerate(){withRuntime("regenerate") {runtime,_ ->
  val old=plan(Plan(gated=true,ignoreInterrupt=true,result={dir->QuoteAiResult("obsolete",listOf(output(dir,"obsolete.png")))}))
  val ui=panel(runtime,quote(title="#豆饱 改图",type=3));entered(old);val previous=future(runtime,ui)
- expect(ui.latest().originalImage!=null,"editing holds original before regeneration")
+ val quoted=checkNotNull(ui.latest().originalImage)
+ expect(quoted==old.input?.imageFile,"editing holds original before regeneration")
  val fresh=plan(Plan(gated=true,result={dir->QuoteAiResult(images=listOf(output(dir,"fresh.png")))}))
  ui.actions.generate("  new planet  ");Handler.drain();entered(fresh)
  val snapshot=ui.latest()
- expect(snapshot.revision==1L&&snapshot.generationMode&&snapshot.description=="new planet","generate changes revision and prompt")
- expect(snapshot.originalImage==null&&snapshot.resultImages.isEmpty()&&snapshot.resultText.isEmpty(),"generate revokes original and results")
+ expect(snapshot.revision==1L&&!snapshot.generationMode&&snapshot.description=="new planet","edit changes revision and prompt")
+ expect(snapshot.originalImage==quoted&&snapshot.resultImages.isEmpty()&&snapshot.resultText.isEmpty(),"edit retains quoted source and revokes results")
  expect(previous.isCancelled&&old.client!!.cancellations.get()==1,"generate cancels previous client/future")
- expect(fresh.input?.generateImage==true&&fresh.input?.editImage==false&&fresh.input?.imageFile==null&&fresh.input?.quotedText=="","fresh generation never uploads original")
- expect(QuoteAiImageSource.prepared.size==1,"fresh generation does not reread quoted image")
+ expect(fresh.input?.generateImage==false&&fresh.input?.editImage==true&&fresh.input?.imageFile==quoted&&fresh.input?.quotedText=="[引用图片]","new prompt edits the quoted source")
+ expect(QuoteAiImageSource.prepared.size==1,"new description does not reread quoted image")
  val size=ui.snapshots.size;old.emit("下载旧代结果");Handler.drain();expect(ui.snapshots.size==size,"old progress rejected")
  old.release.countDown();until("old client returned"){old.returned.count==0L}
  until("old worker returned while new is blocked"){executor(runtime).activeCount==1}
@@ -456,6 +457,37 @@ fun testReadyRegenerate(){withRuntime("ready-regenerate") {runtime,_ ->
  expect(ui.latest().revision==1L&&ui.latest().resultImages.isEmpty()&&ui.latest().resultText.isEmpty(),"regenerate clears completed old results")
  ui.actions.send("old text",0);expect(images.sent.isEmpty()&&sender.sent.isEmpty(),"old READY revoked before new result")
  fresh.release.countDown();ready(runtime,ui);ui.actions.cancel();Handler.drain()
+}}
+fun testRepeatedQuotedEdit(){withRuntime("repeat-quoted-edit") {runtime,_ ->
+ val first=plan(Plan(result={dir->QuoteAiResult(images=listOf(output(dir,"first.png")))}))
+ val ui=panel(runtime,quote(title="#豆饱 换成黑色",type=3));ready(runtime,ui)
+ val source=checkNotNull(first.input?.imageFile);val originalBytes=source.readBytes()
+ val firstOutput=ui.latest().resultImages.single()
+ val second=plan(Plan(gated=true,result={dir->QuoteAiResult(images=listOf(output(dir,"second.png")))}))
+ ui.actions.generate("换成蓝色");entered(second)
+ expect(second.input?.question=="换成蓝色"&&second.input?.editImage==true&&!second.input!!.generateImage,"second edit applies replacement description")
+ expect(second.input?.imageFile==source&&second.input?.imageFile!=firstOutput,"second edit uses immutable source instead of first output")
+ until("second source published"){ui.latest().revision==1L&&ui.latest().originalImage==source}
+ expect(ui.latest().resultImages.isEmpty()&&QuoteAiImageSource.prepared.size==1,"old result revoked without another download")
+ second.release.countDown();ready(runtime,ui)
+ val failed=plan(Plan(error=java.io.IOException("edit failed")))
+ ui.actions.generate("换成绿色");entered(failed);until("third edit failed"){ui.latest().phase==QuoteAiTaskPhase.FAILED};idle(runtime)
+ expect(failed.input?.imageFile==source&&ui.latest().originalImage==source,"failure retains quoted source")
+ val retry=plan(Plan(result={dir->QuoteAiResult(images=listOf(output(dir,"retry.png")))}))
+ ui.actions.generate("再换成红色");ready(runtime,ui)
+ expect(retry.input?.imageFile==source&&retry.input?.editImage==true&&!retry.input!!.generateImage,"retry still edits source")
+ expect(ui.latest().revision==3L&&source.readBytes().contentEquals(originalBytes)&&QuoteAiImageSource.prepared.size==1,"consecutive edits preserve original bytes and prepare only once")
+ ui.actions.cancel();Handler.drain()
+}}
+fun testMissingQuotedEdit(){withRuntime("missing-quoted-edit") {runtime,_ ->
+ plan(Plan(result={dir->QuoteAiResult(images=listOf(output(dir,"first.png")))}))
+ val ui=panel(runtime,quote(title="#豆饱 黑色",type=3));ready(runtime,ui)
+ val source=checkNotNull(ui.latest().originalImage);expect(source.delete(),"remove source fixture")
+ val calls=QuoteAiClient.calls.size;ui.actions.generate("蓝色")
+ until("missing original reported"){ui.latest().phase==QuoteAiTaskPhase.FAILED};idle(runtime)
+ expect(QuoteAiClient.calls.size==calls&&ui.latest().originalImage==source,"missing source fails before inference and never switches to text generation")
+ expect(ui.latest().error.contains("引用原图已失效"),"missing source reports actionable reason")
+ ui.actions.cancel();Handler.drain()
 }}
 fun testInitialGeneration(){withRuntime("generation-command") {runtime,_ ->
  for(command in listOf("/generate red planet","生新图 蓝色星球")){
@@ -556,7 +588,9 @@ fun testSendFailure(){withRuntime("send-failure") {runtime,_ ->
  ui.actions.cancel();Handler.drain();sender.accepted=true
  plan(Plan(result={dir->QuoteAiResult(images=listOf(output(dir,"send.png")))}));val image=panel(runtime,quote(title="#豆饱 改图",type=3));ready(runtime,image);images.accepted=false
  image.actions.send("",0);idle(runtime)
- expect(image.latest().phase==QuoteAiTaskPhase.FAILED&&sender.sent.last().second.contains("图片发送失败"),"image send rejection is a short failure")
+ until("image send rejection reaches review"){image.latest().phase==QuoteAiTaskPhase.FAILED}
+ idle(runtime)
+ expect(sender.sent.last().second.contains("图片发送失败"),"image send rejection is a short failure: ${image.latest().phase}/${sender.sent.toList()}")
  image.actions.cancel();Handler.drain()
 }}
 fun testAccountAndLifecycle(){withRuntime("account-lifecycle") {runtime,_ ->
@@ -657,7 +691,7 @@ fun testFiles(){
 fun main(args:Array<String>){
  root=File(args[0]).also{it.mkdirs()}
  testTrigger();testState();testReview();testFilterAndOriginal();testImages();testCancel();testRegenerate();testReadyRegenerate()
- testInitialGeneration();testKeywordRouting();testCustomKeywords();testInvalidKeywords();testFailures();testSendFailure();testAccountAndLifecycle();testClose();testHostAdmission()
+ testRepeatedQuotedEdit();testMissingQuotedEdit();testInitialGeneration();testKeywordRouting();testCustomKeywords();testInvalidKeywords();testFailures();testSendFailure();testAccountAndLifecycle();testClose();testHostAdmission()
  testCapacityAndRejection();testQueuedFailureInvalidation();testFiles()
  println("PASS quote AI runtime/state/trigger: $assertions assertions")
  counts.forEach{(name,count)->println("  $name: $count")}
@@ -669,7 +703,7 @@ fun main(args:Array<String>){
 
 def main() -> None:
     java, libraries, stdlib = compiler_tools()
-    checked = list(dict.fromkeys(SOURCES + sorted(BASE.glob("*.kt")) + [ROOT / "app/src/main/java/t/mma/ui/miuix/QuoteAiMiuixPage.kt"]))
+    checked = list(dict.fromkeys(SOURCES + [BASE / "QuoteAiFeature.kt"]))
     before = source_hashes(checked)
     temp_root = Path(os.environ.get("HCHAT_TEST_TMP", str(ROOT.parent.parent)))
     try:

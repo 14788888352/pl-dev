@@ -91,7 +91,9 @@ jobs:
           export KOTLIN_LIB_DIR=/tmp/pl-kotlin-libs
           python3 scripts/test_quote_ai_sdk.py
           python3 scripts/test_wechat_image_download.py
+          python3 scripts/test_quote_ai_original.py
           python3 scripts/test_quote_ai_panel.py
+          python3 scripts/test_quote_ai_album.py
           python3 scripts/test_quote_ai_preview_layout.py
           python3 scripts/test_friend_direct_row_contract.py --self-test
           python3 scripts/test_friend_direct_photo_picker.py

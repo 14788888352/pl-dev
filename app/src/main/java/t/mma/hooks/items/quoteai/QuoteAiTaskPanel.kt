@@ -68,6 +68,10 @@ internal class QuoteAiTaskPanel private constructor(
     private val previous = pill("上一张", neutralColor)
     private val next = pill("下一张", neutralColor)
     private val imageCount = label("", 13f)
+    private val saveButton = pill("保存到相册", 0x754d8fdb)
+    private val album = QuoteAiAlbum(activity.applicationContext) {
+        if (!disposed) { updateSaveButton(); updateBounds() }
+    }
     private val bottom = LinearLayout(activity)
     private val cancelButton = pill("取消", neutralColor)
     private val sendButton = pill("发送", 0x754d8fdb)
@@ -82,6 +86,7 @@ internal class QuoteAiTaskPanel private constructor(
         else {
             if (original) compare.setOriginal(bitmap) else compare.setResult(bitmap)
             updateSendButton()
+            updateSaveButton()
             updateBounds()
         }
     }
@@ -125,7 +130,7 @@ internal class QuoteAiTaskPanel private constructor(
         content.addView(promptBox, row(top = 10))
         generateToggle.setOnClickListener {
             if (state.expandPrompt()) {
-                compare.clearPreviews()
+                promptInput.setText("")
                 bindCurrent()
                 promptInput.requestFocus()
                 promptInput.post {
@@ -170,6 +175,14 @@ internal class QuoteAiTaskPanel private constructor(
             updateSendButton()
         })
         content.addView(resultEditor, row(top = 16))
+        content.addView(saveButton, row(top = 18))
+        saveButton.setOnClickListener {
+            val selected = state.selectedImage
+            if (selected != null && state.canSave(selectedImageFileExists())) {
+                album.save(selected)
+                updateSaveButton()
+            }
+        }
         bottom.gravity = Gravity.CENTER_VERTICAL
         bottom.addView(cancelButton, LinearLayout.LayoutParams(0, -2, 1f))
         bottom.addView(sendButton, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(12) })
@@ -243,12 +256,16 @@ internal class QuoteAiTaskPanel private constructor(
         title.text = if (task.imageTask) "引用问 AI · 图片" else "引用问 AI"
         description.text = task.description
         description.visibility = if (task.description.isBlank()) View.GONE else View.VISIBLE
-        progress.text = if (state.generationRequested) "准备生成新图" else task.progressText.ifBlank { phaseText(task.phase) }
+        progress.text = when {
+            state.generationRequested -> "准备生成新图"
+            state.previewCleared && state.promptExpanded && task.phase == QuoteAiTaskPhase.READY -> "填写描述后点击生图"
+            else -> task.progressText.ifBlank { phaseText(task.phase) }
+        }
         busyIndicator.visibility = if (state.busy || state.sendRequested) View.VISIBLE else View.GONE
         errorText.text = task.error
         errorText.visibility = if (task.error.isBlank()) View.GONE else View.VISIBLE
         val isSending = state.sendRequested || task.phase == QuoteAiTaskPhase.SENDING
-        generateToggle.visibility = if (task.imageTask && !state.promptExpanded) View.VISIBLE else View.GONE
+        generateToggle.visibility = if (state.canDescribeNewImage) View.VISIBLE else View.GONE
         generateToggle.isEnabled = !isSending && task.phase != QuoteAiTaskPhase.SENT
         generateToggle.alpha = if (generateToggle.isEnabled) 1f else .45f
         promptBox.visibility = if (task.imageTask && state.promptExpanded) View.VISIBLE else View.GONE
@@ -269,8 +286,9 @@ internal class QuoteAiTaskPanel private constructor(
             imageHint.text = when {
                 state.originalImage != null && state.selectedImage != null -> "左拖看原图 · 右拖看新图"
                 state.selectedImage != null -> "新图预览"
-                state.previewCleared || task.generationMode -> "填写描述后点击生图"
-                else -> "原图预览 · 等待新图"
+                state.promptExpanded && !state.busy -> "引用原图 · 填写描述后点击生图"
+                state.originalImage != null -> "原图预览 · 等待新图"
+                else -> "等待新图"
             }
         }
         resultEditor.visibility = if (!task.imageTask && (task.resultText.isNotEmpty() || task.phase == QuoteAiTaskPhase.READY)) View.VISIBLE else View.GONE
@@ -283,6 +301,7 @@ internal class QuoteAiTaskPanel private constructor(
         resultEditor.isEnabled = task.phase == QuoteAiTaskPhase.READY && !isSending
         cancelButton.text = if (isSending) "取消剩余" else "取消"
         updateSendButton()
+        updateSaveButton()
         updateBounds()
     }
 
@@ -299,14 +318,25 @@ internal class QuoteAiTaskPanel private constructor(
         sendButton.contentDescription = if (task.imageTask) "发送当前第${state.selectedIndex + 1}张新图" else "发送编辑后的结果"
     }
 
+    private fun updateSaveButton() {
+        if (disposed) return
+        val available = state.canSave(selectedImageFileExists())
+        val saved = album.isSaved(state.selectedImage)
+        saveButton.visibility = if (available) View.VISIBLE else View.GONE
+        saveButton.isEnabled = available && !album.saving && !saved
+        saveButton.alpha = if (saveButton.isEnabled) 1f else .4f
+        saveButton.text = when { album.saving -> "保存中"; saved -> "已保存到相册"; else -> "保存到相册" }
+        saveButton.contentDescription = "保存当前第${state.selectedIndex + 1}张完整新图到相册"
+    }
+
     private fun updateGenerateButton() {
         if (disposed) return
-        generateButton.isEnabled = promptInput.text.toString().isNotBlank() && !state.generationRequested && !state.sendRequested &&
-            state.snapshot.phase != QuoteAiTaskPhase.SENDING && state.snapshot.phase != QuoteAiTaskPhase.SENT
+        generateButton.isEnabled = state.canGenerate(promptInput.text.toString())
         generateButton.alpha = if (generateButton.isEnabled) 1f else .4f
     }
 
-    private fun selectedImageExists(): Boolean = compare.hasResult && state.selectedImage?.let { it.isFile && it.length() > 0L } == true
+    private fun selectedImageFileExists(): Boolean = state.selectedImage?.let { it.isFile && it.length() > 0L } == true
+    private fun selectedImageExists(): Boolean = compare.hasResult && selectedImageFileExists()
 
     private fun dispose() {
         if (disposed) return
@@ -318,6 +348,7 @@ internal class QuoteAiTaskPanel private constructor(
             registeredLifecycle = false
         }
         hideKeyboard()
+        album.close()
         bitmaps.close()
         compare.release()
         if (cancel) try { actions.cancel() } catch (error: Exception) { report("取消任务", error) }

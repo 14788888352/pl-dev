@@ -10,7 +10,6 @@ import java.io.InterruptedIOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
 
 /** Uses only complete originals/HD parents; a cached medium image is never a download result. */
 internal object QuoteAiImageSource {
@@ -23,84 +22,95 @@ internal object QuoteAiImageSource {
         val expectedLength = image?.bigLength?.coerceAtLeast(0)?.toLong() ?: 0L
         if (expectedLength > LIMIT) throw ImageTooLargeException()
         if (!directory.isDirectory && !directory.mkdirs()) throw IOException("原图缓存目录创建失败")
-        val nativeReady = message.msgId > 0 && message.msgSvrId > 0 && api.canDownloadForMessage()
         var native = if (message.msgId > 0) WeChatApis.database()?.nativeMessageById(message.msgId) else null
         fun nativeSnapshot(): File? {
             checkInterrupted()
             val completeLength = if (message.msgId > 0) api.originalLengthForMessage(message) else 0L
-            // An incoming cached medium file must not win while the original is still downloading.
-            if (nativeReady && completeLength <= 0) return null
-            if (expectedLength <= 0 && completeLength <= 0 && !message.isOutgoing()) return null
             if (completeLength > LIMIT) throw ImageTooLargeException()
-            if (completeLength > 0 && expectedLength > 0 && completeLength != expectedLength) return null
+            // XML hdlength can prove an already complete file even while HD metadata is absent/stale.
+            // Without it, only a completed HD parent (or an outgoing source) certifies the image.
+            if (expectedLength <= 0 && completeLength <= 0 && !message.isOutgoing()) return null
+            val length = if (expectedLength > 0) expectedLength else completeLength
             if (native == null && message.msgId > 0) native = WeChatApis.database()?.nativeMessageById(message.msgId)
             val path = native?.let(api::resolveBestAvailablePath)
-            if (path.isNullOrBlank()) return null
-            return snapshot(File(path), directory, if (completeLength > 0) completeLength else expectedLength)
+            if (!path.isNullOrBlank()) snapshot(File(path), directory, length)?.let { return it }
+            // Resolve tokens only with an independent exact original length. The generic token
+            // resolver can choose thumbnails/medium files and is deliberately excluded here.
+            if (expectedLength > 0 && message.imagePath.isNotBlank()) {
+                val source = File(message.imagePath)
+                if (source.isAbsolute) snapshot(source, directory, expectedLength)?.let { return it }
+                val original = api.resolveOriginalPathToken(message.imagePath)
+                if (!original.isNullOrBlank()) {
+                    // A VFS refresh may complete the same materialized path between these probes.
+                    snapshot(File(original), directory, expectedLength)?.let { return it }
+                }
+            }
+            return null
         }
         nativeSnapshot()?.let { return it }
-        // Only an outgoing message's explicit absolute source is trusted without native resolution.
-        // Incoming imgPath tokens and resolvePathToken can point to medium images or thumbnails.
         if (message.isOutgoing() && message.imagePath.isNotBlank()) {
             val source = File(message.imagePath)
             if (source.isAbsolute) snapshot(source, directory, expectedLength)?.let { return it }
         }
 
         checkInterrupted()
-        if (nativeReady && api.downloadForMessage(message)) {
-            onProgress("正在自动下载引用原图")
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(45)
-            val pause = CountDownLatch(1)
-            while (true) {
-                checkInterrupted()
-                nativeSnapshot()?.let { return it }
-                val remaining = deadline - System.nanoTime()
-                if (remaining <= 0) break
-                await(pause, minOf(remaining, TimeUnit.MILLISECONDS.toNanos(250)), TimeUnit.NANOSECONDS)
-            }
-            // No invented native-cancel method: admitted downloads belong to WeChat's own cache.
-            // If they finish later they are harmless; this task owns only its validated snapshot.
-            if (image == null || image.bigImgUrl.isBlank() || image.key.isBlank()) {
-                throw IOException("原图自动下载超时，请重试")
-            }
-            onProgress("原生下载超时，正在尝试原图 CDN")
-        } else onProgress("正在自动下载引用原图")
-
-        checkInterrupted()
-        if (image == null || image.bigImgUrl.isBlank() || image.key.isBlank()) {
-            throw IOException("原图下载信息未就绪，请稍后重试")
-        }
-        if (!api.canDownloadCdn()) throw IOException("原图下载接口未就绪，请稍后重试")
-        val downloaded = File.createTempFile("quoted-download-", ".bin", directory)
+        // Both native cache and the independent original CDN share one budget. A stuck native
+        // scene must not postpone a perfectly usable CDN by another 45 seconds.
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(45)
+        onProgress("正在自动下载引用原图")
+        val nativeStarted = message.msgId > 0 && message.msgSvrId > 0 && api.canDownloadForMessage() &&
+            api.downloadForMessage(message)
+        if (nativeStarted) nativeSnapshot()?.let { return it }
         val completed = CountDownLatch(1)
-        val result = AtomicReference<File?>()
+        val pause = CountDownLatch(1)
+        val succeeded = AtomicBoolean(false)
         val closed = AtomicBoolean(false)
+        var downloaded: File? = null
+        var cdnStarted = false
+        var cdnChecked = false
+        var failure = "原图下载信息未就绪，请稍后重试"
         try {
             checkInterrupted()
-            val submitted = api.downloadCdn(image.md5, image.bigImgUrl, image.key, downloaded.absolutePath,
-                1, image.bigLength.coerceAtLeast(0),
-                object : WeChatImageApi.DownloadCallback {
-                    override fun onSuccess(file: File) {
-                        if (!closed.get()) result.set(file)
-                        completed.countDown()
-                        if (closed.get()) downloaded.delete()
-                    }
-                    override fun onError(message: String) {
-                        completed.countDown()
-                        if (closed.get()) downloaded.delete()
-                    }
-                })
-            if (!submitted) throw IOException("原图下载提交失败，请重试")
-            checkInterrupted()
-            val done = await(completed, 45, TimeUnit.SECONDS)
-            checkInterrupted()
-            if (!done) throw IOException("原图下载超时，请重试")
-            return result.get()?.let { snapshot(it, directory, expectedLength) }
-                ?: throw IOException("原图缺失或不完整，请重试")
+            if (image != null && image.bigImgUrl.isNotBlank() && image.key.isNotBlank()) {
+                failure = "原图下载接口未就绪，请稍后重试"
+                if (api.canDownloadCdn()) {
+                    val target = File.createTempFile("quoted-download-", ".bin", directory)
+                    downloaded = target
+                    cdnStarted = api.downloadCdn(image.md5, image.bigImgUrl, image.key, target.absolutePath,
+                        1, image.bigLength.coerceAtLeast(0),
+                        object : WeChatImageApi.DownloadCallback {
+                            override fun onSuccess(file: File) {
+                                if (!closed.get() && file.absolutePath == target.absolutePath) succeeded.set(true)
+                                completed.countDown()
+                                if (closed.get()) target.delete()
+                            }
+                            override fun onError(message: String) {
+                                completed.countDown()
+                                if (closed.get()) target.delete()
+                            }
+                        })
+                    failure = "原图下载提交失败，请重试"
+                }
+            }
+            while (true) {
+                checkInterrupted()
+                if (cdnStarted && !cdnChecked && completed.count == 0L) {
+                    cdnChecked = true
+                    if (succeeded.get()) snapshot(downloaded!!, directory, expectedLength)?.let { return it }
+                    failure = "原图缺失或不完整，请重试"
+                }
+                if (nativeStarted) nativeSnapshot()?.let { return it }
+                if (!nativeStarted && (!cdnStarted || cdnChecked)) throw IOException(failure)
+                val remaining = deadline - System.nanoTime()
+                if (remaining <= 0) throw IOException("原图自动下载超时，请重试")
+                await(if (cdnStarted && !cdnChecked) completed else pause,
+                    minOf(remaining, TimeUnit.MILLISECONDS.toNanos(250)), TimeUnit.NANOSECONDS)
+            }
         } finally {
             closed.set(true)
-            // A late native callback also cleans this owned download after cancellation/timeout.
-            downloaded.delete()
+            // Native scenes own WeChat's cache. Only our CDN file/snapshot belongs to this task;
+            // a late CDN callback also removes its output after cancellation, timeout or native win.
+            downloaded?.delete()
         }
     }
 
@@ -116,6 +126,7 @@ internal object QuoteAiImageSource {
         checkInterrupted()
         if (!source.isFile || !source.canRead()) return null
         val length = source.length()
+        val modified = source.lastModified()
         if (length <= 0 || (expectedLength > 0 && length != expectedLength)) return null
         if (length > LIMIT) throw ImageTooLargeException()
         val target = File.createTempFile("quoted-image-", ".bin", directory)
@@ -136,7 +147,8 @@ internal object QuoteAiImageSource {
                 }
             }
             checkInterrupted()
-            if (total != length || (expectedLength > 0 && total != expectedLength) || !validImage(target)) return null
+            if (total != length || source.length() != length || source.lastModified() != modified ||
+                (expectedLength > 0 && total != expectedLength) || !validImage(target)) return null
             complete = true
             return target
         } catch (error: IOException) {

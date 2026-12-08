@@ -89,8 +89,13 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
                 val taskDirectory = QuoteAiFiles.create(context)
                 directory = taskDirectory
                 synchronized(session) { session.directories += taskDirectory }
-                var image: File? = null
-                var quotedText = ""
+                // A new description edits the quoted source again, never the previous output.
+                var image = if (!initial && !snapshot.generationMode) {
+                    snapshot.originalImage?.also {
+                        check(it.isFile && it.canRead() && it.length() > 0L) { "引用原图已失效，请重新引用图片" }
+                    }
+                } else null
+                var quotedText = if (image != null) "[引用图片]" else ""
                 if (initial && !snapshot.generationMode) {
                     val quote = session.task.source.getQuoteMsg() ?: error("引用消息解析失败")
                     val original = original(session.task, quote)
@@ -118,7 +123,7 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
                 if (!validOrCancel(session, revision)) return@submit
                 publishProgress(session, revision, "连接模型", image)
                 val input = QuoteAiInput(snapshot.description, quotedText, image,
-                    editImage = image != null && session.task.command.editImage && !snapshot.generationMode,
+                    editImage = image != null && !snapshot.generationMode && (session.task.command.editImage || !initial),
                     generateImage = snapshot.generationMode)
                 val result = client.execute(session.task.config, input, taskDirectory) { progress ->
                     publishProgress(session, revision, progress, image)

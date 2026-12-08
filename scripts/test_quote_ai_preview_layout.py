@@ -380,23 +380,25 @@ private class PanelMeasureHarness(private val activity:Activity){
  private val description=Chrome(activity,25,20)
  private val prompt=Chrome(activity,80,20,88)
  private val pager=Chrome(activity,20,20,48)
+ private val save=Chrome(activity,6,20,48)
  init {
   content.orientation=LinearLayout.VERTICAL;content.setPadding(22,22,22,18)
   content.addView(title,row(0));content.addView(description,row(9))
   content.addView(Chrome(activity,9,20),row(12));content.addView(Chrome(activity,10,20,48),row(16))
   content.addView(prompt,row(10));imageSection.addView(compare,row(0))
   imageSection.addView(Chrome(activity,24,16),row(8));imageSection.addView(pager,row(10))
-  content.addView(imageSection,row(16));content.addView(Chrome(activity,10,20,48),row(18))
+  content.addView(imageSection,row(16));content.addView(save,row(18));content.addView(Chrome(activity,10,20,48),row(18))
   scroll.addView(content)
  }
  private fun dp(value:Int)=(value*activity.resources.displayMetrics.density+.5f).toInt()
  private fun row(top:Int)=LinearLayout.LayoutParams(-1,-2).apply{topMargin=top}
  fun run(iw:Int,ih:Int,viewportWidth:Int,viewportHeight:Int,descriptionCharacters:Int=25,
-  promptVisible:Boolean=false,pagerVisible:Boolean=false):Triple<Int,Int,Int>{
+  promptVisible:Boolean=false,pagerVisible:Boolean=false,saveVisible:Boolean=false):Triple<Int,Int,Int>{
   compare.clearPreviews();if(iw>0 && ih>0)compare.setOriginal(Bitmap(iw,ih))
   description.characters=descriptionCharacters
   prompt.visibility=if(promptVisible)View.VISIBLE else View.GONE
   pager.visibility=if(pagerVisible)View.VISIBLE else View.GONE
+  save.visibility=if(saveVisible)View.VISIBLE else View.GONE
   val maxWidth=QuoteAiCompareGeometry.windowLimit(viewportWidth)
   val maxHeight=QuoteAiCompareGeometry.windowLimit(viewportHeight)
   val width=content.preferredWidth(maxWidth,maxHeight)
@@ -428,11 +430,15 @@ fun main(){
  expect(longText.third>portrait.third && longText.second<portrait.second,"wrapped description height reduces image budget")
  val extras=panel.run(1000,2000,1000,1600,promptVisible=true,pagerVisible=true)
  expect(extras.third>portrait.third && extras.second<portrait.second,"visible prompt and pager reduce image budget")
+ val withSave=panel.run(1000,2000,1000,1600,saveVisible=true)
+ expect(withSave.third>portrait.third && withSave.second<portrait.second,"save button above bottom row reduces image budget")
+ val savedLandscape=panel.run(2000,1000,1000,700,pagerVisible=true,saveVisible=true)
+ expect(savedLandscape.first>0 && savedLandscape.second>0,"landscape result with pager and save keeps bounded preview")
  panel.run(0,0,1000,1600)
  panel.run(100,100000,1000,1600)
  panel.run(100000,100,1000,1600)
- panel.run(1000,2000,320,220,descriptionCharacters=1000,promptVisible=true,pagerVisible=true)
- panel.run(1000,2000,41,37,descriptionCharacters=1000,promptVisible=true,pagerVisible=true)
+ panel.run(1000,2000,320,220,descriptionCharacters=1000,promptVisible=true,pagerVisible=true,saveVisible=true)
+ panel.run(1000,2000,41,37,descriptionCharacters=1000,promptVisible=true,pagerVisible=true,saveVisible=true)
  println("PASS production PreviewContent/BoundedScroll measurement methods: $checks assertions; variable measured chrome, prompt/pager, portrait dialog width=$portrait vs landscape=$landscape, short viewport=$short, 90% complete-window bounds, probe restoration/no relayout loop")
 }
 '''

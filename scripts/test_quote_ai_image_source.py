@@ -68,6 +68,9 @@ class WeChatImageApi {
         nativeRequests+=message;nativeSubmitted.countDown();nativeBeforeDownload?.invoke();return nativeSubmit
     }
     var tokenPath=""
+    @Volatile var originalTokenPath=""
+    var originalTokenCalls=0
+    var beforeOriginalToken:(()->Unit)?=null
     var bestCalls=0
     var tokenCalls=0
     var canDownload=true
@@ -82,6 +85,7 @@ class WeChatImageApi {
     val requests=CopyOnWriteArrayList<Request>()
     fun resolveBestAvailablePath(native:Any):String { bestCalls++;return bestPath }
     fun resolvePathToken(token:String):String { tokenCalls++;return tokenPath }
+    fun resolveOriginalPathToken(token:String):String { originalTokenCalls++;beforeOriginalToken?.invoke();return originalTokenPath }
     fun canDownloadCdn():Boolean { downloadReadyCalls++;return canDownload }
     fun downloadCdn(md5:String,url:String,key:String,path:String,type:Int,length:Int,cb:DownloadCallback):Boolean {
         val request=Request(md5,url,key,path,type,length)
@@ -97,7 +101,7 @@ class WeChatImageApi {
         path.writeBytes(bytes);callback!!.onSuccess(path)
     }
     fun reset() {
-        bestPath="";tokenPath="";bestCalls=0;tokenCalls=0;canDownload=true;downloadReadyCalls=0
+        bestPath="";tokenPath="";originalTokenPath="";originalTokenCalls=0;beforeOriginalToken=null;bestCalls=0;tokenCalls=0;canDownload=true;downloadReadyCalls=0
         nativeReady=false;nativeSubmit=true;nativeLength=0L;nativeBeforeDownload=null
         nativeSubmitted=CountDownLatch(1);nativeRequests.clear();nativeStatusCalls.set(0)
         submit=true;payload=null;downloadError=false;pending=false;beforeDownload=null;callback=null

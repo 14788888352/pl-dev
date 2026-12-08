@@ -114,10 +114,15 @@ internal class QuoteAiPanelState(initial: QuoteAiTaskSnapshot) {
     var closed = false
         private set
 
+    private var awaitingGenerationResult = false
+
     val busy: Boolean get() = generationRequested || snapshot.phase in BUSY_PHASES
-    val originalImage get() = snapshot.originalImage.takeUnless { previewCleared || snapshot.generationMode }
+    val originalImage get() = snapshot.originalImage
     val resultImages get() = if (previewCleared) emptyList() else snapshot.resultImages
     val selectedImage get() = resultImages.getOrNull(selectedIndex)
+    val canDescribeNewImage: Boolean get() = !closed && !sendRequested && !generationRequested &&
+        snapshot.imageTask && snapshot.phase == QuoteAiTaskPhase.READY && originalImage != null &&
+        resultImages.isNotEmpty() && !promptExpanded
 
     fun accept(next: QuoteAiTaskSnapshot): Boolean {
         if (closed || next.id != snapshot.id || next.revision < snapshot.revision) return false
@@ -128,8 +133,13 @@ internal class QuoteAiPanelState(initial: QuoteAiTaskSnapshot) {
             previewCleared = false
             generationRequested = false
             sendRequested = false
+            awaitingGenerationResult = promptExpanded
         } else if (!edited) {
             draft = next.resultText
+        }
+        if (awaitingGenerationResult && !previewCleared && next.phase == QuoteAiTaskPhase.READY && next.resultImages.isNotEmpty()) {
+            promptExpanded = false
+            awaitingGenerationResult = false
         }
         if (next.phase == QuoteAiTaskPhase.FAILED) sendRequested = false
         snapshot = next
@@ -144,24 +154,32 @@ internal class QuoteAiPanelState(initial: QuoteAiTaskSnapshot) {
         return true
     }
 
-    /** Expanding is local only: it clears previews without starting a network request. */
+    /** Expanding discards only generated previews; the quoted original stays visible. */
     fun expandPrompt(): Boolean {
-        if (closed || snapshot.phase == QuoteAiTaskPhase.SENDING || snapshot.phase == QuoteAiTaskPhase.SENT || sendRequested) return false
+        if (!canDescribeNewImage) return false
         promptExpanded = true
         previewCleared = true
+        awaitingGenerationResult = false
         selectedIndex = 0
         return true
     }
 
+    fun canGenerate(prompt: String): Boolean = promptExpanded && !closed && !generationRequested &&
+        !sendRequested && prompt.isNotBlank() && originalImage != null &&
+        snapshot.phase in setOf(QuoteAiTaskPhase.READY, QuoteAiTaskPhase.FAILED)
+
     fun beginGeneration(prompt: String): Boolean {
-        if (!promptExpanded || closed || generationRequested || sendRequested || prompt.isBlank() ||
-            snapshot.phase == QuoteAiTaskPhase.SENDING || snapshot.phase == QuoteAiTaskPhase.SENT) return false
+        if (!canGenerate(prompt)) return false
         previewCleared = true
         generationRequested = true
         return true
     }
 
     fun generationRejected() { generationRequested = false }
+
+    fun canSave(imageExists: Boolean): Boolean = !closed && !sendRequested && !generationRequested &&
+        snapshot.imageTask && snapshot.phase == QuoteAiTaskPhase.READY &&
+        !previewCleared && selectedImage != null && imageExists
 
     fun canSend(imageExists: Boolean): Boolean = !closed && !sendRequested && !generationRequested &&
         snapshot.phase == QuoteAiTaskPhase.READY &&

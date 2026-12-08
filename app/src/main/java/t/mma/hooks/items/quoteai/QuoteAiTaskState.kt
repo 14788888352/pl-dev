@@ -61,14 +61,14 @@ internal class QuoteAiTaskState(initial: QuoteAiTaskSnapshot) {
         return true
     }
 
-    /** Selecting fresh generation revokes every result from the old revision. */
+    /** A new prompt revokes old results while retaining the immutable quoted source. */
     @Synchronized
     fun regenerate(prompt: String): Long? {
         if (prompt.isBlank() || snapshot.phase in setOf(QuoteAiTaskPhase.CANCELLED, QuoteAiTaskPhase.SENT, QuoteAiTaskPhase.SENDING)) return null
         val revision = snapshot.revision + 1
         snapshot = snapshot.copy(revision = revision, description = prompt.trim(), imageTask = true,
-            phase = QuoteAiTaskPhase.PREPARING, progressText = "准备生成新图", originalImage = null,
-            resultImages = emptyList(), resultText = "", error = "", generationMode = true)
+            phase = QuoteAiTaskPhase.PREPARING, progressText = "准备生成新图",
+            resultImages = emptyList(), resultText = "", error = "", generationMode = snapshot.originalImage == null)
         return revision
     }
 

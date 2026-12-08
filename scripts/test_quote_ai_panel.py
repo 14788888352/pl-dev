@@ -102,45 +102,61 @@ fun main(args:Array<String>) {
  val second=File(directory,"second").apply{writeText("new2")}
  val image=QuoteAiPanelState(base.copy(imageTask=true,phase=QuoteAiTaskPhase.READY,
   originalImage=old,resultImages=listOf(first,second)))
- check(!image.promptExpanded)
- check(image.originalImage==old && image.selectedImage==first && image.canSend(first.isFile))
- check(!image.canSend(false))
- check(image.select(1) && image.selectedImage==second && image.selectedIndex==1)
+ check(!image.promptExpanded && image.canDescribeNewImage)
+ check(image.originalImage==old && image.selectedImage==first && image.canSend(first.isFile) && image.canSave(true))
+ check(!image.canSend(false) && !image.canSave(false) && !image.canGenerate("入口未展开"))
+ for(phase in QuoteAiTaskPhase.entries.filter{it!=QuoteAiTaskPhase.READY}){
+  val unavailable=QuoteAiPanelState(image.snapshot.copy(phase=phase))
+  check(!unavailable.canDescribeNewImage && !unavailable.expandPrompt() && !unavailable.canSave(true)){"image gate $phase"}
+ }
+ val pure=QuoteAiPanelState(image.snapshot.copy(originalImage=null,generationMode=true))
+ check(pure.canSave(true) && !pure.canDescribeNewImage && !pure.expandPrompt() && !pure.beginGeneration("纯生图"))
+ val originalOnly=QuoteAiPanelState(image.snapshot.copy(resultImages=emptyList()))
+ check(!originalOnly.canDescribeNewImage && !originalOnly.expandPrompt() && !originalOnly.canSave(true))
+ check(!text.canDescribeNewImage && !text.expandPrompt() && !text.canSave(true))
+ check(image.select(1) && image.selectedImage==second && image.selectedIndex==1 && image.canSave(true))
  check(!image.select(-1) && !image.select(2) && !image.select(1))
- check(image.expandPrompt() && image.promptExpanded && image.previewCleared)
- check(!image.generationRequested && image.originalImage==null && image.selectedImage==null && !image.canSend(true))
+ check(image.expandPrompt() && image.promptExpanded && image.previewCleared && !image.canDescribeNewImage && !image.expandPrompt())
+ check(!image.generationRequested && image.originalImage==old && image.selectedImage==null && !image.canSend(true) && !image.canSave(true))
  check(!image.beginGeneration(" "))
  check(image.beginGeneration("画一只猫") && !image.beginGeneration("重复"))
  check(image.busy && image.resultImages.isEmpty())
- // Old same-revision progress/completion must not restore a cleared preview.
+ // Old same-revision progress/completion must not restore a cleared result or hide the prompt.
  check(image.accept(base.copy(imageTask=true,phase=QuoteAiTaskPhase.READY,originalImage=old,resultImages=listOf(first))))
- check(image.promptExpanded && image.previewCleared && image.originalImage==null && image.resultImages.isEmpty() && !image.canSend(true))
- check(image.accept(base.copy(revision=1,imageTask=true,generationMode=true,originalImage=old)))
- check(!image.previewCleared && !image.generationRequested && image.originalImage==null && image.resultImages.isEmpty())
- check(image.accept(base.copy(revision=1,imageTask=true,generationMode=true,phase=QuoteAiTaskPhase.READY,resultImages=listOf(second))))
- check(image.promptExpanded && image.originalImage==null && image.selectedImage==second && image.canSend(second.isFile))
- check(image.beginSend(true) && !image.beginSend(true) && !image.expandPrompt())
+ check(image.promptExpanded && image.previewCleared && image.originalImage==old && image.resultImages.isEmpty() && !image.canSend(true) && !image.canSave(true))
+ check(image.accept(base.copy(revision=1,imageTask=true,originalImage=old)))
+ check(!image.previewCleared && !image.generationRequested && image.originalImage==old && image.resultImages.isEmpty())
+ check(image.promptExpanded && !image.canGenerate("执行中重复") && !image.beginGeneration("执行中重复"))
+ check(image.accept(image.snapshot.copy(phase=QuoteAiTaskPhase.READY,resultImages=listOf(second))))
+ check(!image.promptExpanded && image.canDescribeNewImage && image.originalImage==old && image.selectedImage==second && image.canSend(second.isFile) && image.canSave(true))
+ check(image.beginSend(true) && !image.beginSend(true) && !image.expandPrompt() && !image.canSave(true))
  check(image.accept(image.snapshot.copy(phase=QuoteAiTaskPhase.SENDING)))
  check(image.dismissShouldCancel() && !image.dismissShouldCancel())
  val retry=QuoteAiPanelState(base.copy(phase=QuoteAiTaskPhase.READY,resultText="edited"))
  retry.edit("保留");check(retry.beginSend(false))
  check(retry.accept(retry.snapshot.copy(phase=QuoteAiTaskPhase.FAILED)))
  check(retry.draft=="保留" && !retry.sendRequested)
- // The entry stays hidden after expansion, including rejected startup and failed network retries.
- val generationRetry=QuoteAiPanelState(base.copy(imageTask=true,phase=QuoteAiTaskPhase.READY,resultImages=listOf(first)))
+ // Failed startup/network retries keep the input and original; successful new revision restores the entry.
+ val generationRetry=QuoteAiPanelState(base.copy(imageTask=true,phase=QuoteAiTaskPhase.READY,originalImage=old,resultImages=listOf(first)))
  check(!generationRetry.promptExpanded && generationRetry.expandPrompt())
  check(generationRetry.beginGeneration("初次描述"))
  generationRetry.generationRejected()
  check(generationRetry.promptExpanded && !generationRetry.generationRequested && generationRetry.beginGeneration("启动失败重试"))
- check(generationRetry.accept(base.copy(revision=2,imageTask=true,generationMode=true)))
- check(generationRetry.promptExpanded && !generationRetry.generationRequested)
+ check(generationRetry.accept(base.copy(revision=2,imageTask=true,originalImage=old)))
+ check(generationRetry.promptExpanded && !generationRetry.generationRequested && !generationRetry.canDescribeNewImage)
  check(generationRetry.accept(generationRetry.snapshot.copy(phase=QuoteAiTaskPhase.FAILED,error="网络失败")))
- check(generationRetry.promptExpanded && generationRetry.beginGeneration("网络失败重试"))
- check(generationRetry.accept(base.copy(revision=3,imageTask=true,generationMode=true,phase=QuoteAiTaskPhase.READY,resultImages=listOf(second))))
- check(generationRetry.promptExpanded && generationRetry.selectedImage==second && generationRetry.canSend(true))
- check(!generationRetry.accept(base.copy(revision=2,imageTask=true,phase=QuoteAiTaskPhase.FAILED)) && generationRetry.promptExpanded)
- check(generationRetry.dismissShouldCancel() && !generationRetry.beginGeneration("已关闭"))
- println("PASS panel production logic: wipe endpoints/middle/clamp + fit-center + sample bounds; busy attach/ready/detach/release; READY/send-once; edit retention; revision isolation; generation clear; selected index; dismiss-once/SENT/CANCELLED")
+ check(generationRetry.promptExpanded && generationRetry.originalImage==old && generationRetry.beginGeneration("网络失败重试"))
+ check(generationRetry.accept(base.copy(revision=3,imageTask=true,originalImage=old,phase=QuoteAiTaskPhase.READY,resultImages=listOf(second))))
+ check(!generationRetry.promptExpanded && generationRetry.canDescribeNewImage && generationRetry.selectedImage==second && generationRetry.canSend(true) && generationRetry.canSave(true))
+ check(!generationRetry.accept(base.copy(revision=2,imageTask=true,phase=QuoteAiTaskPhase.FAILED)) && generationRetry.canDescribeNewImage)
+ check(generationRetry.expandPrompt() && generationRetry.originalImage==old && generationRetry.selectedImage==null)
+ check(generationRetry.beginGeneration("第二次成功重绘"))
+ check(generationRetry.accept(base.copy(revision=4,imageTask=true,originalImage=old)))
+ check(generationRetry.promptExpanded && !generationRetry.canGenerate("重复启动"))
+ check(generationRetry.accept(generationRetry.snapshot.copy(phase=QuoteAiTaskPhase.READY,resultImages=listOf(first))))
+ check(!generationRetry.promptExpanded && generationRetry.canDescribeNewImage && generationRetry.originalImage==old && generationRetry.selectedImage==first)
+ check(generationRetry.expandPrompt() && generationRetry.dismissShouldCancel() && !generationRetry.beginGeneration("已关闭"))
+ println("PASS panel production logic: wipe/fit/sample/motion; READY/send-once; save gates and selection; quoted-result-only prompt; original retained after clear/retries; stale completion isolation; busy generation gate; prompt folds after fresh completion; dismiss-once")
 }
 '''
 
@@ -223,6 +239,24 @@ fun main(args:Array<String>){
  val afterClose=delivered.size
  loader.load(4,file,file);check(delivered.size==afterClose)
  loader.close()
+ // A real panel expansion keeps the already delivered original even when its decode key is unchanged.
+ var shownOriginal:Bitmap?=null
+ var shownResult:Bitmap?=null
+ val retained=QuoteAiPanelBitmaps{isOriginal,image->
+  if(isOriginal){if(shownOriginal!==image)shownOriginal?.recycle();shownOriginal=image}
+  else {if(shownResult!==image)shownResult?.recycle();shownResult=image}
+ }
+ val resultFile=File(args[0],"generated.png").apply{writeText("full generated image")}
+ val panel=QuoteAiPanelState(QuoteAiTaskSnapshot("retained",description="quoted",imageTask=true,
+  phase=QuoteAiTaskPhase.READY,originalImage=file,resultImages=listOf(resultFile)))
+ retained.load(panel.snapshot.revision,panel.originalImage,panel.selectedImage);Handler.take();Handler.take()
+ val retainedOriginal=checkNotNull(shownOriginal);val clearedResult=checkNotNull(shownResult)
+ val decodesBefore=BitmapFactory.samples.size
+ check(panel.expandPrompt())
+ retained.load(panel.snapshot.revision,panel.originalImage,panel.selectedImage)
+ check(shownOriginal===retainedOriginal && !retainedOriginal.isRecycled && shownResult==null && clearedResult.isRecycled)
+ check(BitmapFactory.samples.size==decodesBefore){"expansion must retain original slot without needless re-decode"}
+ retained.close();shownOriginal?.recycle()
  // A non-interruptible codec finishing after dismiss still releases its bitmap.
  BitmapFactory.pause=true
  val beforeLate=BitmapFactory.images.size
@@ -234,7 +268,7 @@ fun main(args:Array<String>){
  while(BitmapFactory.images.size<=beforeLate || !BitmapFactory.images.last().isRecycled){
   check(System.nanoTime()<deadline);Thread.yield()
  }
- println("PASS panel production bitmap loader: background bounded decode; sample=8 for 6000x4000; duplicate suppression; stale-revision recycle; clear; pending/late decode close; no post-close delivery")
+ println("PASS panel production bitmap loader: background bounded decode; sample=8 for 6000x4000; duplicate suppression; prompt expansion retains unchanged original and clears result; stale-revision recycle; clear; pending/late decode close; no post-close delivery")
 }
 '''
 
@@ -271,7 +305,13 @@ def source_contracts() -> None:
     assert "View.MeasureSpec.AT_MOST" in panel and "ViewGroup.LayoutParams.WRAP_CONTENT" in panel
     assert "setBackgroundBlurRadius" not in panel
     assert "onActivityDestroyed" in panel and "unregisterActivityLifecycleCallbacks" in panel
-    assert "generateToggle.visibility = if (task.imageTask && !state.promptExpanded) View.VISIBLE else View.GONE" in panel
+    assert "generateToggle.visibility = if (state.canDescribeNewImage) View.VISIBLE else View.GONE" in panel
+    assert "compare.clearPreviews()" not in panel
+    assert panel.index("content.addView(saveButton") < panel.index("content.addView(bottom")
+    assert 'saveButton = pill("保存到相册", 0x754d8fdb)' in panel
+    assert "album.save(selected)" in panel and "album.close()" in panel
+    assert "state.canSave(selectedImageFileExists())" in panel
+    assert "state.canGenerate(promptInput.text.toString())" in panel
     assert "promptBox.visibility = if (task.imageTask && state.promptExpanded) View.VISIBLE else View.GONE" in panel
     assert "bitmaps.close()" in panel and "compare.release()" in panel
     assert "inJustDecodeBounds = true" in decoder and "slot.ticket != ticket" in decoder
@@ -299,9 +339,9 @@ def run_regression() -> None:
         subprocess.run([java, "-cp", os.pathsep.join(map(str, [decoder, std])), "t.mma.hooks.items.quoteai.MainKt",
                         str(temp / "decode-data")], check=True, timeout=25)
         sdk = compile_kotlin(java, lib, std, temp / "sdk", [state, policy, BASE / "QuoteAiPanelBitmaps.kt",
-                             BASE / "QuoteAiCompareView.kt", BASE / "QuoteAiTaskPanel.kt"],
+                             BASE / "QuoteAiCompareView.kt", BASE / "QuoteAiTaskPanel.kt", BASE / "QuoteAiAlbum.kt"],
                              {"Result.kt": RESULT, "Log.kt": LOG}, android)
-        for name in ("QuoteAiTaskPanel", "QuoteAiCompareView", "QuoteAiPanelBitmaps", "QuoteAiPanelState"):
+        for name in ("QuoteAiTaskPanel", "QuoteAiCompareView", "QuoteAiPanelBitmaps", "QuoteAiPanelState", "QuoteAiAlbum"):
             assert (sdk / "t/mma/hooks/items/quoteai" / (name + ".class")).is_file(), name
     print("PASS panel real-Android SDK typecheck: TaskPanel/CompareView/Bitmaps/production policy + TaskState; Dialog, Canvas clipping, touch/accessibility, ValueAnimator, window, Activity lifecycle and EditText APIs")
     print("Boundary: executable production policy/decoder tests use deterministic BitmapFactory/Handler doubles; SDK UI signatures are real; no Gradle, APK, R8, software screenshot or device run")
@@ -309,7 +349,7 @@ def run_regression() -> None:
 
 def main() -> None:
     checked = [BASE / name for name in ("QuoteAiTaskState.kt", "QuoteAiPanelLogic.kt", "QuoteAiPanelBitmaps.kt",
-                                       "QuoteAiCompareView.kt", "QuoteAiTaskPanel.kt")]
+                                       "QuoteAiCompareView.kt", "QuoteAiTaskPanel.kt", "QuoteAiAlbum.kt")]
     hashes = lambda: {str(path.relative_to(REPO)): hashlib.sha256(path.read_bytes()).hexdigest() for path in checked}
     before = hashes()
     try:

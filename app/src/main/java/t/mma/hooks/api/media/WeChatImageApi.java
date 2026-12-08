@@ -146,10 +146,31 @@ public final class WeChatImageApi {
 
     /** Positive only for a fully downloaded HD parent, never a completed normal image. */
     public long originalLengthForMessage(WeChatMessage message) {
-        WeChatImageDownloadApi downloads = nativeDownloads;
-        if (downloads == null || message == null) return 0L;
-        try { return downloads.downloadedLength(message, true); }
-        catch (Throwable error) { nativeDownloadFailure("length", error); return 0L; }
+        if (message == null) return 0L;
+        try {
+            WeChatImageDownloadApi downloads = nativeDownloads;
+            if (downloads != null) return downloads.downloadedLength(message, true);
+            // Cached originals remain usable before the optional NetScene installer is ready.
+            // Read the same verified metadata without requiring its constructor/DexKit lookup.
+            if (!message.isImage() || message.msgId <= 0 || message.msgSvrId <= 0
+                    || TextUtils.isEmpty(message.talker)) return 0L;
+            var database = WeChatApis.database();
+            if (database == null) return 0L;
+            long originalId;
+            try (var cursor = database.rawQuery(
+                    "SELECT id, reserved1, offset, totalLen FROM ImgInfo2 WHERE msgSvrId=?",
+                    new String[]{Long.toString(message.msgSvrId)})) {
+                if (cursor == null || !cursor.moveToFirst() || cursor.getLong(0) <= 0) return 0L;
+                originalId = cursor.getLong(1);
+            }
+            if (originalId <= 0) return 0L;
+            try (var cursor = database.rawQuery("SELECT offset, totalLen FROM ImgInfo2 WHERE id=?",
+                    new String[]{Long.toString(originalId)})) {
+                if (cursor == null || !cursor.moveToFirst()) return 0L;
+                long length = cursor.getLong(1);
+                return length > 0 && cursor.getLong(0) == length ? length : 0L;
+            }
+        } catch (Throwable error) { nativeDownloadFailure("length", error); return 0L; }
     }
 
     private void nativeDownloadFailure(String stage, Throwable error) {
@@ -306,7 +327,7 @@ public final class WeChatImageApi {
             if (storage == null) return "";
             String path = (String) KavaReflector.invoke(method, storage, nativeMessage);
             if (TextUtils.isEmpty(path)) return "";
-            return materializeImagePath(path, method.getDeclaringClass().getClassLoader());
+            return materializeImagePath(path, method.getDeclaringClass().getClassLoader(), true);
         } catch (Throwable e) {
             log("解析图片原图路径异常: " + e.getMessage());
             return "";
@@ -340,30 +361,67 @@ public final class WeChatImageApi {
         }
     }
 
-    private synchronized String materializeImagePath(String path, ClassLoader classLoader) {
-        if (TextUtils.isEmpty(path)) return "";
+    /** Original branch only; callers must still validate exact HD length and image contents. */
+    public String resolveOriginalPathToken(String token) {
+        Method method = dexFinder != null ? dexFinder.imageTokenPathMethod : null;
+        if (TextUtils.isEmpty(token) || method == null) return "";
+        try {
+            Object target = imageStorage(method.getDeclaringClass());
+            if (target == null) return "";
+            String path = (String) KavaReflector.invoke(method, target, token, true);
+            return materializeImagePath(path, method.getDeclaringClass().getClassLoader(), true);
+        } catch (Throwable e) {
+            log("解析原图路径标识异常: " + e.getMessage());
+            return "";
+        }
+    }
+
+    private String materializeImagePath(String path, ClassLoader classLoader) {
+        return materializeImagePath(path, classLoader, false);
+    }
+
+    private synchronized String materializeImagePath(String path, ClassLoader classLoader, boolean refresh) {
+        if (TextUtils.isEmpty(path) || Thread.currentThread().isInterrupted()) return "";
         File direct = new File(path);
         if (direct.isFile()) return direct.getAbsolutePath();
+        if (hostContext == null) return "";
 
         File dir = new File(hostContext.getCacheDir(), "Hchat_message_image");
         if (!dir.isDirectory() && !dir.mkdirs()) return "";
         File target = new File(dir, "image_" + Integer.toHexString(path.hashCode()) + ".jpg");
-        if (target.isFile() && target.length() > 0L) return target.getAbsolutePath();
+        // Original downloads may replace a partial VFS file at the same path. Never keep serving
+        // its first materialized copy throughout polling; publish a fresh copy atomically.
+        if (!refresh && target.isFile() && target.length() > 0L) return target.getAbsolutePath();
 
         InputStream input = openVfsInputStream(classLoader, path);
         if (input == null) return "";
-        try (InputStream stream = input; FileOutputStream output = new FileOutputStream(target, false)) {
-            byte[] buffer = new byte[8192];
-            int read;
-            while ((read = stream.read(buffer)) > 0) {
-                output.write(buffer, 0, read);
+        File pending = null;
+        try (InputStream stream = input) {
+            pending = File.createTempFile("image-copy-", ".tmp", dir);
+            try (FileOutputStream output = new FileOutputStream(pending, false)) {
+                byte[] buffer = new byte[8192];
+                int read;
+                while ((read = stream.read(buffer)) != -1) {
+                    if (Thread.currentThread().isInterrupted()) return "";
+                    output.write(buffer, 0, read);
+                }
             }
+            if (pending.length() <= 0L || Thread.currentThread().isInterrupted()) return "";
+            try {
+                java.nio.file.Files.move(pending.toPath(), target.toPath(),
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            } catch (java.nio.file.AtomicMoveNotSupportedException ignored) {
+                java.nio.file.Files.move(pending.toPath(), target.toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+            return target.getAbsolutePath();
         } catch (Throwable e) {
-            if (target.exists()) target.delete();
             log("读取图片VFS路径异常: " + e.getMessage());
             return "";
+        } finally {
+            if (pending != null) pending.delete();
         }
-        return target.isFile() && target.length() > 0L ? target.getAbsolutePath() : "";
     }
 
     private InputStream openVfsInputStream(ClassLoader classLoader, String path) {
