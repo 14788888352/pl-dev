@@ -1,0 +1,293 @@
+"""Exercise quote-AI panel production logic/decoder and typecheck native UI with a real SDK.
+
+No Gradle, dependency downloads or Android execution. The deterministic decoder test
+uses BitmapFactory/Handler doubles; geometry, edit/send/generation/lifecycle policy
+run from the exact production Kotlin. Dialog/Canvas/ValueAnimator signatures compile
+against the existing Android platform JAR. No screenshot or device result is claimed.
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+import zipfile
+
+_HELPERS = runpy.run_path(str(Path(__file__).with_name("test_quote_ai_sdk.py")))
+REPO, ROOT = _HELPERS["REPO"], _HELPERS["ROOT"]
+compiler_tools, sdk_path = _HELPERS["compiler_tools"], _HELPERS["sdk_path"]
+BASE = ROOT / "hooks/items/quoteai"
+
+RESULT = """package t.mma.hooks.items.quoteai
+import java.io.File
+data class QuoteAiResult(val text:String="",val images:List<File> = emptyList())
+"""
+LOG = """package t.mma.utils
+object HLog {fun e(message:String,error:Throwable?=null){}}
+"""
+
+LOGIC_MAIN = r'''package t.mma.hooks.items.quoteai
+import java.io.File
+import kotlin.math.abs
+fun main(args:Array<String>) {
+ fun near(a:Float,b:Float){check(abs(a-b)<.001f){"$a != $b"}}
+ val frame=QuoteAiCompareGeometry.Bounds(10f,20f,310f,220f)
+ for(position in listOf(0f,.1f,.25f,.5f,.75f,.9f,1f)){
+  val wipe=QuoteAiCompareGeometry.wipe(frame,position)
+  near(wipe.dividerX,10f+300f*position)
+  near(wipe.result.left,frame.left);near(wipe.result.right,wipe.dividerX)
+  near(wipe.original.left,wipe.dividerX);near(wipe.original.right,frame.right)
+  near(wipe.result.width+wipe.original.width,300f)
+  near(QuoteAiCompareGeometry.positionAt(frame,wipe.dividerX),position)
+ }
+ near(QuoteAiCompareGeometry.wipe(frame,0f).result.width,0f)
+ near(QuoteAiCompareGeometry.wipe(frame,0f).original.width,300f)
+ near(QuoteAiCompareGeometry.wipe(frame,1f).result.width,300f)
+ near(QuoteAiCompareGeometry.wipe(frame,1f).original.width,0f)
+ near(QuoteAiCompareGeometry.wipe(frame,-5f).dividerX,10f)
+ near(QuoteAiCompareGeometry.wipe(frame,5f).dividerX,310f)
+ near(QuoteAiCompareGeometry.wipe(frame,Float.NaN).dividerX,160f)
+ near(QuoteAiCompareGeometry.positionAt(frame,-100f),0f)
+ near(QuoteAiCompareGeometry.positionAt(frame,1000f),1f)
+ val landscape=QuoteAiCompareGeometry.fitCenter(400,200,frame)
+ near(landscape.left,10f);near(landscape.right,310f);near(landscape.top,45f);near(landscape.bottom,195f)
+ val portrait=QuoteAiCompareGeometry.fitCenter(100,400,frame)
+ near(portrait.left,135f);near(portrait.right,185f);near(portrait.top,20f);near(portrait.bottom,220f)
+ near(QuoteAiCompareGeometry.fitCenter(0,100,frame).width,0f)
+ for(size in listOf(12 to 12,1200 to 1200,6000 to 4000,100000 to 90000,Int.MAX_VALUE to Int.MAX_VALUE)){
+  val sample=QuoteAiCompareGeometry.sampleSize(size.first,size.second)
+  check(sample>0 && sample and (sample-1)==0)
+  check(size.first.toLong()/sample<=1440 && size.second.toLong()/sample<=1440)
+  check((size.first.toLong()/sample).coerceAtLeast(1)*(size.second.toLong()/sample).coerceAtLeast(1)<=1_500_000L)
+ }
+ val motion=QuoteAiCompareMotion()
+ motion.update(true,false);check(!motion.shouldAnimate)
+ motion.attach();check(motion.shouldAnimate)
+ motion.move(.9f);motion.update(false,true);near(motion.position,.5f);check(!motion.shouldAnimate)
+ motion.move(.7f);motion.update(false,false);near(motion.position,.7f)
+ motion.update(true,false);check(motion.shouldAnimate)
+ motion.detach();check(!motion.shouldAnimate)
+ motion.attach();check(motion.shouldAnimate)
+ motion.release();motion.attach();motion.update(true,false);check(!motion.shouldAnimate && !motion.busy)
+
+ val base=QuoteAiTaskSnapshot("task",description="引用问题")
+ val text=QuoteAiPanelState(base)
+ check(text.busy && !text.canSend(false))
+ for(phase in QuoteAiTaskPhase.entries.filter{it!=QuoteAiTaskPhase.READY}){
+  val panel=QuoteAiPanelState(base.copy(phase=phase,resultText="result"))
+  check(!panel.canSend(true)){"send gate $phase"}
+ }
+ check(text.accept(base.copy(phase=QuoteAiTaskPhase.READY,resultText="AI 原文")))
+ check(text.draft=="AI 原文" && text.canSend(false))
+ text.edit("用户修改")
+ check(text.accept(base.copy(phase=QuoteAiTaskPhase.READY,resultText="AI 后续回调",progressText="完成")))
+ check(text.draft=="用户修改")
+ text.edit(" ");check(!text.canSend(false));text.edit("发送内容")
+ check(text.beginSend(false) && !text.beginSend(false))
+ check(text.dismissShouldCancel() && !text.dismissShouldCancel())
+ check(!text.accept(base.copy(revision=2)))
+ val sent=QuoteAiPanelState(base.copy(phase=QuoteAiTaskPhase.SENT));check(!sent.dismissShouldCancel())
+ val cancelled=QuoteAiPanelState(base.copy(phase=QuoteAiTaskPhase.CANCELLED));check(!cancelled.dismissShouldCancel())
+ val newRevision=QuoteAiPanelState(base.copy(revision=2,phase=QuoteAiTaskPhase.READY,resultText="rev2"))
+ newRevision.edit("saved")
+ check(!newRevision.accept(base.copy(revision=1,resultText="stale")) && newRevision.draft=="saved")
+ check(!newRevision.accept(base.copy(id="another",revision=10)))
+ check(newRevision.accept(base.copy(revision=3,resultText="rev3")) && newRevision.draft=="rev3" && !newRevision.edited)
+
+ val directory=File(args[0]).apply{mkdirs()}
+ val old=File(directory,"original").apply{writeText("original")}
+ val first=File(directory,"first").apply{writeText("new1")}
+ val second=File(directory,"second").apply{writeText("new2")}
+ val image=QuoteAiPanelState(base.copy(imageTask=true,phase=QuoteAiTaskPhase.READY,
+  originalImage=old,resultImages=listOf(first,second)))
+ check(image.originalImage==old && image.selectedImage==first && image.canSend(first.isFile))
+ check(!image.canSend(false))
+ check(image.select(1) && image.selectedImage==second && image.selectedIndex==1)
+ check(!image.select(-1) && !image.select(2) && !image.select(1))
+ check(image.expandPrompt() && image.promptExpanded && image.previewCleared)
+ check(!image.generationRequested && image.originalImage==null && image.selectedImage==null && !image.canSend(true))
+ check(!image.beginGeneration(" "))
+ check(image.beginGeneration("画一只猫") && !image.beginGeneration("重复"))
+ check(image.busy && image.resultImages.isEmpty())
+ // Old same-revision progress/completion must not restore a cleared preview.
+ check(image.accept(base.copy(imageTask=true,phase=QuoteAiTaskPhase.READY,originalImage=old,resultImages=listOf(first))))
+ check(image.previewCleared && image.originalImage==null && image.resultImages.isEmpty() && !image.canSend(true))
+ check(image.accept(base.copy(revision=1,imageTask=true,generationMode=true,originalImage=old)))
+ check(!image.previewCleared && !image.generationRequested && image.originalImage==null && image.resultImages.isEmpty())
+ check(image.accept(base.copy(revision=1,imageTask=true,generationMode=true,phase=QuoteAiTaskPhase.READY,resultImages=listOf(second))))
+ check(image.originalImage==null && image.selectedImage==second && image.canSend(second.isFile))
+ check(image.beginSend(true) && !image.beginSend(true) && !image.expandPrompt())
+ check(image.accept(image.snapshot.copy(phase=QuoteAiTaskPhase.SENDING)))
+ check(image.dismissShouldCancel() && !image.dismissShouldCancel())
+ val retry=QuoteAiPanelState(base.copy(phase=QuoteAiTaskPhase.READY,resultText="edited"))
+ retry.edit("保留");check(retry.beginSend(false))
+ check(retry.accept(retry.snapshot.copy(phase=QuoteAiTaskPhase.FAILED)))
+ check(retry.draft=="保留" && !retry.sendRequested)
+ println("PASS panel production logic: wipe endpoints/middle/clamp + fit-center + sample bounds; busy attach/ready/detach/release; READY/send-once; edit retention; revision isolation; generation clear; selected index; dismiss-once/SENT/CANCELLED")
+}
+'''
+
+DECODER_STUBS = {
+    "Bitmap.kt": r'''package android.graphics
+class Bitmap(val tag:String) {
+ enum class Config {ARGB_8888}
+ @Volatile var isRecycled=false
+ fun recycle(){isRecycled=true}
+}
+''',
+    "BitmapFactory.kt": r'''package android.graphics
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.CopyOnWriteArrayList
+object BitmapFactory {
+ class Options {var inJustDecodeBounds=false;var outWidth=0;var outHeight=0;var inSampleSize=1;var inPreferredConfig:Bitmap.Config?=null}
+ val images=CopyOnWriteArrayList<Bitmap>()
+ val samples=CopyOnWriteArrayList<Int>()
+ @Volatile var pause=false
+ @Volatile var entered=CountDownLatch(1)
+ @Volatile var release=CountDownLatch(1)
+ fun decodeFile(path:String,options:Options):Bitmap? {
+  if(options.inJustDecodeBounds){options.outWidth=6000;options.outHeight=4000;return null}
+  check(options.inPreferredConfig==Bitmap.Config.ARGB_8888)
+  samples.add(options.inSampleSize)
+  if(pause){entered.countDown();while(release.count>0){try{release.await()}catch(_:InterruptedException){}}}
+  return Bitmap(path).also{images.add(it)}
+ }
+}
+''',
+    "Looper.kt": """package android.os
+class Looper {companion object {fun getMainLooper()=Looper()}}
+""",
+    "Handler.kt": r'''package android.os
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+class Handler(looper:Looper) {
+ fun post(runnable:Runnable):Boolean {queue.put(runnable);return true}
+ fun removeCallbacksAndMessages(token:Any?){queue.clear()}
+ companion object {
+  val queue=LinkedBlockingQueue<Runnable>()
+  fun take(){checkNotNull(queue.poll(5,TimeUnit.SECONDS)){"missing posted callback"}.run()}
+ }
+}
+''',
+}
+
+DECODER_MAIN = r'''package t.mma.hooks.items.quoteai
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.os.Handler
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+fun main(args:Array<String>){
+ val file=File(args[0],"decode.jpg").apply{parentFile.mkdirs();writeText("fixture")}
+ val delivered=mutableListOf<Pair<Boolean,Bitmap?>>()
+ val loader=QuoteAiPanelBitmaps{original,bitmap->delivered.add(original to bitmap)}
+ loader.load(0,file,null);Handler.take()
+ check(delivered.last().first && delivered.last().second!=null)
+ check(BitmapFactory.samples.single()==8)
+ val original=delivered.last().second!!
+ // The fake comparison view assumes ownership after delivery.
+ original.recycle()
+ val count=delivered.size
+ loader.load(0,file,null);check(delivered.size==count)
+ loader.load(1,file,null)
+ // Decoding completes and posts, then a later revision replaces the slot before delivery.
+ val stale=checkNotNull(Handler.queue.poll(5,TimeUnit.SECONDS))
+ loader.load(2,file,null)
+ stale.run();check(BitmapFactory.images[1].isRecycled)
+ Handler.take();check(delivered.last().second!=null && !delivered.last().second!!.isRecycled)
+ delivered.last().second!!.recycle()
+ loader.load(2,null,null);check(delivered.last().second==null)
+ loader.load(3,null,file)
+ val pending=checkNotNull(Handler.queue.poll(5,TimeUnit.SECONDS))
+ val bitmap=BitmapFactory.images.last();check(!bitmap.isRecycled)
+ loader.close();check(bitmap.isRecycled)
+ pending.run();check(bitmap.isRecycled)
+ val afterClose=delivered.size
+ loader.load(4,file,file);check(delivered.size==afterClose)
+ loader.close()
+ // A non-interruptible codec finishing after dismiss still releases its bitmap.
+ BitmapFactory.pause=true
+ val beforeLate=BitmapFactory.images.size
+ val late=QuoteAiPanelBitmaps{_,bitmap->check(bitmap==null){"late write after close"}}
+ late.load(1,file,null)
+ check(BitmapFactory.entered.await(5,TimeUnit.SECONDS))
+ late.close();BitmapFactory.release.countDown()
+ val deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5)
+ while(BitmapFactory.images.size<=beforeLate || !BitmapFactory.images.last().isRecycled){
+  check(System.nanoTime()<deadline);Thread.yield()
+ }
+ println("PASS panel production bitmap loader: background bounded decode; sample=8 for 6000x4000; duplicate suppression; stale-revision recycle; clear; pending/late decode close; no post-close delivery")
+}
+'''
+
+
+def compile_kotlin(java: str, lib: Path, std: Path, directory: Path, production: list[Path],
+                   fixtures: dict[str, str], android: Path | None = None) -> Path:
+    directory.mkdir()
+    output = directory / "out"
+    output.mkdir()
+    sources = list(production)
+    for name, code in fixtures.items():
+        source = directory / name
+        source.write_text(code, encoding="utf-8")
+        sources.append(source)
+    classpath = [std] + ([android] if android else [])
+    arguments = ["-jvm-target", "17", "-nowarn", "-no-stdlib", "-no-reflect", "-classpath",
+                 os.pathsep.join(map(str, classpath)), "-d", str(output), *map(str, sources)]
+    argfile = directory / "args.txt"
+    argfile.write_text("\n".join('"' + a.replace("\\", "/").replace('"', '\\"') + '"' for a in arguments), encoding="utf-8")
+    subprocess.run([java, "-Xmx384m", "-cp", str(lib / "*"), "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
+                    "@" + str(argfile)], check=True, timeout=90)
+    return output
+
+
+def source_contracts() -> None:
+    view = (BASE / "QuoteAiCompareView.kt").read_text(encoding="utf-8")
+    panel = (BASE / "QuoteAiTaskPanel.kt").read_text(encoding="utf-8")
+    decoder = (BASE / "QuoteAiPanelBitmaps.kt").read_text(encoding="utf-8")
+    assert "ValueAnimator.ofFloat(.1f, .9f)" in view and "repeatMode = ValueAnimator.REVERSE" in view
+    assert "canvas.clipRect(wipe.result.left" in view and "QuoteAiCompareGeometry.fitCenter" in view
+    assert "requestDisallowInterceptTouchEvent(true)" in view and "contentDescription" in view
+    assert "removeAllUpdateListeners(); cancel(); removeAllListeners()" in view
+    assert "setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE" in panel
+    assert "View.MeasureSpec.AT_MOST" in panel and "ViewGroup.LayoutParams.WRAP_CONTENT" in panel
+    assert "setBackgroundBlurRadius" not in panel
+    assert "onActivityDestroyed" in panel and "unregisterActivityLifecycleCallbacks" in panel
+    assert "bitmaps.close()" in panel and "compare.release()" in panel
+    assert "inJustDecodeBounds = true" in decoder and "slot.ticket != ticket" in decoder
+    assert "worker.shutdownNow()" in decoder and "main.removeCallbacksAndMessages(null)" in decoder
+
+
+def main() -> None:
+    source_contracts()
+    java, lib, std = compiler_tools()
+    android = sdk_path()
+    with zipfile.ZipFile(android) as archive:
+        for required in ("android/app/Dialog.class", "android/graphics/Canvas.class", "android/animation/ValueAnimator.class",
+                         "android/graphics/BitmapFactory.class", "android/view/Window.class"):
+            assert required in archive.namelist(), required
+    temp_root = Path(os.environ.get("HCHAT_TEST_TMP", str(REPO.parent.parent)))
+    with tempfile.TemporaryDirectory(prefix="qpanel-", dir=temp_root) as td:
+        temp = Path(td)
+        state = BASE / "QuoteAiTaskState.kt"
+        policy = BASE / "QuoteAiPanelLogic.kt"
+        logic = compile_kotlin(java, lib, std, temp / "logic", [state, policy], {"Result.kt": RESULT, "Main.kt": LOGIC_MAIN})
+        subprocess.run([java, "-cp", os.pathsep.join(map(str, [logic, std])), "t.mma.hooks.items.quoteai.MainKt",
+                        str(temp / "data")], check=True, timeout=25)
+        decoder = compile_kotlin(java, lib, std, temp / "decode", [state, policy, BASE / "QuoteAiPanelBitmaps.kt"],
+                                 DECODER_STUBS | {"Result.kt": RESULT, "Log.kt": LOG, "Main.kt": DECODER_MAIN})
+        subprocess.run([java, "-cp", os.pathsep.join(map(str, [decoder, std])), "t.mma.hooks.items.quoteai.MainKt",
+                        str(temp / "decode-data")], check=True, timeout=25)
+        sdk = compile_kotlin(java, lib, std, temp / "sdk", [state, policy, BASE / "QuoteAiPanelBitmaps.kt",
+                             BASE / "QuoteAiCompareView.kt", BASE / "QuoteAiTaskPanel.kt"],
+                             {"Result.kt": RESULT, "Log.kt": LOG}, android)
+        for name in ("QuoteAiTaskPanel", "QuoteAiCompareView", "QuoteAiPanelBitmaps", "QuoteAiPanelState"):
+            assert (sdk / "t/mma/hooks/items/quoteai" / (name + ".class")).is_file(), name
+    print("PASS panel real-Android SDK typecheck: TaskPanel/CompareView/Bitmaps/production policy + TaskState; Dialog, Canvas clipping, touch/accessibility, ValueAnimator, window, Activity lifecycle and EditText APIs")
+    print("Boundary: executable production policy/decoder tests use deterministic BitmapFactory/Handler doubles; SDK UI signatures are real; no Gradle, APK, R8, software screenshot or device run")
+
+
+if __name__ == "__main__":
+    main()

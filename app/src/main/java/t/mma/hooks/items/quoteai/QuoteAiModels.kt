@@ -13,14 +13,17 @@ data class QuoteAiConfig(
     val imageProtocol: String = "openai_images",
     val imageModel: String = "",
     val systemPrompt: String = "你是简洁、有帮助的聊天助手。",
-    val timeoutSeconds: Int = 120
+    val timeoutSeconds: Int = 120,
+    val imageBaseUrl: String = "",
+    val imageApiKey: String = ""
 )
 
 data class QuoteAiInput(
     val question: String,
     val quotedText: String,
     val imageFile: File? = null,
-    val editImage: Boolean = false
+    val editImage: Boolean = false,
+    val generateImage: Boolean = false
 )
 
 data class QuoteAiResult(
@@ -49,6 +52,8 @@ object QuoteAiSettings {
     private const val KEY_MODEL = "model"
     private const val KEY_IMAGE_PROTOCOL = "image_protocol"
     private const val KEY_IMAGE_MODEL = "image_model"
+    private const val KEY_IMAGE_BASE_URL = "image_base_url"
+    private const val KEY_IMAGE_API_KEY = "image_api_key"
     private const val KEY_SYSTEM_PROMPT = "system_prompt"
     private const val KEY_TIMEOUT_SECONDS = "timeout_seconds"
 
@@ -60,6 +65,18 @@ object QuoteAiSettings {
     @JvmStatic
     fun load(context: Context): QuoteAiConfig {
         val p = prefs(context)
+        // New key presence is the migration marker. Saved blanks are intentional.
+        val migrateBaseUrl = !p.contains(KEY_IMAGE_BASE_URL)
+        val migrateApiKey = !p.contains(KEY_IMAGE_API_KEY)
+        if (migrateBaseUrl || migrateApiKey) {
+            val editor = p.edit()
+            if (migrateBaseUrl) editor.putString(KEY_IMAGE_BASE_URL, p.getString(KEY_BASE_URL, "").orEmpty())
+            if (migrateApiKey) editor.putString(KEY_IMAGE_API_KEY, p.getString(KEY_API_KEY, "").orEmpty())
+            if (migrateBaseUrl && migrateApiKey && p.getString(KEY_IMAGE_MODEL, "").isNullOrBlank()) {
+                editor.putString(KEY_IMAGE_MODEL, p.getString(KEY_MODEL, "").orEmpty())
+            }
+            check(editor.commit()) { "AI配置迁移失败" }
+        }
         return QuoteAiConfig(
             baseUrl = p.getString(KEY_BASE_URL, "").orEmpty(),
             apiKey = p.getString(KEY_API_KEY, "").orEmpty(),
@@ -68,7 +85,9 @@ object QuoteAiSettings {
             imageProtocol = p.getString(KEY_IMAGE_PROTOCOL, "openai_images").orEmpty().ifBlank { "openai_images" },
             imageModel = p.getString(KEY_IMAGE_MODEL, "").orEmpty(),
             systemPrompt = p.getString(KEY_SYSTEM_PROMPT, "你是简洁、有帮助的聊天助手。").orEmpty(),
-            timeoutSeconds = p.getInt(KEY_TIMEOUT_SECONDS, 120).coerceIn(1, 900)
+            timeoutSeconds = p.getInt(KEY_TIMEOUT_SECONDS, 120).coerceIn(1, 900),
+            imageBaseUrl = p.getString(KEY_IMAGE_BASE_URL, "").orEmpty(),
+            imageApiKey = p.getString(KEY_IMAGE_API_KEY, "").orEmpty()
         )
     }
 
@@ -81,6 +100,8 @@ object QuoteAiSettings {
             .putString(KEY_MODEL, config.model.trim())
             .putString(KEY_IMAGE_PROTOCOL, config.imageProtocol.trim().ifBlank { "openai_images" })
             .putString(KEY_IMAGE_MODEL, config.imageModel.trim())
+            .putString(KEY_IMAGE_BASE_URL, config.imageBaseUrl.trim())
+            .putString(KEY_IMAGE_API_KEY, config.imageApiKey)
             .putString(KEY_SYSTEM_PROMPT, config.systemPrompt)
             .putInt(KEY_TIMEOUT_SECONDS, config.timeoutSeconds.coerceIn(1, 900))
             .commit()

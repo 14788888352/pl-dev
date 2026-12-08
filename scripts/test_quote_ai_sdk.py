@@ -1,11 +1,12 @@
-"""Typecheck quote-AI feature/runtime/image source against the real Android SDK; no Gradle.
+"""Typecheck production Feature/Runtime/TaskState/ImageSource with real android-36.
 
-Production Kotlin is compiled together. Public WeChat services use Java signature
-fixtures checked against the repository declarations; host-hooking internals and
-QuoteAiClient use narrow stubs. This does not run Android, images, DexKit, or R8.
+Public WeChat services use Java signature fixtures checked against repository
+API declarations. Host-hooking internals, Client, and Panel use narrow stubs;
+the real Panel/CompareView has a separate suite. No Gradle or Android execution.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -13,8 +14,9 @@ import tempfile
 import subprocess
 import runpy
 
-_helpers = runpy.run_path(str(Path(__file__).with_name("test_quote_ai_ui.py")))
-ROOT, REPO, compiler_tools = _helpers["ROOT"], _helpers["REPO"], _helpers["compiler_tools"]
+_helpers = runpy.run_path(str(Path(__file__).with_name("test_quote_ai_runtime.py")))
+REPO, compiler_tools = _helpers["ROOT"], _helpers["compiler_tools"]
+ROOT = REPO / "app/src/main/java/t/mma"
 
 
 JAVA_FIXTURES = {
@@ -23,11 +25,15 @@ import t.mma.hooks.api.contact.WeChatAccountApi;
 import t.mma.hooks.api.media.WeChatMediaApi;
 import t.mma.hooks.api.message.*;
 import t.mma.hooks.api.runtime.WeChatDatabaseApi;
+import t.mma.hooks.api.ui.*;
 public final class WeChatApis {
  public static MessageGroup message(){return null;}
  public static WeChatMediaApi media(){return null;}
  public static WeChatAccountApi account(){return null;}
  public static WeChatDatabaseApi database(){return null;}
+ public static WeChatLifecycleApi lifecycle(){return null;}
+ public static WeChatCurrentActivityApi currentActivity(){return null;}
+ public static WeChatChatPageApi chatPage(){return null;}
  public static final class MessageGroup {
   public WeChatMessageChangeApi changes(){return null;}
   public WeChatMessageStoreApi store(){return null;}
@@ -65,6 +71,25 @@ public final class WeChatMessageStoreApi {public WeChatMessage getMessageBySvrId
 """,
     "WeChatDatabaseApi.java": """package t.mma.hooks.api.runtime;
 public final class WeChatDatabaseApi {public Object nativeMessageById(long msgId){return null;}}
+""",
+    "WeChatLifecycleApi.java": """package t.mma.hooks.api.ui;
+import android.app.Activity;
+public final class WeChatLifecycleApi {
+ public interface Listener {void onActivityEvent(ActivityEvent event);}
+ public static final class ActivityEvent {
+  public final Activity activity=null;
+  public boolean isDestroy(){return false;}
+ }
+ public final class Subscription {public void unsubscribe(){} public boolean isActive(){return false;}}
+ public synchronized Subscription subscribe(Listener listener){return null;}
+}
+""",
+    "WeChatCurrentActivityApi.java": """package t.mma.hooks.api.ui;
+import android.app.Activity;
+public final class WeChatCurrentActivityApi {public Activity currentActivity(){return null;}}
+""",
+    "WeChatChatPageApi.java": """package t.mma.hooks.api.ui;
+public final class WeChatChatPageApi {public String currentTalker(){return null;}}
 """,
     "WeChatMessageChangeApi.java": """package t.mma.hooks.api.message;
 import t.mma.hooks.api.model.WeChatMessage;
@@ -110,8 +135,18 @@ object DexInstallScheduler {
     "Client.kt": """package t.mma.hooks.items.quoteai
 import java.io.File
 class QuoteAiClient {
- fun execute(config:QuoteAiConfig,input:QuoteAiInput,directory:File):QuoteAiResult=error("SDK typecheck only")
+ fun execute(config:QuoteAiConfig,input:QuoteAiInput,directory:File,onProgress:(String)->Unit):QuoteAiResult=error("SDK typecheck only")
+ fun cancel(){}
  companion object {fun failureReason(error:Throwable,config:QuoteAiConfig):String=""}
+}
+""",
+    "Panel.kt": """package t.mma.hooks.items.quoteai
+import android.app.Activity
+internal class QuoteAiTaskPanel {
+ interface Actions {fun cancel();fun send(text:String,imageIndex:Int);fun generate(prompt:String)}
+ fun render(snapshot:QuoteAiTaskSnapshot){}
+ fun close(){}
+ companion object {fun show(activity:Activity,snapshot:QuoteAiTaskSnapshot,actions:Actions):QuoteAiTaskPanel?=null}
 }
 """,
     "Storage.kt": """package t.mma.preferences
@@ -125,13 +160,14 @@ object HLog {fun e(message:String,error:Throwable?=null){}}
 }
 
 
-def check_public_signatures() -> None:
+def check_public_signatures() -> int:
     # Whitespace is irrelevant; Java method names, types, order, and visibility match.
     signatures = {
         "hooks/api/core/WeChatApis.java": [
             "public static MessageGroup message()", "public static WeChatMediaApi media()",
             "public static WeChatAccountApi account()", "public static WeChatDatabaseApi database()",
-            "public WeChatMessageChangeApi changes()", "public WeChatMessageStoreApi store()", "public WeChatMessageApi sender()"],
+            "public static WeChatLifecycleApi lifecycle()", "public static WeChatCurrentActivityApi currentActivity()",
+            "public static WeChatChatPageApi chatPage()", "public WeChatMessageChangeApi changes()", "public WeChatMessageStoreApi store()", "public WeChatMessageApi sender()"],
         "hooks/api/contact/WeChatAccountApi.java": ["public static final int FIELD_WXID = 2", "public String getSelfProfileField(int fieldCode)", "public String selfWxId()"],
         "hooks/api/media/WeChatMediaApi.java": ["public WeChatImageApi images()"],
         "hooks/api/media/WeChatImageApi.java": [
@@ -142,6 +178,13 @@ def check_public_signatures() -> None:
         "hooks/api/message/WeChatMessageApi.java": ["public boolean sendText(String talker, String text)"],
         "hooks/api/message/WeChatMessageStoreApi.java": ["public WeChatMessage getMessageBySvrId(String talker, long msgSvrId)"],
         "hooks/api/runtime/WeChatDatabaseApi.java": ["public Object nativeMessageById(long msgId)"],
+        "hooks/api/ui/WeChatLifecycleApi.java": [
+            "public interface Listener", "void onActivityEvent(ActivityEvent event)",
+            "public static final class ActivityEvent", "public final Activity activity", "public boolean isDestroy()",
+            "public final class Subscription", "public void unsubscribe()", "public boolean isActive()",
+            "public synchronized Subscription subscribe(Listener listener)"],
+        "hooks/api/ui/WeChatCurrentActivityApi.java": ["public Activity currentActivity()"],
+        "hooks/api/ui/WeChatChatPageApi.java": ["public String currentTalker()"],
         "hooks/api/message/WeChatMessageChangeApi.java": [
             "public interface Listener", "void onMessageChanged(MessageChange change)",
             "public final DatabaseChange databaseChange", "public final WeChatMessage message", "public boolean isInsert()",
@@ -159,6 +202,7 @@ def check_public_signatures() -> None:
     base = (ROOT / "hooks/core/BaseFeature.kt").read_text(encoding="utf-8")
     assert "enabledCheck: (() -> Boolean)? = null" in base
     assert "handler: EventHandler<E>" in base
+    return sum(map(len, signatures.values())) + 4
 
 
 def sdk_path() -> Path:
@@ -175,34 +219,56 @@ def sdk_path() -> Path:
 
 
 def main() -> None:
-    check_public_signatures()
-    java, lib, std = compiler_tools()
-    android = sdk_path()
-    temp_root = Path(os.environ.get("HCHAT_TEST_TMP", str(REPO.parent.parent)))
-    with tempfile.TemporaryDirectory(prefix=".quote-sdk-", dir=temp_root) as td:
-        temp = Path(td)
-        output = temp / "out"
-        output.mkdir()
-        fixtures = JAVA_FIXTURES | KOTLIN_FIXTURES
-        for name, content in fixtures.items():
-            (temp / name).write_text(content, encoding="utf-8")
-        sources = [ROOT / path for path in (
-            "hooks/items/quoteai/QuoteAiFeature.kt", "hooks/items/quoteai/QuoteAiRuntime.kt",
-            "hooks/items/quoteai/QuoteAiTrigger.kt", "hooks/items/quoteai/QuoteAiImageSource.kt",
-            "hooks/items/quoteai/QuoteAiModels.kt", "hooks/items/quoteai/QuoteAiSettingsProvider.kt",
-            "hooks/api/model/WeChatMessage.kt", "hooks/api/model/WeChatMessageTypes.kt", "hooks/api/model/DatabaseChange.kt",
-            "ui/FeatureSettingsProvider.kt", "ui/SimpleFeatureSettingsProvider.kt", "event/Events.kt", "event/EventHandler.kt",
-        )] + [temp / name for name in fixtures]
-        arguments = ["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-Werror", "-nowarn",
-                     "-classpath", os.pathsep.join(map(str, [std, android])), "-d", str(output), *map(str, sources)]
-        argfile = temp / "compile.args"
-        argfile.write_text("\n".join('"' + arg.replace("\\", "/").replace('"', '\\"') + '"' for arg in arguments), encoding="utf-8")
-        subprocess.run([java, "-Xmx384m", "-cp", str(lib / "*"), "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
-                        "@" + str(argfile)], check=True, timeout=90)
-        for name in ("QuoteAiFeature", "QuoteAiRuntime", "QuoteAiTrigger", "QuoteAiImageSource", "QuoteAiSettings"):
-            assert (output / "t/mma/hooks/items/quoteai" / f"{name}.class").is_file(), name
-    print("PASS quote-AI SDK typecheck: real android-36, Feature/Runtime/Trigger/ImageSource/Models; checked public Java signatures, lambda labels and Boolean Java properties")
-    print("Boundary: host-hooking/API/Client implementations use signature fixtures; no image execution, Gradle, R8, or device test")
+    sources = [ROOT / path for path in (
+        "hooks/items/quoteai/QuoteAiFeature.kt", "hooks/items/quoteai/QuoteAiRuntime.kt",
+        "hooks/items/quoteai/QuoteAiTrigger.kt", "hooks/items/quoteai/QuoteAiTaskState.kt",
+        "hooks/items/quoteai/QuoteAiImageSource.kt", "hooks/items/quoteai/QuoteAiModels.kt",
+        "hooks/items/quoteai/QuoteAiSettingsProvider.kt", "hooks/api/model/WeChatMessage.kt",
+        "hooks/api/model/WeChatMessageTypes.kt", "hooks/api/model/DatabaseChange.kt",
+        "ui/FeatureSettingsProvider.kt", "ui/SimpleFeatureSettingsProvider.kt", "event/Events.kt", "event/EventHandler.kt",
+    )]
+    api_paths = [ROOT / "hooks/api" / section / name for section, name in (
+        ("core", "WeChatApis.java"), ("contact", "WeChatAccountApi.java"), ("media", "WeChatMediaApi.java"),
+        ("media", "WeChatImageApi.java"), ("message", "WeChatMessageApi.java"), ("message", "WeChatMessageStoreApi.java"),
+        ("message", "WeChatMessageChangeApi.java"), ("runtime", "WeChatDatabaseApi.java"),
+        ("ui", "WeChatLifecycleApi.java"), ("ui", "WeChatCurrentActivityApi.java"), ("ui", "WeChatChatPageApi.java"),
+    )] + [ROOT / "hooks/core" / name for name in ("DexInstallScheduler.kt", "BaseFeature.kt")]
+    task_sources = sorted((ROOT / "hooks/items/quoteai").glob("*.kt")) + [ROOT / "ui/miuix/QuoteAiMiuixPage.kt"]
+    checked = list(dict.fromkeys(sources + api_paths + task_sources))
+    hashes = lambda: {str(p.relative_to(REPO)): hashlib.sha256(p.read_bytes()).hexdigest() for p in checked}
+    before = hashes()
+    try:
+        signatures = check_public_signatures()
+        java, lib, std = compiler_tools()
+        android = sdk_path()
+        temp_root = Path(os.environ.get("HCHAT_TEST_TMP", str(REPO.parent.parent)))
+        with tempfile.TemporaryDirectory(prefix=".quote-sdk-", dir=temp_root) as td:
+            temp = Path(td)
+            output = temp / "out"
+            output.mkdir()
+            fixtures = JAVA_FIXTURES | KOTLIN_FIXTURES
+            for name, content in fixtures.items():
+                (temp / name).write_text(content, encoding="utf-8")
+            arguments = ["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-Werror", "-nowarn",
+                         "-classpath", os.pathsep.join(map(str, [std, android])), "-d", str(output),
+                         *map(str, sources + [temp / name for name in fixtures])]
+            argfile = temp / "compile.args"
+            argfile.write_text("\n".join('"' + arg.replace("\\", "/").replace('"', '\\"') + '"' for arg in arguments), encoding="utf-8")
+            subprocess.run([java, "-Xmx384m", "-cp", str(lib / "*"), "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
+                            "@" + str(argfile)], check=True, timeout=90)
+            classes = ("QuoteAiFeature", "QuoteAiRuntime", "QuoteAiTrigger", "QuoteAiImageSource", "QuoteAiSettings",
+                       "QuoteAiTaskState", "QuoteAiTaskSnapshot", "QuoteAiTaskPhase")
+            for name in classes:
+                assert (output / "t/mma/hooks/items/quoteai" / f"{name}.class").is_file(), name
+        print(f"PASS quote-AI SDK typecheck: real android-36, Feature/Runtime/TaskState/Trigger/ImageSource/Models; {signatures} public signature checks, {len(classes)} production class outputs")
+        print("Boundary: host-hooking/API/Client/Panel implementations use narrow signature fixtures; real Panel/CompareView has a separate suite; no Android/image/device execution, Gradle, or R8")
+    finally:
+        after = hashes()
+        changed = [name for name in before if before[name] != after[name]]
+        if changed:
+            raise RuntimeError("Production sources changed during SDK regression; rerun required: " + ", ".join(changed))
+        digest = hashlib.sha256("\n".join(f"{name}:{value}" for name, value in sorted(after.items())).encode()).hexdigest()
+        print(f"PASS production SHA256 unchanged: {digest} ({len(after)} sources)")
 
 
 if __name__ == "__main__":

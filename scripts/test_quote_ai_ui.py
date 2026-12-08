@@ -54,14 +54,42 @@ class Toast { companion object { const val LENGTH_SHORT=0; val shown=mutableList
 ''',
         "Runtime.kt": '''package androidx.compose.runtime
 import kotlin.reflect.KProperty
+import kotlinx.coroutines.*
 annotation class Composable
 class MutableState<T>(var value:T)
 fun <T> mutableStateOf(value:T)=MutableState(value)
 operator fun <T> MutableState<T>.getValue(o:Any?,p:KProperty<*>)=value
 operator fun <T> MutableState<T>.setValue(o:Any?,p:KProperty<*>,v:T){value=v}
-object Memory { val slots=mutableListOf<Any?>();var index=0;fun reset(){slots.clear();index=0} }
+object Memory {
+ data class Slot(val keys:List<Any?>,val value:Any?)
+ data class Effect(val keys:List<Any?>,val dispose:()->Unit)
+ val slots=mutableMapOf<Int,Slot>();val effects=mutableMapOf<Int,Effect>();val touched=mutableSetOf<Int>()
+ var index=0;lateinit var scope:CoroutineScope
+ fun begin(){index=0;touched.clear()}
+ fun end(){(effects.keys-touched).forEach{effects.remove(it)?.dispose?.invoke()}}
+ fun reset(){effects.values.toList().forEach{it.dispose()};effects.clear();slots.clear();index=0;touched.clear()}
+}
 @Suppress("UNCHECKED_CAST") fun <T> remember(vararg keys:Any?,calculation:()->T):T {
- val index=Memory.index++;if(index==Memory.slots.size)Memory.slots.add(calculation());return Memory.slots[index] as T
+ val i=Memory.index++;val old=Memory.slots[i]
+ if(old==null || old.keys!=keys.toList())Memory.slots[i]=Memory.Slot(keys.toList(),calculation())
+ return Memory.slots.getValue(i).value as T
+}
+fun rememberCoroutineScope()=Memory.scope
+class DisposableEffectResult(val dispose:()->Unit)
+class DisposableEffectScope {fun onDispose(block:()->Unit)=DisposableEffectResult(block)}
+fun DisposableEffect(vararg keys:Any?,effect:DisposableEffectScope.()->DisposableEffectResult){
+ val i=Memory.index++;Memory.touched.add(i);val old=Memory.effects[i]
+ if(old==null || old.keys!=keys.toList()){
+  old?.dispose?.invoke();val result=DisposableEffectScope().effect()
+  Memory.effects[i]=Memory.Effect(keys.toList(),result.dispose)
+ }
+}
+fun LaunchedEffect(vararg keys:Any?,block:suspend CoroutineScope.()->Unit){
+ val i=Memory.index++;Memory.touched.add(i);val old=Memory.effects[i]
+ if(old==null || old.keys!=keys.toList()){
+  old?.dispose?.invoke();val job=Memory.scope.launch(block=block)
+  Memory.effects[i]=Memory.Effect(keys.toList(),{job.cancel()})
+ }
 }
 ''',
         "Modifier.kt": '''package androidx.compose.ui
@@ -86,7 +114,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.foundation.layout.PaddingValues
 class LazyListState
 fun rememberLazyListState()=LazyListState()
-class LazyListScope {fun item(content:()->Unit){content()}}
+class LazyListScope {fun item(key:Any?=null,content:()->Unit){content()}}
 fun LazyColumn(modifier:Modifier,state:LazyListState,contentPadding:PaddingValues,content:LazyListScope.()->Unit){LazyListScope().content()}
 ''',
         "Surface.kt": '''package androidx.compose.foundation
@@ -118,14 +146,17 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.*
 class KeyboardOptions(val keyboardType:KeyboardType)
 fun BasicTextField(value:String,onValueChange:(String)->Unit,singleLine:Boolean,visualTransformation:VisualTransformation,keyboardOptions:KeyboardOptions,textStyle:TextStyle,modifier:Modifier){
- t.mma.ui.miuix.Ui.inputs["API 密钥"]=onValueChange;t.mma.ui.miuix.Ui.masked=visualTransformation is PasswordVisualTransformation
+ val ui=t.mma.ui.miuix.Ui;ui.inputs[ui.keyTitle]=onValueChange;ui.values[ui.keyTitle]=value
+ ui.masked[ui.keyTitle]=visualTransformation is PasswordVisualTransformation
 }
 ''',
         "Miuix.kt": '''package top.yukonga.miuix.kmp.basic
 import androidx.compose.ui.Modifier
 class MiuixScrollBehavior {val nestedScrollConnection=Any()}
-fun Text(text:String,color:Any,fontWeight:Any?=null,fontSize:Any?=null,modifier:Modifier=Modifier){}
-fun SmallTitle(text:String){}
+fun Text(text:String,color:Any,fontWeight:Any?=null,fontSize:Any?=null,modifier:Modifier=Modifier){
+ val ui=t.mma.ui.miuix.Ui;ui.texts.add(text);if(text.endsWith("API 密钥"))ui.keyTitle=text
+}
+fun SmallTitle(text:String){t.mma.ui.miuix.Ui.titles.add(text)}
 ''',
         "Theme.kt": '''package top.yukonga.miuix.kmp.theme
 object MiuixTheme {val colorScheme=Colors()}
@@ -136,19 +167,60 @@ import androidx.compose.foundation.layout.PaddingValues
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 internal data class PopupChoice<T>(val label:String,val value:T)
 object Ui {
- val inputs=linkedMapOf<String,(String)->Unit>();val switches=linkedMapOf<String,(Boolean)->Unit>();val choices=linkedMapOf<String,List<String>>()
- var primary:(()->Unit)?=null;var masked:Boolean?=null
- fun clear(){inputs.clear();switches.clear();choices.clear();primary=null;masked=null}
+ val inputs=linkedMapOf<String,(String)->Unit>();val values=linkedMapOf<String,String>()
+ val switches=linkedMapOf<String,(Boolean)->Unit>();val choices=linkedMapOf<String,List<String>>()
+ val choiceActions=linkedMapOf<String,(String)->Unit>();val actions=linkedMapOf<String,()->Unit>();val summaries=linkedMapOf<String,String>()
+ val masked=linkedMapOf<String,Boolean>();val texts=mutableListOf<String>();val titles=mutableListOf<String>()
+ var primary:(()->Unit)?=null;var back:(()->Unit)?=null;var keyTitle="";var pageTitle=""
+ fun clear(){inputs.clear();values.clear();switches.clear();choices.clear();choiceActions.clear();actions.clear();summaries.clear();masked.clear();texts.clear();titles.clear();primary=null;back=null}
 }
-fun PageScaffold(title:String,largeTitle:String,scrollBehavior:MiuixScrollBehavior,bottomBar:()->Unit,content:(PaddingValues)->Unit){bottomBar();content(PaddingValues())}
-fun BottomActionBar(primaryText:String,onPrimaryClick:()->Unit,secondaryText:String?=null,onSecondaryClick:(()->Unit)?=null){if(primaryText=="保存设置")Ui.primary=onPrimaryClick}
+fun PageScaffold(title:String,largeTitle:String,scrollBehavior:MiuixScrollBehavior,onBack:(()->Unit)?=null,bottomBar:()->Unit,content:(PaddingValues)->Unit){Ui.pageTitle=title;Ui.back=onBack;bottomBar();content(PaddingValues())}
+fun BottomActionBar(primaryText:String,onPrimaryClick:()->Unit,secondaryText:String?=null,onSecondaryClick:(()->Unit)?=null){
+ if(primaryText=="保存设置")Ui.primary=onPrimaryClick else Ui.back=onPrimaryClick
+}
 fun SettingsCard(content:()->Unit){content()}
 fun SwitchRow(checked:Boolean,title:String,summary:String,enabled:Boolean=true,onCheckedChange:(Boolean)->Unit){Ui.switches[title]=onCheckedChange}
-fun InputRow(title:String,summary:String,value:String,minLines:Int=1,onValueChange:(String)->Unit){Ui.inputs[title]=onValueChange}
-internal fun PopupChoiceRow(title:String,summary:String,options:List<PopupChoice<String>>,currentValue:String,onValueChanged:(String)->Unit){Ui.choices[title]=options.map{it.value}}
+fun InputRow(title:String,summary:String,value:String,minLines:Int=1,onValueChange:(String)->Unit){Ui.inputs[title]=onValueChange;Ui.values[title]=value}
+fun ActionRow(title:String,summary:String,onClick:()->Unit){Ui.actions[title]=onClick;Ui.summaries[title]=summary}
+fun InsetDivider(){}
+internal fun <T> SettingsRouteTransition(targetState:T,label:String,depthOf:(T)->Int,content:(T)->Unit){content(targetState)}
+internal fun PopupChoiceRow(title:String,summary:String,options:List<PopupChoice<String>>,currentValue:String,onValueChanged:(String)->Unit){Ui.choices[title]=options.map{it.value};Ui.choiceActions[title]=onValueChanged}
 ''',
         "QuoteFeature.kt": '''package t.mma.hooks.items.quoteai
 class QuoteAiFeature {companion object {const val ID="quote_ai"}}
+''',
+        "QuoteClient.kt": '''package t.mma.hooks.items.quoteai
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+class QuoteAiClient {
+ data class Call(val operation:String,val config:QuoteAiConfig,val image:Boolean,val client:QuoteAiClient)
+ class Gate {val started=CountDownLatch(1);val release=CountDownLatch(1)}
+ @Volatile var cancelled=false
+ fun cancel(){cancelled=true}
+ private fun record(operation:String,config:QuoteAiConfig,image:Boolean){
+  check(Thread.currentThread()!=mainThread){"network must run on IO"}
+  calls.add(Call(operation,config,image,this))
+  val address=if(image)config.imageBaseUrl else config.baseUrl
+  gates[operation+address]?.let{it.started.countDown();check(it.release.await(5,TimeUnit.SECONDS))}
+  failures.remove(operation+address)?.let{throw IllegalStateException(it)}
+ }
+ fun fetchModels(config:QuoteAiConfig,image:Boolean=false):List<String>{
+  record("models",config,image);return if(image)listOf("image-one","image-two","image-two")else listOf("chat-one","chat-two","vision-test")
+ }
+ fun testConnection(config:QuoteAiConfig,image:Boolean=false):String{
+  record("test",config,image);return (if(image)"图片" else "聊天")+"连接成功，模型 "+(if(image)config.imageModel else config.model)
+ }
+ companion object {
+  var mainThread:Thread?=null
+  val calls=CopyOnWriteArrayList<Call>();val gates=ConcurrentHashMap<String,Gate>();val failures=ConcurrentHashMap<String,String>()
+  fun failureReason(error:Throwable,config:QuoteAiConfig):String{
+   var text=error.message.orEmpty();for(key in listOf(config.apiKey,config.imageApiKey).filter{it.isNotBlank()})text=text.replace(key,"[redacted]")
+   return text
+  }
+ }
+}
 ''',
     }
 
@@ -228,97 +300,203 @@ import android.widget.Toast
 import androidx.compose.runtime.Memory
 import java.io.File
 import java.util.zip.ZipFile
+import kotlinx.coroutines.*
 import org.json.JSONObject
 import t.mma.hooks.items.quoteai.*
 import t.mma.preferences.HchatStorage as Store
 import t.mma.ui.*
-fun main(args:Array<String>){
+
+suspend fun until(description:String,condition:()->Boolean){
+ withTimeout(3000){while(!condition())delay(10)}
+ check(condition()){description}
+}
+fun main(args:Array<String>)=runBlocking {
+ Memory.scope=this;QuoteAiClient.mainThread=Thread.currentThread()
  val base=File(args[0]);val context=Context(File(base,"source"),"com.quote.source")
+ // Run the real migration and Storage adapter before rendering a fresh production page.
+ val legacy=Context(File(base,"legacy"),"com.quote.legacy")
+ val old=Store.preferences(legacy,QuoteAiSettings.PREFS_NAME)
+ check(old.edit().putBoolean("enabled",true).putString("keyword","#豆包")
+  .putString("base_url","https://legacy.example/v1").putString("api_key","legacy-secret")
+  .putString("protocol","anthropic").putString("model","legacy-chat").putString("image_protocol","gemini")
+  .putString("image_model","").putString("system_prompt","old prompt").putInt("timeout_seconds",222).commit())
+ val migrated=QuoteAiSettings.load(legacy)
+ check(migrated.imageBaseUrl==migrated.baseUrl && migrated.imageApiKey==migrated.apiKey && migrated.imageModel=="legacy-chat")
+ check(old.all.size==12 && old.contains("image_base_url") && old.contains("image_api_key"))
+ check(old.edit().putString("base_url","https://changed.example").putString("api_key","changed-secret").putString("model","changed-chat").commit())
+ check(QuoteAiSettings.load(legacy).let{it.imageBaseUrl==migrated.imageBaseUrl && it.imageApiKey==migrated.imageApiKey && it.imageModel==migrated.imageModel})
+ val explicitBlank=QuoteAiSettings.load(legacy).copy(imageBaseUrl="",imageApiKey="",imageModel="")
+ QuoteAiSettings.save(legacy,explicitBlank);check(QuoteAiSettings.load(legacy)==explicitBlank)
+ val migrationArchive=File(base,"legacy.zip")
+ check(HchatConfigBackup.exportToUri(legacy,Uri(migrationArchive)).items==12)
+ val migratedRestore=Context(File(base,"legacy-restored"),"com.quote.legacy.restored")
+ HchatConfigBackup.importFromUri(migratedRestore,Uri(migrationArchive))
+ check(QuoteAiSettings.load(migratedRestore)==explicitBlank && QuoteAiSettings.keyword(migratedRestore)=="#豆包")
+
  val prefs=Store.preferences(context,QuoteAiSettings.PREFS_NAME)
  val provider=QuoteAiSettingsProvider()
  check(provider.featureId()=="quote_ai" && provider.category()==FeatureSettingsProvider.CATEGORY_ENHANCE)
  check(provider.isNewFeature() && "#豆包" in provider.subtitle())
  check(!QuoteAiSettings.isEnabled(context) && QuoteAiSettings.keyword(context)=="#豆包")
  check(!FeatureToggleRegistry.isEnabled(context,QuoteAiFeature.ID))
- val installed=t.mma.hooks.core.FeatureRegistry.createDefaultManager().features
- check(installed.count{it is QuoteAiFeature}==1)
+ check(t.mma.hooks.core.FeatureRegistry.createDefaultManager().features.count{it is QuoteAiFeature}==1)
  UIRegistry.get().registerProvider(provider){FeatureToggleRegistry.isEnabled(context,provider.featureId())}
  val enabledGroup=FeatureGroupEntry("已开启功能",emptyList())
  check(refreshedFeatureGroup(enabledGroup).providers.isEmpty())
- fun render(){Memory.index=0;Ui.clear();QuoteAiMiuixPage(context,provider,{})}
+ fun render(){Memory.begin();Ui.clear();QuoteAiMiuixPage(context,provider,{});Memory.end()}
+ fun input(title:String,value:String){Ui.inputs.getValue(title)(value);render()}
+ fun action(title:String){Ui.actions.getValue(title)()}
+ fun calls(operation:String,image:Boolean)=QuoteAiClient.calls.count{it.operation==operation && it.image==image}
  render();check(Ui.inputs.isEmpty() && Ui.choices.isEmpty() && Ui.primary==null)
  io.fastkv.FastKV.failName=QuoteAiSettings.PREFS_NAME;io.fastkv.FastKV.failOnce=true
  Ui.switches.getValue("引用问 AI")(true);check(!QuoteAiSettings.isEnabled(context))
  render();check(Ui.inputs.isEmpty())
  Ui.switches.getValue("引用问 AI")(true)
  check(QuoteAiSettings.isEnabled(context) && FeatureToggleRegistry.isEnabled(context,QuoteAiFeature.ID))
- check(refreshedFeatureGroup(enabledGroup).providers.single()===provider)
- check(enabledFeatureProviders(listOf(provider,provider)).size==1)
- render();check(Ui.masked==true)
+ check(refreshedFeatureGroup(enabledGroup).providers.single()===provider && enabledFeatureProviders(listOf(provider,provider)).size==1)
+ render();check(Ui.masked==mapOf("聊天 API 密钥" to true,"图片 API 密钥" to true))
+ check(Ui.values.getValue("触发关键词")=="#豆包")
+ check("聊天模型设置" in Ui.titles && "图片模型设置" in Ui.titles)
  check(Ui.choices.getValue("聊天协议")==listOf("openai_chat","openai_responses","anthropic","gemini"))
- check(Ui.choices.getValue("图片协议")==listOf("openai_images","gemini"))
- Ui.switches.getValue("显示密钥")(true);render();check(Ui.masked==false)
- val invalidBefore=prefs.all
- Ui.primary!!.invoke();check(prefs.all==invalidBefore);check(Toast.shown.last().contains("站点"))
- Ui.inputs.getValue("API 站点")("https://quote.example/v1")
- Ui.inputs.getValue("API 密钥")("  quote-test-secret  ")
- Ui.inputs.getValue("聊天模型")("  vision-test  ")
- Ui.inputs.getValue("触发关键词")("  #测试  ")
- Ui.inputs.getValue("请求超时（秒）")("0")
- Ui.primary!!.invoke();check(prefs.all==invalidBefore);check(Toast.shown.last().contains("1–900"))
- Ui.inputs.getValue("请求超时（秒）")("180")
+ check(Ui.choices.getValue("图片协议")==listOf("openai_images","gemini","openai_chat","openai_responses"))
+ Ui.switches.getValue("显示聊天密钥")(true);render();check(Ui.masked==mapOf("聊天 API 密钥" to false,"图片 API 密钥" to true))
+ Ui.switches.getValue("显示图片密钥")(true);render();check(Ui.masked.values.all{!it})
+ Ui.switches.getValue("显示聊天密钥")(false);render();check(Ui.masked==mapOf("聊天 API 密钥" to true,"图片 API 密钥" to false))
+ val beforeDraft=prefs.all
+ Ui.primary!!.invoke();check(prefs.all==beforeDraft && Toast.shown.last().contains("聊天站点"))
+ input("聊天 API 站点","  https://quote.example/v1  ");input("聊天 API 密钥","  quote-test-secret  ")
+ input("聊天模型","  vision-test  ")
+ action("拉取图片模型");action("测试图片连接");check(QuoteAiClient.calls.isEmpty())
+ render();check(Ui.summaries.getValue("测试图片连接").contains("图片站点"))
+ input("图片 API 站点","bad-image-url");input("图片 API 密钥","  image-test-secret  ");input("图片模型","  image-custom  ")
+ Ui.primary!!.invoke();check(prefs.all==beforeDraft && Toast.shown.last().contains("图片站点"))
+ input("图片 API 站点","  https://images.example/v1  ")
+ input("触发关键词","  #测试  ");check(QuoteAiSettings.keyword(context)=="#测试")
+ input("触发关键词","#A B");check(QuoteAiSettings.keyword(context)=="#测试")
  io.fastkv.FastKV.failName=QuoteAiSettings.PREFS_NAME;io.fastkv.FastKV.failOnce=true
- Ui.primary!!.invoke();check(prefs.all==invalidBefore);check(Toast.shown.last().contains("保存失败"))
+ input("触发关键词","#失败");check(QuoteAiSettings.keyword(context)=="#测试" && Toast.shown.last().contains("关键词保存失败"))
+ input("触发关键词","#测试")
+ val keywordOnly=prefs.all;check(QuoteAiSettings.load(context).baseUrl.isBlank())
+ input("请求超时（秒）","0");Ui.primary!!.invoke();check(prefs.all==keywordOnly && Toast.shown.last().contains("1–900"))
+ input("请求超时（秒）","180")
+ io.fastkv.FastKV.failName=QuoteAiSettings.PREFS_NAME;io.fastkv.FastKV.failOnce=true
+ Ui.primary!!.invoke();check(prefs.all==keywordOnly && Toast.shown.last().contains("保存失败"))
  Ui.primary!!.invoke()
- val expected=QuoteAiConfig(baseUrl="https://quote.example/v1",apiKey="quote-test-secret",model="vision-test",timeoutSeconds=180)
- check(QuoteAiSettings.load(context)==expected && QuoteAiSettings.keyword(context)=="#测试")
- check(QuoteAiSettings.isEnabled(context))
- check(Toast.shown.last().contains("已保存"))
- // Boundary validation runs the production function with each supported protocol.
+ val expected=QuoteAiConfig(baseUrl="https://quote.example/v1",apiKey="quote-test-secret",model="vision-test",timeoutSeconds=180,
+  imageBaseUrl="https://images.example/v1",imageApiKey="image-test-secret",imageModel="image-custom")
+ check(QuoteAiSettings.load(context)==expected && QuoteAiSettings.keyword(context)=="#测试" && QuoteAiSettings.isEnabled(context))
+ check(prefs.all.size==12 && Toast.shown.last().contains("已保存"))
+ render();delay(800);until("automatic model fetch"){calls("models",false)==1 && calls("models",true)==1}
+ render();check(Ui.values.getValue("聊天模型")=="vision-test" && Ui.values.getValue("图片模型")=="image-custom")
+ check(Ui.summaries.getValue("拉取聊天模型").contains("3 个模型") && Ui.summaries.getValue("拉取图片模型").contains("2 个模型"))
+ check(QuoteAiClient.calls.all{if(it.image)it.config.imageBaseUrl==expected.imageBaseUrl && it.config.imageApiKey==expected.imageApiKey else it.config.baseUrl==expected.baseUrl && it.config.apiKey==expected.apiKey})
+ input("聊天模型","manual-chat");render();delay(740)
+ check(calls("models",false)==1 && Ui.summaries.getValue("拉取聊天模型").contains("3 个模型"))
+ action("拉取聊天模型");action("拉取聊天模型");until("manual reload"){calls("models",false)==2};delay(25)
+ action("拉取聊天模型");until("second manual reload"){calls("models",false)==3};delay(25)
+ action("选择图片模型");render();check(Ui.pageTitle=="图片模型选择" && "image-one" in Ui.actions && "chat-one" !in Ui.actions)
+ input("搜索模型","two");render();check("image-two" in Ui.actions && "image-one" !in Ui.actions)
+ action("image-two");render();check(Ui.pageTitle=="图片模型选择" && Ui.values.getValue("图片模型")=="image-two")
+ input("图片模型","manual-image");Ui.back!!.invoke();render()
+ check(Ui.values.getValue("图片模型")=="manual-image" && Ui.values.getValue("聊天模型")=="manual-chat")
+ check(QuoteAiSettings.load(context)==expected)
+ action("选择聊天模型");render();check("chat-one" in Ui.actions && "image-one" !in Ui.actions)
+ action("chat-two");render();check(Ui.pageTitle=="聊天模型选择" && Ui.values.getValue("聊天模型")=="chat-two")
+ Ui.back!!.invoke();render();check(Ui.values.getValue("图片模型")=="manual-image")
+ action("测试聊天连接");action("测试图片连接");until("separate connection tests"){calls("test",false)==1 && calls("test",true)==1};delay(25)
+ render();check(Ui.summaries.getValue("测试聊天连接").contains("聊天连接成功，模型 chat-two"))
+ check(Ui.summaries.getValue("测试图片连接").contains("图片连接成功，模型 manual-image"))
+ check(QuoteAiSettings.load(context)==expected)
+ // Invalid input never dispatches; only the final valid connection is auto-fetched.
+ val imageBefore=calls("models",true);val chatBefore=calls("models",false)
+ input("图片 API 站点","ftp://images.example");render();action("拉取图片模型");action("测试图片连接")
+ Ui.primary!!.invoke();check(Toast.shown.last().contains("图片站点"));delay(740);check(calls("models",true)==imageBefore)
+ for(index in 1..3){input("图片 API 站点","https://debounce-$index.example/v1");render();delay(80)}
+ check(calls("models",true)==imageBefore);delay(730);until("debounced image fetch"){calls("models",true)==imageBefore+1}
+ check(calls("models",false)==chatBefore)
+ // Page callbacks cancel real clients immediately, before any next recomposition.
+ render();val slowUrl="https://slow.example/v1";val gate=QuoteAiClient.Gate();QuoteAiClient.gates["models"+slowUrl]=gate
+ input("聊天 API 站点",slowUrl);render();action("拉取聊天模型")
+ until("blocked model request"){gate.started.count==0L}
+ val oldCall=QuoteAiClient.calls.last{it.operation=="models" && !it.image}
+ input("聊天 API 站点","https://replacement.example/v1");check(oldCall.client.cancelled)
+ gate.release.countDown();delay(40);render();check(!Ui.summaries.getValue("拉取聊天模型").contains("已获取"))
+ action("拉取聊天模型");until("replacement fetch"){QuoteAiClient.calls.any{it.operation=="models" && it.config.baseUrl=="https://replacement.example/v1"}};delay(25)
+ render();check(Ui.summaries.getValue("拉取聊天模型").contains("3 个模型"))
+ val imageUrl=Ui.values.getValue("图片 API 站点");val testGate=QuoteAiClient.Gate();QuoteAiClient.gates["test"+imageUrl]=testGate
+ action("测试图片连接");until("blocked test"){testGate.started.count==0L}
+ val oldTest=QuoteAiClient.calls.last{it.operation=="test" && it.image}
+ input("图片模型","different-image");check(oldTest.client.cancelled);testGate.release.countDown();delay(40)
+ render();check(!Ui.summaries.getValue("测试图片连接").contains("manual-image"))
+ check(Ui.summaries.getValue("拉取图片模型").contains("2 个模型"))
+ // Failures use the client redactor and never replace a user-entered model.
+ QuoteAiClient.failures["models"+imageUrl]="denied image-test-secret quote-test-secret"
+ action("拉取图片模型");delay(40);render()
+ check(Ui.summaries.getValue("拉取图片模型").contains("[redacted]") && !Ui.summaries.getValue("拉取图片模型").contains("image-test-secret"))
+ check(Ui.values.getValue("图片模型")=="different-image")
+ val disposeUrl="https://dispose.example/v1";val disposeGate=QuoteAiClient.Gate();QuoteAiClient.gates["models"+disposeUrl]=disposeGate
+ input("聊天 API 站点",disposeUrl);render();action("拉取聊天模型");until("disposal request"){disposeGate.started.count==0L}
+ val disposed=QuoteAiClient.calls.last{it.operation=="models" && !it.image}
+ val states=Memory.slots.values.map{it.value}.filterIsInstance<QuoteAiConnectionUiState>()
+ val disposedState=states.first{it.key.baseUrl==disposeUrl}
+ Memory.reset();check(disposed.client.cancelled);disposeGate.release.countDown();delay(50)
+ check(disposedState.models.isEmpty() && !disposedState.modelLoading)
+ render();check(Ui.values.getValue("聊天 API 站点")==expected.baseUrl && Ui.values.getValue("图片模型")==expected.imageModel)
+ check(Ui.masked.values.all{it})
+ // Boundary validation calls the production functions with every supported combination.
  for(protocol in listOf("openai_chat","openai_responses","anthropic","gemini")){
-  for(imageProtocol in listOf("openai_images","gemini")){
+  for(imageProtocol in listOf("openai_images","gemini","openai_chat","openai_responses")){
    check(quoteAiSettingsValidationError("#AI",expected.copy(protocol=protocol,imageProtocol=imageProtocol),"1")==null)
    check(quoteAiSettingsValidationError("#AI",expected.copy(protocol=protocol,imageProtocol=imageProtocol),"900")==null)
   }
  }
  for(url in listOf("", "ftp://quote.example", "https://", "https://user:secret@quote.example", "https://quote.example/#fragment", "https://quote .example", "https://quote.example:99999")){
   check(quoteAiSettingsValidationError("#AI",expected.copy(baseUrl=url),"120")!=null)
+  check(quoteAiSettingsValidationError("#AI",expected.copy(imageBaseUrl=url),"120")!=null)
  }
  for(url in listOf("http://127.0.0.1:8080/v1", "https://quote.example/api/v1?tenant=one")){
-  check(quoteAiSettingsValidationError("#AI",expected.copy(baseUrl=url),"120")==null)
+  check(quoteAiSettingsValidationError("#AI",expected.copy(baseUrl=url,imageBaseUrl=url),"120")==null)
  }
  for(keyword in listOf("", " ", "#A B", "#A\nB"))check(quoteAiSettingsValidationError(keyword,expected,"120")!=null)
  for(timeout in listOf("0","901","no","1.5","999999999999"))check(quoteAiSettingsValidationError("#AI",expected,timeout)!=null)
- check(quoteAiSettingsValidationError("#AI",expected.copy(apiKey=" "),"120")!=null)
- check(quoteAiSettingsValidationError("#AI",expected.copy(model=" "),"120")!=null)
- check(quoteAiSettingsValidationError("#AI",expected.copy(protocol="unknown"),"120")!=null)
- check(quoteAiSettingsValidationError("#AI",expected.copy(imageProtocol="unknown"),"120")!=null)
- check(Store.isBackupPreference(context,QuoteAiSettings.PREFS_NAME))
- check(QuoteAiSettings.PREFS_NAME in Store.backupPreferenceNames(context))
+ for(invalid in listOf(expected.copy(apiKey=" "),expected.copy(model=" "),expected.copy(protocol="unknown"),
+  expected.copy(imageProtocol="unknown"),expected.copy(imageApiKey=" "),expected.copy(imageModel=" "))){
+  check(quoteAiSettingsValidationError("#AI",invalid,"120")!=null)
+ }
+ val textOnly=expected.copy(imageBaseUrl="",imageApiKey="",imageModel="")
+ check(quoteAiSettingsValidationError("#AI",textOnly,"120")==null)
+ check(quoteAiConnectionValidationError(textOnly,true,requireModel=false)!=null)
+ check(quoteAiConnectionKey(expected,false)==quoteAiConnectionKey(expected.copy(model="changed",imageModel="changed"),false))
+ check(quoteAiConnectionKey(expected,true)==quoteAiConnectionKey(expected.copy(model="changed",imageModel="changed"),true))
+ check(Store.isBackupPreference(context,QuoteAiSettings.PREFS_NAME) && QuoteAiSettings.PREFS_NAME in Store.backupPreferenceNames(context))
  val runtimeName="Hchat_quote_ai_test_runtime"
  Store.runtimePreferences(context,runtimeName).edit().putString("pending","ignore").commit()
- val archive=File(base,"quote.zip")
- val exported=HchatConfigBackup.exportToUri(context,Uri(archive))
- check(exported.stores==1 && exported.items==10)
+ val archive=File(base,"quote.zip");val exported=HchatConfigBackup.exportToUri(context,Uri(archive))
+ check(exported.stores==1 && exported.items==12)
  ZipFile(archive).use { zip ->
   val manifest=JSONObject(zip.getInputStream(zip.getEntry("config.json")).reader().readText())
-  check(manifest.getJSONObject("prefs").has(QuoteAiSettings.PREFS_NAME))
-  check(!manifest.getJSONObject("prefs").has(runtimeName))
+  check(manifest.getJSONObject("prefs").has(QuoteAiSettings.PREFS_NAME) && !manifest.getJSONObject("prefs").has(runtimeName))
+  val entries=manifest.getJSONObject("prefs").getJSONObject(QuoteAiSettings.PREFS_NAME)
+  check(entries.has("image_base_url") && entries.has("image_api_key") && entries.has("image_model"))
  }
  val restored=Context(File(base,"restored"),"com.quote.restored")
  HchatConfigBackup.importFromUri(restored,Uri(archive))
  check(QuoteAiSettings.load(restored)==expected && QuoteAiSettings.keyword(restored)=="#测试" && QuoteAiSettings.isEnabled(restored))
  Ui.switches.getValue("引用问 AI")(false);check(!QuoteAiSettings.isEnabled(context))
  check(!FeatureToggleRegistry.isEnabled(context,QuoteAiFeature.ID) && refreshedFeatureGroup(enabledGroup).providers.isEmpty())
- render();check(Ui.inputs.isEmpty() && Ui.choices.isEmpty() && Ui.primary==null)
- check(QuoteAiSettings.load(context)==expected)
- // Disabled state and deliberately nondefault image settings also survive a round trip.
- val imageConfig=expected.copy(protocol="anthropic",imageProtocol="gemini",imageModel="gemini-image-test",systemPrompt="简洁回答\n保留引用语义",timeoutSeconds=900)
- QuoteAiSettings.save(context,imageConfig)
- HchatConfigBackup.exportToUri(context,Uri(archive));HchatConfigBackup.importFromUri(restored,Uri(archive))
- check(QuoteAiSettings.load(restored)==imageConfig && !QuoteAiSettings.isEnabled(restored))
- check(QuoteAiSettings.keyword(restored)=="#测试")
- println("PASS quote-AI production page: hidden/visible controls; masked/show key; live toggle; all protocol choices; validation; normalized save; 10-field automatic backup round trips (enabled/disabled/custom image); runtime exclusion")
+ render();check(Ui.inputs.isEmpty() && Ui.choices.isEmpty() && Ui.primary==null && QuoteAiSettings.load(context)==expected)
+ // Disabled, independently configured image settings and explicit blanks survive round trips.
+ val imageConfig=expected.copy(protocol="anthropic",imageProtocol="gemini",imageModel="gemini-image-test",
+  imageBaseUrl="https://independent.example/v1beta",imageApiKey="independent-image-key",systemPrompt="简洁回答\n保留引用语义",timeoutSeconds=900)
+ for(config in listOf(imageConfig,textOnly)){
+  QuoteAiSettings.save(context,config)
+  check(HchatConfigBackup.exportToUri(context,Uri(archive)).items==12)
+  HchatConfigBackup.importFromUri(restored,Uri(archive))
+  check(QuoteAiSettings.load(restored)==config && !QuoteAiSettings.isEnabled(restored) && QuoteAiSettings.keyword(restored)=="#测试")
+ }
+ Memory.reset()
+ println("PASS quote-AI production page: separate cards/credentials/protocols/models; both keys masked; live keyword/toggle; normalized draft save; searchable model subpages/manual IDs; debounce/manual reload; IO/cancel/stale response/disposal; separate non-generating tests; redacted errors")
+ println("PASS quote-AI real Storage/Backup: one-time legacy migration; 12 fields; independent image fields; enabled/disabled/custom image/explicit blanks round trips; runtime exclusion")
 }
 '''
 
@@ -326,6 +504,9 @@ fun main(args:Array<String>){
 def main() -> None:
     static_wiring_checks()
     java, lib, std = compiler_tools()
+    coroutines = next(lib.glob("kotlinx-coroutines-core-jvm-*.jar"), None)
+    if coroutines is None:
+        raise RuntimeError("Kotlin test toolchain requires kotlinx-coroutines-core-jvm")
     # Keep Windows generated class paths below MAX_PATH in deeply nested checkouts.
     temp_root = Path(os.environ.get("HCHAT_TEST_TMP", str(REPO.parent.parent)))
     with tempfile.TemporaryDirectory(prefix=".quote-ui-", dir=temp_root) as td:
@@ -346,13 +527,13 @@ def main() -> None:
         jar = tmp / "classes"
         jar.mkdir()
         compiler_args = ["-nowarn", "-no-stdlib", "-no-reflect", "-classpath",
-                         os.pathsep.join(map(str, [std, jsonjar])), "-d", str(jar),
+                         os.pathsep.join(map(str, [std, jsonjar, coroutines])), "-d", str(jar),
                          *[str(tmp / name) for name in sources], *map(str, production)]
         argfile = tmp / "compiler.args"
         argfile.write_text("\n".join('"' + arg.replace("\\", "/").replace('"', '\\"') + '"' for arg in compiler_args), encoding="utf-8")
         subprocess.run([java, "-Xmx384m", "-cp", str(lib / "*"),
                         "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "@" + str(argfile)], check=True, timeout=90)
-        subprocess.run([java, "-cp", os.pathsep.join(map(str, [jar, std, jsonjar])),
+        subprocess.run([java, "-cp", os.pathsep.join(map(str, [jar, std, jsonjar, coroutines])),
                         "t.mma.ui.miuix.MainKt", str(tmp / "data")], check=True, timeout=30)
     print("PASS quote-AI wiring: enhance provider, feature registration, search terms, detail route, live enabled registry")
 

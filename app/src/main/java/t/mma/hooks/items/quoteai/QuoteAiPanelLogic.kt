@@ -1,0 +1,171 @@
+package t.mma.hooks.items.quoteai
+
+import kotlin.math.min
+
+/** Pure geometry shared by the Canvas renderer and the offline regression suite. */
+internal object QuoteAiCompareGeometry {
+    data class Bounds(val left: Float, val top: Float, val right: Float, val bottom: Float) {
+        val width: Float get() = (right - left).coerceAtLeast(0f)
+        val height: Float get() = (bottom - top).coerceAtLeast(0f)
+    }
+
+    data class Wipe(val original: Bounds, val result: Bounds, val dividerX: Float)
+
+    fun fitCenter(width: Int, height: Int, frame: Bounds): Bounds {
+        if (width <= 0 || height <= 0 || frame.width <= 0f || frame.height <= 0f) {
+            return Bounds(frame.left, frame.top, frame.left, frame.top)
+        }
+        val scale = min(frame.width / width, frame.height / height)
+        val fittedWidth = width * scale
+        val fittedHeight = height * scale
+        val left = frame.left + (frame.width - fittedWidth) / 2f
+        val top = frame.top + (frame.height - fittedHeight) / 2f
+        return Bounds(left, top, left + fittedWidth, top + fittedHeight)
+    }
+
+    /** Drag left to see the original, right to see the new image.
+     * The handle follows the finger; at intermediate positions the new image
+     * occupies the left clip and the original occupies the right clip.
+     */
+    fun wipe(frame: Bounds, position: Float): Wipe {
+        val safePosition = if (position.isFinite()) position.coerceIn(0f, 1f) else .5f
+        val divider = frame.left + frame.width * safePosition
+        return Wipe(Bounds(divider, frame.top, frame.right, frame.bottom),
+            Bounds(frame.left, frame.top, divider, frame.bottom), divider)
+    }
+
+    fun positionAt(frame: Bounds, x: Float): Float =
+        if (frame.width <= 0f || !x.isFinite()) .5f else ((x - frame.left) / frame.width).coerceIn(0f, 1f)
+
+    fun sampleSize(width: Int, height: Int, maxSide: Int = 1440, maxPixels: Long = 1_500_000L): Int {
+        if (width <= 0 || height <= 0) return 1
+        var sample = 1
+        while (sample < (1 shl 30) &&
+            (width.toLong() / sample > maxSide.coerceAtLeast(1) ||
+                height.toLong() / sample > maxSide.coerceAtLeast(1) ||
+                (width.toLong() / sample).coerceAtLeast(1) *
+                (height.toLong() / sample).coerceAtLeast(1) > maxPixels.coerceAtLeast(1))) {
+            sample *= 2
+        }
+        return sample
+    }
+}
+
+/** No invented progress: animation describes activity, while task phases carry status. */
+internal class QuoteAiCompareMotion {
+    var position = .5f
+        private set
+    var busy = false
+        private set
+    var attached = false
+        private set
+    var released = false
+        private set
+    val shouldAnimate: Boolean get() = busy && attached && !released
+
+    fun update(busy: Boolean, ready: Boolean) {
+        if (released) return
+        this.busy = busy
+        if (ready) position = .5f
+    }
+
+    fun attach() { if (!released) attached = true }
+    fun detach() { attached = false }
+    fun move(value: Float) { if (!released && value.isFinite()) position = value.coerceIn(0f, 1f) }
+    fun release() { released = true; attached = false; busy = false }
+}
+
+/** Panel-local UI state; the runtime remains the authority for task phases and revisions. */
+internal class QuoteAiPanelState(initial: QuoteAiTaskSnapshot) {
+    var snapshot = initial
+        private set
+    var selectedIndex = 0
+        private set
+    var draft = initial.resultText
+        private set
+    var edited = false
+        private set
+    var promptExpanded = false
+        private set
+    var previewCleared = false
+        private set
+    var generationRequested = false
+        private set
+    var sendRequested = false
+        private set
+    var closed = false
+        private set
+
+    val busy: Boolean get() = generationRequested || snapshot.phase in BUSY_PHASES
+    val originalImage get() = snapshot.originalImage.takeUnless { previewCleared || snapshot.generationMode }
+    val resultImages get() = if (previewCleared) emptyList() else snapshot.resultImages
+    val selectedImage get() = resultImages.getOrNull(selectedIndex)
+
+    fun accept(next: QuoteAiTaskSnapshot): Boolean {
+        if (closed || next.id != snapshot.id || next.revision < snapshot.revision) return false
+        if (next.revision > snapshot.revision) {
+            selectedIndex = 0
+            edited = false
+            draft = next.resultText
+            previewCleared = false
+            generationRequested = false
+            sendRequested = false
+        } else if (!edited) {
+            draft = next.resultText
+        }
+        if (next.phase == QuoteAiTaskPhase.FAILED) sendRequested = false
+        snapshot = next
+        selectedIndex = selectedIndex.coerceIn(0, resultImages.lastIndex.coerceAtLeast(0))
+        return true
+    }
+
+    fun edit(text: String) { if (!closed && !sendRequested) { draft = text; edited = true } }
+    fun select(index: Int): Boolean {
+        if (closed || index !in resultImages.indices || index == selectedIndex) return false
+        selectedIndex = index
+        return true
+    }
+
+    /** Expanding is local only: it clears previews without starting a network request. */
+    fun expandPrompt(): Boolean {
+        if (closed || snapshot.phase == QuoteAiTaskPhase.SENDING || snapshot.phase == QuoteAiTaskPhase.SENT || sendRequested) return false
+        promptExpanded = true
+        previewCleared = true
+        selectedIndex = 0
+        return true
+    }
+
+    fun beginGeneration(prompt: String): Boolean {
+        if (!promptExpanded || closed || generationRequested || sendRequested || prompt.isBlank() ||
+            snapshot.phase == QuoteAiTaskPhase.SENDING || snapshot.phase == QuoteAiTaskPhase.SENT) return false
+        previewCleared = true
+        generationRequested = true
+        return true
+    }
+
+    fun generationRejected() { generationRequested = false }
+
+    fun canSend(imageExists: Boolean): Boolean = !closed && !sendRequested && !generationRequested &&
+        snapshot.phase == QuoteAiTaskPhase.READY &&
+        if (snapshot.imageTask) !previewCleared && selectedImage != null && imageExists else draft.isNotBlank()
+
+    fun beginSend(imageExists: Boolean): Boolean {
+        if (!canSend(imageExists)) return false
+        sendRequested = true
+        return true
+    }
+
+    fun sendRejected() { sendRequested = false }
+
+    /** Exactly one cancellation for all dismiss/close/destroy paths, including SENDING. */
+    fun dismissShouldCancel(): Boolean {
+        if (closed) return false
+        closed = true
+        return snapshot.phase != QuoteAiTaskPhase.SENT && snapshot.phase != QuoteAiTaskPhase.CANCELLED
+    }
+
+    companion object {
+        private val BUSY_PHASES = setOf(QuoteAiTaskPhase.PREPARING, QuoteAiTaskPhase.CONNECTING,
+            QuoteAiTaskPhase.WORKING, QuoteAiTaskPhase.DOWNLOADING, QuoteAiTaskPhase.SENDING)
+    }
+}

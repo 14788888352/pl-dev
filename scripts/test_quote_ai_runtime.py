@@ -1,207 +1,594 @@
-"""Run real quote trigger/runtime Kotlin with fake host services; no Gradle or live chat."""
-from pathlib import Path
+"""Run production Runtime/TaskState/Trigger with deterministic host/Panel/Client doubles.
+
+No Gradle, network, Android runtime, or live WeChat. Handler work is explicitly
+pumped; client latches and executor barriers establish ordering before assertions.
+The real Panel/CompareView and network implementation have separate test suites.
+"""
+from __future__ import annotations
+
+import hashlib
 import os
+from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = ROOT / "app/src/main/java/t/mma/hooks/items/quoteai"
+SOURCES = [BASE / name for name in (
+    "QuoteAiTrigger.kt", "QuoteAiRuntime.kt", "QuoteAiTaskState.kt",
+)] + [ROOT / "app/src/main/java/t/mma/hooks/api/model" / name
+     for name in ("WeChatMessage.kt", "WeChatMessageTypes.kt")]
+
+
+def compiler_tools() -> tuple[str, Path, Path]:
+    explicit = os.environ.get("JAVA")
+    java_home = os.environ.get("JAVA_HOME")
+    java = explicit or (str(Path(java_home) / "bin" / ("java.exe" if os.name == "nt" else "java")) if java_home else shutil.which("java"))
+    candidates = [Path(os.environ["KOTLIN_LIB_DIR"])] if os.environ.get("KOTLIN_LIB_DIR") else []
+    candidates.append(Path("/tmp/pl-kotlin-libs"))
+    for ancestor in ROOT.parents:
+        toolchain = ancestor / ".toolchain"
+        if toolchain.is_dir():
+            if not java:
+                java = next((str(p) for p in toolchain.glob("jdk*/bin/java.exe")), None)
+            candidates.extend(p.parent for p in toolchain.glob("gradle-home/wrapper/dists/gradle/*/gradle-*/lib/kotlin-compiler-embeddable-*.jar"))
+    for lib in candidates:
+        std = next(lib.glob("kotlin-stdlib-[0-9]*.jar"), None)
+        if std and java:
+            return java, lib, std
+    raise RuntimeError("Set JAVA/JAVA_HOME and KOTLIN_LIB_DIR to a JDK and compiler JARs")
+
+
+def source_hashes(paths: list[Path]) -> dict[str, str]:
+    return {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
+
+
 STUBS = {
     "Context.kt": '''package android.content
 open class Context(val cacheDir: java.io.File)
 ''',
+    "Activity.kt": '''package android.app
+class Decor { var isAttachedToWindow=true; var windowToken:Any?=Any() }
+class Window { var decorView:Decor?=Decor() }
+open class Activity { var isFinishing=false;var isDestroyed=false;var window:Window?=Window() }
+''',
+    "Handler.kt": '''package android.os
+class Looper private constructor() { companion object {private val main=Looper();fun getMainLooper()=main} }
+class Handler(looper:Looper) {
+ fun post(action:()->Unit):Boolean { pending.add(action);return true }
+ companion object {
+  private val pending=java.util.concurrent.ConcurrentLinkedQueue<()->Unit>()
+  fun drain():Int {var n=0;while(true){val action=pending.poll()?:break;action();check(++n<10000){"Handler loop"}};return n}
+ }
+}
+''',
     "Apis.kt": '''package t.mma.hooks.api.core
+import android.app.Activity
 import t.mma.hooks.api.model.WeChatMessage
 object WeChatApis {
-    val accountApi = Account(); val messages = Messages(); val mediaApi = Media()
-    fun account() = accountApi
-    fun message() = messages
-    fun media() = mediaApi
+ val accountApi=Account();val messages=Messages();val mediaApi=Media()
+ val lifecycleApi=Lifecycle();val activityApi=CurrentActivity();val chatApi=ChatPage()
+ fun account():Account?=accountApi
+ fun message()=messages
+ fun media():Media?=mediaApi
+ fun lifecycle():Lifecycle?=lifecycleApi
+ fun currentActivity():CurrentActivity?=activityApi
+ fun chatPage():ChatPage?=chatApi
 }
-class Account { @Volatile var id = "account-a"; fun selfWxId() = "account-a"; fun getSelfProfileField(field:Int) = id }
-class Messages { val senderApi = Sender(); val storeApi = Store(); fun sender() = senderApi; fun store() = storeApi }
+class Account {
+ @Volatile var id="account-a";val fields=java.util.concurrent.CopyOnWriteArrayList<Int>()
+ fun selfWxId()="account-a" // Deliberately stale: Runtime must read the live profile field.
+ fun getSelfProfileField(field:Int):String {fields+=field;return id}
+}
+class Messages {val senderApi=Sender();val storeApi=Store();fun sender():Sender?=senderApi;fun store():Store?=storeApi}
 class Sender {
-    val sent = java.util.concurrent.CopyOnWriteArrayList<Pair<String,String>>()
-    @Volatile var accepted = true
-    fun sendText(talker: String, text: String): Boolean { sent += talker to text; return accepted }
+ val sent=java.util.concurrent.CopyOnWriteArrayList<Pair<String,String>>()
+ @Volatile var accepted=true
+ @Volatile var hook:((String,String)->Boolean)?=null
+ fun sendText(talker:String,text:String):Boolean {sent+=talker to text;return hook?.invoke(talker,text)?:accepted}
 }
-class Store { @Volatile var original: WeChatMessage? = null; fun getMessageBySvrId(talker:String,id:Long) = original }
-class Media { val api = Images(); fun images() = api }
+class Store {@Volatile var original:WeChatMessage?=null;fun getMessageBySvrId(talker:String,id:Long)=original}
+class Media {val api=Images();fun images():Images?=api}
 class Images {
-    val sent = java.util.concurrent.CopyOnWriteArrayList<Pair<String,String>>()
-    @Volatile var accepted = true
-    fun sendOriginal(talker:String,path:String):Boolean { sent += talker to path; return accepted }
+ val sent=java.util.concurrent.CopyOnWriteArrayList<Pair<String,String>>()
+ @Volatile var accepted=true
+ fun sendOriginal(talker:String,path:String):Boolean {sent+=talker to path;return accepted}
+}
+class CurrentActivity {@Volatile var value:Activity?=Activity();fun currentActivity()=value}
+class ChatPage {@Volatile var talker="source-chat";fun currentTalker()=talker}
+class Lifecycle {
+ class Event(val activity:Activity,val destroy:Boolean){fun isDestroy()=destroy}
+ inner class Subscription(private val listener:(Event)->Unit){fun unsubscribe(){listeners.remove(listener)}}
+ val listeners=java.util.concurrent.CopyOnWriteArrayList<(Event)->Unit>()
+ fun subscribe(listener:(Event)->Unit):Subscription {listeners+=listener;return Subscription(listener)}
+ fun event(activity:Activity,destroy:Boolean=true){listeners.forEach{it(Event(activity,destroy))}}
 }
 ''',
     "Account.kt": '''package t.mma.hooks.api.contact
-object WeChatAccountApi { const val FIELD_WXID = 2 }
+object WeChatAccountApi {const val FIELD_WXID=2}
 ''',
     "Log.kt": '''package t.mma.utils
-object HLog { fun e(message:String, error:Throwable?=null) {} }
+object HLog {val errors=java.util.concurrent.CopyOnWriteArrayList<String>();fun e(message:String,error:Throwable?=null){errors+=message}}
 ''',
     "QuoteAiFakes.kt": '''package t.mma.hooks.items.quoteai
 import android.content.Context
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicInteger
 import t.mma.hooks.api.model.WeChatMessage
-class QuoteAiException(message:String): java.io.IOException(message)
-data class QuoteAiConfig(val apiKey:String="secret-key")
-data class QuoteAiInput(val question:String,val quotedText:String,val imageFile:File?=null,val editImage:Boolean=false)
+class QuoteAiException(message:String):java.io.IOException(message)
+data class QuoteAiConfig(val apiKey:String="secret-key",val imageApiKey:String="image-secret")
+data class QuoteAiInput(val question:String,val quotedText:String,val imageFile:File?=null,val editImage:Boolean=false,val generateImage:Boolean=false)
 data class QuoteAiResult(val text:String="",val images:List<File> = emptyList())
 object QuoteAiSettings {
-    @Volatile var enabled = true
-    fun isEnabled(c:Context)=enabled
-    fun keyword(c:Context)="#豆包"
-    fun load(c:Context)=QuoteAiConfig()
+ @Volatile var enabled=true
+ fun isEnabled(c:Context)=enabled
+ fun keyword(c:Context)="#豆包"
+ fun load(c:Context)=QuoteAiConfig()
+}
+class Plan(val gated:Boolean=false,val ignoreInterrupt:Boolean=false,
+ val error:Exception?=null,val result:(File)->QuoteAiResult={QuoteAiResult("AI answer")}) {
+ val entered=CountDownLatch(1);val release=CountDownLatch(if(gated)1 else 0);val returned=CountDownLatch(1)
+ val interruptions=AtomicInteger();@Volatile var progress:((String)->Unit)?=null
+ @Volatile var input:QuoteAiInput?=null;@Volatile var directory:File?=null;@Volatile var client:QuoteAiClient?=null
+ fun emit(text:String){progress?.invoke(text)}
 }
 class QuoteAiClient {
-    companion object {
-        fun failureReason(error:Throwable,config:QuoteAiConfig) = error.message.orEmpty()
-        val inputs = java.util.concurrent.CopyOnWriteArrayList<QuoteAiInput>()
-        @Volatile var response = QuoteAiResult("AI answer")
-        @Volatile var error:Exception? = null
-        @Volatile var gate:java.util.concurrent.CountDownLatch? = null
-    }
-    fun execute(config:QuoteAiConfig,input:QuoteAiInput,dir:File):QuoteAiResult {
-        inputs += input
-        gate?.await()
-        error?.let { throw it }
-        return response
-    }
+ val cancellations=AtomicInteger()
+ fun cancel(){cancellations.incrementAndGet()}
+ fun execute(config:QuoteAiConfig,input:QuoteAiInput,dir:File,onProgress:(String)->Unit):QuoteAiResult {
+  val plan=plans.poll()?:error("No configured client plan")
+  calls+=plan;plan.client=this;plan.input=input;plan.directory=dir;plan.progress=onProgress;plan.entered.countDown()
+  try {
+   while(true){try{plan.release.await();break}catch(error:InterruptedException){plan.interruptions.incrementAndGet();if(!plan.ignoreInterrupt)throw error}}
+   plan.error?.let{throw it};return plan.result(dir)
+  } finally {plan.returned.countDown()}
+ }
+ companion object {
+  val plans=ConcurrentLinkedQueue<Plan>();val calls=CopyOnWriteArrayList<Plan>()
+  fun failureReason(error:Throwable,config:QuoteAiConfig)=error.message.orEmpty()
+ }
 }
-object QuoteAiImageSource { fun prepare(message:WeChatMessage,dir:File):File = File(dir,"quoted").also { it.writeText("image") } }
+object QuoteAiImageSource {
+ val prepared=CopyOnWriteArrayList<WeChatMessage>()
+ fun prepare(message:WeChatMessage,dir:File):File {prepared+=message;return File(dir,"quoted").also{it.writeText("original image")}}
+}
+''',
+    "Panel.kt": '''package t.mma.hooks.items.quoteai
+import android.app.Activity
+internal class QuoteAiTaskPanel private constructor(val activity:Activity,initial:QuoteAiTaskSnapshot,val actions:Actions) {
+ interface Actions {fun cancel();fun send(text:String,imageIndex:Int);fun generate(prompt:String)}
+ val snapshots=java.util.concurrent.CopyOnWriteArrayList<QuoteAiTaskSnapshot>().also{it+=initial}
+ @Volatile var closed=false
+ fun render(snapshot:QuoteAiTaskSnapshot){check(!closed){"Render after panel close"};snapshots+=snapshot}
+ fun close(){closed=true}
+ fun latest()=snapshots.last()
+ companion object {
+  val shown=java.util.concurrent.CopyOnWriteArrayList<QuoteAiTaskPanel>();var reject=false
+  fun show(activity:Activity,snapshot:QuoteAiTaskSnapshot,actions:Actions):QuoteAiTaskPanel? {
+   if(reject)return null
+   return QuoteAiTaskPanel(activity,snapshot,actions).also{shown+=it}
+  }
+ }
+}
 ''',
     "Main.kt": r'''package t.mma.hooks.items.quoteai
+import android.app.Activity
 import android.content.Context
+import android.os.Handler
 import t.mma.hooks.api.core.WeChatApis
 import t.mma.hooks.api.model.WeChatMessage
 import java.io.File
+import java.io.RandomAccessFile
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Future
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.LockSupport
 
-private var assertions = 0
-fun expect(value:Boolean,label:String) { check(value) { label }; assertions++ }
-fun until(label:String, condition:()->Boolean) {
-    val end = System.nanoTime() + 3_000_000_000L
-    while (!condition() && System.nanoTime() < end) Thread.sleep(5)
-    expect(condition(),label)
+private var assertions=0
+private var group=""
+private val counts=linkedMapOf<String,Int>()
+private var identity=5000L
+private lateinit var root:File
+private val sender get()=WeChatApis.messages.senderApi
+private val images get()=WeChatApis.mediaApi.api
+fun expect(value:Boolean,label:String){check(value){"$group: $label"};assertions++;counts[group]=(counts[group]?:0)+1}
+fun until(label:String,condition:()->Boolean){
+ val end=System.nanoTime()+5_000_000_000L
+ while(true){Handler.drain();if(condition()){expect(true,label);return};check(System.nanoTime()<end){"$group: timeout: $label"};LockSupport.parkNanos(1_000_000L)}
 }
-fun quote(id:Long,title:String="#豆包 问题",out:Int=1,type:Int=1,time:Long=System.currentTimeMillis()) = WeChatMessage(
-    id,0,49,1,out,time,"source-chat",
-    "<msg><appmsg><title><![CDATA[$title]]></title><type>57</type><refermsg><type>$type</type><svrid>88</svrid><content><![CDATA[quoted text]]></content></refermsg></appmsg></msg>",
-    "","","",0,"","account-a"
-)
-fun main(args:Array<String>) {
-    val now = System.currentTimeMillis()
-    expect(QuoteAiTrigger.match(quote(1),"#豆包")?.question == "问题","strip keyword")
-    expect(QuoteAiTrigger.match(quote(2,"#豆包子 请总结"),"#豆包") == null,"keyword boundary")
-    expect(QuoteAiTrigger.match(quote(201,"#豆包 图片的风格是什么？"),"#豆包")?.editImage == false,"style question")
-    expect(QuoteAiTrigger.match(quote(202,"#豆包 为什么这里添加了文字？"),"#豆包")?.editImage == false,"why question")
-    expect(QuoteAiTrigger.match(quote(3," #豆包： 请总结"),"#豆包")?.question == "请总结","colon")
-    expect(QuoteAiTrigger.match(quote(4,"前文#豆包 请总结"),"#豆包") == null,"leading keyword only")
-    expect(QuoteAiTrigger.match(quote(5,out=0),"#豆包") == null,"incoming rejected")
-    expect(QuoteAiTrigger.match(quote(6),"") == null,"empty disabled")
-    expect(QuoteAiTrigger.match(quote(7,"#豆包 把背景换成蓝色"),"#豆包")?.editImage == true,"natural edit")
-    expect(QuoteAiTrigger.match(quote(8,"#豆包 这张图片是什么"),"#豆包")?.editImage == false,"vision question")
-    expect(QuoteAiTrigger.match(quote(9,"#豆包 怎么修改图片"),"#豆包")?.editImage == false,"how to question")
-    expect(QuoteAiTrigger.match(quote(10,"#豆包 /edit please"),"#豆包")?.editImage == true,"explicit edit")
-    expect(!QuoteAiTrigger.isFresh(now-120_000,now,now),"historical quote rejected")
-    expect(QuoteAiTrigger.isFresh(now/1000,now,now),"seconds timestamp")
-    expect(!QuoteAiTrigger.isFresh(0,now,now),"missing timestamp")
-    expect(!QuoteAiTrigger.isFresh(now+120_000,now,now),"future timestamp")
-    expect(QuoteAiClaims.claim("a","b",1,now),"first identity")
-    expect(!QuoteAiClaims.claim("a","b",1,now),"duplicate identity")
-    expect(QuoteAiClaims.claim("a","c",1,now),"talker identity")
-    expect(QuoteAiClaims.claim("b","b",1,now),"account identity")
-    val emojiText = "x".repeat(2999)+"😀"+"z".repeat(10)
-    val parts = QuoteAiRuntime.textParts(emojiText)
-    expect(parts.joinToString("") == emojiText && parts.all { it.length<=3000 },"lossless emoji chunks")
-    expect(parts.none { it.isNotEmpty() && Character.isHighSurrogate(it.last()) },"surrogate boundary")
-
-    val context = Context(File(args[0]).also { it.mkdirs() })
-    val sender = WeChatApis.messages.senderApi
-    val runtime = QuoteAiRuntime(context)
-    runtime.onMessage(quote(101))
-    until("result to originating chat") { sender.sent.any { it == "source-chat" to "AI answer" } }
-    expect(QuoteAiClient.inputs.last().quotedText == "quoted text","quoted text passed")
-    runtime.onMessage(quote(101))
-    expect(QuoteAiClient.inputs.size == 1,"runtime duplicate rejected")
-    runtime.onMessage(quote(102,out=0))
-    runtime.onMessage(quote(103,time=now-100_000))
-    expect(QuoteAiClient.inputs.size == 1,"incoming and history ignored")
-    runtime.onMessage(quote(104,"#豆包"))
-    until("empty question failure") { sender.sent.any { it.second.contains("填写问题") } }
-    QuoteAiClient.response=QuoteAiResult()
-    runtime.onMessage(quote(105))
-    until("empty response failure") { sender.sent.any { it.second.contains("没有返回结果") } }
-    QuoteAiClient.error=java.io.IOException("secret-key\nHTTP https://site/key-secret")
-    runtime.onMessage(quote(106))
-    until("sanitized failure") { sender.sent.any { it.second.contains("接口请求失败") } }
-    expect(sender.sent.none { it.second.contains("secret-key") || it.second.contains("https://") },"credentials redacted")
-    QuoteAiClient.error=null
-    val output=File(args[0],"result.png").also { it.writeText("image") }
-    QuoteAiClient.response=QuoteAiResult(images=listOf(output))
-    runtime.onMessage(quote(107,"#豆包 换成蓝色背景",type=3))
-    until("edited image sent") { WeChatApis.mediaApi.api.sent.isNotEmpty() }
-    expect(QuoteAiClient.inputs.last().editImage && QuoteAiClient.inputs.last().imageFile != null,"image edit routed")
-    WeChatApis.mediaApi.api.accepted=false
-    runtime.onMessage(quote(108,"#豆包 改图",type=3))
-    until("image send failure") { sender.sent.any { it.second.contains("图片发送失败") } }
-    WeChatApis.mediaApi.api.accepted=true
-    QuoteAiClient.response=QuoteAiResult("late result")
-    val gate=CountDownLatch(1); QuoteAiClient.gate=gate
-    val priorInputs = QuoteAiClient.inputs.size
-    runtime.onMessage(quote(109))
-    until("request running") { QuoteAiClient.inputs.size > priorInputs }
-    WeChatApis.accountApi.id="account-b"
-    gate.countDown()
-    // A queued sentinel drains the executor without checking asynchronous state too early.
-    Thread.sleep(30)
-    expect(sender.sent.none { it.second == "late result" },"account switch suppresses result")
-    runtime.close()
-    QuoteAiClient.gate=null
-    WeChatApis.accountApi.id="account-a"
-    val before=QuoteAiClient.inputs.size
-    runtime.onMessage(quote(110))
-    expect(QuoteAiClient.inputs.size==before,"closed runtime ignores tasks")
-    val runtime2=QuoteAiRuntime(context)
-    runtime2.onMessage(quote(101))
-    expect(QuoteAiClient.inputs.size==before,"toggle keeps duplicate identity")
-    QuoteAiSettings.enabled=false
-    runtime2.onMessage(quote(111))
-    expect(QuoteAiClient.inputs.size==before,"disabled runtime ignores tasks")
-    runtime2.close()
-    println("PASS quote AI runtime: $assertions assertions")
+fun exception(label:String,action:()->Unit){var threw=false;try{action()}catch(e:IllegalArgumentException){threw=true};expect(threw,label)}
+fun quote(id:Long=++identity,title:String="#豆包 问题",out:Int=1,type:Int=1,
+ time:Long=System.currentTimeMillis(),talker:String="source-chat",account:String="account-a")=WeChatMessage(
+ id,0,49,1,out,time,talker,
+ "<msg><appmsg><title><![CDATA[$title]]></title><type>57</type><refermsg><type>$type</type><svrid>88</svrid><content><![CDATA[quoted text]]></content></refermsg></appmsg></msg>",
+ "","","",0,"",account)
+fun original(talker:String="source-chat",account:String="account-a",svr:Long=88,type:Int=1,id:Long=900)=
+ WeChatMessage(id,svr,type,1,0,System.currentTimeMillis(),talker,"native original text","","","",0,"",account)
+fun field(target:Any,name:String):Any?=target.javaClass.getDeclaredField(name).let{it.isAccessible=true;it.get(target)}
+private fun executor(runtime:QuoteAiRuntime,name:String="worker")=field(runtime,name) as ThreadPoolExecutor
+@Suppress("UNCHECKED_CAST") private fun sessions(runtime:QuoteAiRuntime)=field(runtime,"sessions") as Map<String,Any>
+private fun future(runtime:QuoteAiRuntime,panel:QuoteAiTaskPanel)=field(sessions(runtime).getValue(panel.latest().id),"future") as Future<*>
+private fun idle(runtime:QuoteAiRuntime){
+ until("worker and failure queues drained") {listOf(executor(runtime),executor(runtime,"failures")).all{it.activeCount==0&&it.queue.isEmpty()}}
+ Handler.drain()
+}
+fun plan(value:Plan=Plan()):Plan {QuoteAiClient.plans.add(value);return value}
+private fun panel(runtime:QuoteAiRuntime,message:WeChatMessage=quote()):QuoteAiTaskPanel {
+ val before=QuoteAiTaskPanel.shown.size;runtime.onMessage(message)
+ until("review panel created"){QuoteAiTaskPanel.shown.size==before+1};return QuoteAiTaskPanel.shown.last()
+}
+fun entered(plan:Plan){until("client entered"){plan.entered.count==0L}}
+private fun ready(runtime:QuoteAiRuntime,panel:QuoteAiTaskPanel){until("panel READY"){panel.latest().phase==QuoteAiTaskPhase.READY};idle(runtime)}
+fun output(directory:File,name:String)=File(directory,name).also{it.writeText("result image $name")}
+private fun withRuntime(name:String,action:(QuoteAiRuntime,Context)->Unit){
+ group=name;Handler.drain();sender.sent.clear();sender.accepted=true;sender.hook=null;images.sent.clear();images.accepted=true
+ WeChatApis.accountApi.id="account-a";WeChatApis.accountApi.fields.clear();WeChatApis.messages.storeApi.original=null
+ WeChatApis.activityApi.value=Activity();WeChatApis.chatApi.talker="source-chat";QuoteAiSettings.enabled=true
+ QuoteAiTaskPanel.shown.clear();QuoteAiTaskPanel.reject=false;QuoteAiClient.plans.clear();QuoteAiClient.calls.clear();QuoteAiImageSource.prepared.clear()
+ val context=Context(File(root,name).also{it.mkdirs()});val runtime=QuoteAiRuntime(context)
+ try{action(runtime,context)}finally{
+  sender.hook=null;QuoteAiClient.calls.forEach{it.release.countDown()};QuoteAiClient.plans.forEach{it.release.countDown()}
+  runtime.close();until("closed executors terminate"){executor(runtime).isTerminated&&executor(runtime,"failures").isTerminated};Handler.drain()
+  expect(WeChatApis.lifecycleApi.listeners.isEmpty(),"lifecycle subscription released")
+ }
+}
+fun testTrigger(){
+ group="trigger";val now=System.currentTimeMillis()
+ expect(QuoteAiTrigger.match(quote(),"#豆包")?.question=="问题","strip keyword")
+ for(title in listOf("#豆包子 请总结","前文#豆包 请总结","#豆包/生成","#豆包。总结"))
+  expect(QuoteAiTrigger.match(quote(title=title),"#豆包")==null,"keyword boundary $title")
+ for(separator in listOf(" ","：",":",",","，","\n","\t"))
+  expect(QuoteAiTrigger.match(quote(title=" #豆包${separator}请总结")," #豆包 ")?.question=="请总结","separator $separator")
+ expect(QuoteAiTrigger.match(quote(out=0),"#豆包")==null,"incoming rejected")
+ expect(QuoteAiTrigger.match(original(),"#豆包")==null,"non quote rejected")
+ expect(QuoteAiTrigger.match(quote(),"")==null,"empty keyword rejected")
+ expect(QuoteAiTrigger.match(quote(title="#豆包"),"#豆包")?.question=="","empty question reaches runtime failure")
+ for(question in listOf("图片的风格是什么？","为什么这里添加了文字？","这张图片是什么","怎么修改图片","如何生成图片","这是什么颜色","有没有去掉文字"))
+  expect(QuoteAiTrigger.match(quote(title="#豆包 $question"),"#豆包")?.editImage==false,"vision question $question")
+ for(question in listOf("把背景换成蓝色","/edit please","/EDIT","戴上红鼻子","穿上红外套","换上蓝帽子"))
+  expect(QuoteAiTrigger.match(quote(title="#豆包 $question"),"#豆包")?.editImage==true,"edit request $question")
+ for(question in listOf("/generate blue sky","/GENERATE","生新图 红色星球","生图 红色星球","生成新图 红色星球","请画一张猫","帮我从零生成星空"))
+  expect(QuoteAiTrigger.match(quote(title="#豆包 $question"),"#豆包")?.generateImage==true,"generation request $question")
+ for(question in listOf("/generatex sky","为什么生成图片","这张图片是什么","生物图是什么"))
+  expect(QuoteAiTrigger.match(quote(title="#豆包 $question"),"#豆包")?.generateImage==false,"generation boundary $question")
+ expect(!QuoteAiTrigger.isFresh(now-120_000,now,now),"historical quote")
+ expect(QuoteAiTrigger.isFresh(now/1000,now,now),"seconds timestamp")
+ expect(!QuoteAiTrigger.isFresh(0,now,now),"missing timestamp")
+ expect(!QuoteAiTrigger.isFresh(now+30_001,now,now),"future bound outside")
+ expect(QuoteAiTrigger.isFresh(now+30_000,now,now),"future bound inclusive")
+ expect(QuoteAiTrigger.isFresh(now-60_000,now-90_000,now),"age bound inclusive")
+ expect(!QuoteAiTrigger.isFresh(now-60_001,now-90_000,now),"age bound outside")
+ expect(QuoteAiTrigger.isFresh(now-1000,now,now),"start grace inclusive")
+ expect(!QuoteAiTrigger.isFresh(now-1001,now,now),"start grace outside")
+ expect(QuoteAiClaims.claim("a","b",1,now),"first identity")
+ expect(!QuoteAiClaims.claim("a","b",1,now),"duplicate identity")
+ expect(QuoteAiClaims.claim("a","c",1,now),"talker identity")
+ expect(QuoteAiClaims.claim("b","b",1,now),"account identity")
+ expect(!QuoteAiClaims.claim("","b",1,now)&&!QuoteAiClaims.claim("a","",1,now)&&!QuoteAiClaims.claim("a","b",0,now),"invalid identities")
+ expect(QuoteAiClaims.claim("a","b",1,now+86_400_001),"claim TTL expiry")
+ expect((1..1025).all{QuoteAiClaims.claim("bounded","chat",it.toLong(),now)},"bounded claim insertion")
+ expect(QuoteAiClaims.claim("bounded","chat",1,now),"oldest identity evicted at 1024")
+ val emoji="x".repeat(2999)+"😀"+"z".repeat(3010)
+ val parts=QuoteAiRuntime.textParts(emoji)
+ expect(parts.joinToString("")==emoji&&parts.all{it.length<=3000},"lossless emoji chunks")
+ expect(parts.none{it.isNotEmpty()&&Character.isHighSurrogate(it.last())},"surrogate boundary")
+ expect(QuoteAiRuntime.textParts("").isEmpty(),"empty chunk list")
+}
+fun testState(){
+ group="state";val dir=File(root,"state").also{it.mkdirs()};val old=output(dir,"old");val one=output(dir,"one");val two=output(dir,"two")
+ fun state(image:Boolean=false)=QuoteAiTaskState(QuoteAiTaskSnapshot("task",description="question",imageTask=image))
+ val s=state();expect(s.snapshot().phase==QuoteAiTaskPhase.PREPARING,"initial phase")
+ expect(!s.beginSend("early",0),"pre-ready send rejected")
+ expect(!s.progress(9,"连接"),"wrong revision progress rejected")
+ expect(s.progress(0,"连接模型",old)&&s.snapshot().phase==QuoteAiTaskPhase.CONNECTING,"connecting mapping")
+ expect(s.progress(0,"模型处理")&&s.snapshot().phase==QuoteAiTaskPhase.WORKING,"working mapping")
+ expect(s.progress(0,"下载结果")&&s.snapshot().phase==QuoteAiTaskPhase.DOWNLOADING,"download mapping")
+ expect(s.fail(0,"e".repeat(200))&&s.snapshot().error.length==120,"bounded failure")
+ expect(!s.complete(0,QuoteAiResult("late"))&&s.snapshot().phase==QuoteAiTaskPhase.FAILED,"completion cannot resurrect failed state")
+ expect(!s.progress(0,"late progress"),"failed progress rejected")
+ expect(s.regenerate("  ")==null,"blank generation rejected")
+ expect(s.regenerate("  new prompt  ")==1L,"generation increments revision")
+ val fresh=s.snapshot()
+ expect(fresh.description=="new prompt"&&fresh.generationMode&&fresh.imageTask,"generation fields")
+ expect(fresh.originalImage==null&&fresh.resultImages.isEmpty()&&fresh.resultText.isEmpty()&&fresh.error.isEmpty(),"generation clears original and results")
+ expect(!s.complete(0,QuoteAiResult(images=listOf(old)))&&!s.progress(0,"late",old)&&!s.fail(0,"late"),"old generation mutations rejected")
+ expect(s.complete(1,QuoteAiResult(images=listOf(one,two))),"image generation READY")
+ expect(!s.progress(1,"late",old)&&!s.complete(1,QuoteAiResult(images=listOf(old))),"READY immutable against late progress/completion")
+ expect(!s.beginSend("",-1)&&!s.beginSend("",2),"image index bounds")
+ one.delete();expect(!s.beginSend("",0),"missing result file rejected")
+ expect(s.beginSend("",1),"chosen image accepted")
+ expect(!s.beginSend("",1),"send double tap rejected")
+ expect(s.regenerate("again")==null&&!s.complete(1,QuoteAiResult(images=listOf(two))),"sending blocks regeneration and completion")
+ expect(!s.sent(0)&&s.sent(1),"matching send revision only")
+ expect(!s.accepts(1)&&!s.cancel()&&!s.fail(1,"late"),"sent terminal state")
+ val text=state();exception("empty response rejected"){text.complete(0,QuoteAiResult())}
+ expect(text.complete(0,QuoteAiResult("original")),"text READY")
+ expect(!text.beginSend(" \n\t",0),"blank edited text rejected")
+ expect(text.beginSend("edited",0)&&text.snapshot().resultText=="edited","send stores edited text")
+ val automatic=state();expect(automatic.complete(0,QuoteAiResult(images=listOf(two)))&&automatic.snapshot().imageTask,"image response selects image send path")
+ val image=state(true);exception("image task needs image result"){image.complete(0,QuoteAiResult("text only"))}
+ val cancelled=state();expect(cancelled.cancel()&&cancelled.snapshot().revision==1L,"cancel revokes revision")
+ expect(!cancelled.cancel()&&!cancelled.complete(0,QuoteAiResult("late"))&&!cancelled.progress(1,"late")&&cancelled.regenerate("new")==null,"cancel terminal state")
+}
+fun testReview(){withRuntime("review") {runtime,_ ->
+ val p=plan(Plan(gated=true));val msg=quote();val ui=panel(runtime,msg);entered(p)
+ expect(sender.sent.isEmpty()&&images.sent.isEmpty(),"no send before READY")
+ ui.actions.send("early",0);expect(ui.latest().phase!=QuoteAiTaskPhase.SENDING,"busy send refused")
+ runtime.onMessage(msg);expect(QuoteAiClient.calls.size==1,"duplicate insert ignored")
+ p.release.countDown();ready(runtime,ui)
+ expect(sender.sent.isEmpty()&&images.sent.isEmpty(),"READY never auto sends")
+ expect(p.input?.quotedText=="quoted text","quoted text passed")
+ ui.actions.send(" \n\t",0);expect(sender.sent.isEmpty(),"blank edited text refused")
+ WeChatApis.chatApi.talker="another-chat"
+ ui.actions.send("  edited answer 😀  ",0);ui.actions.send("duplicate answer",0);idle(runtime)
+ expect(sender.sent.toList()==listOf("source-chat" to "  edited answer 😀  "),"edited text only once to original talker")
+ expect(ui.closed&&sessions(runtime).isEmpty(),"successful send closes review and session")
+ expect(WeChatApis.accountApi.fields.isNotEmpty()&&WeChatApis.accountApi.fields.all{it==2},"live account field used")
+ runtime.onMessage(msg);expect(QuoteAiClient.calls.size==1,"sent identity stays claimed")
+}}
+fun testFilterAndOriginal(){withRuntime("filter-original") {runtime,_ ->
+ val ignored=listOf(quote(out=0),quote(time=System.currentTimeMillis()-100_000),quote(time=System.currentTimeMillis()+120_000),quote(id=0),quote(talker=""),quote(account="account-b"),quote(title="#豆包子 query"))
+ ignored.forEach(runtime::onMessage);runtime.onMessage(null);Handler.drain()
+ expect(QuoteAiTaskPanel.shown.isEmpty()&&QuoteAiClient.calls.isEmpty()&&sender.sent.isEmpty(),"incoming/history/future/identity/keyword filters")
+ QuoteAiSettings.enabled=false;runtime.onMessage(quote());Handler.drain();expect(QuoteAiTaskPanel.shown.isEmpty(),"disabled runtime")
+ QuoteAiSettings.enabled=true
+ for(bad in listOf(original(talker="foreign"),original(account="account-b"),original(svr=99))){
+  WeChatApis.messages.storeApi.original=bad;val p=plan();val ui=panel(runtime);ready(runtime,ui)
+  expect(p.input?.quotedText=="quoted text","foreign native original rejected");ui.actions.cancel();Handler.drain()
+ }
+ WeChatApis.messages.storeApi.original=original();val p=plan();val ui=panel(runtime);ready(runtime,ui)
+ expect(p.input?.quotedText=="native original text","matching stored original used");ui.actions.cancel();Handler.drain()
+ val msg=quote();val p2=plan();val ui2=panel(runtime,msg);ready(runtime,ui2);runtime.close();Handler.drain()
+ val before=QuoteAiClient.calls.size;runtime.onMessage(quote());expect(QuoteAiClient.calls.size==before,"closed runtime ignores messages")
+ val reopened=QuoteAiRuntime(Context(File(root,"toggle").also{it.mkdirs()}));try{reopened.onMessage(msg);Handler.drain();expect(QuoteAiClient.calls.size==before,"toggle keeps identity claim")}finally{reopened.close()}
+ expect(p2.returned.count==0L,"toggle test finished active client")
+}}
+fun testImages(){withRuntime("images") {runtime,_ ->
+ val p=plan(Plan(gated=true,result={dir->QuoteAiResult("caption",listOf(output(dir,"a.png"),output(dir,"b.png")))}))
+ val ui=panel(runtime,quote(title="#豆包 戴上红鼻子",type=3));entered(p)
+ expect(p.input?.editImage==true&&p.input?.imageFile?.isFile==true&&!p.input!!.generateImage,"image edit input routed")
+ expect(p.input?.quotedText=="[引用图片]"&&QuoteAiImageSource.prepared.size==1,"original image prepared once")
+ expect(ui.latest().originalImage==p.input?.imageFile,"original preview published")
+ p.release.countDown();ready(runtime,ui);expect(images.sent.isEmpty()&&sender.sent.isEmpty(),"image READY never auto sends")
+ ui.actions.send("",-1);ui.actions.send("",2);expect(images.sent.isEmpty(),"invalid image selections refused")
+ val selected=ui.latest().resultImages[1];ui.actions.send("ignored caption",1);ui.actions.send("",1);idle(runtime)
+ expect(images.sent.toList()==listOf("source-chat" to selected.absolutePath),"only selected image manually sent once")
+ expect(sender.sent.isEmpty(),"image caption is not auto sent")
+ expect(selected.isFile&&p.input!!.imageFile!!.isFile&&p.directory!!.isDirectory,"async host-send paths retained after send")
+}}
+fun testCancel(){withRuntime("cancel") {runtime,_ ->
+ val p=plan(Plan(gated=true,ignoreInterrupt=true,result={QuoteAiResult("late answer")}));val ui=panel(runtime);entered(p)
+ val old=future(runtime,ui);ui.actions.cancel();Handler.drain();val rendered=ui.snapshots.size
+ until("cancel interrupts future"){p.interruptions.get()>0}
+ expect(old.isCancelled&&p.client!!.cancellations.get()==1,"cancel client and future")
+ expect(ui.closed&&sessions(runtime).isEmpty(),"cancel closes panel and removes session")
+ p.emit("下载迟到图片");p.release.countDown();idle(runtime)
+ expect(ui.snapshots.size==rendered&&sender.sent.isEmpty()&&images.sent.isEmpty(),"late result/progress neither displayed nor sent")
+ ui.actions.send("late manual",0);ui.actions.generate("late generate");idle(runtime)
+ expect(sender.sent.isEmpty()&&QuoteAiClient.calls.size==1,"cancelled actions cannot restart or send")
+}}
+fun testRegenerate(){withRuntime("regenerate") {runtime,_ ->
+ val old=plan(Plan(gated=true,ignoreInterrupt=true,result={dir->QuoteAiResult("obsolete",listOf(output(dir,"obsolete.png")))}))
+ val ui=panel(runtime,quote(title="#豆包 改图",type=3));entered(old);val previous=future(runtime,ui)
+ expect(ui.latest().originalImage!=null,"editing holds original before regeneration")
+ val fresh=plan(Plan(gated=true,result={dir->QuoteAiResult(images=listOf(output(dir,"fresh.png")))}))
+ ui.actions.generate("  new planet  ");Handler.drain();entered(fresh)
+ val snapshot=ui.latest()
+ expect(snapshot.revision==1L&&snapshot.generationMode&&snapshot.description=="new planet","generate changes revision and prompt")
+ expect(snapshot.originalImage==null&&snapshot.resultImages.isEmpty()&&snapshot.resultText.isEmpty(),"generate revokes original and results")
+ expect(previous.isCancelled&&old.client!!.cancellations.get()==1,"generate cancels previous client/future")
+ expect(fresh.input?.generateImage==true&&fresh.input?.editImage==false&&fresh.input?.imageFile==null&&fresh.input?.quotedText=="","fresh generation never uploads original")
+ expect(QuoteAiImageSource.prepared.size==1,"fresh generation does not reread quoted image")
+ val size=ui.snapshots.size;old.emit("下载旧代结果");Handler.drain();expect(ui.snapshots.size==size,"old progress rejected")
+ old.release.countDown();until("old client returned"){old.returned.count==0L}
+ until("old worker returned while new is blocked"){executor(runtime).activeCount==1}
+ Handler.drain();expect(ui.latest().revision==1L&&ui.latest().resultImages.isEmpty(),"old completion cannot cover new generation")
+ fresh.emit("模型处理中");Handler.drain();expect(ui.latest().phase==QuoteAiTaskPhase.WORKING,"new progress accepted")
+ fresh.release.countDown();ready(runtime,ui)
+ expect(ui.latest().resultImages.single().name=="fresh.png"&&sender.sent.isEmpty()&&images.sent.isEmpty(),"new READY remains manual")
+ ui.actions.send("",0);idle(runtime);expect(images.sent.single().second.endsWith("fresh.png"),"only new generation can be sent")
+}}
+fun testReadyRegenerate(){withRuntime("ready-regenerate") {runtime,_ ->
+ plan(Plan(result={dir->QuoteAiResult("old text",listOf(output(dir,"old.png")))}));val ui=panel(runtime);ready(runtime,ui)
+ expect(ui.latest().imageTask,"image result on chat task routes to image review")
+ val before=QuoteAiClient.calls.size;ui.actions.generate("  ");Handler.drain();expect(ui.latest().revision==0L&&QuoteAiClient.calls.size==before,"blank regeneration does not revoke READY")
+ val fresh=plan(Plan(gated=true,result={dir->QuoteAiResult(images=listOf(output(dir,"new.png")))}));ui.actions.generate("new prompt");entered(fresh);Handler.drain()
+ expect(ui.latest().revision==1L&&ui.latest().resultImages.isEmpty()&&ui.latest().resultText.isEmpty(),"regenerate clears completed old results")
+ ui.actions.send("old text",0);expect(images.sent.isEmpty()&&sender.sent.isEmpty(),"old READY revoked before new result")
+ fresh.release.countDown();ready(runtime,ui);ui.actions.cancel();Handler.drain()
+}}
+fun testInitialGeneration(){withRuntime("generation-command") {runtime,_ ->
+ for(command in listOf("/generate red planet","生新图 蓝色星球")){
+  val p=plan(Plan(result={dir->QuoteAiResult(images=listOf(output(dir,"generated.png")))}));val ui=panel(runtime,quote(title="#豆包 $command",type=3));ready(runtime,ui)
+  expect(p.input?.generateImage==true&&p.input?.imageFile==null&&p.input?.quotedText==""&&p.input?.editImage==false,"initial generation bypasses original $command")
+  expect(QuoteAiImageSource.prepared.isEmpty()&&ui.latest().originalImage==null,"generation has no source preview")
+  ui.actions.cancel();Handler.drain()
+ }
+ expect(sender.sent.isEmpty()&&images.sent.isEmpty(),"generation never auto sends")
+}}
+fun testFailures(){withRuntime("failures") {runtime,_ ->
+ data class Failure(val name:String,val error:Exception?,val expected:String,val result:QuoteAiResult=QuoteAiResult("answer"),val image:Boolean=false)
+ val cases=listOf(
+  Failure("timeout",java.io.InterruptedIOException("socket secret-key"),"请求超时或已中断"),
+  Failure("credentials",java.io.IOException("secret-key / image-secret\nshort"),"[密钥] / [密钥] short"),
+  Failure("url",java.io.IOException("secret-key https://site/private?key=image-secret"),"接口请求失败"),
+  Failure("markup",java.io.IOException("<html>secret-key</html>"),"接口请求失败"),
+  Failure("long",java.io.IOException("x".repeat(161)),"接口请求失败"),
+  Failure("blank",java.io.IOException(" \n\t"),"任务执行失败"),
+  Failure("short client failure",QuoteAiException("模型拒绝请求"),"模型拒绝请求"),
+  Failure("empty result",null,"模型没有返回结果",QuoteAiResult()),
+  Failure("image has text only",null,"模型没有返回图片",QuoteAiResult("text"),true)
+ )
+ for(case in cases){
+  val count=sender.sent.size;plan(Plan(error=case.error,result={case.result}));val ui=panel(runtime,quote(title=if(case.image)"#豆包 改图" else "#豆包 query",type=if(case.image)3 else 1))
+  until("failure ${case.name}"){ui.latest().phase==QuoteAiTaskPhase.FAILED};idle(runtime)
+  val notices=sender.sent.drop(count)
+  expect(notices.size==1&&notices.single().first=="source-chat"&&notices.single().second.startsWith("AI失败：")&&notices.single().second.contains(case.expected),"short failure ${case.name}")
+  expect(notices.all{it.second.length<=95&&!it.second.contains("secret-key")&&!it.second.contains("image-secret")&&!it.second.contains("https://")},"failure redaction ${case.name}")
+  ui.actions.send("ignored",0);Handler.drain();expect(sender.sent.size==count+1,"failed send refused ${case.name}")
+  ui.actions.cancel();Handler.drain()
+ }
+ val before=QuoteAiClient.calls.size;val ui=panel(runtime,quote(title="#豆包"));until("empty question failure"){ui.latest().phase==QuoteAiTaskPhase.FAILED};idle(runtime)
+ expect(sender.sent.last().second.contains("填写问题")&&QuoteAiClient.calls.size==before,"empty prompt fails before client execute")
+ ui.actions.cancel();Handler.drain()
+}}
+fun testSendFailure(){withRuntime("send-failure") {runtime,_ ->
+ plan();val ui=panel(runtime);ready(runtime,ui);sender.accepted=false
+ ui.actions.send("edited",0);idle(runtime)
+ expect(ui.latest().phase==QuoteAiTaskPhase.FAILED&&sender.sent.any{it.second.contains("文字结果发送失败")},"text send rejection is a short failed state")
+ val before=sender.sent.size;ui.actions.send("double",0);idle(runtime);expect(sender.sent.size==before,"rejected send cannot be double submitted")
+ ui.actions.cancel();Handler.drain();sender.accepted=true
+ plan(Plan(result={dir->QuoteAiResult(images=listOf(output(dir,"send.png")))}));val image=panel(runtime,quote(title="#豆包 改图",type=3));ready(runtime,image);images.accepted=false
+ image.actions.send("",0);idle(runtime)
+ expect(image.latest().phase==QuoteAiTaskPhase.FAILED&&sender.sent.last().second.contains("图片发送失败"),"image send rejection is a short failure")
+ image.actions.cancel();Handler.drain()
+}}
+fun testAccountAndLifecycle(){withRuntime("account-lifecycle") {runtime,_ ->
+ val before=QuoteAiTaskPanel.shown.size;runtime.onMessage(quote());WeChatApis.accountApi.id="account-b";Handler.drain()
+ expect(QuoteAiTaskPanel.shown.size==before&&QuoteAiClient.calls.isEmpty(),"account switch before main dispatch suppresses task")
+ WeChatApis.accountApi.id="account-a"
+ val p=plan(Plan(gated=true,ignoreInterrupt=true));val ui=panel(runtime);entered(p);val pending=future(runtime,ui)
+ WeChatApis.accountApi.id="account-b";ui.actions.send("wrong account",0);Handler.drain()
+ expect(pending.isCancelled&&p.client!!.cancellations.get()==1&&ui.closed,"live account change cancels session on action")
+ p.release.countDown();idle(runtime);expect(sender.sent.isEmpty()&&images.sent.isEmpty(),"account changed result and failure suppressed")
+ WeChatApis.accountApi.id="account-a";val switched=plan(Plan(gated=true));val switchedUi=panel(runtime);entered(switched)
+ WeChatApis.accountApi.id="account-b";switched.release.countDown();idle(runtime)
+ expect(switchedUi.closed&&sessions(runtime).isEmpty()&&switchedUi.latest().phase==QuoteAiTaskPhase.CANCELLED,"account switch closes panel when old request completes without an action")
+ expect(sender.sent.isEmpty()&&images.sent.isEmpty(),"account-switched completion has no answer or failure notice")
+ WeChatApis.accountApi.id="account-a";val readyPlan=plan();val readyUi=panel(runtime);ready(runtime,readyUi);WeChatApis.accountApi.id="account-b"
+ readyUi.actions.send("wrong account",0);idle(runtime);expect(readyUi.closed&&sender.sent.isEmpty(),"account change after READY rejects send")
+ WeChatApis.accountApi.id="account-a";val active=plan(Plan(gated=true,ignoreInterrupt=true));val activeUi=panel(runtime);entered(active);val running=future(runtime,activeUi)
+ WeChatApis.lifecycleApi.event(Activity());Handler.drain();expect(!activeUi.closed,"other Activity destroy ignored")
+ WeChatApis.lifecycleApi.event(WeChatApis.activityApi.value!!,false);Handler.drain();expect(!activeUi.closed,"non-destroy lifecycle ignored")
+ WeChatApis.activityApi.value!!.isDestroyed=true;WeChatApis.lifecycleApi.event(WeChatApis.activityApi.value!!);Handler.drain()
+ expect(activeUi.closed&&running.isCancelled&&active.client!!.cancellations.get()==1,"own Activity destroy cancels client and future")
+ active.release.countDown();idle(runtime);expect(sender.sent.isEmpty()&&activeUi.latest().resultText.isEmpty(),"destroyed Activity has no late output")
+ expect(readyPlan.returned.count==0L,"READY client already completed")
+}}
+fun testClose(){withRuntime("close") {runtime,_ ->
+ val p=plan(Plan(gated=true,ignoreInterrupt=true));val ui=panel(runtime);entered(p);val running=future(runtime,ui)
+ runtime.close();Handler.drain()
+ expect(ui.closed&&running.isCancelled&&p.client!!.cancellations.get()==1&&sessions(runtime).isEmpty(),"close cancels and releases all sessions")
+ expect(WeChatApis.lifecycleApi.listeners.isEmpty(),"close unsubscribes lifecycle")
+ p.emit("late close progress");p.release.countDown();until("closed worker exits"){executor(runtime).isTerminated};Handler.drain()
+ expect(sender.sent.isEmpty()&&images.sent.isEmpty(),"closed runtime has no late answer or failure")
+}}
+fun testHostAdmission(){withRuntime("host-admission") {runtime,_ ->
+ WeChatApis.activityApi.value=null;runtime.onMessage(quote());idle(runtime)
+ expect(QuoteAiTaskPanel.shown.isEmpty()&&sender.sent.last().second.contains("当前页面"),"missing Activity short failure")
+ for(mode in 0..3){
+  val activity=Activity();when(mode){0->activity.isFinishing=true;1->activity.isDestroyed=true;2->activity.window!!.decorView!!.isAttachedToWindow=false;3->activity.window!!.decorView!!.windowToken=null}
+  WeChatApis.activityApi.value=activity;runtime.onMessage(quote());Handler.drain()
+ }
+ expect(QuoteAiTaskPanel.shown.isEmpty()&&QuoteAiClient.calls.isEmpty(),"finishing/destroyed/detached/tokenless Activity refused")
+ WeChatApis.activityApi.value=Activity();WeChatApis.chatApi.talker="other-chat";runtime.onMessage(quote());Handler.drain();idle(runtime)
+ expect(sender.sent.last().first=="source-chat"&&sender.sent.last().second.contains("聊天已切换"),"chat mismatch never attaches review to other talker")
+ WeChatApis.chatApi.talker="source-chat";QuoteAiTaskPanel.reject=true;runtime.onMessage(quote());Handler.drain();idle(runtime)
+ expect(sender.sent.last().second.contains("任务面板打开失败")&&sessions(runtime).isEmpty(),"panel opening rejection cleans session")
+}}
+fun testCapacityAndRejection(){withRuntime("capacity-rejection") {runtime,_ ->
+ val blocked=mutableListOf<Plan>();val panels=mutableListOf<QuoteAiTaskPanel>()
+ repeat(4){blocked+=plan(Plan(gated=true));panels+=panel(runtime)}
+ until("two workers occupied"){QuoteAiClient.calls.size==2}
+ runtime.onMessage(quote());Handler.drain()
+ until("fifth review rejected"){sender.sent.any{it.second.contains("任务面板已满")}}
+ expect(QuoteAiTaskPanel.shown.size==4&&sessions(runtime).size==4,"four review panel limit")
+ panels.forEach{it.actions.cancel()};blocked.forEach{it.release.countDown()};idle(runtime)
+ expect(panels.all{it.closed}&&sessions(runtime).isEmpty(),"queued and running sessions canceled")
+ QuoteAiClient.plans.clear();executor(runtime).shutdown()
+ plan();val rejected=panel(runtime);until("worker rejection surfaced"){rejected.latest().phase==QuoteAiTaskPhase.FAILED};idle(runtime)
+ expect(sender.sent.last().second.contains("任务繁忙")&&future(runtime,rejected).isCancelled,"rejected executor cancels future and reports short failure")
+ rejected.actions.cancel();Handler.drain()
+}}
+fun testQueuedFailureInvalidation(){withRuntime("queued-failure") {runtime,_ ->
+ val blocked=CountDownLatch(1);val release=CountDownLatch(1)
+ sender.hook={_,text->if(text.contains("当前页面")){blocked.countDown();release.await()};true}
+ try{
+  WeChatApis.activityApi.value=null;runtime.onMessage(quote());until("failure sender occupied"){blocked.count==0L};WeChatApis.activityApi.value=Activity()
+  plan(Plan(error=java.io.IOException("obsolete cancel failure")));val cancelled=panel(runtime)
+  until("cancel failure queued"){cancelled.latest().phase==QuoteAiTaskPhase.FAILED&&executor(runtime,"failures").queue.size==1}
+  cancelled.actions.cancel();Handler.drain();release.countDown();idle(runtime)
+  expect(sender.sent.none{it.second.contains("obsolete cancel failure")},"cancel invalidates queued failure notification")
+ }finally{release.countDown();sender.hook=null}
+ val blocked2=CountDownLatch(1);val release2=CountDownLatch(1)
+ sender.hook={_,text->if(text.contains("当前页面")){blocked2.countDown();release2.await()};true}
+ try{
+  WeChatApis.activityApi.value=null;runtime.onMessage(quote());until("second failure sender occupied"){blocked2.count==0L};WeChatApis.activityApi.value=Activity()
+  plan(Plan(error=java.io.IOException("obsolete generation failure")));val ui=panel(runtime)
+  until("generation failure queued"){ui.latest().phase==QuoteAiTaskPhase.FAILED&&executor(runtime,"failures").queue.size==1}
+  val fresh=plan(Plan(gated=true,result={dir->QuoteAiResult(images=listOf(output(dir,"retry.png")))}));ui.actions.generate("retry fresh");entered(fresh)
+  release2.countDown();until("old failure notification drained"){executor(runtime,"failures").activeCount==0&&executor(runtime,"failures").queue.isEmpty()}
+  expect(sender.sent.none{it.second.contains("obsolete generation failure")},"new revision invalidates queued failure notification")
+  fresh.release.countDown();ready(runtime,ui);ui.actions.cancel();Handler.drain()
+ }finally{release2.countDown();sender.hook=null}
+}}
+fun testFiles(){
+ group="cache";val context=Context(File(root,"cache-policy").also{it.mkdirs()});val directory=QuoteAiFiles.create(context)
+ val cache=directory.parentFile;val original=output(directory,"retained.png");directory.setLastModified(System.currentTimeMillis()-172_800_000)
+ val expired=File(cache,"expired").also{it.mkdirs();output(it,"old");it.setLastModified(System.currentTimeMillis()-172_800_000)}
+ val recent=File(cache,"recent").also{it.mkdirs();output(it,"new")}
+ val second=QuoteAiFiles.create(context)
+ expect(original.isFile&&directory.isDirectory,"active old preview retained during pruning")
+ expect(!expired.exists()&&recent.isDirectory,"only expired inactive directories pruned")
+ QuoteAiFiles.release(directory);directory.setLastModified(System.currentTimeMillis()-172_800_000)
+ val third=QuoteAiFiles.create(context)
+ expect(!directory.exists()&&second.isDirectory&&third.isDirectory,"released old preview eligible for later prune")
+ QuoteAiFiles.release(second);QuoteAiFiles.release(third)
+ val huge=File(cache,"quota");RandomAccessFile(huge,"rw").use{it.setLength(256L*1024*1024)}
+ exception("256MiB cache cap enforced"){QuoteAiFiles.create(context)}
+ expect(huge.delete(),"quota fixture released")
+}
+fun main(args:Array<String>){
+ root=File(args[0]).also{it.mkdirs()}
+ testTrigger();testState();testReview();testFilterAndOriginal();testImages();testCancel();testRegenerate();testReadyRegenerate()
+ testInitialGeneration();testFailures();testSendFailure();testAccountAndLifecycle();testClose();testHostAdmission()
+ testCapacityAndRejection();testQueuedFailureInvalidation();testFiles()
+ println("PASS quote AI runtime/state/trigger: $assertions assertions")
+ counts.forEach{(name,count)->println("  $name: $count")}
+ println("Boundary: deterministic JVM host/Handler/Panel/Client doubles; real Runtime/TaskState/Trigger/WeChatMessage; no Android/device/network execution")
 }
 ''',
 }
 
 
-def main():
-    libraries = Path(os.environ.get("KOTLIN_LIB_DIR", "/tmp/pl-kotlin-libs"))
-    jars = list(libraries.glob("*.jar"))
-    stdlib = next((p for p in jars if p.name.startswith("kotlin-stdlib-")), None)
-    if not stdlib:
-        raise SystemExit("Set KOTLIN_LIB_DIR to existing compiler JARs")
-    java = os.environ.get("JAVA", "java")
-    with tempfile.TemporaryDirectory(prefix="quote-ai-runtime-", dir=ROOT.parent.parent if os.name == "nt" else None) as tmp:
-        temp = Path(tmp)
-        (temp / "out").mkdir()
-        files = []
-        for name, text in STUBS.items():
-            path = temp / name
-            path.write_text(text, encoding="utf-8")
-            files.append(path)
-        sources = [BASE / "QuoteAiTrigger.kt", BASE / "QuoteAiRuntime.kt",
-                   ROOT / "app/src/main/java/t/mma/hooks/api/model/WeChatMessage.kt",
-                   ROOT / "app/src/main/java/t/mma/hooks/api/model/WeChatMessageTypes.kt"]
-        cp = str(libraries / "*")
-        subprocess.run([java, "-cp", cp, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-no-stdlib", "-no-reflect",
-                        "-classpath", str(stdlib), "-d", str(temp / "out"), *map(str, sources+files)], check=True)
-        subprocess.run([java,"-cp",os.pathsep.join([str(temp/"out"),str(stdlib)]),
-                        "t.mma.hooks.items.quoteai.MainKt",str(temp/"cache")],check=True)
-    feature = (BASE/"QuoteAiFeature.kt").read_text(encoding="utf-8")
-    assert "changes.subscribe" in feature and "change.isInsert()" in feature
-    assert "message().observe()" not in feature and "MessageMenu" not in feature
-    print("PASS one insert-only observation source, no message menu")
+def main() -> None:
+    java, libraries, stdlib = compiler_tools()
+    checked = list(dict.fromkeys(SOURCES + sorted(BASE.glob("*.kt")) + [ROOT / "app/src/main/java/t/mma/ui/miuix/QuoteAiMiuixPage.kt"]))
+    before = source_hashes(checked)
+    temp_root = Path(os.environ.get("HCHAT_TEST_TMP", str(ROOT.parent.parent)))
+    try:
+        with tempfile.TemporaryDirectory(prefix=".quote-runtime-", dir=temp_root) as td:
+            temp = Path(td)
+            (temp / "out").mkdir()
+            fixtures = []
+            for name, text in STUBS.items():
+                path = temp / name
+                path.write_text(text, encoding="utf-8")
+                fixtures.append(path)
+            arguments = ["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-nowarn",
+                         "-classpath", str(stdlib), "-d", str(temp / "out"), *map(str, SOURCES + fixtures)]
+            argfile = temp / "compile.args"
+            argfile.write_text("\n".join('"' + arg.replace("\\", "/").replace('"', '\\"') + '"' for arg in arguments), encoding="utf-8")
+            subprocess.run([java, "-Xmx384m", "-cp", str(libraries / "*"), "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
+                            "@" + str(argfile)], check=True, timeout=90)
+            subprocess.run([java, "-cp", os.pathsep.join([str(temp / "out"), str(stdlib)]),
+                            "t.mma.hooks.items.quoteai.MainKt", str(temp / "cache")], check=True, timeout=90)
+        feature = (BASE / "QuoteAiFeature.kt").read_text(encoding="utf-8")
+        assert "changes.subscribe" in feature and "change.isInsert()" in feature
+        assert "message().observe()" not in feature and "MessageMenu" not in feature
+        print("PASS one insert-only observation source, no message menu")
+    finally:
+        after = source_hashes(checked)
+        changed = [name for name in before if before[name] != after[name]]
+        if changed:
+            raise RuntimeError("Production sources changed during regression; rerun required: " + ", ".join(changed))
+        digest = hashlib.sha256("\n".join(f"{name}:{value}" for name, value in sorted(after.items())).encode()).hexdigest()
+        print(f"PASS production SHA256 unchanged: {digest} ({len(after)} sources)")
 
 
 if __name__ == "__main__":

@@ -30,18 +30,32 @@ open class Context { open val applicationContext: Context? get() = this }
 ''',
     "Storage.kt": r'''package t.mma.preferences
 import android.content.Context
-object HchatStorage { fun preferences(c:Context,name:String)=Preferences() }
-class Preferences {
-    fun getString(key:String, fallback:String?):String?=fallback
-    fun getBoolean(key:String, fallback:Boolean)=fallback
-    fun getInt(key:String, fallback:Int)=fallback
-    fun edit()=Editor()
+object HchatStorage {
+    private val stores=mutableMapOf<String,Preferences>()
+    fun preferences(c:Context,name:String)=stores.getOrPut(name) { Preferences() }
+    fun reset() { stores.clear() }
 }
-class Editor {
-    fun putString(key:String,value:String?)=this
-    fun putBoolean(key:String,value:Boolean)=this
-    fun putInt(key:String,value:Int)=this
-    fun commit()=true
+class Preferences {
+    val values=linkedMapOf<String,Any>()
+    var commits=0
+    var commitResult=true
+    fun contains(key:String)=values.containsKey(key)
+    fun getString(key:String, fallback:String?):String?=values[key] as? String ?: fallback
+    fun getBoolean(key:String, fallback:Boolean)=values[key] as? Boolean ?: fallback
+    fun getInt(key:String, fallback:Int)=values[key] as? Int ?: fallback
+    fun edit()=Editor(this)
+}
+class Editor(private val preferences:Preferences) {
+    private val changes=linkedMapOf<String,Any?>()
+    fun putString(key:String,value:String?)=apply { changes[key]=value }
+    fun putBoolean(key:String,value:Boolean)=apply { changes[key]=value }
+    fun putInt(key:String,value:Int)=apply { changes[key]=value }
+    fun commit():Boolean {
+        preferences.commits++
+        if(!preferences.commitResult) return false
+        changes.forEach { (key,value) -> if(value==null) preferences.values.remove(key) else preferences.values[key]=value }
+        return true
+    }
 }
 ''',
     "Base64.kt": r'''package android.util
@@ -116,23 +130,23 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import javax.imageio.ImageIO
 
-private const val SECRET="sk-regression-KEEP-PRIVATE"
-private const val SYSTEM="系统提示：保持精确"
-private const val QUESTION="请分析这条引用"
-private const val QUOTED="引用甲\n引用乙"
-private val FAILURES=mutableListOf<String>()
-private var checks=0
-private var cases=0
-private var verbose=false
-private lateinit var root:File
-private lateinit var sourceImage:File
-private lateinit var png:ByteArray
-private lateinit var b64:String
-private val client=QuoteAiClient()
-private fun expect(value:Boolean,message:String) { checks++;check(value) { message } }
-private fun eq(actual:Any?,expected:Any?,label:String) { expect(actual==expected,"$label: expected=$expected actual=$actual") }
-private fun redact(text:String)=text.replace(SECRET,"[REDACTED]")
-private fun test(name:String,filter:String,block:()->Unit) {
+internal const val SECRET="sk-regression-KEEP-PRIVATE"
+internal const val SYSTEM="系统提示：保持精确"
+internal const val QUESTION="请分析这条引用"
+internal const val QUOTED="引用甲\n引用乙"
+internal val FAILURES=mutableListOf<String>()
+internal var checks=0
+internal var cases=0
+internal var verbose=false
+internal lateinit var root:File
+internal lateinit var sourceImage:File
+internal lateinit var png:ByteArray
+internal lateinit var b64:String
+internal val client=QuoteAiClient()
+internal fun expect(value:Boolean,message:String) { checks++;check(value) { message } }
+internal fun eq(actual:Any?,expected:Any?,label:String) { expect(actual==expected,"$label: expected=$expected actual=$actual") }
+internal fun redact(text:String)=text.replace(SECRET,"[REDACTED]")
+internal fun test(name:String,filter:String,block:()->Unit) {
     if(!name.contains(filter,true)) return
     cases++
     try { block();println("PASS $name") }
@@ -142,11 +156,11 @@ private fun test(name:String,filter:String,block:()->Unit) {
         if(verbose) e.stackTrace.take(5).forEach { println("  at $it") }
     }
 }
-private data class Seen(val method:String,val path:String,val headers:Map<String,List<String>>,val bytes:ByteArray) {
+internal data class Seen(val method:String,val path:String,val headers:Map<String,List<String>>,val bytes:ByteArray) {
     fun header(name:String)=headers.entries.firstOrNull { it.key.equals(name,true) }?.value?.joinToString(",").orEmpty()
     fun json()=JSONObject(bytes.toString(Charsets.UTF_8))
 }
-private class LocalHttp(private val responder:(Seen)->Reply):AutoCloseable {
+internal class LocalHttp(private val responder:(Seen)->Reply):AutoCloseable {
     private val executor=Executors.newCachedThreadPool { runnable -> Thread(runnable,"quote-ai-http").apply { isDaemon=true } }
     private val server=HttpServer.create(InetSocketAddress("127.0.0.1",0),0)
     val requests=CopyOnWriteArrayList<Seen>()
@@ -172,19 +186,19 @@ private class LocalHttp(private val responder:(Seen)->Reply):AutoCloseable {
     }
     override fun close() { server.stop(0);executor.shutdownNow() }
 }
-private data class Reply(
+internal data class Reply(
     val bytes:ByteArray="{}".toByteArray(), val status:Int=200, val contentType:String="application/json",
     val headers:Map<String,String> = emptyMap(), val delayMs:Long=0, val disconnect:Boolean=false, val chunked:Boolean=false
 )
-private fun json(body:String,status:Int=200)=Reply(body.toByteArray(Charsets.UTF_8),status)
-private fun config(url:String,protocol:String="openai_chat",timeout:Int=3)=QuoteAiConfig(
+internal fun json(body:String,status:Int=200)=Reply(body.toByteArray(Charsets.UTF_8),status)
+internal fun config(url:String,protocol:String="openai_chat",timeout:Int=3)=QuoteAiConfig(
     baseUrl=url,apiKey=SECRET,protocol=protocol,model="test-model",imageProtocol="openai_images",
-    imageModel="edit-model",systemPrompt=SYSTEM,timeoutSeconds=timeout
+    imageModel="edit-model",systemPrompt=SYSTEM,timeoutSeconds=timeout,imageBaseUrl=url,imageApiKey=SECRET
 )
-private fun input(withImage:Boolean=false,edit:Boolean=false)=QuoteAiInput(QUESTION,QUOTED,if(withImage) sourceImage else null,edit)
-private fun output()=File(root,"result-${System.nanoTime()}").also { it.mkdirs() }
-private fun execute(config:QuoteAiConfig,input:QuoteAiInput=input())=client.execute(config,input,output())
-private fun failure(config:QuoteAiConfig,input:QuoteAiInput=input()):String {
+internal fun input(withImage:Boolean=false,edit:Boolean=false)=QuoteAiInput(QUESTION,QUOTED,if(withImage) sourceImage else null,edit)
+internal fun output()=File(root,"result-${System.nanoTime()}").also { it.mkdirs() }
+internal fun execute(config:QuoteAiConfig,input:QuoteAiInput=input())=client.execute(config,input,output())
+internal fun failure(config:QuoteAiConfig,input:QuoteAiInput=input()):String {
     val error=try { execute(config,input);null } catch(e:Throwable) { e }
     expect(error!=null,"expected execute failure")
     val reason=QuoteAiClient.failureReason(error!!,config)
@@ -193,8 +207,8 @@ private fun failure(config:QuoteAiConfig,input:QuoteAiInput=input()):String {
     expect(!reason.contains("http://") && !reason.contains("https://"),"failureReason leaked URL")
     return reason
 }
-private fun only(server:LocalHttp):Seen { eq(server.requests.size,1,"single HTTP request");return server.requests.single() }
-private fun auth(request:Seen,protocol:String) {
+internal fun only(server:LocalHttp):Seen { eq(server.requests.size,1,"single HTTP request");return server.requests.single() }
+internal fun auth(request:Seen,protocol:String) {
     eq(request.method,"POST","HTTP method")
     expect(request.header("Content-Type").startsWith("application/json"),"JSON Content-Type")
     when(protocol) {
@@ -211,19 +225,19 @@ private fun auth(request:Seen,protocol:String) {
         else -> eq(request.header("Authorization"),"Bearer $SECRET","OpenAI bearer")
     }
 }
-private fun prompt(text:String) {
+internal fun prompt(text:String) {
     expect(text.contains(QUESTION),"question sent")
     expect(text.contains(QUOTED),"full quoted text sent")
 }
-private fun dataUrl(value:String) {
+internal fun dataUrl(value:String) {
     expect(value.startsWith("data:image/png;base64,"),"PNG data URI")
     expect(Base64.getDecoder().decode(value.substringAfter(',')).contentEquals(png),"exact input image bytes")
 }
-private fun hasTexts(text:String,first:String="第一段",second:String="第二段") {
+internal fun hasTexts(text:String,first:String="第一段",second:String="第二段") {
     expect(text.contains(first) && text.contains(second),"all text segments preserved: $text")
     expect(text.indexOf(first)<text.indexOf(second),"text segment order preserved")
 }
-private fun images(result:QuoteAiResult,count:Int=1) {
+internal fun images(result:QuoteAiResult,count:Int=1) {
     eq(result.images.size,count,"image result count")
     result.images.forEach { file ->
         expect(file.isFile,"image saved to output directory")
@@ -232,19 +246,19 @@ private fun images(result:QuoteAiResult,count:Int=1) {
         expect(image!=null && image.width==3 && image.height==2,"saved image decodes with actual dimensions")
     }
 }
-private fun success(protocol:String)=when(protocol) {
+internal fun success(protocol:String)=when(protocol) {
     "openai_chat" -> """{"choices":[{"message":{"content":"第一段第二段"}}]}"""
     "openai_responses" -> """{"output":[{"type":"message","content":[{"type":"output_text","text":"第一段第二段"}]}]}"""
     "anthropic" -> """{"content":[{"type":"text","text":"第一段第二段"}]}"""
     else -> """{"candidates":[{"content":{"parts":[{"text":"第一段第二段"}]}}]}"""
 }
-private fun nativeSuffix(protocol:String)=when(protocol) {
+internal fun nativeSuffix(protocol:String)=when(protocol) {
     "openai_chat" -> "/v1/chat/completions"
     "openai_responses" -> "/v1/responses"
     "anthropic" -> "/v1/messages"
     else -> "/v1beta/models/test-model:generateContent"
 }
-private fun runCases(filter:String) {
+internal fun runCases(filter:String) {
     for(protocol in listOf("openai_chat","openai_responses","anthropic","gemini")) {
         for(withImage in listOf(false,true)) test("$protocol ${if(withImage) "image" else "text"} native path headers body",filter) {
             LocalHttp { json(success(protocol)) }.use { server ->
@@ -512,6 +526,7 @@ fun main(args:Array<String>) {
     png=ByteArrayOutputStream().also { ImageIO.write(image,"png",it) }.toByteArray();image.flush()
     b64=Base64.getEncoder().encodeToString(png);sourceImage=File(root,"input.png").also { it.writeBytes(png) }
     runCases(filter)
+    runV2Cases(filter)
     expect(cases>0,"case filter matched tests")
     println("RESULT quote AI production client: $cases cases, $checks assertions, ${FAILURES.size} failures")
     if(FAILURES.isNotEmpty()) throw AssertionError(FAILURES.joinToString("\n"))
@@ -568,6 +583,7 @@ def main() -> None:
             path = temp / name
             path.write_text(text, encoding="utf-8")
             fixtures.append(path)
+        fixtures.append(ROOT / "scripts/quote_ai_client_v2_fixture.kt")
         sources = [SOURCE / "QuoteAiClient.kt", SOURCE / "QuoteAiModels.kt"]
         before = {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
         print("Compiling production QuoteAiClient.kt and QuoteAiModels.kt with real OkHttp/okio/org.json", flush=True)
