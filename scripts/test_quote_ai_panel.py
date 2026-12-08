@@ -7,6 +7,7 @@ against the existing Android platform JAR. No screenshot or device result is cla
 """
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 import runpy
@@ -260,7 +261,7 @@ def source_contracts() -> None:
     assert "worker.shutdownNow()" in decoder and "main.removeCallbacksAndMessages(null)" in decoder
 
 
-def main() -> None:
+def run_regression() -> None:
     source_contracts()
     java, lib, std = compiler_tools()
     android = sdk_path()
@@ -287,6 +288,22 @@ def main() -> None:
             assert (sdk / "t/mma/hooks/items/quoteai" / (name + ".class")).is_file(), name
     print("PASS panel real-Android SDK typecheck: TaskPanel/CompareView/Bitmaps/production policy + TaskState; Dialog, Canvas clipping, touch/accessibility, ValueAnimator, window, Activity lifecycle and EditText APIs")
     print("Boundary: executable production policy/decoder tests use deterministic BitmapFactory/Handler doubles; SDK UI signatures are real; no Gradle, APK, R8, software screenshot or device run")
+
+
+def main() -> None:
+    checked = [BASE / name for name in ("QuoteAiTaskState.kt", "QuoteAiPanelLogic.kt", "QuoteAiPanelBitmaps.kt",
+                                       "QuoteAiCompareView.kt", "QuoteAiTaskPanel.kt")]
+    hashes = lambda: {str(path.relative_to(REPO)): hashlib.sha256(path.read_bytes()).hexdigest() for path in checked}
+    before = hashes()
+    try:
+        run_regression()
+    finally:
+        after = hashes()
+        changed = [name for name in before if before[name] != after[name]]
+        if changed:
+            raise RuntimeError("Production sources changed during panel regression; rerun required: " + ", ".join(changed))
+        digest = hashlib.sha256("\n".join(f"{name}:{value}" for name, value in sorted(after.items())).encode()).hexdigest()
+        print(f"PASS panel production SHA256 unchanged: {digest} ({len(after)} sources)")
 
 
 if __name__ == "__main__":

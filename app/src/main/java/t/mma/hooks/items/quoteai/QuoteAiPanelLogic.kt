@@ -10,6 +10,24 @@ internal object QuoteAiCompareGeometry {
     }
 
     data class Wipe(val original: Bounds, val result: Bounds, val dividerX: Float)
+    data class Size(val width: Int, val height: Int)
+
+    /** Window caps include the complete task surface, not only the image. */
+    fun windowLimit(available: Int): Int = (available.coerceAtLeast(1).toLong() * 9L / 10L)
+        .coerceAtLeast(1L).toInt()
+
+    /** Aspect-fit the image into the budget; a pending preview uses a 4:3 placeholder. */
+    fun previewSize(imageWidth: Int, imageHeight: Int, maxWidth: Int, maxHeight: Int): Size {
+        val sourceWidth = if (imageWidth > 0 && imageHeight > 0) imageWidth.toDouble() else 4.0
+        val sourceHeight = if (imageWidth > 0 && imageHeight > 0) imageHeight.toDouble() else 3.0
+        val width = maxWidth.coerceAtLeast(1)
+        val height = maxHeight.coerceAtLeast(1)
+        return if (width * sourceHeight <= height * sourceWidth) {
+            Size(width, (width * sourceHeight / sourceWidth).toInt().coerceIn(1, height))
+        } else {
+            Size((height * sourceWidth / sourceHeight).toInt().coerceIn(1, width), height)
+        }
+    }
 
     fun fitCenter(width: Int, height: Int, frame: Bounds): Bounds {
         if (width <= 0 || height <= 0 || frame.width <= 0f || frame.height <= 0f) {

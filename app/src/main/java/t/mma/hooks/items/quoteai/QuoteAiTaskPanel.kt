@@ -46,7 +46,7 @@ internal class QuoteAiTaskPanel private constructor(
     private val neutralColor = if (dark) 0x2effffff else 0x24506487
     private val state = QuoteAiPanelState(initial)
     private val dialog = Dialog(activity, android.R.style.Theme_Material_Light_Dialog_NoActionBar)
-    private val content = LinearLayout(activity)
+    private val content = PreviewContent(activity)
     private val scroll = BoundedScroll(activity)
     private val title = label("引用问 AI", 21f, true)
     private val description = label("", 15f)
@@ -82,6 +82,7 @@ internal class QuoteAiTaskPanel private constructor(
         else {
             if (original) compare.setOriginal(bitmap) else compare.setResult(bitmap)
             updateSendButton()
+            updateBounds()
         }
     }
     private val geometryListener = ViewTreeObserver.OnGlobalLayoutListener { updateBounds() }
@@ -282,6 +283,7 @@ internal class QuoteAiTaskPanel private constructor(
         resultEditor.isEnabled = task.phase == QuoteAiTaskPhase.READY && !isSending
         cancelButton.text = if (isSending) "取消剩余" else "取消"
         updateSendButton()
+        updateBounds()
     }
 
     private fun updateSendButton() {
@@ -327,35 +329,87 @@ internal class QuoteAiTaskPanel private constructor(
         content.requestFocus()
     }
 
-    private fun dialogWidth(): Int {
+    private fun visibleSize(): QuoteAiCompareGeometry.Size {
         activity.window.decorView.getWindowVisibleDisplayFrame(frame)
-        val width = if (frame.width() > 0) frame.width() else activity.resources.displayMetrics.widthPixels
-        return minOf((width - dp(28)).coerceAtLeast(1), dp(520))
+        val metrics = activity.resources.displayMetrics
+        return QuoteAiCompareGeometry.Size(
+            (if (frame.width() > 0) frame.width() else metrics.widthPixels).coerceAtMost(metrics.widthPixels).coerceAtLeast(1),
+            (if (frame.height() > 0) frame.height() else metrics.heightPixels).coerceAtMost(metrics.heightPixels).coerceAtLeast(1))
+    }
+
+    private fun dialogWidth(): Int {
+        val visible = visibleSize()
+        val maximumWidth = QuoteAiCompareGeometry.windowLimit(visible.width)
+        if (!state.snapshot.imageTask) return minOf(maximumWidth, dp(520))
+        val maximumHeight = QuoteAiCompareGeometry.windowLimit(visible.height)
+        return content.preferredWidth(maximumWidth, maximumHeight)
     }
 
     private fun updateBounds() {
         if (disposed || !dialog.isShowing) return
-        activity.window.decorView.getWindowVisibleDisplayFrame(frame)
-        val height = if (frame.height() > 0) frame.height() else activity.resources.displayMetrics.heightPixels
-        val availableHeight = (height - dp(28)).coerceAtLeast(1)
-        val width = dialogWidth()
+        val visible = visibleSize()
+        val availableHeight = QuoteAiCompareGeometry.windowLimit(visible.height)
         if (lastMaxHeight != availableHeight) {
             lastMaxHeight = availableHeight
             scroll.maxHeight = availableHeight
+            content.heightBudget = availableHeight
             scroll.requestLayout()
         }
+        val width = dialogWidth()
         if (lastWidth != width) {
             lastWidth = width
             dialog.window?.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
     }
 
+    /** Measure real text/buttons first, then aspect-fit the image into the remaining budget. */
+    private inner class PreviewContent(activity: Activity) : LinearLayout(activity) {
+        var heightBudget = QuoteAiCompareGeometry.windowLimit(activity.resources.displayMetrics.heightPixels)
+        private var measuring = false
+
+        private fun measuredChrome(width: Int): Int {
+            compare.setPreviewHeightLimit(1, relayout = false)
+            imageSection.forceLayout()
+            super.onMeasure(View.MeasureSpec.makeMeasureSpec(width.coerceAtLeast(1), View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+            return (measuredHeight - compare.measuredHeight).coerceAtLeast(0)
+        }
+
+        fun preferredWidth(maxWidth: Int, maxHeight: Int): Int {
+            heightBudget = maxHeight.coerceAtLeast(1)
+            if (measuring || imageSection.visibility != View.VISIBLE) return maxWidth
+            measuring = true
+            try {
+                val chrome = measuredChrome(maxWidth)
+                val padding = paddingLeft + paddingRight
+                val fitted = compare.previewSize((maxWidth - padding).coerceAtLeast(1), (maxHeight - chrome).coerceAtLeast(1))
+                val minimumWidth = minOf(maxWidth, dp(280))
+                val width = (fitted.width + padding).coerceIn(minimumWidth, maxWidth)
+                // Never leave a probe measurement on children; final width gets a full measure.
+                onMeasure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+                return width
+            } finally { measuring = false }
+        }
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            if (imageSection.visibility == View.VISIBLE) {
+                val width = View.MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(1)
+                val chrome = measuredChrome(width)
+                compare.setPreviewHeightLimit((heightBudget - chrome).coerceAtLeast(1), relayout = false)
+                imageSection.forceLayout()
+            }
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        }
+    }
+
     private inner class BoundedScroll(activity: Activity) : ScrollView(activity) {
-        var maxHeight = (activity.resources.displayMetrics.heightPixels - dp(28)).coerceAtLeast(1)
+        var maxHeight = QuoteAiCompareGeometry.windowLimit(activity.resources.displayMetrics.heightPixels)
         init { isFillViewport = false; isVerticalScrollBarEnabled = false; clipToPadding = false }
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             val specHeight = if (View.MeasureSpec.getMode(heightMeasureSpec) == View.MeasureSpec.UNSPECIFIED) maxHeight
                 else minOf(maxHeight, View.MeasureSpec.getSize(heightMeasureSpec))
+            content.heightBudget = specHeight.coerceAtLeast(1)
             super.onMeasure(widthMeasureSpec, View.MeasureSpec.makeMeasureSpec(specHeight.coerceAtLeast(1), View.MeasureSpec.AT_MOST))
         }
     }

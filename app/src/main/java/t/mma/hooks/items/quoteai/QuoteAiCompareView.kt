@@ -38,6 +38,21 @@ internal class QuoteAiCompareView(context: Context) : View(context) {
     private var lastReady = false
 
     val hasResult: Boolean get() = result?.isRecycled == false
+    var maxPreviewHeight: Int = resources.displayMetrics.heightPixels
+        private set
+
+    fun setPreviewHeightLimit(pixels: Int, relayout: Boolean = true) {
+        val next = pixels.coerceAtLeast(1)
+        if (maxPreviewHeight != next) {
+            maxPreviewHeight = next
+            if (relayout) requestLayout() else forceLayout()
+        }
+    }
+
+    fun previewSize(maxWidth: Int, maxHeight: Int): QuoteAiCompareGeometry.Size {
+        val image = original?.takeUnless { it.isRecycled } ?: result?.takeUnless { it.isRecycled }
+        return QuoteAiCompareGeometry.previewSize(image?.width ?: 0, image?.height ?: 0, maxWidth, maxHeight)
+    }
 
     init {
         isFocusable = true
@@ -50,6 +65,8 @@ internal class QuoteAiCompareView(context: Context) : View(context) {
         if (motion.released) { recycle(bitmap); return }
         if (original !== bitmap) { recycle(original); original = bitmap }
         updateDescription()
+        if (width > 0 && height > 0) updateFrame()
+        requestLayout()
         invalidate()
     }
 
@@ -57,6 +74,8 @@ internal class QuoteAiCompareView(context: Context) : View(context) {
         if (motion.released) { recycle(bitmap); return }
         if (result !== bitmap) { recycle(result); result = bitmap }
         updateDescription()
+        if (width > 0 && height > 0) updateFrame()
+        requestLayout()
         invalidate()
     }
 
@@ -132,17 +151,30 @@ internal class QuoteAiCompareView(context: Context) : View(context) {
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val width = resolveSize((300 * density).toInt(), widthMeasureSpec)
-        val desiredHeight = (width * .86f).toInt().coerceIn((160 * density).toInt(), (310 * density).toInt())
+        val width = resolveSize((300 * density).toInt(), widthMeasureSpec).coerceAtLeast(1)
+        val heightBound = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) maxPreviewHeight
+            else minOf(maxPreviewHeight, MeasureSpec.getSize(heightMeasureSpec)).coerceAtLeast(1)
+        val inset = (density * 2).toInt()
+        val size = previewSize((width - paddingLeft - paddingRight - inset).coerceAtLeast(1),
+            (heightBound - paddingTop - paddingBottom - inset).coerceAtLeast(1))
+        val desiredHeight = (size.height + paddingTop + paddingBottom + inset).coerceAtMost(heightBound)
         setMeasuredDimension(width, resolveSize(desiredHeight, heightMeasureSpec))
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
+        updateFrame()
+    }
+
+    private fun updateFrame() {
         val inset = density
-        frame.set(paddingLeft + inset, paddingTop + inset,
-            (w - paddingRight - inset).coerceAtLeast(paddingLeft + inset),
-            (h - paddingBottom - inset).coerceAtLeast(paddingTop + inset))
+        val availableWidth = (width - paddingLeft - paddingRight - inset * 2).coerceAtLeast(1f)
+        val availableHeight = (height - paddingTop - paddingBottom - inset * 2).coerceAtLeast(1f)
+        val image = original?.takeUnless { it.isRecycled } ?: result?.takeUnless { it.isRecycled }
+        val fitted = QuoteAiCompareGeometry.fitCenter(image?.width ?: 4, image?.height ?: 3,
+            QuoteAiCompareGeometry.Bounds(paddingLeft + inset, paddingTop + inset,
+                paddingLeft + inset + availableWidth, paddingTop + inset + availableHeight))
+        frame.set(fitted.left, fitted.top, fitted.right, fitted.bottom)
         outline.reset()
         outline.addRoundRect(frame, 20 * density, 20 * density, Path.Direction.CW)
     }
@@ -205,12 +237,20 @@ internal class QuoteAiCompareView(context: Context) : View(context) {
         paint.strokeWidth = 2 * density
         canvas.drawLine(divider, frame.top, divider, frame.bottom, paint)
         val y = frame.centerY()
-        paint.color = 0xf2f3f5fa.toInt()
+        paint.color = Color.WHITE
         canvas.drawCircle(divider, y, 17 * density, paint)
-        paint.color = 0xff373d4d.toInt()
+        paint.color = Color.BLACK
         paint.strokeWidth = 1.7f * density
         paint.strokeCap = Paint.Cap.ROUND
-        for (offset in listOf(-4f, 4f)) canvas.drawLine(divider + offset * density, y - 5 * density, divider + offset * density, y + 5 * density, paint)
+        // Reference handle: two inward arrows on offset rows, inside a white disc.
+        val upper = y - 3 * density
+        val lower = y + 3 * density
+        canvas.drawLine(divider + 7 * density, upper, divider + density, upper, paint)
+        canvas.drawLine(divider + density, upper, divider + 4 * density, upper - 3 * density, paint)
+        canvas.drawLine(divider + density, upper, divider + 4 * density, upper + 3 * density, paint)
+        canvas.drawLine(divider - 7 * density, lower, divider - density, lower, paint)
+        canvas.drawLine(divider - density, lower, divider - 4 * density, lower - 3 * density, paint)
+        canvas.drawLine(divider - density, lower, divider - 4 * density, lower + 3 * density, paint)
     }
 
     private fun drawBusy(canvas: Canvas) {
