@@ -235,6 +235,7 @@ import t.mma.hooks.items.chattime.ChatTimeStyleSettings
 import t.mma.hooks.items.conversationgroup.ConversationGroup
 import t.mma.hooks.items.conversationgroup.ConversationGroupFeature
 import t.mma.hooks.items.conversationanalysis.ConversationAnalysisFeature
+import t.mma.hooks.items.quoteai.QuoteAiFeature
 import t.mma.hooks.items.conversationgroup.ConversationGroupPickerSupport
 import t.mma.hooks.items.conversationgroup.ConversationGroupRuntime
 import t.mma.hooks.items.conversationgroup.ConversationGroupStore
@@ -2030,6 +2031,11 @@ internal fun featureSubSearchTerms(featureId: String): List<String> {
         )
         GroupMemberHistorySettingsProvider.FEATURE_ID -> listOf("历史发言记录", "群成员历史发言", "群成员资料")
         AtAllNotificationBlockFeature.ID -> listOf("屏蔽艾特所有人", "屏蔽@所有人", "艾特全体", "通知拦截")
+        QuoteAiFeature.ID -> listOf(
+            "引用问AI", "引用问 AI", "引用消息", "#豆包", "触发关键词", "问题", "改图要求", "图片编辑", "识图",
+            "API站点", "API密钥", "聊天协议", "聊天模型", "图片协议", "图片模型", "系统提示词", "请求超时",
+            "OpenAI", "Responses", "Anthropic", "Gemini"
+        )
         QuoteDeleteClearFeature.ID -> listOf("删除键清引用", "清除引用", "引用消息", "删除引用")
         EmojiSaveFeature.ID -> listOf("保存表情", "表情保存", "动画表情", "长按菜单", "本地文件")
         SwipeQuoteFeature.ID -> listOf("滑动手势", "左滑引用", "右滑复读", "长按复读", "菜单复读", "+1", "复读语音", "语音时长", "滑动距离")

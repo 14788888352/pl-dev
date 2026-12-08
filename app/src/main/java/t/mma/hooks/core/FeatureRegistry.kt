@@ -81,6 +81,7 @@ import t.mma.hooks.items.profileid.ProfileIdFeature
 import t.mma.hooks.items.profileid.ProfileAddTimeFeature
 import t.mma.hooks.items.protobuf.ProtobufPacketFeature
 import t.mma.hooks.items.quoteclear.QuoteDeleteClearFeature
+import t.mma.hooks.items.quoteai.QuoteAiFeature
 import t.mma.hooks.items.quickcontactedit.QuickContactEditFeature
 import t.mma.hooks.items.quickmoments.QuickMomentsFeature
 import t.mma.hooks.items.quickread.QuickMarkReadFeature
@@ -177,6 +178,7 @@ object FeatureRegistry {
             .register(TextVoiceFeature())
             .register(ZombieCheckFeature())
             .register(WeChatKeepAliveFeature())
+            .register(QuoteAiFeature())
             .register(QuoteDeleteClearFeature())
             .register(SwipeQuoteFeature())
             .register(AudioTransformFeature())

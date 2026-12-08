@@ -239,6 +239,7 @@ import t.mma.hooks.items.transparentavatar.UploadTransparentAvatarFeature
 import t.mma.hooks.items.conversationgroup.ConversationGroup
 import t.mma.hooks.items.conversationgroup.ConversationGroupFeature
 import t.mma.hooks.items.conversationanalysis.ConversationAnalysisFeature
+import t.mma.hooks.items.quoteai.QuoteAiFeature
 import t.mma.hooks.items.conversationanalysis.ConversationAnalysisSettings
 import t.mma.hooks.items.conversationgroup.ConversationGroupPickerSupport
 import t.mma.hooks.items.conversationgroup.ConversationGroupRuntime
@@ -1163,6 +1164,7 @@ internal fun FeatureSettingsPage(
         ZombieCheckFeature.ID -> ZombieCheckMiuixPage(context, provider, onBack)
         QQMusicOrderFeature.ID -> QQMusicOrderMiuixPage(context, provider, onBack)
         WeChatKeepAliveFeature.ID -> WeChatKeepAliveMiuixPage(context, provider, onBack)
+        QuoteAiFeature.ID -> QuoteAiMiuixPage(context, provider, onBack)
         QuoteDeleteClearFeature.ID -> QuoteDeleteClearMiuixPage(context, provider, onBack)
         EmojiSaveFeature.ID -> EmojiSaveMiuixPage(context, provider, onBack)
         SwipeQuoteFeature.ID -> SwipeQuoteMiuixPage(context, provider, onBack)
