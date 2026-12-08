@@ -167,6 +167,10 @@ def main() -> None:
     hashes = lambda: {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in checked}
     before = hashes()
     auto = checked[-1].read_text(encoding="utf-8")
+    image_api = (BASE / "hooks/api/media/WeChatImageApi.java").read_text(encoding="utf-8")
+    assert "KavaReflector.invokeOrThrow(build, request)" in image_api
+    assert "dexFinder.marsCdnStartDownloadMethod" in image_api and "KavaReflector.invokeOrThrow(" in image_api
+    assert 'if (method == null) throw new NoSuchMethodException("C2CDownloadRequest." + name)' in image_api
     assert 'installNativeDownload(context)' in auto
     assert 'isDownloadedForMessage(message, false)' in auto and 'downloadForMessage(message, false)' in auto
     assert 'MicroMsg.NetSceneGetMsgImg' not in auto and 'FROM ImgInfo2' not in auto

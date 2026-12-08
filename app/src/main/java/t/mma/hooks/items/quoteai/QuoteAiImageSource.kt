@@ -15,7 +15,12 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal object QuoteAiImageSource {
     private const val LIMIT = 20L * 1024 * 1024
 
-    fun prepare(message: WeChatMessage, directory: File, onProgress: (String) -> Unit = {}): File {
+    fun prepare(
+        message: WeChatMessage,
+        directory: File,
+        onProgress: (String) -> Unit = {},
+        quotedImageContent: String = ""
+    ): File {
         checkInterrupted()
         val api = WeChatApis.media()?.images() ?: throw IOException("原图接口未就绪，请稍后重试")
         val image = message.getImageMsg()
@@ -23,10 +28,12 @@ internal object QuoteAiImageSource {
         if (expectedLength > LIMIT) throw ImageTooLargeException()
         if (!directory.isDirectory && !directory.mkdirs()) throw IOException("原图缓存目录创建失败")
         var native = if (message.msgId > 0) WeChatApis.database()?.nativeMessageById(message.msgId) else null
+        var verifiedOriginalLength = expectedLength
         fun nativeSnapshot(): File? {
             checkInterrupted()
             val completeLength = if (message.msgId > 0) api.originalLengthForMessage(message) else 0L
             if (completeLength > LIMIT) throw ImageTooLargeException()
+            if (completeLength > 0 && verifiedOriginalLength <= 0) verifiedOriginalLength = completeLength
             // XML hdlength can prove an already complete file even while HD metadata is absent/stale.
             // Without it, only a completed HD parent (or an outgoing source) certifies the image.
             if (expectedLength <= 0 && completeLength <= 0 && !message.isOutgoing()) return null
@@ -48,9 +55,23 @@ internal object QuoteAiImageSource {
             return null
         }
         nativeSnapshot()?.let { return it }
+        // Reuse exact-length local files named by the message or quoted XML before starting a download.
+        // Incoming image paths are accepted only when XML/native metadata proves the full image length.
         if (message.isOutgoing() && message.imagePath.isNotBlank()) {
-            val source = File(message.imagePath)
+            val source = File(message.imagePath.trim())
             if (source.isAbsolute) snapshot(source, directory, expectedLength)?.let { return it }
+        }
+        val quotedPathTokens = LinkedHashSet<String>()
+        addImagePathTokens(quotedPathTokens, message.content)
+        addImagePathTokens(quotedPathTokens, message.bodyContent())
+        addImagePathTokens(quotedPathTokens, quotedImageContent)
+        val quotedOriginalLength = verifiedOriginalLength
+        if (quotedOriginalLength > 0) for (token in quotedPathTokens) {
+            checkInterrupted()
+            val direct = File(token)
+            if (direct.isAbsolute) snapshot(direct, directory, quotedOriginalLength)?.let { return it }
+            val resolved = api.resolveOriginalPathToken(token).takeIf { it.isNotBlank() }
+            if (resolved != null) snapshot(File(resolved), directory, quotedOriginalLength)?.let { return it }
         }
 
         checkInterrupted()
@@ -111,6 +132,16 @@ internal object QuoteAiImageSource {
             // Native scenes own WeChat's cache. Only our CDN file/snapshot belongs to this task;
             // a late CDN callback also removes its output after cancellation, timeout or native win.
             downloaded?.delete()
+        }
+    }
+
+    private fun addImagePathTokens(target: MutableSet<String>, xml: String) {
+        if (xml.isBlank()) return
+        val unescaped = xml.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"")
+            .replace("&apos;", "'").replace("&amp;", "&")
+        for (source in listOf(xml, unescaped)) {
+            WeChatMessage.xmlAttr(source, "imgpath").trim().takeIf { it.isNotBlank() }?.let(target::add)
+            WeChatMessage.xmlTag(source, "imgpath").trim().takeIf { it.isNotBlank() }?.let(target::add)
         }
     }
 

@@ -33,7 +33,8 @@ private fun msg(path: String = "THUMBNAIL://message-token", send: Int = 0, big: 
     "<msg><img md5=\"image-md5\" cdnbigimgurl=\"$big\" cdnmidimgurl=\"$mid\" cdnthumburl=\"thumbnail-cdn\" aeskey=\"$key\" hdlength=\"$hd\" length=\"${thumbnail.size}\" /></msg>",
     path, "", "", 0
 )
-private fun prepare(message: WeChatMessage, output: File = directory()) = QuoteAiImageSource.prepare(message, output)
+private fun prepare(message: WeChatMessage, output: File = directory(), quotedContent: String = "") =
+    QuoteAiImageSource.prepare(message, output, quotedImageContent = quotedContent)
 private fun bytes(file: File, expected: ByteArray = original) {
     expect(file.isFile, "prepared image exists")
     expect(file.readBytes().contentEquals(expected), "prepared snapshot retains every source byte unchanged")
@@ -48,8 +49,8 @@ private fun oneDownload(length: Int = original.size) {
     eq(request.md5, "image-md5", "original md5")
     eq(api.tokenCalls, 0, "medium/thumbnail resolver never called")
 }
-private fun failure(message: WeChatMessage, output: File = directory(), text: String = "原图"): Throwable {
-    val error = runCatching { prepare(message, output) }.exceptionOrNull()
+private fun failure(message: WeChatMessage, output: File = directory(), text: String = "原图", quotedContent: String = ""): Throwable {
+    val error = runCatching { prepare(message, output, quotedContent) }.exceptionOrNull()
     expect(error is IOException, "missing/invalid original produces a short IO failure")
     expect(error!!.message.orEmpty().contains(text), "failure explains $text: ${error.message}")
     expect(error.message.orEmpty().length <= 60, "failure stays short")
@@ -413,6 +414,36 @@ fun main(args: Array<String>) {
         bytes(prepare(msg(hd = 0)))
         oneDownload(0)
         eq(api.bestCalls, 0, "unknown hdlength never trusts incoming medium")
+    }
+    test("quoted XML absolute imgpath reuses exact original before CDN", filter) {
+        val source = file(original, "quoted-local-original")
+        val quoted = "<msg><img imgpath=\"${source.absolutePath}\" /></msg>"
+        bytes(prepare(msg(hd = original.size), quotedContent = quoted))
+        eq(api.requests.size, 0, "quoted local original avoids CDN")
+        eq(api.nativeRequests.size, 0, "transient quote avoids unrelated native download")
+    }
+    test("quoted XML imgpath tag reuses exact original before CDN", filter) {
+        val source = file(original, "quoted-tag-original")
+        val quoted = "<msg><img><imgpath>${source.absolutePath}</imgpath></img></msg>"
+        bytes(prepare(msg(hd = original.size), quotedContent = quoted))
+        eq(api.requests.size, 0, "quoted imgpath tag avoids CDN")
+        eq(api.tokenCalls, 0, "absolute image path needs no token resolver")
+    }
+    test("quoted XML escaped imgpath resolves native original token", filter) {
+        val source = file(original, "quoted-token-original")
+        api.originalTokenPath = source.absolutePath
+        val quoted = "&lt;msg&gt;&lt;img imgpath=&quot;original-vfs-token&quot; /&gt;&lt;/msg&gt;"
+        bytes(prepare(msg(hd = original.size), quotedContent = quoted))
+        eq(api.requests.size, 0, "resolved quoted original avoids CDN")
+        eq(api.originalTokenCalls, 1, "quoted VFS token resolves through original-only lookup")
+        eq(api.tokenCalls, 0, "generic medium/thumbnail resolver is bypassed")
+    }
+    test("quoted XML medium path cannot bypass missing HD length proof", filter) {
+        val medium = file(thumbnail, "quoted-medium")
+        val quoted = "<msg><img imgpath=\"${medium.absolutePath}\" /></msg>"
+        failure(msg(big = "", key = "", hd = 0), quotedContent = quoted)
+        eq(api.tokenCalls, 0, "unverified quoted medium token is not resolved")
+        eq(api.requests.size, 0, "missing original metadata fails without download")
     }
     test("native submission refusal still downloads original CDN", filter) {
         api.nativeReady = true;api.nativeSubmit = false

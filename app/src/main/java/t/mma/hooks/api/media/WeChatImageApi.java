@@ -615,20 +615,20 @@ public final class WeChatImageApi {
             callSetter(request, "setBizid", 1);
             callSetter(request, "setApptype", 1);
             Method build = KavaReflector.findMethod(request.getClass(), "build");
-            if (build != null) KavaReflector.invoke(build, request);
+            if (build != null) KavaReflector.invokeOrThrow(build, request);
 
             Object callback = Proxy.newProxyInstance(
                     dexFinder.marsCdnDownloadCallbackClass.getClassLoader(),
                     new Class<?>[]{dexFinder.marsCdnDownloadCallbackClass},
                     marsCallbackHandler(fileKey, callbackState));
-            Object result = KavaReflector.invoke(
+            Object result = KavaReflector.invokeOrThrow(
                     dexFinder.marsCdnStartDownloadMethod,
                     manager,
                     request,
                     callback);
             if (result instanceof Boolean) return (Boolean) result;
             if (result instanceof Number) return ((Number) result).intValue() >= 0;
-            return true;
+            throw new IllegalStateException("Mars CDN提交未返回状态");
         } catch (Throwable e) {
             log("Mars CDN提交异常: " + e.getClass().getSimpleName() + ": " + e.getMessage());
             callbackState.error(e.getClass().getSimpleName() + ": " + e.getMessage());
@@ -700,11 +700,10 @@ public final class WeChatImageApi {
         }
     }
 
-    private void callSetter(Object request, String name, Object value) {
+    private void callSetter(Object request, String name, Object value) throws Exception {
         Method method = KavaReflector.findCompatibleMethod(request.getClass(), name, value);
-        if (method != null) {
-            KavaReflector.invoke(method, request, value);
-        }
+        if (method == null) throw new NoSuchMethodException("C2CDownloadRequest." + name);
+        KavaReflector.invokeOrThrow(method, request, value);
     }
 
     private Object imageCdnReceiver(Method method) {

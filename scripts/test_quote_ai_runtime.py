@@ -171,7 +171,8 @@ class QuoteAiClient {
 }
 object QuoteAiImageSource {
  val prepared=CopyOnWriteArrayList<WeChatMessage>()
- fun prepare(message:WeChatMessage,dir:File,onProgress:(String)->Unit={}):File {prepared+=message;onProgress("正在自动下载引用原图");return File(dir,"quoted").also{it.writeText("original image")}}
+  val quotedContents=CopyOnWriteArrayList<String>()
+ fun prepare(message:WeChatMessage,dir:File,onProgress:(String)->Unit={},quotedImageContent:String=""):File {prepared+=message;quotedContents+=quotedImageContent;onProgress("正在自动下载引用原图");return File(dir,"quoted").also{it.writeText("original image")}}
 }
 ''',
     "Panel.kt": '''package t.mma.hooks.items.quoteai
@@ -220,9 +221,9 @@ fun until(label:String,condition:()->Boolean){
 }
 fun exception(label:String,action:()->Unit){var threw=false;try{action()}catch(e:IllegalArgumentException){threw=true};expect(threw,label)}
 fun quote(id:Long=++identity,title:String="#豆包 问题",out:Int=1,type:Int=1,
- time:Long=System.currentTimeMillis(),talker:String="source-chat",account:String="account-a")=WeChatMessage(
+ time:Long=System.currentTimeMillis(),talker:String="source-chat",account:String="account-a",quoteContent:String="quoted text")=WeChatMessage(
  id,0,49,1,out,time,talker,
- "<msg><appmsg><title><![CDATA[$title]]></title><type>57</type><refermsg><type>$type</type><svrid>88</svrid><content><![CDATA[quoted text]]></content></refermsg></appmsg></msg>",
+ "<msg><appmsg><title><![CDATA[$title]]></title><type>57</type><refermsg><type>$type</type><svrid>88</svrid><content><![CDATA[$quoteContent]]></content></refermsg></appmsg></msg>",
  "","","",0,"",account)
 fun original(talker:String="source-chat",account:String="account-a",svr:Long=88,type:Int=1,id:Long=900,out:Int=0)=
  WeChatMessage(id,svr,type,1,out,System.currentTimeMillis(),talker,"native original text","","","",0,"",account)
@@ -247,7 +248,7 @@ private fun withRuntime(name:String,action:(QuoteAiRuntime,Context)->Unit){
  WeChatApis.accountApi.id="account-a";WeChatApis.accountApi.fields.clear();WeChatApis.messages.storeApi.original=null
  WeChatApis.activityApi.value=Activity();WeChatApis.chatApi.talker="source-chat";QuoteAiSettings.enabled=true
  QuoteAiSettings.chatValue=QuoteAiSettings.DEFAULT_KEYWORD;QuoteAiSettings.imageValue=QuoteAiSettings.DEFAULT_IMAGE_KEYWORD
- QuoteAiTaskPanel.shown.clear();QuoteAiTaskPanel.reject=false;QuoteAiClient.plans.clear();QuoteAiClient.calls.clear();QuoteAiImageSource.prepared.clear()
+ QuoteAiTaskPanel.shown.clear();QuoteAiTaskPanel.reject=false;QuoteAiClient.plans.clear();QuoteAiClient.calls.clear();QuoteAiImageSource.prepared.clear();QuoteAiImageSource.quotedContents.clear()
  val context=Context(File(root,name).also{it.mkdirs()});val runtime=QuoteAiRuntime(context)
  try{action(runtime,context)}finally{
   sender.hook=null;QuoteAiClient.calls.forEach{it.release.countDown()};QuoteAiClient.plans.forEach{it.release.countDown()}
@@ -405,9 +406,10 @@ fun testFilterAndOriginal(){withRuntime("filter-original") {runtime,_ ->
 }}
 fun testImages(){withRuntime("images") {runtime,_ ->
  val p=plan(Plan(gated=true,result={dir->QuoteAiResult("caption",listOf(output(dir,"a.png"),output(dir,"b.png")))}))
- val ui=panel(runtime,quote(title="#豆饱 戴上红鼻子",type=3));entered(p)
+ val ui=panel(runtime,quote(title="#豆饱 戴上红鼻子",type=3,quoteContent="<msg><img imgpath=\"cached-original\" /></msg>"));entered(p)
  expect(p.input?.editImage==true&&p.input?.imageFile?.isFile==true&&!p.input!!.generateImage,"image edit input routed")
  expect(p.input?.quotedText=="[引用图片]"&&QuoteAiImageSource.prepared.size==1,"original image prepared once")
+  expect(QuoteAiImageSource.quotedContents.single().contains("imgpath="),"quoted image XML forwarded for direct path reuse")
  expect(ui.latest().originalImage==p.input?.imageFile,"original preview published")
  p.release.countDown();ready(runtime,ui);expect(images.sent.isEmpty()&&sender.sent.isEmpty(),"image READY never auto sends")
  ui.actions.send("",-1);ui.actions.send("",2);expect(images.sent.isEmpty(),"invalid image selections refused")
