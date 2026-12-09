@@ -70,8 +70,15 @@ def verify(settings, provider, groups, page, runtime, clicks, inspector, ui, fil
     assert 'onForward: ((VoicePanelAudio) -> Unit)? = null' in ui
     assert 'Modifier.size(46.dp).clip(CircleShape).background(' in ui
     assert 'Canvas(Modifier.size(24.dp)) { drawPlaybackGlyph(playing, blue) }' in ui
-    assert 'Canvas(Modifier.fillMaxWidth().height(40.dp)' in ui
-    assert 'PlaybackTimes(position, duration, secondary, Modifier.weight(1f))' in ui
+    assert 'Canvas(Modifier.weight(1f).height(40.dp).padding(horizontal = 12.dp)' in ui
+    assert 'PlaybackTimeline(position, duration, ready, blue, secondary, Modifier.weight(1f)) { seek(it) }' in ui
+    timeline = ui.split('@Composable private fun PlaybackTimeline(', 1)[1].split('@Composable private fun Divider(', 1)[0]
+    assert timeline.index('Text(positionText,') < timeline.index('Canvas(Modifier.weight(1f)') < timeline.index('Text(durationText,')
+    assert timeline.count('modifier = Modifier.width(slotWidth)') == 2
+    assert timeline.count('maxLines = 1, softWrap = false') >= 2
+    assert 'remember(durationText, timeStyle, textMeasurer)' in timeline and 'remember(position' not in timeline
+    assert 'inlineTimelineWidthPx(constraints.maxWidth, slotWidthPx,' in timeline
+    assert 'PlaybackTimes(' not in ui and 'timeSlotHeightPx(' not in ui
     assert ui.count('Action("转发", blue, canForward,') == 2
     assert 'Action("关闭",' not in ui
     assert 'onBackCompleted = close' in ui and '.clickable(onClick = close)' in ui
@@ -106,7 +113,9 @@ mutations = [(0, 'DEFAULT_TAKEOVER_ENABLE = false', 'DEFAULT_TAKEOVER_ENABLE = t
              (5, 'true else null', 'false else null'),
              (7, 'takeover = prefs.getBoolean', 'close(); takeover = prefs.getBoolean'),
              (7, 'if (value != takeover)', 'if (!value && takeover)'),
-             (7, 'Canvas(Modifier.fillMaxWidth().height(40.dp)', 'Canvas(Modifier.width(100.dp).height(40.dp)'),
+             (7, 'Canvas(Modifier.weight(1f).height(40.dp)', 'Canvas(Modifier.width(100.dp).height(40.dp)'),
+             (7, 'modifier = Modifier.width(slotWidth)', 'modifier = Modifier'),
+             (7, 'remember(durationText, timeStyle, textMeasurer)', 'remember(position, timeStyle, textMeasurer)'),
              (7, 'RoundedCornerShape(percent = 50)', 'RoundedCornerShape(0.dp)'),
              (10, '"voice_panel_takeover_enable"', '"voice_preview_enable"')]
 for index, before, after in mutations:
@@ -115,4 +124,4 @@ for index, before, after in mutations:
     try: verify(*changed)
     except AssertionError: pass
     else: raise AssertionError(f'Contract failed to reject mutation {index}: {before}')
-print('PASS voice takeover wiring: single default-off switch, first menu opt-in, verified five native entries, typed native suppression, panel/settings preference synchronization, nickname-only sender, centered Canvas glyph, stable dedicated track, bidirectional panel toggle, native menu accessors, capsules, save removal; 10 negative mutations rejected')
+print('PASS voice takeover wiring: single default-off switch, first menu opt-in, verified five native entries, typed native suppression, panel/settings preference synchronization, nickname-only sender, centered Canvas glyph, inline fixed-slot track, bidirectional panel toggle, native menu accessors, capsules, save removal; 12 negative mutations rejected')

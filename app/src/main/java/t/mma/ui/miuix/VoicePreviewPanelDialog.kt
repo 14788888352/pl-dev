@@ -11,6 +11,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -36,7 +37,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigationevent.NavigationEventInfo
@@ -334,18 +334,7 @@ object VoicePreviewPanelDialog {
                             Canvas(Modifier.size(24.dp)) { drawPlaybackGlyph(playing, blue) }
                         }
                         Spacer(Modifier.width(8.dp))
-                        PlaybackTimes(position, duration, secondary, Modifier.weight(1f))
-                    }
-                    // A dedicated full-width row: neither time label participates in track measurement.
-                    Canvas(Modifier.fillMaxWidth().height(40.dp).padding(horizontal = 12.dp)
-                        .pointerInput(ready, duration) {
-                            detectTapGestures { if (ready) seek(it.x / size.width.coerceAtLeast(1)) }
-                        }.pointerInput(ready, duration) {
-                            detectDragGestures { change, _ ->
-                                if (ready) { change.consume(); seek(change.position.x / size.width.coerceAtLeast(1)) }
-                            }
-                        }) {
-                        drawTimeline(clampedPosition(position, duration), duration, blue)
+                        PlaybackTimeline(position, duration, ready, blue, secondary, Modifier.weight(1f)) { seek(it) }
                     }
                 }
                 Row(Modifier.fillMaxWidth().padding(bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -445,52 +434,51 @@ object VoicePreviewPanelDialog {
         drawLine(color, Offset(x, y - 16.dp.toPx()), Offset(x, y + 16.dp.toPx()), 3.dp.toPx())
     }
 
-    private fun timeSlotHeightPx(duration: Int, measureHeight: (String) -> Int): Int {
-        // Equal-width decimal digits have identical wrapping opportunities for each minute-digit count.
-        // Measure every possible formatted shape, including the actual duration, with real TextMeasurer.
-        val minuteDigits = (duration.coerceAtLeast(0) / 60000).toString().length
-        return (1..minuteDigits).maxOf { measureHeight("8".repeat(it) + ":88.8") }
-            .coerceAtLeast(measureHeight(time(duration)))
+    private fun inlineTimelineWidthPx(
+        availableWidthPx: Int, slotWidthPx: Int, minTrackWidthPx: Int, trackPaddingPx: Int
+    ): Int {
+        return maxOf(availableWidthPx, slotWidthPx * 2 + minTrackWidthPx + trackPaddingPx * 2)
     }
 
-    @Composable private fun PlaybackTimes(position: Int, duration: Int, color: Color, modifier: Modifier) {
+    @Composable private fun PlaybackTimeline(
+        position: Int, duration: Int, ready: Boolean, blue: Color, secondary: Color,
+        modifier: Modifier, onSeek: (Float) -> Unit
+    ) {
         val durationText = time(duration)
         val timeStyle = TextStyle(fontSize = 12.sp, lineHeight = 16.sp,
             fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Normal)
         val textMeasurer = rememberTextMeasurer()
-        // Measured with the actual density/fontScale/resolved monospace font, never a character-width guess.
-        // The only changing label is clamped to duration, so its formatted length cannot exceed this slot.
+        // Actual monospace metrics at the current density/fontScale; position never sizes either slot.
         val slotWidthPx = remember(durationText, timeStyle, textMeasurer) {
             maxOf(textMeasurer.measure(durationText, style = timeStyle, softWrap = false, maxLines = 1).size.width,
                 textMeasurer.measure("0:00.0", style = timeStyle, softWrap = false, maxLines = 1).size.width)
         }
-        val slotWidth = with(LocalDensity.current) { slotWidthPx.toDp() }
+        val density = LocalDensity.current
+        val slotWidth = with(density) { slotWidthPx.toDp() }
         val positionText = time(clampedPosition(position, duration))
+        val seek by rememberUpdatedState(onSeek)
         BoxWithConstraints(modifier) {
-            if (slotWidth * 2 + 8.dp <= maxWidth) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(positionText, color = color, style = timeStyle, modifier = Modifier.width(slotWidth),
-                        textAlign = TextAlign.Start, maxLines = 1, softWrap = false)
-                    Text(durationText, color = color, style = timeStyle, modifier = Modifier.width(slotWidth),
-                        textAlign = TextAlign.End, maxLines = 1, softWrap = false)
+            val rowWidth = with(density) {
+                inlineTimelineWidthPx(constraints.maxWidth, slotWidthPx, 48.dp.roundToPx(), 12.dp.roundToPx()).toDp()
+            }
+            // A finite content width keeps Canvas weight meaningful even inside horizontalScroll.
+            // Only narrow/large-font cases scroll; both labels and the track always remain in one row.
+            Row(Modifier.horizontalScroll(rememberScrollState()).width(rowWidth),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(positionText, color = secondary, style = timeStyle, modifier = Modifier.width(slotWidth),
+                    textAlign = TextAlign.Start, maxLines = 1, softWrap = false)
+                Canvas(Modifier.weight(1f).height(40.dp).padding(horizontal = 12.dp)
+                    .pointerInput(ready, duration) {
+                        detectTapGestures { if (ready) seek(it.x / size.width.coerceAtLeast(1)) }
+                    }.pointerInput(ready, duration) {
+                        detectDragGestures { change, _ ->
+                            if (ready) { change.consume(); seek(change.position.x / size.width.coerceAtLeast(1)) }
+                        }
+                    }) {
+                    drawTimeline(clampedPosition(position, duration), duration, blue)
                 }
-            } else {
-                // Reserve both wrapped slots independently of position, keeping the track's y stable too.
-                val slotHeightPx = remember(duration, timeStyle, textMeasurer, constraints.maxWidth) {
-                    timeSlotHeightPx(duration) { sample ->
-                        textMeasurer.measure(sample, style = timeStyle, softWrap = true,
-                            constraints = Constraints(maxWidth = constraints.maxWidth)).size.height
-                    }
-                }
-                val slotHeight = with(LocalDensity.current) { slotHeightPx.toDp() }
-                Column(Modifier.fillMaxWidth()) {
-                    Text(positionText, color = color, style = timeStyle,
-                        modifier = Modifier.fillMaxWidth().height(slotHeight),
-                        textAlign = TextAlign.Start, softWrap = true)
-                    Text(durationText, color = color, style = timeStyle,
-                        modifier = Modifier.fillMaxWidth().height(slotHeight),
-                        textAlign = TextAlign.End, softWrap = true)
-                }
+                Text(durationText, color = secondary, style = timeStyle, modifier = Modifier.width(slotWidth),
+                    textAlign = TextAlign.End, maxLines = 1, softWrap = false)
             }
         }
     }

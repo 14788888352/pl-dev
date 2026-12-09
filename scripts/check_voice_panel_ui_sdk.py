@@ -401,7 +401,7 @@ def main() -> int:
                    "voice_panel_forward_api_probe_cases": ["legacy positional arguments", "legacy named arguments",
                        "optional nullable onForward after onDismiss", "original sourcePath + realDurationMillis callback"],
                    "real_compose_control_apis": ["Canvas/DrawScope/Path/Size", "Role.Button/contentDescription",
-                        "rememberTextMeasurer/TextStyle/FontFamily.Monospace", "BoxWithConstraints/Dp slots/wrapping Text"],
+                        "rememberTextMeasurer/TextStyle/FontFamily.Monospace", "inline fixed time slots/weighted Canvas/horizontalScroll"],
                    "controls_behavior_suite": "scripts/test_voice_panel_geometry.py",
                    "device_tested": False,
                    "compile_only": True, "gradle_invoked": False}
@@ -417,7 +417,7 @@ def main() -> int:
         print("PASS: VoicePreviewPanelDialog.show legacy positional/named calls + optional nullable onForward + original source/duration callback")
         print("PASS: complete production VoicePreviewMiuixPage (single authoritative takeover switch + live preference listener)")
         print("PASS: project settings UI stub signatures extracted from production; Miuix scroll/title/blur APIs remain real")
-        print("PASS: production geometric Canvas glyph/track, button semantics and measured monospace/wrapping time layout compile against real Compose/Miuix APIs (compile-only; no device claim)")
+        print("PASS: production geometric Canvas glyph/track, button semantics and measured fixed-slot inline timeline compile against real Compose/Miuix APIs (compile-only; no device claim)")
         print(f"Evidence: {report}")
         return 0
 
