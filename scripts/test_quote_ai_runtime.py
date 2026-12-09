@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -225,9 +226,10 @@ fun until(label:String,condition:()->Boolean){
 }
 fun exception(label:String,action:()->Unit){var threw=false;try{action()}catch(e:IllegalArgumentException){threw=true};expect(threw,label)}
 fun quote(id:Long=++identity,title:String="#豆包 问题",out:Int=1,type:Int=1,
- time:Long=System.currentTimeMillis(),talker:String="source-chat",account:String="account-a",quoteContent:String="quoted text")=WeChatMessage(
+ time:Long=System.currentTimeMillis(),talker:String="source-chat",account:String="account-a",quoteContent:String="quoted text",
+ referExtra:String="",cover:String="")=WeChatMessage(
  id,0,49,1,out,time,talker,
- "<msg><appmsg><title><![CDATA[$title]]></title><type>57</type><refermsg><type>$type</type><svrid>88</svrid><content><![CDATA[$quoteContent]]></content></refermsg></appmsg></msg>",
+ "<msg><appmsg><title><![CDATA[$title]]></title><type>57</type>$cover<refermsg><type>$type</type><svrid>88</svrid><content><![CDATA[$quoteContent]]></content>$referExtra</refermsg></appmsg></msg>",
  "","","",0,"",account)
 fun original(talker:String="source-chat",account:String="account-a",svr:Long=88,type:Int=1,id:Long=900,out:Int=0)=
  WeChatMessage(id,svr,type,1,out,System.currentTimeMillis(),talker,"native original text","","","",0,"",account)
@@ -441,6 +443,32 @@ fun testReceivedImageRouting(){withRuntime("received-image-routing") {runtime,_ 
   expect(sender.sent.isEmpty()&&images.sent.isEmpty(),"image preview does not auto send")
   ui.actions.cancel();idle(runtime)
  }
+}}
+fun testMissingReferenceMetadata(){withRuntime("missing-reference-metadata") {runtime,_ ->
+ val room="fixture@chatroom";WeChatApis.chatApi.talker=room
+ val source="<msgsource><img cdnthumburl=\"thumb-cdn\" cdnthumbaeskey=\"thumb-key\" /></msgsource>"
+ val extra="<fromusr>other-member</fromusr><chatusr>$room</chatusr><imgpath>vfs://received/原图</imgpath>$source<image href=\"vfs://received/预览\"/>"
+ val cover="<img imgpath=\"outer-cover\" href=\"outer-href\"/><msgsource><img imgpath=\"outer-source\"/></msgsource>"
+ for(stored in listOf<WeChatMessage?>(null,original(talker="foreign",type=3),original(account="account-b",type=3),original(svr=99,type=3))){
+  WeChatApis.messages.storeApi.original=stored
+  val p=plan(Plan(result={dir->QuoteAiResult(images=listOf(output(dir,"metadata.png")))}))
+  val ui=panel(runtime,quote(title="#豆饱 蓝色头发",type=3,talker=room,quoteContent="[图片]",referExtra=extra,cover=cover));ready(runtime,ui)
+  val resolved=QuoteAiImageSource.prepared.last();val metadata=QuoteAiImageSource.quotedContents.last()
+  expect(resolved.msgId==0L&&resolved.msgSvrId==88L&&resolved.isIncoming(),"missing/foreign stored image remains transient; no fabricated local ID")
+  expect(resolved.talker==room&&resolved.selfWxId=="account-a"&&resolved.sendTalker()=="other-member","transient source keeps actual chat/account/quoted sender")
+  expect(resolved.imagePath=="vfs://received/原图"&&resolved.msgSource==source.removePrefix("<msgsource>").removeSuffix("</msgsource>"),"selected path and msgsource survive unavailable store")
+  expect(metadata.contains("<img imgpath=\"vfs://received/预览\"/>")&&resolved.bodyContent()==metadata,"image href normalized into Source imgpath contract")
+  expect(!metadata.contains("outer-")&&!resolved.content.contains("outer-"),"outer appmsg cover/source excluded from both Source inputs")
+  expect(p.input?.editImage==true&&p.input?.imageFile?.isFile==true,"missing stored image still reaches edit client")
+  ui.actions.cancel();idle(runtime)
+ }
+ val stored=WeChatMessage(903,88,3,1,0,System.currentTimeMillis(),room,"other-member:\n<msg><img /></msg>","native-token","","",0,"native-source","account-a")
+ WeChatApis.messages.storeApi.original=stored
+ plan(Plan(result={dir->QuoteAiResult(images=listOf(output(dir,"stored.png")))}))
+ val ui=panel(runtime,quote(title="#豆饱 蓝色头发",type=3,talker=room,quoteContent="[图片]",referExtra=extra,cover=cover));ready(runtime,ui)
+ expect(QuoteAiImageSource.prepared.last()===stored&&stored.imagePath=="native-token"&&stored.msgSource=="native-source","identity-checked stored object and native fields remain untouched")
+ expect(QuoteAiImageSource.quotedContents.last().contains("vfs://received/预览"),"stored source also gets selected quote metadata as fallback")
+ ui.actions.cancel();idle(runtime)
 }}
 fun testCancel(){withRuntime("cancel") {runtime,_ ->
  val p=plan(Plan(gated=true,ignoreInterrupt=true,result={QuoteAiResult("late answer")}));val ui=panel(runtime);entered(p)
@@ -716,7 +744,7 @@ fun testFiles(){
 }
 fun main(args:Array<String>){
  root=File(args[0]).also{it.mkdirs()}
- testTrigger();testState();testReview();testFilterAndOriginal();testImages();testReceivedImageRouting();testCancel();testRegenerate();testReadyRegenerate()
+ testTrigger();testState();testReview();testFilterAndOriginal();testImages();testReceivedImageRouting();testMissingReferenceMetadata();testCancel();testRegenerate();testReadyRegenerate()
  testRepeatedQuotedEdit();testMissingQuotedEdit();testInitialGeneration();testKeywordRouting();testCustomKeywords();testInvalidKeywords();testFailures();testSendFailure();testAccountAndLifecycle();testClose();testHostAdmission()
  testCapacityAndRejection();testQueuedFailureInvalidation();testFiles()
  println("PASS quote AI runtime/state/trigger: $assertions assertions")
@@ -728,7 +756,10 @@ fun main(args:Array<String>){
 
 
 def main() -> None:
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
     java, libraries, stdlib = compiler_tools()
+    utf8 = ["-Dfile.encoding=UTF-8", "-Dsun.stdout.encoding=UTF-8", "-Dsun.stderr.encoding=UTF-8"]
     checked = list(dict.fromkeys(SOURCES + [BASE / "QuoteAiFeature.kt"]))
     before = source_hashes(checked)
     temp_root = Path(os.environ.get("HCHAT_TEST_TMP", str(ROOT.parent.parent)))
@@ -745,9 +776,9 @@ def main() -> None:
                          "-classpath", str(stdlib), "-d", str(temp / "out"), *map(str, SOURCES + fixtures)]
             argfile = temp / "compile.args"
             argfile.write_text("\n".join('"' + arg.replace("\\", "/").replace('"', '\\"') + '"' for arg in arguments), encoding="utf-8")
-            subprocess.run([java, "-Xmx384m", "-cp", str(libraries / "*"), "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
+            subprocess.run([java, *utf8, "-Xmx384m", "-cp", str(libraries / "*"), "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
                             "@" + str(argfile)], check=True, timeout=90)
-            subprocess.run([java, "-cp", os.pathsep.join([str(temp / "out"), str(stdlib)]),
+            subprocess.run([java, *utf8, "-cp", os.pathsep.join([str(temp / "out"), str(stdlib)]),
                             "t.mma.hooks.items.quoteai.MainKt", str(temp / "cache")], check=True, timeout=90)
         feature = (BASE / "QuoteAiFeature.kt").read_text(encoding="utf-8")
         assert "changes.subscribe" in feature and "change.isInsert()" in feature

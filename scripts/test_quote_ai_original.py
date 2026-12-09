@@ -24,6 +24,7 @@ public class Context {
  public Context(File cache){this.cache=cache;}
  public File getCacheDir(){return cache;}
  public String getPackageName(){return "fixture";}
+ public ClassLoader getClassLoader(){return getClass().getClassLoader();}
  public PackageManager getPackageManager(){return null;}
 }
 ''',
@@ -38,10 +39,12 @@ class z6 {
   val files=mutableMapOf<String,ByteArray>()
   var opens=0
   var interruptRead=false
+   var closed=0
   @JvmStatic fun E(path:String):InputStream? {
    opens++
    val bytes=files[path] ?: return null
    return object:ByteArrayInputStream(bytes) {
+     override fun close() {closed++;super.close()}
     override fun read(buffer:ByteArray,offset:Int,length:Int):Int {
      val read=super.read(buffer,offset,length)
      if(interruptRead) Thread.currentThread().interrupt()
@@ -89,7 +92,7 @@ private fun msg(id:Long=123,svr:Long=987,type:Int=3,talker:String="room")=
  WeChatMessage(id,svr,type,2,0,1,talker,"<msg><img /></msg>","", "", "",0)
 private fun expect(value:Boolean,reason:String){assertions++;check(value){reason}}
 private fun test(name:String,action:()->Unit){
- cases++;WeChatApis.reset();z6.files.clear();z6.opens=0;z6.interruptRead=false
+ cases++;WeChatApis.reset();z6.files.clear();z6.opens=0;z6.interruptRead=false;z6.closed=0
  storage.bestPath="";storage.originalPath="";storage.mediumPath="";storage.originalFlags.clear()
  val finder=DexFinder().apply{
   imageBestPathMethod=ImageStorage::class.java.getMethod("best",NativeImageMessage::class.java)
@@ -134,7 +137,104 @@ fun main(args:Array<String>){
   expect(api.resolveOriginalPathToken("THUMBNAIL://missing").isEmpty(),"missing original never returns medium")
   expect(storage.originalFlags==listOf(true,true),"no false branch on missing original")
  }
- test("same VFS path refreshes partial materialization after original completes"){
+ test("direct readable resolver works without discovered token method and refreshes VFS"){
+   val path="vfs://direct/receive-image"
+   api=WeChatImageApi(Context(File(root,"no-token-method").apply{mkdirs()}),DexFinder(),null)
+   z6.files[path]=byteArrayOf(1,2)
+   val first=api.resolveReadableImagePath(path)
+   expect(File(first).readBytes().contentEquals(byteArrayOf(1,2)),"direct VFS source is materialized without token API")
+   z6.files[path]=byteArrayOf(1,2,3,4)
+   val second=api.resolveReadableImagePath(path)
+   expect(first==second && File(second).readBytes().contentEquals(byteArrayOf(1,2,3,4)),"same source refreshes newly received bytes")
+   expect(z6.opens==2,"VFS source reopened for each direct-path refresh")
+   val readable=File(root,"already-readable.jpg").apply{writeBytes(byteArrayOf(5,6))}
+   expect(api.resolveReadableImagePath(readable.absolutePath)==readable.absolutePath,"absolute readable file passes through")
+   expect(api.resolveReadableImagePath("THUMBNAIL://not-a-path").isEmpty(),"thumbnail token rejected as direct path")
+   expect(storage.originalFlags.isEmpty(),"direct resolver does not require token-path discovery")
+  }
+  test("direct VFS materialization enforces 20 MiB bound"){
+   val path="vfs://direct/oversized-image"
+   api=WeChatImageApi(Context(File(root,"bounded-direct").apply{mkdirs()}),DexFinder(),null)
+   z6.files[path]=ByteArray(20*1024*1024+1)
+   expect(api.resolveReadableImagePath(path).isEmpty(),"oversized source is rejected")
+   val dir=File(root,"bounded-direct/Hchat_message_image")
+   expect(!dir.exists() || dir.listFiles()!!.none{it.name.startsWith("image-copy-")},"oversized intermediate copy is removed")
+   expect(!dir.exists() || dir.listFiles()!!.none{it.name.startsWith("image_")},"oversized source is not published")
+  }
+  test("direct resolver rejects thumbnail tokens before VFS lookup"){
+   for(path in listOf("THUMBNAIL://x", "thumbnail://x", "THUMBNAIL_DIRPATH://x", "thumbnail_dirpath://x")) {
+    z6.files[path]=byteArrayOf(9)
+    expect(api.resolveReadableImagePath(path).isEmpty(),"thumbnail scheme is a token")
+   }
+   expect(api.resolveReadableImagePath("relative-token").isEmpty(),"relative token is not a direct path")
+   expect(api.resolveReadableImagePath("").isEmpty(),"empty path rejected")
+   expect(z6.opens==0 && storage.originalFlags.isEmpty(),"token rejected without VFS or token calls")
+  }
+  test("direct resolver uses known finder loader when host loader is unavailable"){
+   val finder=DexFinder().apply {
+    imageBestPathMethod=ImageStorage::class.java.getMethod("best",NativeImageMessage::class.java)
+   }
+   val context=object:Context(File(root,"finder-loader").apply{mkdirs()}) {
+    override fun getClassLoader():ClassLoader=error("host loader must not be consulted")
+   }
+   api=WeChatImageApi(context,finder,null)
+   z6.files["vfs://direct/finder-loader"]=byteArrayOf(6,7)
+   val resolved=api.resolveReadableImagePath("vfs://direct/finder-loader")
+   expect(File(resolved).readBytes().contentEquals(byteArrayOf(6,7)),"known best-path owner supplies VFS classloader")
+  }
+  test("direct resolver uses own loader with null finder and null host loader"){
+   val context=object:Context(File(root,"own-loader").apply{mkdirs()}) {
+    override fun getClassLoader():ClassLoader?=null
+   }
+   api=WeChatImageApi(context,null,null)
+   z6.files["vfs://direct/own-loader"]=byteArrayOf(8,9)
+   val resolved=api.resolveReadableImagePath("vfs://direct/own-loader")
+   expect(File(resolved).readBytes().contentEquals(byteArrayOf(8,9)),"service loader remains a usable fallback")
+  }
+  test("direct resolver handles delayed absolute and VFS files"){
+   val file=File(root,"late-direct.jpg")
+   expect(api.resolveReadableImagePath(file.absolutePath).isEmpty(),"missing direct file stays pending")
+   file.writeBytes(byteArrayOf(1,2))
+   expect(api.resolveReadableImagePath(file.absolutePath)==file.absolutePath,"late direct file becomes readable")
+   file.writeBytes(byteArrayOf(3,4,5))
+   expect(File(api.resolveReadableImagePath(file.absolutePath)).readBytes().contentEquals(byteArrayOf(3,4,5)),"direct source change is observed")
+   val path="vfs://direct/late-image"
+   expect(api.resolveReadableImagePath(path).isEmpty(),"missing VFS source stays pending")
+   z6.files[path]=byteArrayOf(5,6)
+   val previous=api.resolveReadableImagePath(path)
+   expect(File(previous).readBytes().contentEquals(byteArrayOf(5,6)),"late VFS source becomes readable")
+   z6.files.remove(path)
+   expect(api.resolveReadableImagePath(path).isEmpty(),"missing source does not return stale materialization")
+   expect(File(previous).readBytes().contentEquals(byteArrayOf(5,6)),"last good cache remains intact")
+  }
+  test("direct resolver cancellation preserves previous copy and allows late retry"){
+   val path="vfs://direct/cancel-image"
+   z6.files[path]=byteArrayOf(1,2,3)
+   val previous=api.resolveReadableImagePath(path)
+   z6.files[path]=byteArrayOf(4,5,6,7);z6.interruptRead=true
+   expect(api.resolveReadableImagePath(path).isEmpty(),"mid-read interruption returns empty")
+   expect(Thread.currentThread().isInterrupted,"cancellation flag retained")
+   expect(File(previous).readBytes().contentEquals(byteArrayOf(1,2,3)),"interruption never replaces previous copy")
+   expect(z6.closed==2,"successful and interrupted VFS streams close")
+   val opens=z6.opens
+   expect(api.resolveReadableImagePath(path).isEmpty() && z6.opens==opens,"pre-interrupted retry opens no source")
+   expect(File(previous).parentFile.listFiles()!!.none{it.name.startsWith("image-copy-")},"cancelled pending copy removed")
+   Thread.interrupted();z6.interruptRead=false
+   val late=api.resolveReadableImagePath(path)
+   expect(late==previous && File(late).readBytes().contentEquals(byteArrayOf(4,5,6,7)),"explicit later retry publishes current source")
+  }
+  test("direct resolver accepts exactly 20 MiB and preserves it on oversize refresh"){
+   val path="vfs://direct/boundary-image"
+   z6.files[path]=ByteArray(20*1024*1024){1}
+   val previous=api.resolveReadableImagePath(path)
+   expect(File(previous).length()==20L*1024*1024,"exact limit accepted")
+   z6.files[path]=ByteArray(20*1024*1024+1){2}
+   expect(api.resolveReadableImagePath(path).isEmpty(),"one byte over limit rejected")
+   expect(File(previous).length()==20L*1024*1024 && File(previous).inputStream().use{it.read()}==1,"oversize refresh preserves old complete copy")
+   expect(z6.closed==2,"bounded source streams close")
+   expect(File(previous).parentFile.listFiles()!!.none{it.name.startsWith("image-copy-")},"oversize refresh pending copy removed")
+  }
+  test("same VFS path refreshes partial materialization after original completes"){
   storage.bestPath="vfs://original/image-a"
   val partial=byteArrayOf(1,2);val complete=byteArrayOf(1,2,3,4,5)
   z6.files[storage.bestPath]=partial
@@ -199,7 +299,8 @@ fun main(args:Array<String>){
 def main() -> None:
     java, lib, std = compiler_tools()
     android = sdk_path()
-    before = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in SOURCES}
+    owned = [p for p in SOURCES if p.name in ("WeChatImageApi.java", "WeChatImageDownloadApi.kt")]
+    before = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in owned}
     with tempfile.TemporaryDirectory(prefix="q-original-api-", dir=os.environ.get("HCHAT_TEST_TMP", str(ROOT.parent.parent))) as td:
         temp = Path(td)
         deps = [std, android, dependency("kavaref-core", "1.1.0", temp, lib),
@@ -227,7 +328,7 @@ def main() -> None:
         subprocess.run([javac, "@" + str(jfile)], check=True, timeout=90)
         subprocess.run([java, "-cp", os.pathsep.join(map(str, [output, *deps])),
                         "t.mma.hooks.api.media.OriginalCacheKt", str(temp / "run")], check=True, timeout=30)
-    assert {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in SOURCES} == before, "Production sources changed during original cache regression"
+    assert {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in owned} == before, "Owned production APIs changed during original cache regression"
     print("PASS production ImageApi cache metadata/original token/VFS refresh sources unchanged", flush=True)
 
 

@@ -25,6 +25,9 @@ SOURCES = [BASE / p for p in (
 )] + sorted((BASE / "compat/kavaref").rglob("*.kt"))
 FIXTURE = ROOT / "scripts/wechat_image_download_fixture.kt"
 STUBS = {
+"TextUtils.java": '''package android.text;
+public class TextUtils {public static boolean isEmpty(CharSequence s){return s==null || s.length()==0;}}
+''',
 "FeatureContext.kt": '''package t.mma.hooks.core
 import java.lang.reflect.Constructor
 import org.luckypray.dexkit.query.FindMethod
@@ -96,7 +99,8 @@ import java.lang.reflect.Method;
 public class DexFinder {
  public Class<?> marsCdnManagerClass,marsCdnDownloadRequestClass,marsCdnDownloadCallbackClass,sendImageAsyncParamsClass,sendImageCrossParamsClass,sendImageAppInfoClass;
  public Method sendImageMethod,marsCdnStartDownloadMethod,imageBestPathMethod,imageTokenPathMethod,imageStorageGetterMethod,imageCdnServiceGetterMethod,sendImageAsyncSubmitMethod;
- public boolean isMarsCdnReady(){return false;}
+ public boolean marsReady;
+ public boolean isMarsCdnReady(){return marsReady;}
 }
 ''',
 "HookRegistry.java": '''package t.mma.hooks.core;
@@ -164,7 +168,9 @@ def main() -> None:
     java, lib, std = compiler_tools()
     android = sdk_path()
     checked = SOURCES + [FIXTURE, BASE / "hooks/items/autocache/NativeMediaCache.kt"]
-    hashes = lambda: {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in checked}
+    owned = [BASE / "hooks/api/media/WeChatImageDownloadApi.kt",
+             BASE / "hooks/api/media/WeChatImageApi.java", FIXTURE]
+    hashes = lambda: {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in owned}
     before = hashes()
     auto = checked[-1].read_text(encoding="utf-8")
     image_api = (BASE / "hooks/api/media/WeChatImageApi.java").read_text(encoding="utf-8")

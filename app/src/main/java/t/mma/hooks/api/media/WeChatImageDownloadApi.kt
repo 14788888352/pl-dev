@@ -36,11 +36,18 @@ internal class WeChatImageDownloadApi(private val context: FeatureContext) {
     }
 
     /** requireOriginal=false keeps WeChat's existing original-or-normal policy. */
-    fun submit(message: WeChatMessage, requireOriginal: Boolean): Boolean {
+    fun submit(message: WeChatMessage, requireOriginal: Boolean): Boolean =
+        submit(message, requireOriginal, forceNormal = false)
+
+    /** Explicit fallback for received normal images, regardless of a linked HD parent. */
+    fun submitNormal(message: WeChatMessage): Boolean =
+        submit(message, requireOriginal = false, forceNormal = true)
+
+    private fun submit(message: WeChatMessage, requireOriginal: Boolean, forceNormal: Boolean): Boolean {
         if (!validMessage(message)) return false
         val constructor = imageConstructor ?: return false
         val record = WeChatImageApi.readImageDownloadInfo(message) ?: return false
-        val original = requireOriginal || record.originalId > 0
+        val original = !forceNormal && (requireOriginal || record.originalId > 0)
         // The caller has already rejected any missing/partial cache file. A complete database
         // row alone must not suppress the native request that repairs that file.
         val callbackType = constructor.parameterTypes[4]

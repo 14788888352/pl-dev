@@ -1,4 +1,4 @@
-"""Run the production original-image resolver on the JVM without Gradle.
+"""Run production incoming-cache and strict outgoing image policies without Gradle.
 
 The real WeChat message/XML model and QuoteAiImageSource execute unchanged.
 Only native WeChat API calls and Android BitmapFactory are doubled; BitmapFactory
@@ -41,7 +41,7 @@ object WeChatApis {
 class Media { fun images():WeChatImageApi?=WeChatApis.imageApi }
 class Database {
     var native:Any?=Any()
-    val requests=mutableListOf<Long>()
+    val requests=java.util.concurrent.CopyOnWriteArrayList<Long>()
     fun nativeMessageById(id:Long):Any? { requests+=id;return native }
     fun reset() { native=Any();requests.clear() }
 }
@@ -70,7 +70,12 @@ class WeChatImageApi {
     }
     val nativeStatusCalls=java.util.concurrent.atomic.AtomicInteger()
     var nativeBeforeDownload:(()->Unit)?=null
+    var nativeOriginalBeforeDownload:(()->Unit)?=null
+    var nativeNormalBeforeDownload:(()->Unit)?=null
+    var nativeOriginalError:Throwable?=null
+    var nativeNormalError:Throwable?=null
     var nativeSubmitted=CountDownLatch(1)
+    var nativeNormalSubmitted=CountDownLatch(1)
     val nativeRequests=CopyOnWriteArrayList<WeChatMessage>()
     fun canDownloadForMessage():Boolean=nativeReady
     fun imageDownloadInfoForMessage(message:WeChatMessage):ImageDownloadInfo? {
@@ -80,7 +85,14 @@ class WeChatImageApi {
     fun originalLengthForMessage(message:WeChatMessage):Long=imageDownloadInfoForMessage(message)?.completeLength(true) ?: 0L
     val nativeModes=CopyOnWriteArrayList<Boolean>()
     fun downloadForMessage(message:WeChatMessage,requireOriginal:Boolean=true):Boolean {
-        nativeRequests+=message;nativeModes+=requireOriginal;nativeBeforeDownload?.invoke();nativeSubmitted.countDown();return nativeSubmit
+        nativeRequests+=message;nativeModes+=requireOriginal;nativeSubmitted.countDown()
+        nativeOriginalError?.let { throw it }
+        nativeBeforeDownload?.invoke();nativeOriginalBeforeDownload?.invoke();return nativeSubmit
+    }
+    fun downloadNormalForMessage(message:WeChatMessage):Boolean {
+        nativeRequests+=message;nativeModes+=false;nativeNormalSubmitted.countDown()
+        nativeNormalError?.let { throw it }
+        nativeBeforeDownload?.invoke();nativeNormalBeforeDownload?.invoke();return nativeSubmit
     }
     var tokenPath=""
     @Volatile var originalTokenPath=""
@@ -95,13 +107,28 @@ class WeChatImageApi {
     var downloadReadyCalls=0
     var submit=true
     var payload:ByteArray?=null
+    val payloads=mutableMapOf<String,ByteArray>()
+    val failingUrls=mutableSetOf<String>()
     var downloadError=false
     var downloadErrorMessage="fixture error"
     var pending=false
+    val pendingUrls=mutableSetOf<String>()
+    val rejectedUrls=mutableSetOf<String>()
     var beforeDownload:(()->Unit)?=null
-    var callback:DownloadCallback?=null
+    var beforeRequest:((Request)->Unit)?=null
+    val callbacks=CopyOnWriteArrayList<DownloadCallback>()
     var submitted=CountDownLatch(1)
     val requests=CopyOnWriteArrayList<Request>()
+    val readablePaths=CopyOnWriteArrayList<String>()
+    val vfsPaths=mutableMapOf<String,String>()
+    fun resolveReadableImagePath(path:String):String {
+        readablePaths+=path
+        return when {
+            File(path).isAbsolute -> path
+            path.startsWith("vfs://") -> vfsPaths[path].orEmpty()
+            else -> ""
+        }
+    }
     fun resolveBestAvailablePath(native:Any):String { bestCalls++;return bestPath }
     fun resolvePathToken(token:String):String { tokenCalls++;return tokenPath }
     fun resolveOriginalPathToken(token:String):String { originalTokenCalls++;beforeOriginalToken?.invoke();return originalTokenPath }
@@ -110,25 +137,29 @@ class WeChatImageApi {
         return if(original) resolveOriginalPathToken(token) else { beforeNormalToken?.invoke();normalTokenPath }
     }
     fun canDownloadCdn():Boolean { downloadReadyCalls++;return canDownload }
-    fun downloadCdn(md5:String,url:String,key:String,path:String,type:Int,length:Int,cb:DownloadCallback):Boolean {
+    @Synchronized fun downloadCdn(md5:String,url:String,key:String,path:String,type:Int,length:Int,cb:DownloadCallback):Boolean {
         val request=Request(md5,url,key,path,type,length)
-        requests+=request;callback=cb;submitted.countDown();beforeDownload?.invoke()
-        if(!submit) return false
-        if(pending) return true
-        if(downloadError) cb.onError(downloadErrorMessage)
-        else { File(path).writeBytes(payload?:byteArrayOf());cb.onSuccess(File(path)) }
+        requests+=request;callbacks+=cb;submitted.countDown();beforeDownload?.invoke();beforeRequest?.invoke(request)
+        if(!submit || url in rejectedUrls) return false
+        if(pending || url in pendingUrls) return true
+        if(downloadError || url in failingUrls) cb.onError(downloadErrorMessage)
+        else { File(path).writeBytes(payloads[url] ?: payload ?: byteArrayOf());cb.onSuccess(File(path)) }
         return true
     }
-    fun completeLate(bytes:ByteArray) {
-        val path=File(requests.single().path)
-        path.writeBytes(bytes);callback!!.onSuccess(path)
+    fun completeLate(bytes:ByteArray,index:Int=0) {
+        val path=File(requests[index].path)
+        path.writeBytes(bytes);callbacks[index].onSuccess(path)
     }
+    fun errorLate(message:String,index:Int=0) { callbacks[index].onError(message) }
+    fun completeWithFile(file:File,index:Int=0) { callbacks[index].onSuccess(file) }
     fun reset() {
         bestPath="";tokenPath="";originalTokenPath="";originalTokenCalls=0;beforeOriginalToken=null;bestCalls=0;tokenCalls=0;canDownload=true;downloadReadyCalls=0
         nativeReady=false;nativeSubmit=true;nativeLength=0L;nativeInfo=null;nativeBeforeDownload=null
+        nativeOriginalBeforeDownload=null;nativeNormalBeforeDownload=null;nativeOriginalError=null;nativeNormalError=null
         normalTokenPath="";imageTokenModes.clear();beforeNormalToken=null
-        nativeSubmitted=CountDownLatch(1);nativeRequests.clear();nativeModes.clear();nativeStatusCalls.set(0)
-        submit=true;payload=null;downloadError=false;downloadErrorMessage="fixture error";pending=false;beforeDownload=null;callback=null
+        nativeSubmitted=CountDownLatch(1);nativeNormalSubmitted=CountDownLatch(1);nativeRequests.clear();nativeModes.clear();nativeStatusCalls.set(0)
+        submit=true;payload=null;payloads.clear();failingUrls.clear();downloadError=false;downloadErrorMessage="fixture error";pending=false
+        pendingUrls.clear();rejectedUrls.clear();beforeDownload=null;beforeRequest=null;callbacks.clear();readablePaths.clear();vfsPaths.clear()
         submitted=CountDownLatch(1);requests.clear()
     }
 }
@@ -137,7 +168,7 @@ class WeChatImageApi {
 
 
 def hashes() -> dict[str, str]:
-    return {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in [*SOURCES, FIXTURE]}
+    return {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in [*SOURCES, FIXTURE, Path(__file__)]}
 
 
 def main() -> None:
@@ -162,8 +193,9 @@ def main() -> None:
         argfile = temp / "compiler.args"
         argfile.write_text("\n".join('"' + arg.replace("\\", "/").replace('"', '\\"') + '"' for arg in arguments), encoding="utf-8")
         print("Compiling production QuoteAiImageSource and WeChatMessage with real ImageIO validation", flush=True)
-        subprocess.run([java, "-cp", str(libraries / "*"), "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "@" + str(argfile)], check=True)
-        subprocess.run([java, "-Xmx512m", "-Djava.awt.headless=true", "-Djava.io.tmpdir=" + str(temp), "-cp",
+        encoding = ["-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8"]
+        subprocess.run([java, *encoding, "-cp", str(libraries / "*"), "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "@" + str(argfile)], check=True)
+        subprocess.run([java, *encoding, "-Xmx512m", "-Djava.awt.headless=true", "-Djava.io.tmpdir=" + str(temp), "-cp",
                         os.pathsep.join([str(temp / "classes"), *map(str, dependencies)]),
                         "t.mma.hooks.items.quoteai.Quote_ai_image_source_fixtureKt", str(temp / "run"), args.case], check=True)
     if hashes() != before:

@@ -1,6 +1,12 @@
 package t.mma.hooks.api.media
 
 import t.mma.dexkit.DexMethodCache
+import t.mma.dexkit.DexFinder
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import t.mma.hooks.api.core.WeChatApis
 import t.mma.hooks.api.model.WeChatMessage
 import t.mma.hooks.core.FeatureContext
@@ -12,6 +18,43 @@ class NativeScene(val imageId: Long, val messageId: Long, val talker: String, va
 class AnotherScene(val imageId: Long, val messageId: Long, val talker: String, val mode: Int,
     val callback: NativeProgress, val source: Int)
 class InvalidScene(val imageId: Long)
+
+interface CdnProgress { fun onC2CDownloadCompleted(fileKey: String, result: CdnResult) }
+class CdnResult(@JvmField val errorCode: Int = 0)
+class CdnRequest {
+    var key = ""; var fileIdValue = ""; var aesValue = ""; var path = ""; var type = 0; var built = false
+    fun setFileKey(value: String) { key = value }
+    fun setFileid(value: String) { fileIdValue = value }
+    fun setAeskey(value: String) { aesValue = value }
+    fun setFileType(value: Int) { type = value }
+    fun setSavePath2(value: String) { path = value }
+    fun setBizid(value: Int) { check(value == 1) }
+    fun setApptype(value: Int) { check(value == 1) }
+    fun build() { built = true }
+}
+class CdnManagerFixture {
+    val tasks = ConcurrentHashMap<String, Pair<CdnRequest, CdnProgress>>()
+    fun startC2CDownload(request: CdnRequest, callback: CdnProgress): Int {
+        check(request.built && request.fileIdValue == "fixture-cdn-id" && request.aesValue == "fixture-key")
+        return if (tasks.putIfAbsent(request.key, request to callback) == null) 0 else -1
+    }
+    fun finish(key: String) {
+        val (request, callback) = tasks.getValue(key)
+        File(request.path).writeBytes(byteArrayOf(request.type.toByte(), 1))
+        callback.onC2CDownloadCompleted(key, CdnResult())
+    }
+    companion object { @JvmField val shared = CdnManagerFixture() }
+}
+private fun cdnApi(): WeChatImageApi {
+    val finder = DexFinder().apply {
+        marsReady = true
+        marsCdnManagerClass = CdnManagerFixture::class.java
+        marsCdnDownloadRequestClass = CdnRequest::class.java
+        marsCdnDownloadCallbackClass = CdnProgress::class.java
+        marsCdnStartDownloadMethod = CdnManagerFixture::class.java.getMethod("startC2CDownload", CdnRequest::class.java, CdnProgress::class.java)
+    }
+    return WeChatImageApi(null, finder, null)
+}
 
 private var cases = 0
 private var assertions = 0
@@ -141,6 +184,31 @@ fun main() {
         repeat(3) { expect(!api.downloadForMessage(message()), "submit error returned false") }
         expect(RuntimeLogStore.errors.size == 1 && RuntimeLogStore.errors.single() === error, "original submit throwable limited")
     }
+    test("explicit normal fallback forces mode zero despite HD parent") {
+        installed(); db.images["987"] = longArrayOf(17, 29, 0, 100); db.parents["29"] = longArrayOf(100, 100)
+        expect(api.downloadNormalForMessage(message()), "normal fallback request admitted with complete HD parent")
+        val scene = nativeScene()
+        expect(scene.imageId == 17L && scene.messageId == 123L && scene.talker == "room@chatroom", "normal fallback retains received image/message/talker ids")
+        expect(scene.mode == 0 && scene.source == 0, "forced normal fallback bypasses HD parent and uses mode zero")
+    }
+    test("normal fallback honors queue rejection and validates message identity") {
+        expect(!api.downloadNormalForMessage(message()) && queue.requests.isEmpty(), "uninstalled normal service has no request")
+        installed()
+        for (msg in listOf(message(id = 0), message(svr = 0), message(type = 1), message(talker = ""))) {
+            expect(!api.downloadNormalForMessage(msg), "invalid normal identity rejected")
+        }
+        expect(db.queries.isEmpty() && queue.requests.isEmpty(), "invalid normal identity skips database and queue")
+        queue.accepted = false
+        expect(!api.downloadNormalForMessage(message()), "normal queue rejection returned false")
+        expect(nativeScene().mode == 0, "rejected normal request still used mode zero with partial HD parent")
+    }
+    test("normal fallback and legacy policy stay distinct with a partial HD parent") {
+        installed(); db.parents["29"] = longArrayOf(50, 100)
+        expect(api.downloadNormalForMessage(message()) && nativeScene().mode == 0, "normal fallback overrides incomplete HD parent")
+        queue.requests.clear()
+        expect(api.downloadForMessage(message(), false) && nativeScene().mode == 1, "legacy boolean still selects original with HD parent")
+        expect(db.closed == db.queries.size, "normal and legacy cursors close")
+    }
     test("received normal mode zero preserves exact six scene arguments") {
         installed(); db.images["987"] = longArrayOf(17, 0, 0, 100)
         expect(api.downloadForMessage(message(), false), "normal receive request admitted")
@@ -166,6 +234,50 @@ fun main() {
         val info = api.imageDownloadInfoForMessage(message())!!
         expect(info.originalId == 0L && info.completeLength(true) == 0L, "self reference normalized to absent HD")
         expect(api.downloadForMessage(message(), false) && nativeScene().mode == 0, "normal repair remains mode zero")
+    }
+    test("sequential same-id CDN qualities use unique keys and isolated callback routes") {
+        val manager = CdnManagerFixture.shared; manager.tasks.clear()
+        val api = cdnApi()
+        val directory = File(System.getenv("HCHAT_TEST_TMP"), "cdn-sequential").apply { mkdirs() }
+        val delivered = ConcurrentHashMap<Int, String>(); val errors = ConcurrentHashMap<Int, String>()
+        for (index in 0 until 128) {
+            val target = File(directory, "image-$index.bin")
+            expect(api.downloadCdn("", "fixture-cdn-id", "fixture-key", target.absolutePath, index % 3 + 1,
+                object : WeChatImageApi.DownloadCallback {
+                    override fun onSuccess(file: File) { delivered[index] = file.absolutePath }
+                    override fun onError(message: String) { errors[index] = message }
+                }), "same CDN fileid submits without fileKey deduplication")
+        }
+        expect(manager.tasks.size == 128 && errors.isEmpty(), "every sequential request owns a unique native route")
+        expect(manager.tasks.keys.all { it.startsWith("fk_dl_") && it.length <= 48 }, "FK prefix and compact bounded keys retained")
+        for (key in manager.tasks.keys.sortedDescending()) manager.finish(key)
+        expect(delivered.size == 128, "each sequential callback delivered")
+        for (index in 0 until 128) expect(delivered[index] == File(directory, "image-$index.bin").absolutePath, "callback keeps its own target")
+        manager.tasks.clear()
+    }
+    test("concurrent APIs requesting same CDN id keep all request keys and callback routes") {
+        val manager = CdnManagerFixture.shared; manager.tasks.clear()
+        val directory = File(System.getenv("HCHAT_TEST_TMP"), "cdn-concurrent").apply { mkdirs() }
+        val delivered = ConcurrentHashMap<Int, String>(); val errors = ConcurrentHashMap<Int, String>()
+        val apis = listOf(cdnApi(), cdnApi())
+        val executor = Executors.newFixedThreadPool(8); val start = CountDownLatch(1)
+        try {
+            val futures = (0 until 256).map { index -> executor.submit<Boolean> {
+                start.await()
+                apis[index % apis.size].downloadCdn("", "fixture-cdn-id", "fixture-key",
+                    File(directory, "image-$index.bin").absolutePath, index % 3 + 1,
+                    object : WeChatImageApi.DownloadCallback {
+                        override fun onSuccess(file: File) { delivered[index] = file.absolutePath }
+                        override fun onError(message: String) { errors[index] = message }
+                    })
+            } }
+            start.countDown()
+            expect(futures.all { it.get(20, TimeUnit.SECONDS) }, "all simultaneous native requests admitted")
+            expect(manager.tasks.size == 256 && errors.isEmpty(), "same-millisecond CDN requests never share a fileKey")
+            for (key in manager.tasks.keys.sorted()) manager.finish(key)
+            expect(delivered.size == 256, "each concurrent callback delivered")
+            for (index in 0 until 256) expect(delivered[index] == File(directory, "image-$index.bin").absolutePath, "concurrent callback target remains isolated")
+        } finally { executor.shutdownNow(); manager.tasks.clear() }
     }
     println("RESULT native image API: $cases cases, $assertions assertions, ${failures.size} failures")
     if (failures.isNotEmpty()) throw AssertionError(failures.joinToString("\n"))

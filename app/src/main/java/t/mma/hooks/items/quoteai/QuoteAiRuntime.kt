@@ -99,11 +99,13 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
                 if (initial && !snapshot.generationMode) {
                     val quote = session.task.source.getQuoteMsg() ?: error("引用消息解析失败")
                     val original = original(session.task, quote)
+                    // The selected reference owns these paths; the command's appmsg cover does not.
+                    val quotedImageContent = quote.imageMetadata
                     val imageSource = when {
                         original?.isImage() == true -> original
                         quote.type and 0xffff == 3 -> WeChatMessage.fromTransient(
-                            session.task.talker, quote.sendTalker, quote.content, session.task.source.createTime,
-                            false, 3, quote.svrId
+                            session.task.talker, quote.sendTalker, quotedImageContent, session.task.source.createTime,
+                            false, 3, quote.svrId, quote.msgSource, session.task.account, quote.imagePath
                         )
                         else -> null
                     }
@@ -113,7 +115,7 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
                             imageSource,
                             taskDirectory,
                             onProgress = { progress -> publishProgress(session, revision, progress) },
-                            quotedImageContent = quote.content
+                            quotedImageContent = quotedImageContent
                         )
                     }
                     quotedText = when {

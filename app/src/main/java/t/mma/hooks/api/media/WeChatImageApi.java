@@ -28,6 +28,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
@@ -38,6 +39,8 @@ import de.robv.android.xposed.XposedBridge;
 public final class WeChatImageApi {
     private static final String ASYNC_DEFAULT_SOURCE = "msg_raw_img_send";
     private static final String ASYNC_EXTERNAL_SOURCE = "send_wx_media_message_helper";
+    private static final long MAX_MATERIALIZED_IMAGE_BYTES = 20L * 1024L * 1024L;
+    private static final AtomicLong cdnRequestSequence = new AtomicLong();
 
     public interface Logger {
         void log(String message);
@@ -124,6 +127,17 @@ public final class WeChatImageApi {
         WeChatImageDownloadApi downloads = nativeDownloads;
         if (downloads == null || message == null) return false;
         try { return downloads.submit(message, requireOriginal); }
+        catch (Throwable error) {
+            nativeDownloadFailure("submit", error);
+            return false;
+        }
+    }
+
+    /** Explicit received-normal fallback, including when ImgInfo2 retains an HD parent. */
+    public boolean downloadNormalForMessage(WeChatMessage message) {
+        WeChatImageDownloadApi downloads = nativeDownloads;
+        if (downloads == null || message == null) return false;
+        try { return downloads.submitNormal(message); }
         catch (Throwable error) {
             nativeDownloadFailure("submit", error);
             return false;
@@ -415,6 +429,45 @@ public final class WeChatImageApi {
         }
     }
 
+    /**
+     * Resolve an already selected readable image path without requiring token-path discovery.
+     * THUMBNAIL schemes identify tokens rather than readable files and are deliberately rejected.
+     */
+    public String resolveReadableImagePath(String path) {
+        if (TextUtils.isEmpty(path) || Thread.currentThread().isInterrupted()
+                || path.regionMatches(true, 0, "THUMBNAIL://", 0, "THUMBNAIL://".length())
+                || path.regionMatches(true, 0, "THUMBNAIL_DIRPATH://", 0, "THUMBNAIL_DIRPATH://".length())) return "";
+        try {
+            File direct = new File(path);
+            if (!direct.isAbsolute() && !path.regionMatches(true, 0, "vfs://", 0, 6)) return "";
+            String readable = materializeImagePath(path, imagePathClassLoader(), true);
+            if (readable.isEmpty()) return "";
+            File resolved = new File(readable);
+            return resolved.isFile() && resolved.canRead() && resolved.length() > 0L
+                    && resolved.length() <= MAX_MATERIALIZED_IMAGE_BYTES ? readable : "";
+        } catch (Throwable error) {
+            log("解析图片可读路径异常: " + error.getClass().getSimpleName());
+            return "";
+        }
+    }
+
+    private ClassLoader imagePathClassLoader() {
+        Method[] methods = {
+                dexFinder != null ? dexFinder.imageTokenPathMethod : null,
+                dexFinder != null ? dexFinder.imageBestPathMethod : null,
+                dexFinder != null ? dexFinder.imageStorageGetterMethod : null
+        };
+        for (Method method : methods) {
+            if (method != null && method.getDeclaringClass().getClassLoader() != null) {
+                return method.getDeclaringClass().getClassLoader();
+            }
+        }
+        if (hostContext != null && hostContext.getClassLoader() != null) {
+            return hostContext.getClassLoader();
+        }
+        return WeChatImageApi.class.getClassLoader();
+    }
+
     private String materializeImagePath(String path, ClassLoader classLoader) {
         return materializeImagePath(path, classLoader, false);
     }
@@ -440,8 +493,12 @@ public final class WeChatImageApi {
             try (FileOutputStream output = new FileOutputStream(pending, false)) {
                 byte[] buffer = new byte[8192];
                 int read;
+                long total = 0L;
                 while ((read = stream.read(buffer)) != -1) {
                     if (Thread.currentThread().isInterrupted()) return "";
+                    if (read == 0) continue;
+                    total += read;
+                    if (refresh && total > MAX_MATERIALIZED_IMAGE_BYTES) return "";
                     output.write(buffer, 0, read);
                 }
             }
@@ -456,7 +513,7 @@ public final class WeChatImageApi {
             }
             return target.getAbsolutePath();
         } catch (Throwable e) {
-            log("读取图片VFS路径异常: " + e.getMessage());
+            log("读取图片VFS路径异常: " + e.getClass().getSimpleName());
             return "";
         } finally {
             if (pending != null) pending.delete();
@@ -778,10 +835,11 @@ public final class WeChatImageApi {
     }
 
     private String generateFkStyleFileKey(String fileId) {
-        if (TextUtils.isEmpty(fileId)) {
-            return "fk_dl_0_" + System.currentTimeMillis();
-        }
-        return "fk_dl_" + Math.abs(fileId.hashCode()) + "_" + System.currentTimeMillis();
+        // Same fileid may be requested at multiple qualities and by concurrent image tasks.
+        // Milliseconds alone collide; an API-wide atomic suffix keeps each callback route distinct.
+        long hash = TextUtils.isEmpty(fileId) ? 0L : Math.abs((long) fileId.hashCode());
+        return "fk_dl_" + hash + "_" + System.currentTimeMillis() + "_"
+                + Long.toHexString(cdnRequestSequence.incrementAndGet());
     }
 
     private Object targetFor(Method method) {

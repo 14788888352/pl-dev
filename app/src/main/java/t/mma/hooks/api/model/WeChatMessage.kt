@@ -278,7 +278,8 @@ class WeChatMessage(
             key = value("aeskey"),
             bigLength = length("hdlength"),
             midLength = length("length"),
-            thumbLength = length("cdnthumblength")
+            thumbLength = length("cdnthumblength"),
+            thumbKey = value("cdnthumbaeskey")
         )
     }
 
@@ -313,10 +314,12 @@ class WeChatMessage(
     fun getQuoteMsg(): WeChatQuoteMsg? {
         if (!isQuote()) return null
         val raw = bodyContent()
-        val refer = firstNotBlank(xmlSection(raw, "refermsg"), raw)
+        val selectedRefer = quotedMessageSection(raw)
+        val refer = firstNotBlank(selectedRefer, xmlSection(raw, "refermsg"), raw)
         val fromUser = cleanXmlText(firstNotBlank(xmlTag(refer, "fromusr"), xmlTag(raw, "referfromusr"), xmlTag(raw, "fromusername")))
         val chatUser = cleanXmlText(firstNotBlank(xmlTag(refer, "chatusr"), xmlTag(raw, "refertowusr")))
         val referContent = quoteContentFrom(raw, refer)
+        val (imagePath, imageMetadata) = quoteImageMetadata(selectedRefer)
         val emojiSender = cleanXmlText(firstNotBlank(
             xmlAttr(referContent, "fromusername"),
             xmlAttr(refer, "fromusername"),
@@ -324,7 +327,7 @@ class WeChatMessage(
         ))
         return WeChatQuoteMsg(
             title = quoteTitleFrom(raw),
-            msgSource = cleanXmlText(xmlTag(refer, "msgsource")),
+            msgSource = cleanXmlText(xmlTag(imageMetadata, "msgsource")),
             sendTalker = quoteSender(fromUser, chatUser, emojiSender),
             displayName = cleanXmlText(xmlTag(refer, "displayname")),
             talker = quoteTalker(fromUser, chatUser),
@@ -332,7 +335,9 @@ class WeChatMessage(
             content = referContent,
             svrId = firstNotBlank(xmlTag(refer, "svrid"), xmlTag(raw, "refermsgid")).toLongOrNull() ?: 0L,
             strId = cleanXmlText(xmlTag(refer, "strid")),
-            createTime = xmlTag(refer, "createtime").toLongOrNull() ?: 0L
+            createTime = xmlTag(refer, "createtime").toLongOrNull() ?: 0L,
+            imagePath = imagePath,
+            imageMetadata = imageMetadata
         )
     }
 
@@ -524,6 +529,62 @@ class WeChatMessage(
             }
         }
 
+        /** Select the first real reference; CDATA/comment payloads cannot close or impersonate it. */
+        private fun quotedMessageSection(raw: String): String {
+            var depth = 0
+            var start = -1
+            for (token in quoteTokens.findAll(raw)) {
+                if (!token.groupValues[1].equals("refermsg", ignoreCase = true)) continue
+                if (token.value.startsWith("</")) {
+                    if (depth > 0 && --depth == 0) return raw.substring(start, token.range.first).trim()
+                } else {
+                    if (depth == 0) start = token.range.last + 1
+                    if (token.value.endsWith("/>")) {
+                        if (depth == 0) return ""
+                    } else depth++
+                }
+            }
+            return ""
+        }
+
+        /** Image fallback metadata belongs only to the selected reference, never an outer cover. */
+        private fun quoteImageMetadata(refer: String): Pair<String, String> {
+            if (refer.isBlank()) return "" to ""
+            val decoded = cleanXmlText(refer).replace("<![CDATA[", "").replace("]]>", "")
+            val metadata = withoutQuotedMessage(quoteTokens.replace(decoded) {
+                if (it.value.startsWith("<!--")) "" else it.value
+            })
+            val paths = LinkedHashSet<String>()
+            var imageDepth = 0
+            var hrefStart = -1
+            for (token in quoteTokens.findAll(metadata)) {
+                val tag = token.groupValues[1].substringAfterLast(':').lowercase()
+                val closing = token.value.startsWith("</")
+                if (tag == "img" || tag == "image") {
+                    if (closing) imageDepth = (imageDepth - 1).coerceAtLeast(0)
+                    else {
+                        val href = Regex("\\s(?:xlink:)?href\\s*=\\s*(['\"])(.*?)\\1", RegexOption.IGNORE_CASE)
+                            .find(token.value)?.groupValues?.getOrNull(2).orEmpty()
+                        cleanXmlText(href).takeIf { it.isNotBlank() }?.let(paths::add)
+                        if (!token.value.endsWith("/>")) imageDepth++
+                    }
+                } else if (tag == "href" && imageDepth > 0) {
+                    if (!closing) hrefStart = token.range.last + 1
+                    else if (hrefStart >= 0) {
+                        cleanXmlText(metadata.substring(hrefStart, token.range.first)).takeIf { it.isNotBlank() }?.let(paths::add)
+                        hrefStart = -1
+                    }
+                }
+            }
+            val path = cleanXmlText(firstNotBlank(xmlTag(metadata, "imgpath"), xmlAttr(metadata, "imgpath"), paths.firstOrNull()))
+            // Source already consumes imgpath. Normalize only image-owned hrefs into that contract.
+            val normalized = paths.joinToString("") {
+                val escaped = it.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;")
+                "<img imgpath=\"$escaped\"/>"
+            }
+            return path to (metadata + normalized)
+        }
+
         /** Strip reference provenance before a caller extracts msgsource and loses its owner. */
         @JvmStatic
         fun currentMessageXml(raw: String?): String = withoutQuotedMessage(raw.orEmpty())
@@ -642,6 +703,7 @@ class WeChatMessage(
         }
 
         @JvmStatic
+        @JvmOverloads
         fun fromTransient(
             talker: String?,
             sender: String?,
@@ -651,9 +713,10 @@ class WeChatMessage(
             type: Int,
             msgSvrId: Long,
             msgSource: String?,
-            selfWxId: String?
+            selfWxId: String?,
+            imagePath: String? = ""
         ): WeChatMessage {
-            return transient(talker, sender, content, createTime, outgoing, type, msgSvrId, msgSource, selfWxId)
+            return transient(talker, sender, content, createTime, outgoing, type, msgSvrId, msgSource, selfWxId, imagePath)
         }
 
         @JvmStatic
@@ -670,6 +733,7 @@ class WeChatMessage(
         }
 
         @JvmStatic
+        @JvmOverloads
         fun transient(
             talker: String?,
             sender: String?,
@@ -679,7 +743,8 @@ class WeChatMessage(
             type: Int,
             msgSvrId: Long,
             msgSource: String?,
-            selfWxId: String?
+            selfWxId: String?,
+            imagePath: String? = ""
         ): WeChatMessage {
             val safeTalker = talker.orEmpty()
             val safeSender = sender.orEmpty()
@@ -702,7 +767,7 @@ class WeChatMessage(
                 createTime,
                 safeTalker,
                 contentWithSender,
-                "",
+                imagePath,
                 "",
                 "",
                 0,
@@ -825,7 +890,7 @@ class WeChatMessage(
     }
 }
 
-data class WeChatQuoteMsg(
+data class WeChatQuoteMsg @JvmOverloads constructor(
     @JvmField val title: String,
     @JvmField val msgSource: String,
     @JvmField val sendTalker: String,
@@ -835,7 +900,9 @@ data class WeChatQuoteMsg(
     @JvmField val content: String,
     @JvmField val svrId: Long,
     @JvmField val strId: String,
-    @JvmField val createTime: Long
+    @JvmField val createTime: Long,
+    @JvmField val imagePath: String = "",
+    @JvmField val imageMetadata: String = ""
 ) {
     fun getTitle(): String = title
     fun getMsgSource(): String = msgSource
@@ -847,6 +914,8 @@ data class WeChatQuoteMsg(
     fun getSvrId(): Long = svrId
     fun getStrId(): String = strId
     fun getCreateTime(): Long = createTime
+    fun getImagePath(): String = imagePath
+    fun getImageMetadata(): String = imageMetadata
 }
 
 data class WeChatImageMsg(
@@ -857,7 +926,8 @@ data class WeChatImageMsg(
     @JvmField val key: String,
     @JvmField val bigLength: Int = 0,
     @JvmField val midLength: Int = 0,
-    @JvmField val thumbLength: Int = 0
+    @JvmField val thumbLength: Int = 0,
+    @JvmField val thumbKey: String = key
 ) {
     fun getMd5(): String = md5
     fun getBigImgUrl(): String = bigImgUrl
@@ -866,6 +936,7 @@ data class WeChatImageMsg(
     fun getBigLength(): Int = bigLength
     fun getMidLength(): Int = midLength
     fun getThumbLength(): Int = thumbLength
+    fun getThumbKey(): String = thumbKey
     fun getKey(): String = key
 }
 

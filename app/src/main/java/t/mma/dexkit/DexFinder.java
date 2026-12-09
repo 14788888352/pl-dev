@@ -1267,7 +1267,7 @@ public class DexFinder {
             }
             Class<?> storageClass = imageBestPathMethod != null
                     ? imageBestPathMethod.getDeclaringClass() : null;
-            if (!isImageStorageGetter(imageStorageGetterMethod, storageClass)) {
+            if (storageClass != null && !isImageStorageGetter(imageStorageGetterMethod, storageClass)) {
                 imageStorageGetterMethod = findImageStorageGetter(storageClass);
             }
             if (!isImageTokenPathMethod(imageTokenPathMethod)) {
@@ -1284,6 +1284,15 @@ public class DexFinder {
                         imageTokenPathMethod = KavaReflector.accessible(method);
                         break;
                     } catch (Throwable ignored) {}
+                }
+            }
+            // The token resolver may be the only discovered image-storage entry. Preserve a
+            // verified best-path getter; otherwise resolve the independently verified token owner.
+            if (!isImageStorageGetter(imageStorageGetterMethod, storageClass)) {
+                Class<?> tokenStorageClass = imageTokenPathMethod != null
+                        ? imageTokenPathMethod.getDeclaringClass() : null;
+                if (!isImageStorageGetter(imageStorageGetterMethod, tokenStorageClass)) {
+                    imageStorageGetterMethod = findImageStorageGetter(tokenStorageClass);
                 }
             }
             logDetail("图片原图路径API: path=" + methodName(imageBestPathMethod)
