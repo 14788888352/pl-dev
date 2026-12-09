@@ -259,15 +259,23 @@ object VoiceForwardMiuixDialog{interface DialogHandle{fun close();fun isShowing(
 object VoicePreviewPanelDialog {
  var shows=0;var closed=0;var showEnabled=true;var lastSender="";var lastActivity:Activity?=null;var throwOnShow=false
  var toggled:((Boolean)->Unit)?=null;var prepare:(()->VoicePanelAudio?)?=null
- fun show(activity:Activity,declaredDurationMillis:Int,sender:String,sentAtMillis:Long,takeoverEnabled:Boolean,onTakeoverChanged:(Boolean)->Unit,prepareAudio:()->VoicePanelAudio?,onDismiss:()->Unit):VoiceForwardMiuixDialog.DialogHandle {
-  shows++;lastActivity=activity;lastSender=sender;toggled=onTakeoverChanged;prepare=prepareAudio
+ var forward:((VoicePanelAudio)->Unit)?=null;var handle:VoiceForwardMiuixDialog.DialogHandle?=null
+ fun show(activity:Activity,declaredDurationMillis:Int,sender:String,sentAtMillis:Long,takeoverEnabled:Boolean,onTakeoverChanged:(Boolean)->Unit,prepareAudio:()->VoicePanelAudio?,onDismiss:()->Unit,onForward:((VoicePanelAudio)->Unit)?=null):VoiceForwardMiuixDialog.DialogHandle {
+  shows++;lastActivity=activity;lastSender=sender;toggled=onTakeoverChanged;prepare=prepareAudio;forward=onForward
   check(!throwOnShow){"fixture panel failure"}
   return object:VoiceForwardMiuixDialog.DialogHandle {
    var showing=showEnabled
    override fun close(){if(showing){showing=false;closed++;onDismiss()}}
    override fun isShowing()=showing
-  }
+  }.also{handle=it}
  }
+}
+''',
+'Forwarder.kt': '''package t.mma.hooks.items.voicepreview
+class VoicePanelForwarder(logger:(String,Throwable?)->Unit):AutoCloseable {
+ fun forward(activity:android.app.Activity,sourcePath:String,durationMillis:Int){check(!closed);calls+=Triple(activity,sourcePath,durationMillis)}
+ override fun close(){closed=true}
+ companion object{val calls=mutableListOf<Triple<android.app.Activity,String,Int>>();var closed=false}
 }
 ''',
 'SettingsProvider.kt': '''package t.mma.hooks.items.voicepreview
@@ -534,7 +542,7 @@ fun main(args:Array<String>){
  val initialShows=Panel.shows
  val defaultNative=nativePlays()
  entry(receiveEntry);check(Panel.shows==initialShows&&nativePlays()==defaultNative+1)
- val menuItem=menu().findItem(0x48435650)!!;check(menuItem.title=="接管语音"&&menuItem.icon!=0)
+ val menuItem=menu().findItem(0x48435650)!!;check(menuItem.title=="语音接管"&&menuItem.icon!=0)
  HookRegistry.fire(menuClick,callbacks,menuItem,0)
  check(callbacks.nativeClicks==1) // The original callback clears native selection.
  check(prefs.getBoolean(VoicePreviewSettings.KEY_ENABLE,false)&&prefs.getBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE,false))
@@ -550,14 +558,25 @@ fun main(args:Array<String>){
  Panel.throwOnShow=true
  for(method in entries){val shows=Panel.shows;entry(method);check(Panel.shows==shows+1&&nativePlays()==failedNative)}
  Panel.throwOnShow=false
+ entry(receiveEntry) // Return to a successful live panel before testing retained OFF state.
  // The panel can turn OFF; its stale ON callback cannot re-enable takeover.
+ val retainedHandle=Panel.handle!!;val closesBeforeOff=Panel.closed
  Panel.toggled!!(false)
+ check(Panel.handle===retainedHandle&&retainedHandle.isShowing()&&Panel.closed==closesBeforeOff)
  check(!prefs.getBoolean(VoicePreviewSettings.KEY_ENABLE,true)&&!prefs.getBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE,true))
  Panel.toggled!!(true);check(!prefs.getBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE,true))
  check(menu().findItem(0x48435650)!=null)
  val offShows=Panel.shows;val runtimeOffNative=nativePlays()
  for(method in entries)entry(method)
  check(Panel.shows==offShows&&nativePlays()==runtimeOffNative+5)
+ // Explicit forward still works after takeover OFF and passes original audio, never its WAV playback cache.
+ val forwardedAudio=Panel.prepare!!.invoke()!!
+ check(forwardedAudio.sourcePath==silk.absolutePath&&forwardedAudio.playablePath!=forwardedAudio.sourcePath)
+ retainedHandle.close();check(!retainedHandle.isShowing())
+ Panel.forward!!(forwardedAudio)
+ check(VoicePanelForwarder.calls.single()==Triple(activity,silk.absolutePath,2000))
+ val afterExitShows=Panel.shows;val afterExitNative=nativePlays();entry(receiveEntry)
+ check(Panel.shows==afterExitShows&&nativePlays()==afterExitNative+1)
  // Settings change takes effect immediately; the historical master key is not an extra gate.
  prefs.values[VoicePreviewSettings.KEY_ENABLE]=false;prefs.values[VoicePreviewSettings.KEY_TAKEOVER_ENABLE]=true
  for(method in entries){val shows=Panel.shows;val native=nativePlays();entry(method);check(Panel.shows==shows+1&&nativePlays()==native)}
@@ -594,7 +613,9 @@ fun main(args:Array<String>){
  }
  check(contacts.lookups.none{it.contains(':')})
  WeChatApis.store.messages.clear()
- invoke("destroy");invoke("destroy");check(HookRegistry.active()==0)
+ invoke("destroy");invoke("destroy");check(HookRegistry.active()==0&&VoicePanelForwarder.closed)
+ val forwardsAtDestroy=VoicePanelForwarder.calls.size;Panel.forward!!(forwardedAudio)
+ check(VoicePanelForwarder.calls.size==forwardsAtDestroy)
  val afterDestroy=Panel.shows;val destroyNative=nativePlays();entry(receiveEntry);check(Panel.shows==afterDestroy&&nativePlays()==destroyNative+1)
  check(invoke("interceptNativeVoice",activity,message)==false)
  println("PASS production sender parsing: group colon content, contact.nickname before room alias, private/self/unknown labels without raw IDs; destroy releases hooks")

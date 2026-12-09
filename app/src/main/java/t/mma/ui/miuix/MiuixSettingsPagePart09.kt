@@ -1923,7 +1923,7 @@ internal fun VoicePreviewMiuixPage(
                     SwitchRow(
                         checked = takeoverEnabled,
                         title = "接管微信语音播放",
-                        summary = "默认关闭；可在此开启，或长按语音选择“接管语音”；开启后点击语音显示面板，关闭后恢复原生播放",
+                        summary = "默认关闭；可在此开启，或长按语音选择“语音接管”；关闭后保留当前面板，主动退出后下次点击恢复原生播放",
                         onCheckedChange = { value ->
                             sp.edit().putBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE, value)
                                 .putBoolean(VoicePreviewSettings.KEY_ENABLE, value).apply()

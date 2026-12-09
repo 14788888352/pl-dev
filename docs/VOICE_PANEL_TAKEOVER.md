@@ -45,18 +45,28 @@ h6.onClick -> s0.a(View,chat,e9) -> bq/iq.T
 
 设置位于 **实用 → 增强 → 语音面板接管**，唯一权威项为 `Hchat_voice_preview_config/voice_panel_takeover_enable`，默认 `false`。历史 `voice_preview_enable` 随显式操作兼容写入，不作为第二道门槛。
 
-首次启用只来自设置或带图标的长按“接管语音”；开启后隐藏长按入口。面板与设置监听同一偏好，面板 `true → false` 时暂停、关闭并同步设置；后续点击恢复原生，长按入口重新出现。面板只允许关闭，不承担首次启用。缺文件也打开面板错误状态，不转回原生播放／下载。
+首次启用只来自设置或带图标的长按“语音接管”；关闭状态显示此快捷按钮，点击持久开启同一设置项并打开当前语音面板，开启后隐藏快捷按钮。面板与设置监听同一偏好，面板 `true → false` 时只保存关闭状态并同步设置，**保留当前面板与播放/暂停/进度/导出/转发能力**；用户主动通过头部 X、返回或遮罩退出后，下次语音点击恢复原生，长按重新出现“语音接管”。面板只允许关闭，不承担首次启用。缺文件也打开面板错误状态，不转回原生播放／下载。
 
-保留浅蓝圆角与深色播放器、真实／声明时长、十分秒显示、文件格式／大小／采样率／码率、发送者昵称与消息时间、进度拖动和倍速。底部三个胶囊按钮为“下载 WAV”“下载 MP3”“关闭”。已移除保存到面板及列表实现，历史用户数据继续保留。
+保留浅蓝圆角与深色播放器、真实／声明时长、十分秒显示、文件格式／大小／采样率／码率、发送者昵称与消息时间、进度拖动和倍速。播放/暂停键使用居中的 46dp 圆形蓝色半透明背景。底部三个胶囊按钮为“下载 WAV”“下载 MP3”“转发”，窄屏纵排。主动退出仍保留头部 X、系统返回和遮罩点击。已移除保存到面板及列表实现，历史用户数据继续保留。
 
 解码、导出、关闭资源租约和后台晚 prepared 静音门控保持原实现；导出暂存文件在面板关闭后交系统创建文档选择器，配置旋转迁移 owner，取消／失败／最终销毁清理。
+
+## 面板直接转发（2026-12-10）
+
+“转发”仅在音频准备完成、当前空闲且有回调时启用。点击后暂停并主动退出面板，下一帧宿主 Activity 仍存活才进入 Hchat 联系人选择器，避免窗口叠加。使用当前音频的 **原始 `sourcePath` 与真实 `realDurationMillis`**，不把临时 WAV/PCM 播放缓存或下载导出文件作为语音来源。
+
+独立 `VoicePanelForwarder` 复用 `SelectedMessageContactRepository` 的好友/群聊数据和 `VoiceForwardMiuixDialog.showContacts`，搜索、标签和分组沿用 Hchat；过滤公众号。联系人查询和发送在后台串行执行，使用 `WeChatApis.media().voices().send(targetId, originalPath, durationMillis)` 发送可播放的语音消息，而非作为文件发送。接管开关和旧语音转发功能开关均不额外限制此显式操作。
+
+只有点击联系人选择器的“发送”才启动发送；取消零发送。兼容选择器 `onConfirmRequest → close/onDismiss → 下一帧 onConfirm` 的真实时序；收件人按加载清单校验、去空和去重，多目标间隔采用共享 `ForwardSendPolicy.MIN_SEND_INTERVAL_MS`。每个转发器仅有一个活动操作，重复点击、迟到确认、切换来源均不串发。失败提示文件/时长/API/联系人具体阶段，不删除原始语音。Activity 或模块销毁时取消尚未开始的操作及剩余收件人，并释放会话、对话框和生命周期监听；已进入单次发送调用的消息按既有 API 完成。
 
 ## 验证
 
 - `check_voice_panel_native_apk.py --apk <样本>`：独立 Python DEX 解析器核验 APK 及两个 DEX 的 SHA-256、五个真实可执行方法签名／静态标记、Activity 和消息 getter，并交叉检查生产入口清单。
 - `test_voice_panel_runtime.py`：编译生产 runtime／音频检查器／真实消息模型、真实 KavaReflector 与 KavaRef、真实 modern XC_MethodHook／ModernXposedRuntime；fake chain 计数 proceed，验证五个入口结果类型、OFF→ON→OFF、单次面板、消息参数、缺文件、打开失败、生命周期释放、昵称及租约。按原生 mq.d/ps 结构复现旧身份门槛失败，并保留 `q(g=false)` 仍播的反例。
 - `test_voice_panel_contracts.py`：状态同步、精确五入口、安装时序、版本边界及八个反向变体。
-- `test_voice_panel_lifecycle.py` 和 `check_voice_panel_ui_sdk.py`：保留偏好同步／导出生命周期和真实 Android／Compose／Miuix 类型检查。
+- `test_voice_panel_forward.py`：编译完整转发器、共享联系人仓库及真实联系人模型，覆盖原始路径/真实时长/精确目标、取消零发送、确认关闭再回调、重复操作隔离、后台间隔、文件/API/联系人失败与销毁清理；不发送真实消息。
+- `test_voice_panel_lifecycle.py`：执行原文提取的播放/偏好/转发代码块，覆盖关闭接管后当前播放/暂停/重播、主动退出、晚 prepared、下一帧转发、销毁与异常；原导出回归保留。
+- `check_voice_panel_ui_sdk.py`：真实 Android／Compose／Miuix 定向类型检查及新增可选 `onForward` 回调的旧/新调用探针。
 - 正式工作流执行上述运行时／契约／入口清单与已有未读提示、配置备份回归后才编译 APK。
 
 真实 APK 静态链路与 JVM 运行边界均提供证据；本机无连接手机，尚未取得新实现的手机点击日志。此次不在本地执行 Gradle、构建、下载或安装 Hchat APK，正式包由远端工作流生成。

@@ -1,8 +1,8 @@
 """Execute production voice-export and player lifecycle regressions with JVM doubles.
 
 No Gradle, JNI, device or Compose runtime. VoicePanelFiles.kt is compiled whole;
-player initialization/paused/resumed/destroyed behavior comes from verbatim
-production callback/function blocks, never a copied foreground state machine.
+player initialization/paused/resumed/destroyed, preference and forward behavior
+come from verbatim production callback/function blocks, never copied state machines.
 Set VOICE_TEST_JAVA / VOICE_TEST_KOTLIN_LIB (or JAVA_HOME / KOTLIN_LIB_DIR)
 to override the cached toolchain.
 """
@@ -147,6 +147,7 @@ open class Activity(val application: Application = Application()): android.conte
     var isChangingConfigurations = false
     var failLaunch = false
     var windowFocus = true
+    val window = android.view.Window()
     fun hasWindowFocus() = windowFocus
     var launches = 0
     open fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {}
@@ -156,6 +157,18 @@ open class Activity(val application: Application = Application()): android.conte
     }
     fun runOnUiThread(task: Runnable) { task.run() }
     companion object { const val RESULT_OK = -1; const val RESULT_CANCELED = 0 }
+}
+''',
+    'Window.kt': r'''package android.view
+class Window { val decorView = DecorView() }
+class DecorView {
+    val pending = mutableListOf<Runnable>()
+    fun postOnAnimation(task: Runnable) { pending += task }
+    fun frame() {
+        val tasks = pending.toList()
+        pending.clear()
+        tasks.forEach { it.run() }
+    }
 }
 ''',
     'Toast.kt': r'''package android.widget
@@ -257,6 +270,8 @@ class MediaPlayer {
     fun prepared() { prepared!!(this) }
     fun start() { if (failStart) error("injected player start failure"); starts++ }
     fun pause() { pauses++ }
+    var seekPosition = -1
+    fun seekTo(position: Int) { seekPosition = position }
 }
 ''',
 }
@@ -269,6 +284,9 @@ def player_fixture():
         raise AssertionError('Production foreground state is missing')
     prepared = production_block(source, 'media.setOnPreparedListener {')
     pause = production_block(source, 'fun pause() {')
+    playback = production_block(source, '.clickable(enabled = ready) {').replace(
+        '.clickable(enabled = ready) {', 'fun clickPlayback() {', 1)
+    forward = production_block(source, 'fun forward() {')
     callbacks = production_block(source, 'val callbacks = object : android.app.Application.ActivityLifecycleCallbacks {')
     takeover = production_block(source, 'var takeover by remember(prefs) {')
     sync = production_block(source, 'fun syncTakeoverFromPreferences() {')
@@ -279,6 +297,17 @@ def player_fixture():
     assert 'mutableStateOf(initialTakeover)' not in source
     assert 'Switch(checked = takeover, enabled = takeover' in source
     assert 'HchatStorage.preferences(activity, VoicePreviewSettings.PREFS_NAME)' in source
+    assert 'pause()' not in sync and 'close()' not in sync and 'foreground' not in sync
+    assert 'onForward: ((VoicePanelAudio) -> Unit)? = null' in source
+    assert source.index('onDismiss: () -> Unit,') < source.index('onForward: ((VoicePanelAudio) -> Unit)? = null')
+    assert 'val canForward = audio != null && !busy && onForward != null' in source
+    assert source.count('Action("转发", blue, canForward,') == 2
+    assert 'Action("关闭",' not in source
+    assert 'onBackCompleted = close' in source and '.clickable(onClick = close)' in source
+    assert '.clickable { close() }.statusBarsPadding()' in source
+    assert 'Modifier.size(46.dp).clip(CircleShape).background(blue.copy(alpha = .12f))' in source
+    assert 'contentAlignment = Alignment.Center' in source[source.index('Modifier.size(46.dp)'):source.index('Spacer(Modifier.width(8.dp))')]
+    assert 'playablePath' not in forward and 'pcmPath' not in forward and 'VoicePanelFiles' not in forward
     return '''package t.mma.ui.miuix
 import android.app.Activity
 import android.media.MediaPlayer
@@ -301,23 +330,34 @@ class PlayerLifecycleFixture(val activity: Activity, val prefs: MemoryPreference
     var failure = ""
     var closes = 0
     var changes = 0
+    var persistChanges = true
+    var failPersist = false
+    var busy = false
+    var position = 0
+    var audio: VoicePanelAudio? = VoicePanelAudio("decoded-cache.wav", "original-message.silk", 2700, "SILK", 24000, 800)
+    val duration get() = audio?.realDurationMillis ?: 0
+    var onForward: ((VoicePanelAudio) -> Unit)? = null
+    var disposeOnClose: (() -> Unit)? = null
     val media = MediaPlayer()
     val player: MediaPlayer? = media
-    fun close() { closes++ }
+    fun close() { closes++; disposeOnClose?.invoke() }
     fun onTakeoverChanged(value: Boolean) {
         changes++
-        prefs.edit().putBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE, value).apply()
+        if (failPersist) error("injected preference write failure")
+        if (persistChanges) prefs.edit().putBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE, value).apply()
     }
     FOREGROUND
     TAKEOVER
     init { PREPARED; OBSERVATION }
     PAUSE
+    PLAYBACK
+    FORWARD
     SYNC
     SWITCH
     CLOCK
     CALLBACKS
 }
-'''.replace('FOREGROUND', foreground.group()).replace('PREPARED', prepared).replace('    TAKEOVER\n', takeover + '\n').replace('OBSERVATION', observation).replace('PAUSE', pause).replace('SYNC', sync).replace('SWITCH', switch).replace('CLOCK', clock.replace('private fun', 'fun', 1)).replace('CALLBACKS', callbacks)
+'''.replace('FOREGROUND', foreground.group()).replace('PREPARED', prepared).replace('    TAKEOVER\n', takeover + '\n').replace('OBSERVATION', observation).replace('PAUSE', pause).replace('PLAYBACK', playback).replace('FORWARD', forward).replace('SYNC', sync).replace('SWITCH', switch).replace('CLOCK', clock.replace('private fun', 'fun', 1)).replace('CALLBACKS', callbacks)
 
 
 TEST = r'''package t.mma.ui.miuix
@@ -495,15 +535,31 @@ fun main(args: Array<String>) {
     historical.media.prepared()
     check(historical.playing)
     preferences.edit().putBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE, false).apply()
-    check(!historical.takeover && !historical.playing && historical.closes == 1 && historical.media.pauses == 1)
-    historical.media.prepared()
-    check(historical.media.starts == 1 && !historical.playing) { "late preparation played after takeover disabled" }
+    check(!historical.takeover && historical.playing && historical.ready && historical.foreground.get())
+    check(historical.closes == 0 && historical.media.pauses == 0) { "external off interrupted the active panel" }
+    historical.clickPlayback()
+    check(!historical.playing && historical.media.pauses == 1)
+    historical.position = historical.duration
+    historical.clickPlayback()
+    check(historical.playing && historical.media.starts == 2 && historical.position == 0 && historical.media.seekPosition == 0) {
+        "play/pause/replay became inoperable with takeover off"
+    }
     preferences.edit().putBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE, false).apply()
-    check(historical.closes == 1) { "repeated false closed historical panel again" }
+    check(historical.closes == 0 && historical.playing && historical.media.pauses == 1)
+    historical.callbacks.onActivityPaused(historical.activity)
+    historical.media.prepared()
+    check(!historical.foreground.get() && !historical.playing && historical.media.starts == 2) {
+        "takeover-off panel bypassed the independent background playback guard"
+    }
+    historical.callbacks.onActivityResumed(historical.activity)
+    historical.clickPlayback()
+    check(historical.playing && historical.media.starts == 3 && historical.closes == 0)
+    val staleListener = preferences.listeners.single()
     historical.preferenceCleanup!!()
     check(preferences.listeners.isEmpty())
     preferences.edit().putBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE, true).apply()
-    check(!historical.takeover) { "disposed listener still received preferences" }
+    staleListener.onSharedPreferenceChanged(preferences, VoicePreviewSettings.KEY_TAKEOVER_ENABLE)
+    check(!historical.takeover) { "disposed or queued listener still received preferences" }
     val enabledPrefs = MemoryPreferences().apply {
         edit().putBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE, true).apply()
     }
@@ -511,12 +567,86 @@ fun main(args: Array<String>) {
     check(enabledPanel.takeover) { "panel initial state did not read actual preference" }
     enabledPanel.checkedChange(true)
     check(enabledPanel.changes == 0)
+    enabledPanel.media.prepared()
     enabledPanel.checkedChange(false)
-    check(!enabledPanel.takeover && enabledPanel.changes == 1 && enabledPanel.closes == 1)
+    check(!enabledPanel.takeover && enabledPanel.changes == 1 && enabledPanel.closes == 0)
+    check(enabledPanel.playing && enabledPanel.ready && enabledPanel.foreground.get() && enabledPanel.media.pauses == 0) {
+        "panel switch off interrupted active playback"
+    }
+    enabledPanel.clickPlayback(); enabledPanel.clickPlayback()
+    check(enabledPanel.playing && enabledPanel.media.starts == 2 && enabledPanel.media.pauses == 1)
+    enabledPanel.checkedChange(true)
+    check(!enabledPanel.takeover && enabledPanel.changes == 1) { "disabled panel switch enabled takeover" }
+    enabledPrefs.edit().putBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE, true).apply()
+    check(enabledPanel.takeover && enabledPanel.closes == 0 && enabledPanel.playing)
+    enabledPanel.persistChanges = false
+    enabledPanel.checkedChange(false)
+    check(enabledPanel.takeover && enabledPanel.changes == 2) { "switch displayed an unpersisted requested value" }
+    enabledPanel.failPersist = true
+    val preferenceErrors = t.mma.utils.HLog.errors.size
+    val preferenceToasts = android.widget.Toast.shown.size
+    enabledPanel.checkedChange(false)
+    check(enabledPanel.takeover && enabledPanel.closes == 0 && enabledPanel.playing)
+    check(t.mma.utils.HLog.errors.size == preferenceErrors + 1 && android.widget.Toast.shown.size == preferenceToasts + 1)
     enabledPanel.preferenceCleanup!!()
     check(enabledPrefs.listeners.isEmpty())
     check(enabledPanel.time(2700) == "0:02.7" && enabledPanel.time(60000) == "1:00.0" && enabledPanel.time(-1) == "0:00.0")
-    println("PASS verbatim panel preferences: initial real read; external enable/disable sync; legacy master ignored; first false stays open; enable callback rejected; off transition pauses/closes once; late prepared silent; listener disposal; decimal duration")
+    println("PASS verbatim panel preferences: initial real read; bidirectional external sync; legacy master ignored; off preserves active panel/play/pause/replay; no first enable; persisted-state resync; background guard independent; listener/queued callback disposal; save failure log/toast; decimal duration")
+
+    // Execute the production forward function: close now, original metadata callback next frame.
+    val forwardHost = Host(app)
+    val forwarding = PlayerLifecycleFixture(forwardHost)
+    val original = forwarding.audio!!
+    var delivered: VoicePanelAudio? = null
+    var deliveries = 0
+    forwarding.onForward = { source ->
+        check(forwarding.closes == 1 && !forwarding.playing && !forwarding.alive.get())
+        check(source === original && source.sourcePath == "original-message.silk" && source.realDurationMillis == 2700)
+        check(source.sourcePath != source.playablePath)
+        deliveries++; delivered = source
+    }
+    forwarding.disposeOnClose = { forwarding.alive.set(false); forwarding.audio = null }
+    forwarding.media.prepared()
+    forwarding.forward()
+    check(forwarding.busy && forwarding.closes == 1 && !forwarding.playing && forwarding.media.pauses == 1)
+    check(deliveries == 0 && forwardHost.window.decorView.pending.size == 1) { "forward ran before panel disposal/frame" }
+    forwarding.forward() // Disposal cleared audio; duplicate click must never enqueue again.
+    forwardHost.window.decorView.frame()
+    check(deliveries == 1 && delivered === original)
+    forwardHost.window.decorView.frame(); check(deliveries == 1)
+
+    val guardedForward = PlayerLifecycleFixture(Host(app))
+    guardedForward.media.prepared()
+    guardedForward.forward() // Callback absent.
+    check(guardedForward.closes == 0 && guardedForward.playing && !guardedForward.busy)
+    guardedForward.onForward = { error("guarded forward callback executed") }
+    guardedForward.busy = true; guardedForward.forward()
+    guardedForward.busy = false; guardedForward.audio = null; guardedForward.forward()
+    check(guardedForward.closes == 0 && guardedForward.playing && guardedForward.activity.window.decorView.pending.isEmpty())
+    val duplicate = PlayerLifecycleFixture(Host(app))
+    duplicate.onForward = { deliveries++ }
+    duplicate.forward(); duplicate.forward()
+    check(duplicate.closes == 1 && duplicate.activity.window.decorView.pending.size == 1) { "busy forward double dispatched" }
+    duplicate.activity.window.decorView.frame(); check(deliveries == 2)
+
+    for (destroy in listOf(false, true)) {
+        val goneForward = PlayerLifecycleFixture(Host(app))
+        goneForward.onForward = { error("dead Activity received forward") }
+        goneForward.forward()
+        if (destroy) goneForward.activity.isDestroyed = true else goneForward.activity.isFinishing = true
+        goneForward.activity.window.decorView.frame()
+        check(goneForward.closes == 1)
+    }
+    val brokenForward = PlayerLifecycleFixture(Host(app))
+    brokenForward.disposeOnClose = { brokenForward.alive.set(false) }
+    brokenForward.onForward = { error("injected forward callback failure") }
+    val forwardErrors = t.mma.utils.HLog.errors.size
+    val forwardToasts = android.widget.Toast.shown.size
+    brokenForward.forward(); brokenForward.activity.window.decorView.frame()
+    check(brokenForward.closes == 1 && !brokenForward.alive.get())
+    check(t.mma.utils.HLog.errors.size == forwardErrors + 1 && android.widget.Toast.shown.size == forwardToasts + 1)
+    check(android.widget.Toast.shown.last().contains("injected forward callback failure"))
+    println("PASS verbatim forward: audio/callback/busy guards; pause then close before next-frame handoff; original source+real duration survive disposal; single dispatch; finishing/destroyed Activity guard; callback exception log+toast after disposal")
 }
 '''
 

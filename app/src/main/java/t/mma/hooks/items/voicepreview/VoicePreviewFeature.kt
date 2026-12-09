@@ -61,6 +61,7 @@ private class VoicePreviewRuntime(
     private val messagesByMenuGroup = HashMap<Int, MenuMessageBinding>()
     private val installation = DexInstallScheduler.installation(VoicePreviewFeature.ID, "语音面板")
     private val clickHooks = VoicePanelMessageClicks(context, { enabled() && takeoverEnabled() }, ::interceptNativeVoice, logger)
+    private val forwarder = VoicePanelForwarder(logger)
     @Volatile private var closed = false
     private var previewDialog: VoiceForwardMiuixDialog.DialogHandle? = null
     private var preparation: VoicePanelPreparation? = null
@@ -100,6 +101,7 @@ private class VoicePreviewRuntime(
             hookedMethods.clear()
         }
         clickHooks.close()
+        forwarder.close()
         main.removeCallbacksAndMessages(null)
         val cleanup = Runnable {
             clearMenuMessageBinding()
@@ -200,6 +202,9 @@ private class VoicePreviewRuntime(
                     session.close()
                     if (preparation === session) preparation = null
                     if (previewDialog === handle) previewDialog = null
+                },
+                onForward = { audio ->
+                    if (alive(activity)) forwarder.forward(activity, audio.sourcePath, audio.realDurationMillis)
                 }
             )
             if (handle.isShowing()) {
@@ -293,7 +298,7 @@ private class VoicePreviewRuntime(
     }
     private fun alive(activity: Activity) = !closed && !activity.isFinishing && !activity.isDestroyed
     private fun toast(activity: Activity, message: String) { if (alive(activity)) Toast.makeText(activity, message, Toast.LENGTH_SHORT).show() }
-    private companion object { const val MENU_ITEM_ID = 0x48435650; const val MENU_TITLE = "接管语音" }
+    private companion object { const val MENU_ITEM_ID = 0x48435650; const val MENU_TITLE = "语音接管" }
 }
 
 /** Voice content can contain sender:duration:flag, never pass that raw string to contacts. */

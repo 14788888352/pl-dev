@@ -13,6 +13,7 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
@@ -68,7 +69,8 @@ object VoicePreviewPanelDialog {
         takeoverEnabled: Boolean,
         onTakeoverChanged: (Boolean) -> Unit,
         prepareAudio: () -> VoicePanelAudio?,
-        onDismiss: () -> Unit
+        onDismiss: () -> Unit,
+        onForward: ((VoicePanelAudio) -> Unit)? = null
     ): VoiceForwardMiuixDialog.DialogHandle {
         return VoiceForwardMiuixDialog.show(activity, onDismiss) { close ->
             NavigationBackHandler(
@@ -77,7 +79,7 @@ object VoicePreviewPanelDialog {
                 onBackCompleted = close
             )
             Panel(activity, declaredDurationMillis, sender, sentAtMillis,
-                onTakeoverChanged, prepareAudio, close)
+                onTakeoverChanged, prepareAudio, close, onForward)
         }
     }
 
@@ -89,7 +91,8 @@ object VoicePreviewPanelDialog {
         sentAtMillis: Long,
         onTakeoverChanged: (Boolean) -> Unit,
         prepareAudio: () -> VoicePanelAudio?,
-        close: () -> Unit
+        close: () -> Unit,
+        onForward: ((VoicePanelAudio) -> Unit)?
     ) {
         val night = activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
             Configuration.UI_MODE_NIGHT_YES
@@ -178,11 +181,8 @@ object VoicePreviewPanelDialog {
             playing = false
         }
         fun syncTakeoverFromPreferences() {
-            val enabled = prefs.getBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE, VoicePreviewSettings.DEFAULT_TAKEOVER_ENABLE)
-            val turnedOff = takeover && !enabled
-            takeover = enabled
-            // Historical panels may start with takeover off; only an actual off transition closes them.
-            if (turnedOff) { foreground.set(false); pause(); close() }
+            // Takeover controls the next native click, never the lifetime of this panel.
+            takeover = prefs.getBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE, VoicePreviewSettings.DEFAULT_TAKEOVER_ENABLE)
         }
         DisposableEffect(prefs) {
             val observing = AtomicBoolean(true)
@@ -221,6 +221,25 @@ object VoicePreviewPanelDialog {
                 position = (fraction.coerceIn(0f, 1f) * duration).toInt()
                 player?.seekTo(position)
             }.onFailure { HLog.e("[Hchat:VoicePanel] 跳转失败", it) }
+        }
+        fun forward() {
+            val source = audio ?: return
+            val callback = onForward ?: return
+            if (busy) return
+            pause(); busy = true
+            // Pass the original source metadata, not the disposable playback/PCM cache.
+            // Close first so the contact picker never overlaps this panel.
+            close()
+            activity.window.decorView.postOnAnimation {
+                if (!activity.isFinishing && !activity.isDestroyed) {
+                    try {
+                        callback(source)
+                    } catch (error: Throwable) {
+                        HLog.e("[Hchat:VoicePanel] 转发失败", error)
+                        Toast.makeText(activity, "转发失败：${error.message.orEmpty()}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
         }
         fun export(kind: String) {
             val source = audio ?: return
@@ -292,14 +311,17 @@ object VoicePreviewPanelDialog {
                 }
                 Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 10.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (playing) "Ⅱ" else "▶", color = blue, fontSize = 24.sp,
-                        fontWeight = FontWeight.Bold, modifier = Modifier.size(38.dp)
-                            .clickable(enabled = ready) {
-                                if (playing) pause() else runCatching {
-                                    if (position >= duration) { player?.seekTo(0); position = 0 }
-                                    player?.start(); playing = true
-                                }.onFailure { failure = "播放失败" }
-                            }.padding(top = 4.dp))
+                    Box(Modifier.size(46.dp).clip(CircleShape).background(blue.copy(alpha = .12f))
+                        .clickable(enabled = ready) {
+                            if (playing) pause() else runCatching {
+                                if (position >= duration) { player?.seekTo(0); position = 0 }
+                                player?.start(); playing = true
+                            }.onFailure { failure = "播放失败" }
+                        }, contentAlignment = Alignment.Center) {
+                        Text(if (playing) "Ⅱ" else "▶", color = blue, fontSize = 24.sp,
+                            fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(Modifier.width(8.dp))
                     Text(time(position), color = secondary, fontSize = 12.sp)
                     val progress = if (duration > 0) position.toFloat() / duration else 0f
                     Canvas(Modifier.weight(1f).height(40.dp).padding(horizontal = 12.dp)
@@ -366,17 +388,18 @@ object VoicePreviewPanelDialog {
                 Divider(ink)
                 BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 4.dp)) {
                     val canExport = audio != null && !busy
+                    val canForward = audio != null && !busy && onForward != null
                     if (maxWidth >= 320.dp) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Action("下载 WAV", blue, canExport, Modifier.weight(1f)) { export("wav") }
                             Action("下载 MP3", blue, canExport, Modifier.weight(1f)) { export("mp3") }
-                            Action("关闭", blue, true, Modifier.weight(1f), close)
+                            Action("转发", blue, canForward, Modifier.weight(1f)) { forward() }
                         }
                     } else {
                         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Action("下载 WAV", blue, canExport, Modifier.fillMaxWidth()) { export("wav") }
                             Action("下载 MP3", blue, canExport, Modifier.fillMaxWidth()) { export("mp3") }
-                            Action("关闭", blue, true, Modifier.fillMaxWidth(), close)
+                            Action("转发", blue, canForward, Modifier.fillMaxWidth()) { forward() }
                         }
                     }
                 }

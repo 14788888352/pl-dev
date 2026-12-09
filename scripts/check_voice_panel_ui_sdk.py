@@ -97,8 +97,31 @@ internal object VoicePanelAudioHeaders {
     fun writeWav(pcm: File, target: File, sampleRate: Int) {}
 }
 ''',
-    # Compile-time API probe, not an Android runtime test. It validates the exact
-    # protected override signature and all document-export APIs against SDK36.
+    # Compile-time API probes; runtime behavior is covered by the lifecycle suite.
+    # The panel API must preserve existing calls and type-check original metadata.
+    "VoicePanelForwardApiProbe.kt": '''package voice.panel.sdkcheck
+import android.app.Activity
+import t.mma.ui.miuix.VoiceForwardMiuixDialog
+import t.mma.ui.miuix.VoicePanelAudio
+import t.mma.ui.miuix.VoicePreviewPanelDialog
+fun legacyPositionalPanel(activity: Activity, prepare: () -> VoicePanelAudio?,
+    dismiss: () -> Unit): VoiceForwardMiuixDialog.DialogHandle =
+    VoicePreviewPanelDialog.show(activity, 2700, "sender", 0L, true, {}, prepare, dismiss)
+fun legacyNamedPanel(activity: Activity, prepare: () -> VoicePanelAudio?,
+    dismiss: () -> Unit): VoiceForwardMiuixDialog.DialogHandle =
+    VoicePreviewPanelDialog.show(activity = activity, declaredDurationMillis = 2700,
+        sender = "sender", sentAtMillis = 0L, takeoverEnabled = true,
+        onTakeoverChanged = {}, prepareAudio = prepare, onDismiss = dismiss)
+fun forwardPanel(activity: Activity, prepare: () -> VoicePanelAudio?, dismiss: () -> Unit,
+    original: (String, Int) -> Unit): VoiceForwardMiuixDialog.DialogHandle =
+    VoicePreviewPanelDialog.show(activity = activity, declaredDurationMillis = 2700,
+        sender = "sender", sentAtMillis = 0L, takeoverEnabled = true,
+        onTakeoverChanged = {}, prepareAudio = prepare, onDismiss = dismiss,
+        onForward = { audio -> original(audio.sourcePath, audio.realDurationMillis) })
+fun nullableForwardPanel(activity: Activity, prepare: () -> VoicePanelAudio?,
+    dismiss: () -> Unit): VoiceForwardMiuixDialog.DialogHandle =
+    VoicePreviewPanelDialog.show(activity, 2700, "sender", 0L, true, {}, prepare, dismiss, null)
+''',
     "AndroidDocumentApiProbe.kt": '''package voice.panel.sdkcheck
 import android.app.Activity
 import android.content.Intent
@@ -371,6 +394,9 @@ def main() -> int:
                    "settings_page_full_function_compiled": "VoicePreviewMiuixPage",
                    "settings_page_ui_stubs_from_production_signatures": settings_boundaries,
                    "real_android_document_api_probe": True,
+                   "real_voice_panel_forward_api_probe": True,
+                   "voice_panel_forward_api_probe_cases": ["legacy positional arguments", "legacy named arguments",
+                       "optional nullable onForward after onDismiss", "original sourcePath + realDurationMillis callback"],
                    "compile_only": True, "gradle_invoked": False}
         (report / "result.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
         if before != after:
@@ -381,6 +407,7 @@ def main() -> int:
             return result.returncode
         print("PASS: unmodified voice-panel targets + real Android SDK36 + Compose/Miuix + Compose compiler plugin")
         print("PASS: ACTION_CREATE_DOCUMENT, startActivityForResult, onActivityResult override, URI output APIs")
+        print("PASS: VoicePreviewPanelDialog.show legacy positional/named calls + optional nullable onForward + original source/duration callback")
         print("PASS: complete production VoicePreviewMiuixPage (single authoritative takeover switch + live preference listener)")
         print("PASS: project settings UI stub signatures extracted from production; Miuix scroll/title/blur APIs remain real")
         print(f"Evidence: {report}")

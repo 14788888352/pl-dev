@@ -24,7 +24,7 @@ def verify(settings, provider, groups, page, runtime, clicks, inspector, ui, fil
     assert '"voice_preview" to Toggle("Hchat_voice_preview_config", "voice_panel_takeover_enable")' in registry
     assert 'PreferenceRuntimeOwner' not in runtime
     assert 'private fun enabled() = !closed' in runtime
-    assert 'MENU_TITLE = "接管语音"' in runtime
+    assert 'MENU_TITLE = "语音接管"' in runtime
     assert 'setTakeover(true)' in runtime and 'removeItem' in runtime
     assert 'if (!enabled() || !takeoverEnabled()) return false' in runtime
     assert 'resolvePath(native, fileName)' in runtime
@@ -59,8 +59,19 @@ def verify(settings, provider, groups, page, runtime, clicks, inspector, ui, fil
     assert 'media?.release()' in ui and 'unregisterActivityLifecycleCallbacks' in ui
     assert 'Switch(checked = takeover, enabled = takeover' in ui
     assert 'if (!value && takeover)' in ui and 'onTakeoverChanged(false)' in ui
-    assert 'if (turnedOff) { foreground.set(false); pause(); close() }' in ui
+    sync = ui.split('fun syncTakeoverFromPreferences() {', 1)[1].split('DisposableEffect(prefs)', 1)[0]
+    assert 'takeover = prefs.getBoolean' in sync
+    assert 'pause()' not in sync and 'close()' not in sync and 'foreground.set' not in sync
     assert 'syncTakeoverFromPreferences()' in ui
+    assert 'onForward: ((VoicePanelAudio) -> Unit)? = null' in ui
+    assert 'Modifier.size(46.dp).clip(CircleShape).background(' in ui
+    assert ui.count('Action("转发", blue, canForward,') == 2
+    assert 'Action("关闭",' not in ui
+    assert 'onBackCompleted = close' in ui and '.clickable(onClick = close)' in ui
+    forward = ui.split('fun forward() {', 1)[1].split('fun export(', 1)[0]
+    assert forward.index('pause(); busy = true') < forward.index('close()') < forward.index('postOnAnimation') < forward.index('callback(source)')
+    assert 'forwarder.forward(activity, audio.sourcePath, audio.realDurationMillis)' in runtime
+    assert 'forwarder.close()' in runtime
     assert 'source.retain()' in ui and 'lease.close()' in ui
     assert 'postOnAnimation' in ui and 'VoicePanelFiles.export' in ui
     assert 'RoundedCornerShape(percent = 50)' in ui and 'heightIn(min = 44.dp)' in ui
@@ -86,7 +97,7 @@ mutations = [(0, 'DEFAULT_TAKEOVER_ENABLE = false', 'DEFAULT_TAKEOVER_ENABLE = t
              (4, 'if (!enabled() || !takeoverEnabled()) return false', 'if (!enabled()) return false'),
              (5, 'entry(voice, "q", Void.TYPE, 1, 2, Integer.TYPE, chat, message)', 'entry(voice, "q", Void.TYPE, 0, 1, Integer.TYPE, chat, message)'),
              (5, 'true else null', 'false else null'),
-             (7, 'foreground.set(false); pause(); close()', 'foreground.set(false); close()'),
+             (7, 'takeover = prefs.getBoolean', 'close(); takeover = prefs.getBoolean'),
              (7, 'RoundedCornerShape(percent = 50)', 'RoundedCornerShape(0.dp)'),
              (10, '"voice_panel_takeover_enable"', '"voice_preview_enable"')]
 for index, before, after in mutations:
