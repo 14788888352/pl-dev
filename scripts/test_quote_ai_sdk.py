@@ -1,9 +1,10 @@
 """Typecheck production Feature/Runtime/TaskState/ImageSource with real android-36.
 
 Public WeChat services use Java signature fixtures checked against repository
-API declarations. Kotlin and Java callers verify the readable-path/normal-download
-API bridge using K2 and javac. Host-hooking internals, Client, and Panel use narrow stubs;
-the real Panel/CompareView has a separate suite. No Gradle or Android execution.
+API declarations. Kotlin and Java callers verify readable-path/normal-download,
+storage-path resolution, and image-source snapshots using K2 and javac. Host-hooking
+internals, Client, and Panel use narrow stubs; the real Panel/CompareView has a
+separate suite. No Gradle or Android execution.
 """
 from __future__ import annotations
 
@@ -27,7 +28,12 @@ import t.mma.hooks.api.media.WeChatImageApi;
 import t.mma.hooks.api.model.WeChatMessage;
 public final class ImageApiJavaCalls {
  public static String readablePath(WeChatImageApi images,String path){return images.resolveReadableImagePath(path);}
+ public static String storagePath(WeChatImageApi images,String path){return images.resolveImageStoragePath(path);}
  public static boolean downloadNormal(WeChatImageApi images,WeChatMessage message){return images.downloadNormalForMessage(message);}
+ public static WeChatImageApi.ImageSourceInfo sourceInfo(WeChatImageApi images,WeChatMessage message){return images.imageSourceInfoForMessage(message);}
+ public static String[] sourceFields(WeChatImageApi.ImageSourceInfo source){
+  return new String[]{source.originalPath,source.normalPath,source.secondaryPath,source.thumbPath,source.originalMetadata,source.normalMetadata};
+ }
 }
 """,
     "WeChatApis.java": """package t.mma.hooks.api.core;
@@ -72,6 +78,16 @@ public final class WeChatImageApi {
   public long completeLength(boolean original){return 0L;}
  }
  public ImageDownloadInfo imageDownloadInfoForMessage(WeChatMessage message){return null;}
+ public static final class ImageSourceInfo {
+  public final String originalPath=null;
+  public final String normalPath=null;
+  public final String secondaryPath=null;
+  public final String thumbPath=null;
+  public final String originalMetadata=null;
+  public final String normalMetadata=null;
+  private ImageSourceInfo(){}
+ }
+ public ImageSourceInfo imageSourceInfoForMessage(WeChatMessage message){return null;}
  public synchronized boolean installNativeDownload(FeatureContext context){return false;}
  public boolean canDownloadForMessage(){return false;}
  public boolean downloadForMessage(WeChatMessage message){return false;}
@@ -84,6 +100,7 @@ public final class WeChatImageApi {
  public boolean sendOriginal(String talker,String imagePath){return false;}
  public String resolveBestAvailablePath(Object nativeMessage){return null;}
  public String resolveReadableImagePath(String path){return null;}
+ public String resolveImageStoragePath(String path){return null;}
  public String resolvePathToken(String token){return null;}
  public String resolveOriginalPathToken(String token){return null;}
  public String resolveImagePathToken(String token,boolean original){return null;}
@@ -145,7 +162,11 @@ import t.mma.hooks.api.media.WeChatImageApi
 import t.mma.hooks.api.model.WeChatMessage
 internal object ImageApiKotlinCalls {
  fun readablePath(images:WeChatImageApi,path:String):String=images.resolveReadableImagePath(path)
+ fun storagePath(images:WeChatImageApi,path:String):String=images.resolveImageStoragePath(path)
  fun downloadNormal(images:WeChatImageApi,message:WeChatMessage):Boolean=images.downloadNormalForMessage(message)
+ fun sourceInfo(images:WeChatImageApi,message:WeChatMessage):WeChatImageApi.ImageSourceInfo=images.imageSourceInfoForMessage(message)
+ fun sourceFields(source:WeChatImageApi.ImageSourceInfo):Array<String> = arrayOf(
+  source.originalPath,source.normalPath,source.secondaryPath,source.thumbPath,source.originalMetadata,source.normalMetadata)
 }
 """,
     "HostCore.kt": """package t.mma.hooks.core
@@ -218,9 +239,15 @@ def check_public_signatures() -> int:
             "public static final class ImageDownloadInfo",
             "public ImageDownloadInfo imageDownloadInfoForMessage(WeChatMessage message)",
             "public long completeLength(boolean original)",
+            "public static final class ImageSourceInfo",
+            "public ImageSourceInfo imageSourceInfoForMessage(WeChatMessage message)",
+            "public final String originalPath", "public final String normalPath",
+            "public final String secondaryPath", "public final String thumbPath",
+            "public final String originalMetadata", "public final String normalMetadata",
             "public boolean canDownloadCdn()", "public boolean sendOriginal(String talker, String imagePath)",
             "public String resolveBestAvailablePath(Object nativeMessage)", "public String resolvePathToken(String token)",
             "public String resolveReadableImagePath(String path)",
+            "public String resolveImageStoragePath(String path)",
             "public String resolveOriginalPathToken(String token)",
             "public String resolveImagePathToken(String token, boolean original)",
             "public boolean downloadCdn(String md5, String cdnUrl, String aesKey, String savePath, int fileType, int totalLen, DownloadCallback callback)"],
@@ -308,7 +335,7 @@ def main() -> None:
             subprocess.run([java, "-Xmx384m", "-cp", str(lib / "*"), "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
                             "@" + str(argfile)], check=True, timeout=90)
             # K2 resolves Java source signatures but emits only Kotlin classes. Compile
-            # the Java fixtures too, including direct callers of both new image APIs.
+            # the Java fixtures too, including source snapshot fields and storage resolution.
             java_arguments = ["--release", "17", "-proc:none",
                               "-classpath", os.pathsep.join(map(str, [output, std, android])),
                               "-d", str(output), *map(str, (temp / name for name in JAVA_FIXTURES))]
@@ -317,12 +344,13 @@ def main() -> None:
             subprocess.run([str(javac), "@" + str(java_argfile)], check=True, timeout=90)
             for name in ("ImageApiJavaCalls", "ImageApiKotlinCalls"):
                 assert (output / "t/mma/hooks/items/quoteai/sdkfixture" / f"{name}.class").is_file(), name
+            assert (output / "t/mma/hooks/api/media/WeChatImageApi$ImageSourceInfo.class").is_file()
             classes = ("QuoteAiFeature", "QuoteAiRuntime", "QuoteAiTrigger", "QuoteAiImageSource", "QuoteAiSettings",
                        "QuoteAiTaskState", "QuoteAiTaskSnapshot", "QuoteAiTaskPhase")
             for name in classes:
                 assert (output / "t/mma/hooks/items/quoteai" / f"{name}.class").is_file(), name
         print(f"PASS quote-AI SDK typecheck: real android-36, Feature/Runtime/TaskState/Trigger/ImageSource/Models; {signatures} public signature checks, {len(classes)} production class outputs")
-        print("PASS image API Java/Kotlin call fixtures: resolveReadableImagePath(String):String, downloadNormalForMessage(WeChatMessage):boolean; K2 + javac --release 17")
+        print("PASS image API Java/Kotlin call fixtures: resolveReadableImagePath(String):String, resolveImageStoragePath(String):String, downloadNormalForMessage(WeChatMessage):boolean, imageSourceInfoForMessage(WeChatMessage):ImageSourceInfo + 6 public final String fields; K2 + javac --release 17")
         print("Boundary: host-hooking/API/Client/Panel implementations use narrow signature fixtures; real Panel/CompareView has a separate suite; no Android/image/device execution, Gradle, or R8")
     finally:
         after = hashes()

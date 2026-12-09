@@ -59,6 +59,17 @@ class WeChatImageApi {
     var nativeSubmit=true
     @Volatile var nativeLength=0L
     @Volatile var nativeInfo:ImageDownloadInfo?=null
+    class ImageSourceInfo(val originalPath:String,val normalPath:String,val secondaryPath:String,
+        val thumbPath:String,val originalMetadata:String,val normalMetadata:String)
+    @Volatile var sourceInfo:ImageSourceInfo?=null
+    val sourceInfoCalls=java.util.concurrent.atomic.AtomicInteger()
+    val sourceInfoMessages=CopyOnWriteArrayList<WeChatMessage>()
+    var beforeSourceInfo:((Int)->Unit)?=null
+    fun imageSourceInfoForMessage(message:WeChatMessage):ImageSourceInfo? {
+        sourceInfoMessages+=message
+        val call=sourceInfoCalls.incrementAndGet();beforeSourceInfo?.invoke(call)
+        return sourceInfo
+    }
     class ImageDownloadInfo(val imageId:Long,val originalId:Long,val normalOffset:Long,val normalLength:Long,
         val originalOffset:Long,val originalLength:Long) {
         fun completeLength(original:Boolean):Long {
@@ -69,6 +80,9 @@ class WeChatImageApi {
         }
     }
     val nativeStatusCalls=java.util.concurrent.atomic.AtomicInteger()
+    var beforeNativeStatus:((Int)->Unit)?=null
+    var nativeOriginalSubmit:Boolean?=null
+    var nativeNormalSubmit:Boolean?=null
     var nativeBeforeDownload:(()->Unit)?=null
     var nativeOriginalBeforeDownload:(()->Unit)?=null
     var nativeNormalBeforeDownload:(()->Unit)?=null
@@ -79,7 +93,7 @@ class WeChatImageApi {
     val nativeRequests=CopyOnWriteArrayList<WeChatMessage>()
     fun canDownloadForMessage():Boolean=nativeReady
     fun imageDownloadInfoForMessage(message:WeChatMessage):ImageDownloadInfo? {
-        nativeStatusCalls.incrementAndGet()
+        beforeNativeStatus?.invoke(nativeStatusCalls.incrementAndGet())
         return nativeInfo ?: nativeLength.takeIf { it>0 }?.let { ImageDownloadInfo(17,29,0,0,it,it) }
     }
     fun originalLengthForMessage(message:WeChatMessage):Long=imageDownloadInfoForMessage(message)?.completeLength(true) ?: 0L
@@ -87,12 +101,12 @@ class WeChatImageApi {
     fun downloadForMessage(message:WeChatMessage,requireOriginal:Boolean=true):Boolean {
         nativeRequests+=message;nativeModes+=requireOriginal;nativeSubmitted.countDown()
         nativeOriginalError?.let { throw it }
-        nativeBeforeDownload?.invoke();nativeOriginalBeforeDownload?.invoke();return nativeSubmit
+        nativeBeforeDownload?.invoke();nativeOriginalBeforeDownload?.invoke();return nativeOriginalSubmit ?: nativeSubmit
     }
     fun downloadNormalForMessage(message:WeChatMessage):Boolean {
         nativeRequests+=message;nativeModes+=false;nativeNormalSubmitted.countDown()
         nativeNormalError?.let { throw it }
-        nativeBeforeDownload?.invoke();nativeNormalBeforeDownload?.invoke();return nativeSubmit
+        nativeBeforeDownload?.invoke();nativeNormalBeforeDownload?.invoke();return nativeNormalSubmit ?: nativeSubmit
     }
     var tokenPath=""
     @Volatile var originalTokenPath=""
@@ -108,6 +122,10 @@ class WeChatImageApi {
     var submit=true
     var payload:ByteArray?=null
     val payloads=mutableMapOf<String,ByteArray>()
+    val payloadsByType=mutableMapOf<Pair<String,Int>,ByteArray>()
+    val failingRequestTypes=mutableSetOf<Pair<String,Int>>()
+    val rejectedRequestTypes=mutableSetOf<Pair<String,Int>>()
+    val pendingRequestTypes=mutableSetOf<Pair<String,Int>>()
     val failingUrls=mutableSetOf<String>()
     var downloadError=false
     var downloadErrorMessage="fixture error"
@@ -120,7 +138,17 @@ class WeChatImageApi {
     var submitted=CountDownLatch(1)
     val requests=CopyOnWriteArrayList<Request>()
     val readablePaths=CopyOnWriteArrayList<String>()
+    val tokenRequests=CopyOnWriteArrayList<String>()
+    val tokenPaths=mutableMapOf<String,String>()
+    val originalTokenPaths=mutableMapOf<String,String>()
+    val normalTokenPaths=mutableMapOf<String,String>()
     val vfsPaths=mutableMapOf<String,String>()
+    val storagePaths=mutableMapOf<String,String>()
+    val storageRequests=CopyOnWriteArrayList<String>()
+    fun resolveImageStoragePath(path:String):String {
+        storageRequests+=path
+        return storagePaths[path] ?: if(File(path).isAbsolute || path.startsWith("vfs://")) path else ""
+    }
     fun resolveReadableImagePath(path:String):String {
         readablePaths+=path
         return when {
@@ -130,20 +158,23 @@ class WeChatImageApi {
         }
     }
     fun resolveBestAvailablePath(native:Any):String { bestCalls++;return bestPath }
-    fun resolvePathToken(token:String):String { tokenCalls++;return tokenPath }
-    fun resolveOriginalPathToken(token:String):String { originalTokenCalls++;beforeOriginalToken?.invoke();return originalTokenPath }
+    fun resolvePathToken(token:String):String { tokenCalls++;tokenRequests+=token;return tokenPaths[token] ?: tokenPath }
+    fun resolveOriginalPathToken(token:String):String {
+        originalTokenCalls++;tokenRequests+=token;beforeOriginalToken?.invoke();return originalTokenPaths[token] ?: originalTokenPath
+    }
     fun resolveImagePathToken(token:String,original:Boolean):String {
-        imageTokenModes+=original
-        return if(original) resolveOriginalPathToken(token) else { beforeNormalToken?.invoke();normalTokenPath }
+        imageTokenModes+=original;tokenRequests+=token
+        return if(original) resolveOriginalPathToken(token) else { beforeNormalToken?.invoke();normalTokenPaths[token] ?: normalTokenPath }
     }
     fun canDownloadCdn():Boolean { downloadReadyCalls++;return canDownload }
     @Synchronized fun downloadCdn(md5:String,url:String,key:String,path:String,type:Int,length:Int,cb:DownloadCallback):Boolean {
         val request=Request(md5,url,key,path,type,length)
         requests+=request;callbacks+=cb;submitted.countDown();beforeDownload?.invoke();beforeRequest?.invoke(request)
-        if(!submit || url in rejectedUrls) return false
-        if(pending || url in pendingUrls) return true
-        if(downloadError || url in failingUrls) cb.onError(downloadErrorMessage)
-        else { File(path).writeBytes(payloads[url] ?: payload ?: byteArrayOf());cb.onSuccess(File(path)) }
+        val identity=Pair(url,type)
+        if(!submit || url in rejectedUrls || identity in rejectedRequestTypes) return false
+        if(pending || url in pendingUrls || identity in pendingRequestTypes) return true
+        if(downloadError || url in failingUrls || identity in failingRequestTypes) cb.onError(downloadErrorMessage)
+        else { File(path).writeBytes(payloadsByType[identity] ?: payloads[url] ?: payload ?: byteArrayOf());cb.onSuccess(File(path)) }
         return true
     }
     fun completeLate(bytes:ByteArray,index:Int=0) {
@@ -155,11 +186,15 @@ class WeChatImageApi {
     fun reset() {
         bestPath="";tokenPath="";originalTokenPath="";originalTokenCalls=0;beforeOriginalToken=null;bestCalls=0;tokenCalls=0;canDownload=true;downloadReadyCalls=0
         nativeReady=false;nativeSubmit=true;nativeLength=0L;nativeInfo=null;nativeBeforeDownload=null
+        sourceInfo=null;sourceInfoCalls.set(0);sourceInfoMessages.clear();beforeSourceInfo=null
+        beforeNativeStatus=null;nativeOriginalSubmit=null;nativeNormalSubmit=null
         nativeOriginalBeforeDownload=null;nativeNormalBeforeDownload=null;nativeOriginalError=null;nativeNormalError=null
         normalTokenPath="";imageTokenModes.clear();beforeNormalToken=null
         nativeSubmitted=CountDownLatch(1);nativeNormalSubmitted=CountDownLatch(1);nativeRequests.clear();nativeModes.clear();nativeStatusCalls.set(0)
         submit=true;payload=null;payloads.clear();failingUrls.clear();downloadError=false;downloadErrorMessage="fixture error";pending=false
         pendingUrls.clear();rejectedUrls.clear();beforeDownload=null;beforeRequest=null;callbacks.clear();readablePaths.clear();vfsPaths.clear()
+        tokenRequests.clear();tokenPaths.clear();originalTokenPaths.clear();normalTokenPaths.clear()
+        storagePaths.clear();storageRequests.clear();payloadsByType.clear();failingRequestTypes.clear();rejectedRequestTypes.clear();pendingRequestTypes.clear()
         submitted=CountDownLatch(1);requests.clear()
     }
 }

@@ -112,6 +112,7 @@ public class DexFinder {
     public Method imageBestPathMethod;
     public Method imageStorageGetterMethod;
     public Method imageTokenPathMethod;
+    public Method imageStoragePathMethod;
     // 文件发送高层入口
     public Method sendFileMethod;
     public Method sendFileAttachDirMethod;
@@ -1251,6 +1252,7 @@ public class DexFinder {
 
     private void resolveImageBestPathApi() {
         try {
+            Method cachedStorageGetter = imageStorageGetterMethod;
             if (!isImageBestPathMethod(imageBestPathMethod)) {
                 imageBestPathMethod = null;
                 List<MethodData> methods = activeBridge().findMethod(
@@ -1265,7 +1267,8 @@ public class DexFinder {
                     } catch (Throwable ignored) {}
                 }
             }
-            Class<?> storageClass = imageBestPathMethod != null
+            // Static getBigPicPath utilities need no storage instance of their own.
+            Class<?> storageClass = imageBestPathMethod != null && !KavaReflector.isStatic(imageBestPathMethod)
                     ? imageBestPathMethod.getDeclaringClass() : null;
             if (storageClass != null && !isImageStorageGetter(imageStorageGetterMethod, storageClass)) {
                 imageStorageGetterMethod = findImageStorageGetter(storageClass);
@@ -1295,9 +1298,47 @@ public class DexFinder {
                     imageStorageGetterMethod = findImageStorageGetter(tokenStorageClass);
                 }
             }
+            // Unlike the thumbnail-token overload, this native builder expands a bare
+            // bigImgPath without adding th_. Keep all three anchors in one distinct query.
+            Class<?> preferredStorageClass = imageStorageGetterMethod != null
+                    ? imageStorageGetterMethod.getReturnType()
+                    : (storageClass != null ? storageClass
+                    : (imageTokenPathMethod != null ? imageTokenPathMethod.getDeclaringClass() : null));
+            if (!isImageStoragePathMethod(imageStoragePathMethod)
+                    || (preferredStorageClass != null
+                    && imageStoragePathMethod.getDeclaringClass() != preferredStorageClass)) {
+                imageStoragePathMethod = null;
+                FindMethod fm = new FindMethod();
+                MethodMatcher mm = new MethodMatcher();
+                mm.usingStrings(Arrays.asList(
+                        "SERVERID://", "THUMBNAIL_DIRPATH://", "read img buf failed: "));
+                mm.paramTypes(String.class, String.class, String.class, boolean.class);
+                mm.returnType(String.class);
+                fm.matcher(mm);
+                List<Method> candidates = new ArrayList<>();
+                for (MethodData methodData : activeBridge().findMethod(fm)) {
+                    try {
+                        Method method = methodData.getMethodInstance(classLoader);
+                        if (!isImageStoragePathMethod(method)) continue;
+                        if (preferredStorageClass != null
+                                && method.getDeclaringClass() != preferredStorageClass) continue;
+                        if (!candidates.contains(method)) candidates.add(method);
+                    } catch (Throwable ignored) {}
+                }
+                // singleOrNull: ambiguous native builders must never publish an arbitrary first hit.
+                if (candidates.size() == 1) {
+                    imageStoragePathMethod = KavaReflector.accessible(candidates.get(0));
+                }
+            }
+            if (imageStorageGetterMethod == null && imageStoragePathMethod != null) {
+                Class<?> pathStorageClass = imageStoragePathMethod.getDeclaringClass();
+                imageStorageGetterMethod = isImageStorageGetter(cachedStorageGetter, pathStorageClass)
+                        ? cachedStorageGetter : findImageStorageGetter(pathStorageClass);
+            }
             logDetail("图片原图路径API: path=" + methodName(imageBestPathMethod)
                     + " storage=" + methodName(imageStorageGetterMethod)
-                    + " token=" + methodName(imageTokenPathMethod));
+                    + " token=" + methodName(imageTokenPathMethod)
+                    + " full=" + methodName(imageStoragePathMethod));
         } catch (Throwable e) {
             HLog.e(TAG + " resolveImageBestPathApi 失败: " + e.getMessage(), e);
         }
@@ -3828,6 +3869,8 @@ public class DexFinder {
             imageBestPathMethod = loadMethod("imageBestPathMethod");
             imageStorageGetterMethod = loadMethod("imageStorageGetterMethod");
             imageTokenPathMethod = loadMethod("imageTokenPathMethod");
+            imageStoragePathMethod = loadMethod("imageStoragePathMethod");
+            if (!isImageStoragePathMethod(imageStoragePathMethod)) imageStoragePathMethod = null;
             sendFileMethod = loadMethod("sendFileMethod");
             sendFileAttachDirMethod = loadMethod("sendFileAttachDirMethod");
             sendFileAttachPathMethod = loadMethod("sendFileAttachPathMethod");
@@ -4013,7 +4056,7 @@ public class DexFinder {
     }
 
     private boolean isImageBestPathMethod(Method method) {
-        if (method == null || KavaReflector.isStatic(method) || method.getReturnType() != String.class) {
+        if (method == null || method.getReturnType() != String.class) {
             return false;
         }
         Class<?>[] params = method.getParameterTypes();
@@ -4037,6 +4080,18 @@ public class DexFinder {
         return params.length == 2
                 && params[0] == String.class
                 && (params[1] == boolean.class || params[1] == Boolean.class);
+    }
+
+    private boolean isImageStoragePathMethod(Method method) {
+        if (method == null || KavaReflector.isStatic(method) || method.getReturnType() != String.class) {
+            return false;
+        }
+        Class<?>[] params = method.getParameterTypes();
+        return params.length == 4
+                && params[0] == String.class
+                && params[1] == String.class
+                && params[2] == String.class
+                && params[3] == boolean.class;
     }
 
     private boolean isVoiceStartRecordMethod(Method method) {
@@ -5137,6 +5192,7 @@ public class DexFinder {
             putMethod(editor, "imageBestPathMethod", imageBestPathMethod);
             putMethod(editor, "imageStorageGetterMethod", imageStorageGetterMethod);
             putMethod(editor, "imageTokenPathMethod", imageTokenPathMethod);
+            putMethod(editor, "imageStoragePathMethod", imageStoragePathMethod);
             putMethod(editor, "sendFileMethod", sendFileMethod);
             putMethod(editor, "sendFileAttachDirMethod", sendFileAttachDirMethod);
             putMethod(editor, "sendFileAttachPathMethod", sendFileAttachPathMethod);

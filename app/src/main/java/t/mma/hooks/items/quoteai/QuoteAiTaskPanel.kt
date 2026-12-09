@@ -285,13 +285,7 @@ internal class QuoteAiTaskPanel private constructor(
             next.isEnabled = state.selectedIndex < state.resultImages.lastIndex && !isSending
             previous.alpha = if (previous.isEnabled) 1f else .35f
             next.alpha = if (next.isEnabled) 1f else .35f
-            imageHint.text = when {
-                state.originalImage != null && state.selectedImage != null -> "左拖看原图 · 右拖看新图"
-                state.selectedImage != null -> "新图预览"
-                state.promptExpanded && !state.busy -> "引用原图 · 填写描述后点击生图"
-                state.originalImage != null -> "原图预览 · 等待新图"
-                else -> "等待新图"
-            }
+            imageHint.text = sourceImageHint(task, state.selectedImage != null, state.promptExpanded, state.busy)
         }
         resultEditor.visibility = if (!task.imageTask && (task.resultText.isNotEmpty() || task.phase == QuoteAiTaskPhase.READY)) View.VISIBLE else View.GONE
         if (resultEditor.text.toString() != state.draft) {
@@ -491,6 +485,18 @@ internal class QuoteAiTaskPanel private constructor(
     }
 
     companion object {
+        /** Source quality remains visible independently of transient model progress. */
+        internal fun sourceImageHint(task: QuoteAiTaskSnapshot, hasResult: Boolean, promptExpanded: Boolean, busy: Boolean): String {
+            val hint = when {
+                task.originalImage != null && hasResult -> "左拖看引用图 · 右拖看新图"
+                hasResult -> "新图预览"
+                promptExpanded && !busy -> "引用图片 · 填写描述后点击生图"
+                task.originalImage != null -> "引用图片预览 · 等待新图"
+                else -> "等待新图"
+            }
+            return if (task.originalImage != null && task.sourceInfo.isNotBlank()) "$hint\n${task.sourceInfo}" else hint
+        }
+
         fun show(activity: Activity, initial: QuoteAiTaskSnapshot, actions: Actions): QuoteAiTaskPanel? {
             if (!isUsable(activity)) return null
             var panel: QuoteAiTaskPanel? = null

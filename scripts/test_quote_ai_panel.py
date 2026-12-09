@@ -160,6 +160,44 @@ fun main(args:Array<String>) {
 }
 '''
 
+PANEL_HINT_MAIN = r'''package t.mma.hooks.items.quoteai
+import java.io.File
+fun main(args:Array<String>){
+ var checks=0
+ fun expect(value:Boolean,label:String){check(value){label};checks++}
+ val directory=File(args[0]).apply{mkdirs()}
+ val source=File(directory,"source").apply{writeText("source fixture")}
+ val result=File(directory,"result").apply{writeText("result fixture")}
+ for(quality in listOf("源图：高清原图 · 2048×1536 · 1234KB","源图：完整接收图 · 1280×960 · 456KB")){
+  val task=QuoteAiTaskState(QuoteAiTaskSnapshot("quality",description="描述",imageTask=true))
+  expect(task.progress(0,quality),"source metadata accepted")
+  expect(!QuoteAiTaskPanel.sourceImageHint(task.snapshot(),false,false,true).contains(quality),"source-less placeholder never advertises quality")
+  for(progress in listOf("连接模型","模型处理中")){
+   expect(task.progress(0,progress,source),"$progress accepted")
+   val hint=QuoteAiTaskPanel.sourceImageHint(task.snapshot(),false,false,true)
+   expect(hint.endsWith("\n$quality")&&hint.startsWith("引用图片预览"),"source quality persists below working preview: $hint")
+  }
+  expect(task.complete(0,QuoteAiResult(images=listOf(result))),"source quality READY")
+  val ready=QuoteAiTaskPanel.sourceImageHint(task.snapshot(),true,false,false)
+  expect(ready=="左拖看引用图 · 右拖看新图\n$quality","READY comparison retains precise source quality")
+  val prompt=QuoteAiTaskPanel.sourceImageHint(task.snapshot(),false,true,false)
+  expect(prompt=="引用图片 · 填写描述后点击生图\n$quality","expanded prompt keeps source diagnostics")
+  expect(task.regenerate("重绘")==1L,"new revision admitted")
+  expect(!task.progress(0,"源图：obsolete"),"old revision quality rejected")
+  expect(task.progress(1,"模型处理中"),"retry working admitted")
+  expect(QuoteAiTaskPanel.sourceImageHint(task.snapshot(),false,true,true).endsWith("\n$quality"),"retry working keeps quality")
+  expect(task.fail(1,"网络失败"),"retry failure admitted")
+  expect(QuoteAiTaskPanel.sourceImageHint(task.snapshot(),false,true,false).endsWith("\n$quality"),"retry failure keeps quality")
+  expect(task.regenerate("再次重试")==2L&&task.complete(2,QuoteAiResult(images=listOf(result))),"retry READY")
+  expect(QuoteAiTaskPanel.sourceImageHint(task.snapshot(),true,false,false).endsWith("\n$quality"),"retry READY keeps quality")
+ }
+ val neutral=QuoteAiTaskSnapshot("neutral",description="legacy",imageTask=true,originalImage=source)
+ expect(QuoteAiTaskPanel.sourceImageHint(neutral,false,false,true)=="引用图片预览 · 等待新图","unknown legacy source uses neutral wording")
+ expect(QuoteAiTaskPanel.sourceImageHint(neutral.copy(originalImage=null,sourceInfo="源图：stale"),true,false,false)=="新图预览","text generation without source hides stale diagnostics")
+ println("PASS panel source-quality binding: $checks assertions; HD/normal diagnostics in connecting/working/READY/expanded prompt/retry; stale revision isolation; neutral source fallback; real-SDK-compiled production formatter")
+}
+'''
+
 DECODER_STUBS = {
     "Bitmap.kt": r'''package android.graphics
 class Bitmap(val tag:String) {
@@ -318,6 +356,9 @@ def source_contracts() -> None:
     assert "state.canGenerate(promptInput.text.toString())" in panel
     assert "promptBox.visibility = if (task.imageTask && state.promptExpanded) View.VISIBLE else View.GONE" in panel
     assert "bitmaps.close()" in panel and "compare.release()" in panel
+    assert "imageHint.text = sourceImageHint(task, state.selectedImage != null, state.promptExpanded, state.busy)" in panel
+    assert "task.originalImage != null && task.sourceInfo.isNotBlank()" in panel
+    assert '"原图预览 · 等待新图"' not in panel
     assert "inJustDecodeBounds = true" in decoder and "slot.ticket != ticket" in decoder
     assert "worker.shutdownNow()" in decoder and "main.removeCallbacksAndMessages(null)" in decoder
 
@@ -344,9 +385,11 @@ def run_regression() -> None:
                         str(temp / "decode-data")], check=True, timeout=25)
         sdk = compile_kotlin(java, lib, std, temp / "sdk", [state, policy, BASE / "QuoteAiPanelBitmaps.kt",
                              BASE / "QuoteAiCompareView.kt", BASE / "QuoteAiTaskPanel.kt", BASE / "QuoteAiAlbum.kt"],
-                             {"Result.kt": RESULT, "Log.kt": LOG}, android)
+                             {"Result.kt": RESULT, "Log.kt": LOG, "QualityMain.kt": PANEL_HINT_MAIN}, android)
         for name in ("QuoteAiTaskPanel", "QuoteAiCompareView", "QuoteAiPanelBitmaps", "QuoteAiPanelState", "QuoteAiAlbum"):
             assert (sdk / "t/mma/hooks/items/quoteai" / (name + ".class")).is_file(), name
+        subprocess.run([java, "-Dfile.encoding=UTF-8", "-cp", os.pathsep.join(map(str, [sdk, std, android])),
+                        "t.mma.hooks.items.quoteai.QualityMainKt", str(temp / "quality-data")], check=True, timeout=25)
     print("PASS panel real-Android SDK typecheck: TaskPanel/CompareView/Bitmaps/production policy + TaskState; Dialog, Canvas clipping, touch/accessibility, ValueAnimator, window, Activity lifecycle and EditText APIs")
     print("Boundary: executable production policy/decoder tests use deterministic BitmapFactory/Handler doubles; SDK UI signatures are real; no Gradle, APK, R8, software screenshot or device run")
 

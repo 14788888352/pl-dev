@@ -1,8 +1,10 @@
 """Compile actual DexFinder image discovery methods with a focused fake DexKit bridge.
 
-The six Java methods are extracted verbatim, not reimplemented or asserted as text.
-Fake query/results only model activeBridge and detached MethodData. JDK reflection
-checks owner-specific getters, shape validation and cached best/token precedence.
+Production Java resolver, validators, descriptor cache methods and image load/save
+slices are extracted verbatim, not reimplemented or only asserted as text.
+Fake query/results model activeBridge, detached MethodData and SharedPreferences.
+JDK reflection checks full-path builder discovery, owner-specific getters, exact
+shape/ambiguity rejection, cache reopen and cached best/token precedence.
 No Gradle, Android execution, APK, device or network is used.
 """
 from __future__ import annotations
@@ -22,7 +24,13 @@ SIGNATURES = (
     "private boolean isImageBestPathMethod(Method method)",
     "private boolean isImageStorageGetter(Method method, Class<?> storageClass)",
     "private boolean isImageTokenPathMethod(Method method)",
+    "private boolean isImageStoragePathMethod(Method method)",
     "private FindMethod mkMethodUsingStrings(String... strings)",
+    "private Method loadMethod(String key)",
+    "private Class<?>[] parseParamTypes(String paramsText)",
+    "private Class<?> typeOf(String name)",
+    "private void putMethod(SharedPreferences.Editor editor, String key, Method method)",
+    "private String methodSpec(Method method)",
 )
 
 
@@ -70,7 +78,16 @@ import java.util.*;
 public class ImageDiscovery {
     final ClassLoader classLoader = ImageDiscovery.class.getClassLoader();
     static final String TAG = "fixture";
-    Method imageBestPathMethod, imageTokenPathMethod, imageStorageGetterMethod;
+    Method imageBestPathMethod, imageTokenPathMethod, imageStorageGetterMethod, imageStoragePathMethod;
+    SharedPreferences cachePrefs = new SharedPreferences();
+    static class SharedPreferences {
+        final Map<String, String> values = new HashMap<>();
+        String getString(String key, String fallback) { return values.getOrDefault(key, fallback); }
+        Editor edit() { return new Editor(); }
+        class Editor {
+            Editor putString(String key, String value) { values.put(key, value); return this; }
+        }
+    }
     final Bridge bridge = new Bridge();
     Bridge activeBridge() { return bridge; }
     void logDetail(String value) {}
@@ -81,6 +98,12 @@ public class ImageDiscovery {
     static class KavaReflector {
         static boolean isStatic(Method method) { return method != null && Modifier.isStatic(method.getModifiers()); }
         static Method accessible(Method method) { method.setAccessible(true); return method; }
+        static Class<?> loadClass(String name, ClassLoader loader) throws ClassNotFoundException {
+            return Class.forName(name, false, loader);
+        }
+        static Method findDeclaredMethod(Class<?> owner, String name, Class<?>[] params) throws NoSuchMethodException {
+            return accessible(owner.getDeclaredMethod(name, params));
+        }
     }
     static class FindMethod {
         MethodMatcher matcher;
@@ -93,6 +116,12 @@ public class ImageDiscovery {
         void usingStrings(List<String> values) { strings = values; }
         void paramCount(int value) { count = value; }
         void returnType(String value) { returnType = value; }
+        void returnType(Class<?> value) { returnType = value.getName(); }
+        void paramTypes(Class<?>... values) {
+            expect(Arrays.equals(values, new Class<?>[]{String.class, String.class, String.class, boolean.class}),
+                "full-path query uses exact four parameter types");
+            count = values.length;
+        }
     }
     static class MethodData {
         final Method method;
@@ -106,9 +135,9 @@ public class ImageDiscovery {
         }
     }
     static class Bridge {
-        List<MethodData> best = new ArrayList<>(), tokens = new ArrayList<>();
+        List<MethodData> best = new ArrayList<>(), tokens = new ArrayList<>(), full = new ArrayList<>();
         Map<String, List<MethodData>> getters = new HashMap<>();
-        int bestSearches, tokenSearches;
+        int bestSearches, tokenSearches, fullSearches;
         List<String> getterSearches = new ArrayList<>();
         List<MethodData> findMethod(FindMethod query) {
             MethodMatcher matcher = query.matcher;
@@ -116,9 +145,12 @@ public class ImageDiscovery {
                 if (matcher.strings.equals(List.of("[getBigPicPath] msg is null."))) {
                     bestSearches++; return best;
                 }
-                expect(matcher.strings.equals(List.of("THUMBNAIL://", "THUMBNAIL_DIRPATH://", "read img buf failed: ")),
-                    "token discovery retains exact verified string query");
-                tokenSearches++; return tokens;
+                if (matcher.strings.equals(List.of("THUMBNAIL://", "THUMBNAIL_DIRPATH://", "read img buf failed: "))) {
+                    tokenSearches++; return tokens;
+                }
+                expect(matcher.strings.equals(List.of("SERVERID://", "THUMBNAIL_DIRPATH://", "read img buf failed: ")),
+                    "full-path discovery retains exact verified string query");
+                fullSearches++; return full;
             }
             expect(Objects.equals(matcher.count, 0) && matcher.returnType != null,
                 "getter query requires zero parameters and exact owner return class");
@@ -129,15 +161,35 @@ public class ImageDiscovery {
     public static class BestStorage {
         static final BestStorage SHARED = new BestStorage();
         public String best(com.tencent.mm.storage.NativeMessage message) { return "best"; }
+        public String full(String token, String prefix, String suffix, boolean mkdir) { return "best-full"; }
         public String token(String token, boolean original) { return "best-token"; }
         public static BestStorage instance() { return SHARED; }
     }
     public static class TokenStorage {
         static final TokenStorage SHARED = new TokenStorage();
         public String token(String token, boolean original) { return "token"; }
+        public String full(String token, String prefix, String suffix, boolean mkdir) { return "token-full"; }
         public static TokenStorage instance() { return SHARED; }
     }
+    public static class FullStorage {
+        static final FullStorage SHARED = new FullStorage();
+        public String full(String token, String prefix, String suffix, boolean mkdir) {
+            expect(prefix.isEmpty() && suffix.isEmpty() && !mkdir, "native builder invoked without thumbnail prefix or mkdir");
+            return "/data/image2/ab/cd/" + token;
+        }
+        public String other(String token, String prefix, String suffix, boolean mkdir) { return "other"; }
+        public static FullStorage instance() { return SHARED; }
+    }
+    public static class StaticBest {
+        public static String best(com.tencent.mm.storage.NativeMessage message) { return "raw-big-path.jpg"; }
+    }
     public static class InvalidEntries {
+        public String boxedFull(String a, String b, String c, Boolean d) { return ""; }
+        public String intFull(String a, String b, String c, int d) { return ""; }
+        public Object returnFull(String a, String b, String c, boolean d) { return ""; }
+        public String paramFull(String a, Object b, String c, boolean d) { return ""; }
+        public String shortFull(String a, String b, boolean d) { return ""; }
+        public static String staticFull(String a, String b, String c, boolean d) { return ""; }
         public static String staticToken(String token, boolean original) { return ""; }
         public String badToken(String token, int original) { return ""; }
         public String wrongBest(String message) { return ""; }
@@ -238,6 +290,88 @@ FIXTURE = r'''
             finder.resolveImageBestPathApi();
             expect(finder.imageStorageGetterMethod == null, "no speculative getter published");
         });
+        test("four-parameter full-path discovery rejects every invalid shape", () -> {
+            ImageDiscovery finder = new ImageDiscovery();
+            Method full = method(FullStorage.class, "full", String.class, String.class, String.class, boolean.class);
+            finder.bridge.full = List.of(
+                new MethodData(method(InvalidEntries.class, "boxedFull", String.class, String.class, String.class, Boolean.class)),
+                new MethodData(method(InvalidEntries.class, "intFull", String.class, String.class, String.class, int.class)),
+                new MethodData(method(InvalidEntries.class, "returnFull", String.class, String.class, String.class, boolean.class)),
+                new MethodData(method(InvalidEntries.class, "paramFull", String.class, Object.class, String.class, boolean.class)),
+                new MethodData(method(InvalidEntries.class, "shortFull", String.class, String.class, boolean.class)),
+                new MethodData(method(InvalidEntries.class, "staticFull", String.class, String.class, String.class, boolean.class)),
+                new MethodData(full));
+            Method fullGetter = method(FullStorage.class, "instance");
+            finder.bridge.getters.put(FullStorage.class.getName(), List.of(new MethodData(fullGetter)));
+            finder.resolveImageBestPathApi();
+            expect(finder.imageStoragePathMethod == full, "only exact nonstatic String(String,String,String,boolean) is accepted");
+            expect(finder.imageStorageGetterMethod == fullGetter, "full-path owner supplies its exact static getter");
+            expect(finder.bridge.fullSearches == 1, "full-path query executes once");
+            expect("/data/image2/ab/cd/token".equals(full.invoke(FullStorage.SHARED, "token", "", "", false)),
+                "four arguments reach the real extracted API shape");
+        });
+        test("ambiguous full-path candidates publish no arbitrary winner", () -> {
+            ImageDiscovery finder = new ImageDiscovery();
+            finder.bridge.full = List.of(
+                new MethodData(method(FullStorage.class, "full", String.class, String.class, String.class, boolean.class)),
+                new MethodData(method(FullStorage.class, "other", String.class, String.class, String.class, boolean.class)));
+            finder.resolveImageBestPathApi();
+            expect(finder.imageStoragePathMethod == null, "two valid owner-local builders are ambiguous");
+            expect(finder.imageStorageGetterMethod == null && finder.bridge.getterSearches.isEmpty(),
+                "ambiguous builder does not guess or publish a getter");
+        });
+        test("full-path candidate is constrained to the best-path owner", () -> {
+            ImageDiscovery finder = new ImageDiscovery();
+            Method bestFull = method(BestStorage.class, "full", String.class, String.class, String.class, boolean.class);
+            finder.imageBestPathMethod = best;
+            finder.imageStorageGetterMethod = bestGetter;
+            finder.bridge.full = List.of(
+                new MethodData(method(TokenStorage.class, "full", String.class, String.class, String.class, boolean.class)),
+                new MethodData(bestFull));
+            finder.resolveImageBestPathApi();
+            expect(finder.imageStoragePathMethod == bestFull, "other owner's valid overload cannot displace best owner");
+            expect(finder.imageStorageGetterMethod == bestGetter && finder.bridge.getterSearches.isEmpty(),
+                "best owner's cached getter remains authoritative");
+        });
+        test("static best-path utility does not impose its owner on storage builder", () -> {
+            ImageDiscovery finder = new ImageDiscovery();
+            Method staticBest = method(StaticBest.class, "best", com.tencent.mm.storage.NativeMessage.class);
+            Method full = method(FullStorage.class, "full", String.class, String.class, String.class, boolean.class);
+            Method fullGetter = method(FullStorage.class, "instance");
+            finder.bridge.best = List.of(new MethodData(staticBest));
+            finder.bridge.full = List.of(new MethodData(full));
+            finder.bridge.getters.put(FullStorage.class.getName(), List.of(new MethodData(fullGetter)));
+            finder.resolveImageBestPathApi();
+            expect(finder.imageBestPathMethod == staticBest && Modifier.isStatic(staticBest.getModifiers()),
+                "static best-path utility is retained without requiring its instance");
+            expect(finder.imageStoragePathMethod == full && finder.imageStorageGetterMethod == fullGetter,
+                "native storage builder and getter resolve from their own declaring class");
+            expect(finder.bridge.getterSearches.equals(List.of(FullStorage.class.getName())),
+                "static utility owner is never guessed as the storage getter owner");
+            expect("raw-big-path.jpg".equals(staticBest.invoke(null, new com.tencent.mm.storage.NativeMessage())),
+                "static best-path utility remains invocable");
+        });
+        test("image discovery methods survive cache save and fresh-instance reopen", () -> {
+            ImageDiscovery finder = new ImageDiscovery();
+            finder.imageBestPathMethod = best;
+            finder.imageTokenPathMethod = token;
+            finder.imageStorageGetterMethod = bestGetter;
+            finder.imageStoragePathMethod = method(BestStorage.class, "full", String.class, String.class, String.class, boolean.class);
+            SharedPreferences persisted = finder.cachePrefs;
+            finder.saveImageCache();
+            expect(persisted.getString("imageBestPathMethod", "").equals(finder.methodSpec(best)),
+                "save slice writes production method descriptor");
+            expect(persisted.getString("imageStoragePathMethod", "").equals(finder.methodSpec(finder.imageStoragePathMethod)),
+                "save slice persists four-parameter builder descriptor");
+            ImageDiscovery reopened = new ImageDiscovery();
+            reopened.cachePrefs = persisted;
+            reopened.loadImageCache();
+            expect(reopened.imageBestPathMethod.equals(best) && reopened.imageTokenPathMethod.equals(token),
+                "best and token methods reopen through production descriptor parser");
+            expect(reopened.imageStorageGetterMethod.equals(bestGetter)
+                    && reopened.imageStoragePathMethod.equals(finder.imageStoragePathMethod),
+                "owner getter and full-path method reopen with exact declaring owner and parameters");
+        });
         test("no discovered image entries publish no storage getter", () -> {
             ImageDiscovery finder = new ImageDiscovery(); finder.imageStorageGetterMethod = tokenGetter; finder.resolveImageBestPathApi();
             expect(finder.imageBestPathMethod == null && finder.imageTokenPathMethod == null && finder.imageStorageGetterMethod == null, "empty discovery clears unrelated cached storage getter");
@@ -266,6 +400,16 @@ def main() -> None:
     before = hashlib.sha256(SOURCE.read_bytes()).hexdigest()
     source = SOURCE.read_text(encoding="utf-8")
     extracted = "\n\n".join(extract_method(source, signature) for signature in SIGNATURES)
+    # Execute the real image assignments within the real load/save boundaries,
+    # together with production descriptor read/write helpers (no Android globals).
+    load = extract_method(source, "private boolean loadCache()")
+    save = extract_method(source, "private void saveCache()")
+    load_slice = load[load.index('            imageBestPathMethod = loadMethod("imageBestPathMethod");'):
+                      load.index('            sendFileMethod = loadMethod("sendFileMethod");')]
+    save_slice = save[save.index('            putMethod(editor, "imageBestPathMethod", imageBestPathMethod);'):
+                      save.index('            putMethod(editor, "sendFileMethod", sendFileMethod);')]
+    extracted += "\n    void loadImageCache() {\n" + load_slice + "    }\n"
+    extracted += "    void saveImageCache() { SharedPreferences.Editor editor = cachePrefs.edit();\n" + save_slice + "    }\n"
     with tempfile.TemporaryDirectory(prefix="q-image-discovery-", dir=os.environ.get("HCHAT_TEST_TMP", str(ROOT.parent))) as td:
         temporary = Path(td)
         test = temporary / "ImageDiscovery.java"

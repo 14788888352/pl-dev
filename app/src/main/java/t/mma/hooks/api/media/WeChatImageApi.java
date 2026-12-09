@@ -15,6 +15,7 @@ import t.mma.utils.KavaReflector;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.StringReader;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
@@ -25,6 +26,12 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Locale;
 import java.util.Set;
+import javax.xml.XMLConstants;
+import javax.xml.parsers.DocumentBuilderFactory;
+import org.w3c.dom.Document;
+import org.w3c.dom.Element;
+import org.xml.sax.InputSource;
+import org.xml.sax.helpers.DefaultHandler;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -177,6 +184,162 @@ public final class WeChatImageApi {
             long length = original ? originalLength : normalLength;
             long offset = original ? originalOffset : normalOffset;
             return length > 0 && offset == length ? length : 0L;
+        }
+    }
+
+    /**
+     * Raw source fields from one message-bound received row and its optional reserved1 HD parent.
+     * A nonempty path is a path/token candidate, not evidence of readability or completed quality.
+     * Use resolveReadableImagePath for an explicit absolute/VFS path. Token resolver boolean
+     * branches alone do not certify HD/normal quality: always validate the selected source and
+     * the corresponding ImageDownloadInfo length before using its materialized contents.
+     */
+    public static final class ImageSourceInfo {
+        /** HD parent's bigImgPath, never the received row or a readable thumbnail fallback. */
+        public final String originalPath;
+        /** Received row's bigImgPath; a completed received image is still not certified HD. */
+        public final String normalPath;
+        /** Received row's midImgPath, retained without assigning an unverified quality meaning. */
+        public final String secondaryPath;
+        /** Received row's thumbImgPath, which may be a THUMBNAIL scheme token. */
+        public final String thumbPath;
+        /** HD parent's raw cdnImgURL or validated reserved3 image XML. Contains secrets. */
+        public final String originalMetadata;
+        /** Received row's raw cdnImgURL or validated reserved3 image XML. Contains secrets. */
+        public final String normalMetadata;
+
+        private ImageSourceInfo(String originalPath, String normalPath, String secondaryPath,
+                                String thumbPath, String originalMetadata, String normalMetadata) {
+            this.originalPath = originalPath;
+            this.normalPath = normalPath;
+            this.secondaryPath = secondaryPath;
+            this.thumbPath = thumbPath;
+            this.originalMetadata = originalMetadata;
+            this.normalMetadata = normalMetadata;
+        }
+    }
+
+    /**
+     * Read a fresh ImgInfo2 source snapshot, including rows/parents created during download polling.
+     * The actual image message identity is required; quoted XML, local-id guesses and thumbnail
+     * scans are deliberately not alternate selectors. Missing optional columns/NULL map to "".
+     */
+    public ImageSourceInfo imageSourceInfoForMessage(WeChatMessage message) {
+        if (message == null || !message.isImage() || message.msgId <= 0 || message.msgSvrId <= 0
+                || message.talker.trim().isEmpty()) return null;
+        try {
+            var database = WeChatApis.database();
+            if (database == null) return null;
+            long imageId, originalId;
+            String[] received = {"", "", "", ""};
+            try (var cursor = database.rawQuery("SELECT * FROM ImgInfo2 WHERE msgSvrId=?",
+                    new String[]{Long.toString(message.msgSvrId)})) {
+                if (cursor == null || !cursor.moveToFirst()) return null;
+                int idColumn = cursor.getColumnIndex("id");
+                if (idColumn < 0 || (imageId = cursor.getLong(idColumn)) <= 0) return null;
+                int serverColumn = cursor.getColumnIndex("msgSvrId");
+                if (serverColumn >= 0 && cursor.getLong(serverColumn) != message.msgSvrId) return null;
+                int parentColumn = cursor.getColumnIndex("reserved1");
+                originalId = parentColumn >= 0 ? cursor.getLong(parentColumn) : 0L;
+                String[] columns = {"bigImgPath", "midImgPath", "thumbImgPath", "cdnImgURL"};
+                for (int i = 0; i < columns.length; i++) {
+                    int index = cursor.getColumnIndex(columns[i]);
+                    if (index >= 0) received[i] = safeString(cursor.getString(index));
+                }
+                if (received[3].trim().isEmpty()) {
+                    received[3] = "";
+                    // Historical ImgInfo2.gJC persists the target row's CDN XML in reserved3.
+                    // This one evidenced column is a fallback, never a scan of other reserved fields.
+                    int index = cursor.getColumnIndex("reserved3");
+                    if (index >= 0) received[3] = validatedReservedImageMetadata(cursor.getString(index));
+                }
+            }
+            String originalPath = "", originalMetadata = "";
+            if (originalId > 0 && originalId != imageId) {
+                try (var cursor = database.rawQuery("SELECT * FROM ImgInfo2 WHERE id=?",
+                        new String[]{Long.toString(originalId)})) {
+                    if (cursor != null && cursor.moveToFirst()) {
+                        int idColumn = cursor.getColumnIndex("id");
+                        int serverColumn = cursor.getColumnIndex("msgSvrId");
+                        long serverId = serverColumn >= 0 ? cursor.getLong(serverColumn) : 0L;
+                        // Historical HD parent rows may have msgSvrId=0. Another message's parent
+                        // must not supply either a path or an AES-bearing metadata document.
+                        if ((idColumn < 0 || cursor.getLong(idColumn) == originalId)
+                                && (serverId == 0L || serverId == message.msgSvrId)) {
+                            int pathColumn = cursor.getColumnIndex("bigImgPath");
+                            int metadataColumn = cursor.getColumnIndex("cdnImgURL");
+                            if (pathColumn >= 0) originalPath = safeString(cursor.getString(pathColumn));
+                            if (metadataColumn >= 0) originalMetadata = safeString(cursor.getString(metadataColumn));
+                            if (originalMetadata.trim().isEmpty()) {
+                                originalMetadata = "";
+                                int index = cursor.getColumnIndex("reserved3");
+                                if (index >= 0) originalMetadata = validatedReservedImageMetadata(cursor.getString(index));
+                            }
+                        }
+                    }
+                } catch (Throwable error) {
+                    // Keep the validated received fields usable even if its new HD row is not ready.
+                    // Discard both parent fields together if reading/closing that cursor failed.
+                    originalPath = "";
+                    originalMetadata = "";
+                    imageSourceFailure("parent", error);
+                }
+            }
+            return new ImageSourceInfo(originalPath, received[0], received[1], received[2],
+                    originalMetadata, received[3]);
+        } catch (Throwable error) {
+            imageSourceFailure("received", error);
+            return null;
+        }
+    }
+
+    /** Recognize only this row's explicit image CDN XML, without merging URLs/AES across nodes. */
+    private static String validatedReservedImageMetadata(String raw) {
+        if (raw == null || raw.trim().isEmpty() || raw.length() > 2 * 1024 * 1024) return "";
+        String upper = raw.toUpperCase(Locale.ROOT);
+        if (upper.contains("<!DOCTYPE") || upper.contains("<!ENTITY")) return "";
+        try {
+            DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+            factory.setNamespaceAware(false);
+            factory.setExpandEntityReferences(false);
+            try { factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true); } catch (Exception ignored) { }
+            try { factory.setFeature("http://xml.org/sax/features/external-general-entities", false); } catch (Exception ignored) { }
+            try { factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false); } catch (Exception ignored) { }
+            var parser = factory.newDocumentBuilder();
+            parser.setEntityResolver((publicId, systemId) -> { throw new org.xml.sax.SAXException("External entity disabled"); });
+            // The parser's default error handler can print raw XML/AES in diagnostics to stderr.
+            parser.setErrorHandler(new DefaultHandler() {
+                @Override public void error(org.xml.sax.SAXParseException error) throws org.xml.sax.SAXException { throw error; }
+                @Override public void fatalError(org.xml.sax.SAXParseException error) throws org.xml.sax.SAXException { throw error; }
+            });
+            Document document = parser.parse(new InputSource(new StringReader(raw)));
+            Element root = document.getDocumentElement(), image = null;
+            if (root == null) return "";
+            if ("img".equals(root.getTagName())) {
+                image = root;
+            } else if ("msg".equals(root.getTagName())) {
+                for (var node = root.getFirstChild(); node != null; node = node.getNextSibling()) {
+                    if (node instanceof Element && "img".equals(((Element) node).getTagName())) {
+                        if (image != null) return ""; // Ambiguous sibling payloads are not combined.
+                        image = (Element) node;
+                    }
+                }
+            }
+            if (image == null || image.getAttribute("aeskey").trim().isEmpty()) return "";
+            return !image.getAttribute("cdnbigimgurl").trim().isEmpty()
+                    || !image.getAttribute("cdnmidimgurl").trim().isEmpty() ? raw : "";
+        } catch (Exception ignored) {
+            // reserved3 is optional; arbitrary text/malformed XML is simply not image metadata.
+            return "";
+        }
+    }
+
+    private void imageSourceFailure(String stage, Throwable error) {
+        if (nativeDownloadLoggedFailures.add("source-" + stage)) {
+            // Database errors can embed cdnImgURL/XML/AES values in messages, causes or stacks.
+            // Log only a fixed stage and exception type, without retaining the raw throwable.
+            t.mma.utils.HLog.w("[Hchat:ImageSourceInfo] stage=" + stage
+                    + " exception=" + error.getClass().getSimpleName());
         }
     }
 
@@ -371,13 +534,15 @@ public final class WeChatImageApi {
         Class<?>[] params = method.getParameterTypes();
         if (params.length != 1 || !params[0].isInstance(nativeMessage)) return "";
         try {
-            Object storage = imageStorage(method.getDeclaringClass());
-            if (storage == null) return "";
+            Object storage = KavaReflector.isStatic(method) ? null : imageStorage(method.getDeclaringClass());
+            if (!KavaReflector.isStatic(method) && storage == null) return "";
             String path = (String) KavaReflector.invoke(method, storage, nativeMessage);
             if (TextUtils.isEmpty(path)) return "";
+            File candidate = new File(path);
+            if (!candidate.isAbsolute() && !path.contains("://")) return resolveImageStoragePath(path);
             return materializeImagePath(path, method.getDeclaringClass().getClassLoader(), true);
         } catch (Throwable e) {
-            log("解析图片原图路径异常: " + e.getMessage());
+            log("解析图片原图路径异常: " + e.getClass().getSimpleName());
             return "";
         }
     }
@@ -409,12 +574,19 @@ public final class WeChatImageApi {
         }
     }
 
-    /** Original branch only; callers must still validate exact HD length and image contents. */
+    /**
+     * Compatibility alias for the native token resolver's true boolean branch.
+     * That flag may control directory creation rather than image quality; neither this method's
+     * historical name nor a readable result certifies HD. Validate parent path/length/contents.
+     */
     public String resolveOriginalPathToken(String token) {
         return resolveImagePathToken(token, true);
     }
 
-    /** Select one verified token branch and refresh its VFS copy; never compare by file size. */
+    /**
+     * Invoke exactly one native token boolean branch and refresh its VFS copy, without a
+     * file-size fallback. The parameter name is retained for compatibility, not a quality claim.
+     */
     public String resolveImagePathToken(String token, boolean original) {
         Method method = dexFinder != null ? dexFinder.imageTokenPathMethod : null;
         if (TextUtils.isEmpty(token) || method == null) return "";
@@ -451,8 +623,39 @@ public final class WeChatImageApi {
         }
     }
 
+    /**
+     * Expand a DB-selected bigImgPath/midImgPath through the discovered image2 storage resolver.
+     * This is not a thumbnail-token resolver and never infers image quality from readability.
+     * The native four-argument resolver is invoked with empty prefix/suffix and mkdir=false.
+     */
+    public String resolveImageStoragePath(String path) {
+        if (TextUtils.isEmpty(path) || Thread.currentThread().isInterrupted()
+                || path.regionMatches(true, 0, "THUMBNAIL://", 0, "THUMBNAIL://".length())
+                || path.regionMatches(true, 0, "THUMBNAIL_DIRPATH://", 0, "THUMBNAIL_DIRPATH://".length())) return "";
+        try {
+            File direct = new File(path);
+            if (direct.isAbsolute() || path.regionMatches(true, 0, "vfs://", 0, 6)) {
+                String readable = resolveReadableImagePath(path);
+                if (!readable.isEmpty()) return readable;
+            }
+            Method method = dexFinder != null ? dexFinder.imageStoragePathMethod : null;
+            if (method == null || method.getReturnType() != String.class) return "";
+            Class<?>[] types = method.getParameterTypes();
+            if (types.length != 4 || types[0] != String.class || types[1] != String.class
+                    || types[2] != String.class || types[3] != boolean.class) return "";
+            Object storage = KavaReflector.isStatic(method) ? null : imageStorage(method.getDeclaringClass());
+            if (!KavaReflector.isStatic(method) && storage == null) return "";
+            String resolved = (String) KavaReflector.invokeOrThrow(method, storage, path, "", "", false);
+            return resolveReadableImagePath(resolved);
+        } catch (Throwable error) {
+            imageSourceFailure("path", error);
+            return "";
+        }
+    }
+
     private ClassLoader imagePathClassLoader() {
         Method[] methods = {
+                dexFinder != null ? dexFinder.imageStoragePathMethod : null,
                 dexFinder != null ? dexFinder.imageTokenPathMethod : null,
                 dexFinder != null ? dexFinder.imageBestPathMethod : null,
                 dexFinder != null ? dexFinder.imageStorageGetterMethod : null

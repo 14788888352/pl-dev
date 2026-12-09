@@ -91,14 +91,17 @@ class Database {
  }
 }
 class Cursor(private val row:LongArray?,private val done:()->Unit):Closeable {
- fun moveToFirst()=row!=null;fun getLong(index:Int)=row!![index];override fun close()=done()
+ fun moveToFirst()=row!=null;fun getLong(index:Int)=row!![index]
+ fun getColumnIndex(name:String):Int=-1
+ fun getString(index:Int):String?=row!![index].toString()
+ override fun close()=done()
 }
 ''',
 "DexFinder.java": '''package t.mma.dexkit;
 import java.lang.reflect.Method;
 public class DexFinder {
  public Class<?> marsCdnManagerClass,marsCdnDownloadRequestClass,marsCdnDownloadCallbackClass,sendImageAsyncParamsClass,sendImageCrossParamsClass,sendImageAppInfoClass;
- public Method sendImageMethod,marsCdnStartDownloadMethod,imageBestPathMethod,imageTokenPathMethod,imageStorageGetterMethod,imageCdnServiceGetterMethod,sendImageAsyncSubmitMethod;
+ public Method sendImageMethod,marsCdnStartDownloadMethod,imageBestPathMethod,imageTokenPathMethod,imageStoragePathMethod,imageStorageGetterMethod,imageCdnServiceGetterMethod,sendImageAsyncSubmitMethod;
  public boolean marsReady;
  public boolean isMarsCdnReady(){return marsReady;}
 }

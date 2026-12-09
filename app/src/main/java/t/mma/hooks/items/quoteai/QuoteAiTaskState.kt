@@ -17,7 +17,8 @@ internal data class QuoteAiTaskSnapshot(
     val resultImages: List<File> = emptyList(),
     val resultText: String = "",
     val error: String = "",
-    val generationMode: Boolean = false
+    val generationMode: Boolean = false,
+    val sourceInfo: String = ""
 )
 
 /** Single authority for revision changes, completion and one-shot send admission. */
@@ -39,7 +40,8 @@ internal class QuoteAiTaskState(initial: QuoteAiTaskSnapshot) {
             text.contains("模型") -> QuoteAiTaskPhase.WORKING
             else -> QuoteAiTaskPhase.PREPARING
         }
-        snapshot = snapshot.copy(phase = phase, progressText = text, originalImage = original)
+        snapshot = snapshot.copy(phase = phase, progressText = text, originalImage = original,
+            sourceInfo = if (text.startsWith("源图：")) text else snapshot.sourceInfo)
         return true
     }
 

@@ -177,7 +177,8 @@ class QuoteAiClient {
 object QuoteAiImageSource {
  val prepared=CopyOnWriteArrayList<WeChatMessage>()
   val quotedContents=CopyOnWriteArrayList<String>()
- fun prepare(message:WeChatMessage,dir:File,onProgress:(String)->Unit={},quotedImageContent:String=""):File {prepared+=message;quotedContents+=quotedImageContent;onProgress("正在自动下载引用原图");return File(dir,"quoted").also{it.writeText("original image")}}
+ @Volatile var sourceInfo="源图：高清原图 · 2048×1536 · 1234KB"
+ fun prepare(message:WeChatMessage,dir:File,onProgress:(String)->Unit={},quotedImageContent:String=""):File {prepared+=message;quotedContents+=quotedImageContent;onProgress("正在自动下载引用原图");onProgress(sourceInfo);return File(dir,"quoted").also{it.writeText("original image")}}
 }
 ''',
     "Panel.kt": '''package t.mma.hooks.items.quoteai
@@ -238,6 +239,19 @@ private fun executor(runtime:QuoteAiRuntime,name:String="worker")=field(runtime,
 @Suppress("UNCHECKED_CAST") private fun sessions(runtime:QuoteAiRuntime)=field(runtime,"sessions") as Map<String,Any>
 private fun future(runtime:QuoteAiRuntime,panel:QuoteAiTaskPanel)=field(sessions(runtime).getValue(panel.latest().id),"future") as Future<*>
 private fun idle(runtime:QuoteAiRuntime){
+ Handler.drain()
+ // Occupy every thread with an ordered barrier: activeCount/queue alone miss firstTask
+ // during worker startup, and one sentinel can overtake a not-yet-started second worker.
+ for(name in listOf("worker","failures")){
+  val pool=executor(runtime,name)
+  if(pool.isShutdown)continue
+  val entered=CountDownLatch(pool.corePoolSize);val release=CountDownLatch(1)
+  try{
+   repeat(pool.corePoolSize){pool.execute{entered.countDown();release.await()}}
+   until("$name ordered barriers entered"){entered.count==0L}
+  }finally{release.countDown()}
+  until("$name barriers completed"){pool.activeCount==0&&pool.queue.isEmpty()}
+ }
  until("worker and failure queues drained") {listOf(executor(runtime),executor(runtime,"failures")).all{it.activeCount==0&&it.queue.isEmpty()}}
  Handler.drain()
 }
@@ -255,6 +269,7 @@ private fun withRuntime(name:String,action:(QuoteAiRuntime,Context)->Unit){
  WeChatApis.activityApi.value=Activity();WeChatApis.chatApi.talker="source-chat";QuoteAiSettings.enabled=true
  QuoteAiSettings.chatValue=QuoteAiSettings.DEFAULT_KEYWORD;QuoteAiSettings.imageValue=QuoteAiSettings.DEFAULT_IMAGE_KEYWORD
  QuoteAiTaskPanel.shown.clear();QuoteAiTaskPanel.reject=false;QuoteAiClient.plans.clear();QuoteAiClient.calls.clear();QuoteAiImageSource.prepared.clear();QuoteAiImageSource.quotedContents.clear()
+ QuoteAiImageSource.sourceInfo="源图：高清原图 · 2048×1536 · 1234KB"
  val context=Context(File(root,name).also{it.mkdirs()});val runtime=QuoteAiRuntime(context)
  try{action(runtime,context)}finally{
   sender.hook=null;QuoteAiClient.calls.forEach{it.release.countDown()};QuoteAiClient.plans.forEach{it.release.countDown()}
@@ -345,12 +360,18 @@ fun testState(){
  group="state";val dir=File(root,"state").also{it.mkdirs()};val old=output(dir,"old");val one=output(dir,"one");val two=output(dir,"two")
  fun state(image:Boolean=false)=QuoteAiTaskState(QuoteAiTaskSnapshot("task",description="question",imageTask=image))
  val s=state();expect(s.snapshot().phase==QuoteAiTaskPhase.PREPARING,"initial phase")
+ val quality="源图：完整接收图 · 1280×960 · 456KB"
+ expect(s.snapshot().sourceInfo.isEmpty(),"source quality defaults empty for existing callers")
+ expect(!s.progress(9,quality)&&s.snapshot().sourceInfo.isEmpty(),"wrong revision cannot set source quality")
+ expect(s.progress(0,quality)&&s.snapshot().sourceInfo==quality,"fixed source-info progress retained")
  expect(!s.beginSend("early",0),"pre-ready send rejected")
  expect(!s.progress(9,"连接"),"wrong revision progress rejected")
  expect(s.progress(0,"连接模型",old)&&s.snapshot().phase==QuoteAiTaskPhase.CONNECTING,"connecting mapping")
  expect(s.progress(0,"模型处理")&&s.snapshot().phase==QuoteAiTaskPhase.WORKING,"working mapping")
+ expect(s.snapshot().sourceInfo==quality,"connecting and working retain source quality")
  expect(s.progress(0,"下载结果")&&s.snapshot().phase==QuoteAiTaskPhase.DOWNLOADING,"download mapping")
  expect(s.fail(0,"e".repeat(200))&&s.snapshot().error.length==120,"bounded failure")
+ expect(s.snapshot().sourceInfo==quality,"download and failure retain source quality")
  expect(!s.complete(0,QuoteAiResult("late"))&&s.snapshot().phase==QuoteAiTaskPhase.FAILED,"completion cannot resurrect failed state")
  expect(!s.progress(0,"late progress"),"failed progress rejected")
  expect(s.regenerate("  ")==null,"blank generation rejected")
@@ -358,8 +379,14 @@ fun testState(){
  val fresh=s.snapshot()
  expect(fresh.description=="new prompt"&&!fresh.generationMode&&fresh.imageTask,"quoted source selects image editing")
  expect(fresh.originalImage==old&&fresh.resultImages.isEmpty()&&fresh.resultText.isEmpty()&&fresh.error.isEmpty(),"generation retains original and clears results")
+ expect(fresh.sourceInfo==quality,"regenerate retains original quality")
  expect(!s.complete(0,QuoteAiResult(images=listOf(old)))&&!s.progress(0,"late",old)&&!s.fail(0,"late"),"old generation mutations rejected")
+ expect(!s.progress(0,"源图：高清原图 · stale")&&s.snapshot().sourceInfo==quality,"stale revision cannot overwrite retained quality")
+ expect(s.progress(1,"连接模型")&&s.snapshot().sourceInfo==quality,"retry connection retains quality")
+ expect(s.progress(1,"模型处理中")&&s.snapshot().sourceInfo==quality,"retry working retains quality")
  expect(s.complete(1,QuoteAiResult(images=listOf(one,two))),"image generation READY")
+ expect(s.snapshot().sourceInfo==quality,"READY retains quality")
+ expect(!s.progress(1,"源图：高清原图 · late")&&s.snapshot().sourceInfo==quality,"READY ignores late quality metadata")
  expect(!s.progress(1,"late",old)&&!s.complete(1,QuoteAiResult(images=listOf(old))),"READY immutable against late progress/completion")
  expect(!s.beginSend("",-1)&&!s.beginSend("",2),"image index bounds")
  one.delete();expect(!s.beginSend("",0),"missing result file rejected")
@@ -374,8 +401,10 @@ fun testState(){
  expect(text.beginSend("edited",0)&&text.snapshot().resultText=="edited","send stores edited text")
  val automatic=state();expect(automatic.complete(0,QuoteAiResult(images=listOf(two)))&&automatic.snapshot().imageTask,"image response selects image send path")
  val image=state(true);exception("image task needs image result"){image.complete(0,QuoteAiResult("text only"))}
- val cancelled=state();expect(cancelled.cancel()&&cancelled.snapshot().revision==1L,"cancel revokes revision")
+ val cancelled=state();expect(cancelled.progress(0,quality),"cancel fixture source quality stored")
+ expect(cancelled.cancel()&&cancelled.snapshot().revision==1L,"cancel revokes revision")
  expect(!cancelled.cancel()&&!cancelled.complete(0,QuoteAiResult("late"))&&!cancelled.progress(1,"late")&&cancelled.regenerate("new")==null,"cancel terminal state")
+ expect(!cancelled.progress(0,"源图：stale")&&!cancelled.progress(1,"源图：late")&&cancelled.snapshot().sourceInfo==quality,"cancel blocks old and current revision metadata writes")
 }
 fun testReview(){withRuntime("review") {runtime,_ ->
  val p=plan(Plan(gated=true));val msg=quote();val ui=panel(runtime,msg);entered(p)
@@ -424,6 +453,40 @@ fun testImages(){withRuntime("images") {runtime,_ ->
  expect(sender.sent.isEmpty(),"image caption is not auto sent")
  expect(selected.isFile&&p.input!!.imageFile!!.isFile&&p.directory!!.isDirectory,"async host-send paths retained after send")
 }}
+fun testSourceQuality(){
+ for((index,quality) in listOf("源图：高清原图 · 2048×1536 · 1234KB","源图：完整接收图 · 1280×960 · 456KB").withIndex()){
+  withRuntime("source-quality-$index") {runtime,_ ->
+   QuoteAiImageSource.sourceInfo=quality
+   val first=plan(Plan(gated=true,result={dir->QuoteAiResult(images=listOf(output(dir,"quality-first.png")))}))
+   val ui=panel(runtime,quote(title="#豆饱 修改背景",type=3));entered(first)
+   expect(ui.latest().sourceInfo==quality&&ui.latest().phase==QuoteAiTaskPhase.CONNECTING,"source metadata survives connecting publication")
+   first.emit("模型处理中");Handler.drain()
+   expect(ui.latest().sourceInfo==quality&&ui.latest().phase==QuoteAiTaskPhase.WORKING,"source quality remains visible during model processing")
+   first.release.countDown();ready(runtime,ui)
+   expect(ui.latest().sourceInfo==quality,"initial READY preserves selected quality")
+   val failed=plan(Plan(gated=true,error=java.io.IOException("retry failure")))
+   ui.actions.generate("失败的新描述");entered(failed)
+   expect(ui.latest().revision==1L&&ui.latest().sourceInfo==quality&&ui.latest().phase==QuoteAiTaskPhase.CONNECTING,"regeneration retains source quality without another source request")
+   val rendered=ui.snapshots.size;first.emit("源图：高清原图 · obsolete");Handler.drain()
+   expect(ui.snapshots.size==rendered&&ui.latest().sourceInfo==quality,"stale runtime progress cannot relabel quality")
+   failed.emit("模型处理中");Handler.drain();failed.release.countDown()
+   until("generation failed with retained source"){ui.latest().phase==QuoteAiTaskPhase.FAILED};idle(runtime)
+   expect(ui.latest().sourceInfo==quality,"failed generation retains source quality")
+   val retry=plan(Plan(gated=true,result={dir->QuoteAiResult(images=listOf(output(dir,"quality-retry.png")))}))
+   ui.actions.generate("重试描述");entered(retry)
+   expect(ui.latest().revision==2L&&ui.latest().sourceInfo==quality,"retry keeps immutable input quality")
+   retry.emit("模型处理中");Handler.drain()
+   expect(ui.latest().phase==QuoteAiTaskPhase.WORKING&&ui.latest().sourceInfo==quality,"retry working keeps quality")
+   failed.emit("源图：obsolete failure");Handler.drain()
+   expect(ui.latest().sourceInfo==quality,"previous failed revision cannot replace retry quality")
+   retry.release.countDown();ready(runtime,ui)
+   expect(ui.latest().sourceInfo==quality&&QuoteAiImageSource.prepared.size==1,"retry READY reuses same source and diagnostics")
+   ui.actions.cancel();Handler.drain();val cancelledRender=ui.snapshots.size
+   retry.emit("源图：late cancelled metadata");Handler.drain()
+   expect(ui.closed&&ui.latest().phase==QuoteAiTaskPhase.CANCELLED&&ui.latest().sourceInfo==quality&&ui.snapshots.size==cancelledRender,"cancel gates metadata callbacks and preserves terminal source info")
+  }
+ }
+}
 fun testReceivedImageRouting(){withRuntime("received-image-routing") {runtime,_ ->
  val room="fixture@chatroom"
  val content="<msg><img cdnmidimgurl=\"normal-cdn\" aeskey=\"fixture-key\" length=\"1234\" /></msg>"
@@ -685,9 +748,14 @@ fun testHostAdmission(){withRuntime("host-admission") {runtime,_ ->
   WeChatApis.activityApi.value=activity;runtime.onMessage(quote());Handler.drain()
  }
  expect(QuoteAiTaskPanel.shown.isEmpty()&&QuoteAiClient.calls.isEmpty(),"finishing/destroyed/detached/tokenless Activity refused")
- WeChatApis.activityApi.value=Activity();WeChatApis.chatApi.talker="other-chat";runtime.onMessage(quote());Handler.drain();idle(runtime)
+ WeChatApis.activityApi.value=Activity();WeChatApis.chatApi.talker="other-chat";runtime.onMessage(quote());Handler.drain()
+ // execute() may hold a firstTask before activeCount is incremented; await the actual effect.
+ until("chat mismatch notification delivered"){sender.sent.any{it.second.contains("聊天已切换")}}
+ idle(runtime)
  expect(sender.sent.last().first=="source-chat"&&sender.sent.last().second.contains("聊天已切换"),"chat mismatch never attaches review to other talker")
- WeChatApis.chatApi.talker="source-chat";QuoteAiTaskPanel.reject=true;runtime.onMessage(quote());Handler.drain();idle(runtime)
+ WeChatApis.chatApi.talker="source-chat";QuoteAiTaskPanel.reject=true;runtime.onMessage(quote());Handler.drain()
+ until("panel rejection notification delivered"){sender.sent.any{it.second.contains("任务面板打开失败")}}
+ idle(runtime)
  expect(sender.sent.last().second.contains("任务面板打开失败")&&sessions(runtime).isEmpty(),"panel opening rejection cleans session")
 }}
 fun testCapacityAndRejection(){withRuntime("capacity-rejection") {runtime,_ ->
@@ -744,7 +812,7 @@ fun testFiles(){
 }
 fun main(args:Array<String>){
  root=File(args[0]).also{it.mkdirs()}
- testTrigger();testState();testReview();testFilterAndOriginal();testImages();testReceivedImageRouting();testMissingReferenceMetadata();testCancel();testRegenerate();testReadyRegenerate()
+ testTrigger();testState();testReview();testFilterAndOriginal();testImages();testSourceQuality();testReceivedImageRouting();testMissingReferenceMetadata();testCancel();testRegenerate();testReadyRegenerate()
  testRepeatedQuotedEdit();testMissingQuotedEdit();testInitialGeneration();testKeywordRouting();testCustomKeywords();testInvalidKeywords();testFailures();testSendFailure();testAccountAndLifecycle();testClose();testHostAdmission()
  testCapacityAndRejection();testQueuedFailureInvalidation();testFiles()
  println("PASS quote AI runtime/state/trigger: $assertions assertions")
