@@ -106,7 +106,20 @@ def main():
     args = parser.parse_args()
     manifest = json.loads(MANIFEST.read_text(encoding='utf-8'))
     verify_sources(manifest, SOURCE.read_text(encoding='utf-8'))
-    print('PASS production five-entry manifest, argument indices, result types and explicit version scope')
+    menu_source = (SOURCE.parent / 'VoicePanelMenus.kt').read_text(encoding='utf-8')
+    menu = manifest['menu']
+    assert 'private val owner = cls("com.tencent.mm.ui.chatting.viewitems.o0")' in menu_source
+    assert 'private val clickOwner = cls("com.tencent.mm.ui.chatting.viewitems.r0")' in menu_source
+    assert 'findDeclaredMethod(owner, "a", menu, View::class.java, ContextMenu.ContextMenuInfo::class.java)' in menu_source
+    assert 'findDeclaredMethod(clickOwner, "onMMMenuItemSelected", MenuItem::class.java, Integer.TYPE)' in menu_source
+    assert 'findDeclaredMethod(tag, "c")' in menu_source
+    assert 'findDeclaredField(owner, "a")' in menu_source
+    assert 'KavaReflector.invokeOrThrow(b.message, tag)' in menu_source
+    assert 'override fun afterHookedMethod' in menu_source and 'override fun beforeHookedMethod' in menu_source
+    assert 'param.result' not in menu_source and 'SingleMessageMenuLocator' not in menu_source
+    assert menu['normalContextMenuInfo'] is None and menu['selectBeforeAndKeepNativeCleanup']
+    assert menu['addArguments'] == ['groupId', 'itemId', 'ignoredOrder', 'title', 'iconRes']
+    print('PASS production five playback entries + two exact menu callbacks, message getter, argument/result types and version scope')
     if args.apk is None:
         return
     with args.apk.open('rb') as stream:
@@ -124,12 +137,20 @@ def main():
         for entry in manifest['entries']:
             flags, code = dexes[entry['dex']].defined[entry['descriptor']]
             assert flags & 8 and flags & 1 and not flags & 0x500 and code > 0, entry['descriptor']
+        for descriptor in [menu['create'], menu['select']]:
+            flags, code = dexes[menu['dex']].defined[descriptor]
+            assert flags & 1 and not flags & 0x508 and code > 0, descriptor
+        for descriptor in [menu['add'], menu['findItem']]:
+            flags, code = dexes[menu['addDex']].defined[descriptor]
+            assert flags & 1 and not flags & 0x508 and code > 0, descriptor
+        flags, code = dexes['classes11.dex'].defined[menu['messageGetter']]
+        assert flags & 1 and not flags & 0x508 and code > 0
         flags, code = dexes['classes11.dex'].defined[manifest['activityGetter']]
         assert not flags & 8 and code > 0
         for descriptor in ('Lim/c8;->getType()I', 'Lim/c8;->getMsgId()J'):
             flags, code = dexes['classes11.dex'].defined[descriptor]
             assert flags & 1 and not flags & 8 and code > 0
-    print('PASS exact official APK hash, two DEX hashes, 5 public static executable entries, Activity getter and message getters')
+    print('PASS exact official APK, 3 DEX hashes, 5 static playback + 2 instance menu hooks, menu/message/Activity accessor ABI')
     print('BOUNDARY: DEX identity/signature validation, not phone UI execution')
 
 

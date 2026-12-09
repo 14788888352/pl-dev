@@ -9,6 +9,7 @@
     "source": "https://dldir1v6.qq.com/weixin/android/weixin8078android3180_0x28004e32_arm64.apk"
   },
   "dex_sha256": {
+    "classes8.dex": "3cac020aa6023c113acc6c0b8d6b916e1b2773534696228d7b9a9a9a657d74f4",
     "classes11.dex": "25e427d13ba8917bf1a523f1289fbc9f6f0ecf77b470306eace2c36926ebd7e8",
     "classes12.dex": "718d9c9bba0ed0fad76ae8bcc35e4fd283c39a5dd7de4f3b5610e4306a8e3fcb"
   },
@@ -34,6 +35,24 @@
       "dex": "classes12.dex", "chatIndex": 1, "messageIndex": 2, "consumedResult": null
     }
   ],
+  "menu": {
+    "create": "Lcom/tencent/mm/ui/chatting/viewitems/o0;->a(Lkj5/i4;Landroid/view/View;Landroid/view/ContextMenu$ContextMenuInfo;)V",
+    "select": "Lcom/tencent/mm/ui/chatting/viewitems/r0;->onMMMenuItemSelected(Landroid/view/MenuItem;I)V",
+    "dex": "classes12.dex",
+    "instance": true,
+    "createAfterNative": true,
+    "selectBeforeAndKeepNativeCleanup": true,
+    "messageGetter": "Lcom/tencent/mm/ui/chatting/viewitems/ps;->c()Lcom/tencent/mm/storage/e9;",
+    "chatField": "Lcom/tencent/mm/ui/chatting/viewitems/o0;->a:Lgk5/d;",
+    "normalContextMenuInfo": null,
+    "add": "Lkj5/i4;->c(IIILjava/lang/CharSequence;I)Landroid/view/MenuItem;",
+    "addDex": "classes8.dex",
+    "addArguments": ["groupId", "itemId", "ignoredOrder", "title", "iconRes"],
+    "findItem": "Lkj5/i4;->findItem(I)Landroid/view/MenuItem;",
+    "viewTag": "ps/ap, host ps.c accessor resolves current e9 directly",
+    "bindingActivity": "o0.a.g(), held weakly until menu selection",
+    "menuMissingUniqueDeviceCauseProven": false
+  },
   "activityGetter": "Lgk5/d;->g()Landroid/app/Activity;",
   "click": {
     "node": "mq.d:TextView#brp",

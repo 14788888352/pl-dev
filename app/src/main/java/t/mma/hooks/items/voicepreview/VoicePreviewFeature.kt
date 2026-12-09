@@ -6,24 +6,21 @@ import android.os.Looper
 import android.view.MenuItem
 import android.view.View
 import android.widget.Toast
-import de.robv.android.xposed.XC_MethodHook
 import t.mma.event.Events
 import t.mma.hooks.api.core.WeChatApis
 import t.mma.hooks.api.media.VoiceMessageDurationResolver
-import t.mma.hooks.api.message.SingleMessageMenuLocator
 import t.mma.hooks.api.model.WeChatMessage
 import t.mma.hooks.core.BaseFeature
 import t.mma.hooks.core.DexInstallScheduler
 import t.mma.hooks.core.FeatureContext
-import t.mma.hooks.core.HookRegistry
 import t.mma.preferences.HchatStorage
 import t.mma.ui.miuix.VoiceForwardMiuixDialog
 import t.mma.ui.miuix.VoicePreviewPanelDialog
 import t.mma.ui.miuix.VoicePanelAudio
 import t.mma.utils.KavaReflector
+import t.mma.utils.HLog
 import java.io.File
-import java.lang.reflect.Method
-import java.lang.reflect.Modifier
+import java.lang.ref.WeakReference
 import java.util.Collections
 import java.util.UUID
 import java.util.WeakHashMap
@@ -52,44 +49,35 @@ private class VoicePreviewRuntime(
     private val context: FeatureContext,
     private val logger: (String, Throwable?) -> Unit
 ) {
-    private data class MenuMessageBinding(val msgId: Long, val nativeMessage: Any)
+    private data class MenuMessageBinding(val msgId: Long, val nativeMessage: Any, val activity: WeakReference<Activity>)
     private data class Source(val native: Any, val message: WeChatMessage, val fileName: String, val file: File)
     private val prefs = HchatStorage.preferences(context.hostContext(), VoicePreviewSettings.PREFS_NAME)
     private val main = Handler(Looper.getMainLooper())
-    private val hookedMethods = LinkedHashMap<Method, XC_MethodHook.Unhook>()
     private val messagesByMenuItem = Collections.synchronizedMap(WeakHashMap<MenuItem, MenuMessageBinding>())
     private val messagesByMenuGroup = HashMap<Int, MenuMessageBinding>()
     private val installation = DexInstallScheduler.installation(VoicePreviewFeature.ID, "语音面板")
     private val clickHooks = VoicePanelMessageClicks(context, { enabled() && takeoverEnabled() }, ::interceptNativeVoice, logger)
     private val forwarder = VoicePanelForwarder(logger)
+    private val menuHooks = VoicePanelMenus(context, ::addPreviewMenu, ::handlePreviewClick, logger)
     @Volatile private var closed = false
     private var previewDialog: VoiceForwardMiuixDialog.DialogHandle? = null
     private var preparation: VoicePanelPreparation? = null
+    private val menuReports = HashSet<String>()
+    private fun reportMenu(state: String) {
+        if (menuReports.add(state)) HLog.i("[Hchat:VoicePanel] 语音菜单状态: $state")
+    }
 
     fun scheduleInstall() {
         if (closed) return
         // Verified descriptors need no DexKit; install playback before any menu query/queue.
         clickHooks.install()
+        menuHooks.install()
         installation.schedule {
-            // Retry descriptor loading through the shared lifecycle if host classes arrive later.
+            // Retry delayed host classes, without making menus wait on DexKit discovery.
             val playback = clickHooks.install()
-            val menus = install()
+            val menus = menuHooks.install()
             playback && menus
         }
-    }
-    @Synchronized private fun install(): Boolean {
-        if (closed) return true
-        val createHooked = SingleMessageMenuLocator.menuCreateMethods(context, logger).count { method ->
-            hook(method, object : XC_MethodHook() {
-                override fun afterHookedMethod(param: MethodHookParam) { if (!closed) addPreviewMenu(param) }
-            })
-        }
-        val menuClickHooked = SingleMessageMenuLocator.menuClickMethods(context, logger).count { method ->
-            hook(method, object : XC_MethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) { if (!closed) handlePreviewClick(param) }
-            })
-        }
-        return createHooked > 0 && menuClickHooked > 0
     }
 
     fun destroy() {
@@ -97,10 +85,9 @@ private class VoicePreviewRuntime(
             if (closed) return
             closed = true
             installation.close()
-            hookedMethods.values.toList().asReversed().forEach { runCatching { HookRegistry.get().unhook(it) } }
-            hookedMethods.clear()
         }
         clickHooks.close()
+        menuHooks.close()
         forwarder.close()
         main.removeCallbacksAndMessages(null)
         val cleanup = Runnable {
@@ -111,47 +98,37 @@ private class VoicePreviewRuntime(
         if (Looper.myLooper() == Looper.getMainLooper()) cleanup.run() else main.post(cleanup)
     }
 
-    private fun hook(method: Method, callback: XC_MethodHook): Boolean {
-        if (closed || Modifier.isAbstract(method.modifiers) || method.declaringClass.isInterface) return false
-        if (hookedMethods.containsKey(method)) return true
-        return runCatching {
-            hookedMethods[method] = HookRegistry.get().hook(KavaReflector.accessible(method) ?: method, callback)
-            true
-        }.getOrElse { logger("语音面板菜单 Hook 安装失败", it); false }
-    }
-
-    private fun addPreviewMenu(param: XC_MethodHook.MethodHookParam) {
+    private fun addPreviewMenu(menu: Any, view: View, message: Any, activity: Activity) {
         clearMenuMessageBinding()
         if (!enabled()) return
-        val args = param.args ?: return
-        val menu = args.getOrNull(0) ?: return
         if (takeoverEnabled()) {
             KavaReflector.invokeMethod(menu, "removeItem", MENU_ITEM_ID)
+            reportMenu("takeover-on/hidden")
             return
         }
-        val view = args.getOrNull(1) as? View ?: return
-        val message = VoicePanelNativeMessages.resolve(view.tag) ?: return
         if (!VoicePanelNativeMessages.isVoice(message)) return
         val id = VoicePanelNativeMessages.id(message)
         if (id <= 0L) return
-        val item = addMenuItem(menu, view) ?: return
-        val binding = MenuMessageBinding(id, message)
+        val item = addMenuItem(menu, view) ?: run { reportMenu("takeover-off/add-returned-null"); return }
+        reportMenu("takeover-off/语音接管已加入")
+        val binding = MenuMessageBinding(id, message, WeakReference(activity))
         messagesByMenuItem[item] = binding
         messagesByMenuGroup[item.groupId] = binding
     }
 
-    private fun handlePreviewClick(param: XC_MethodHook.MethodHookParam) {
+    private fun handlePreviewClick(item: MenuItem) {
         if (!enabled()) return
-        val item = param.args?.firstNotNullOfOrNull { it as? MenuItem } ?: return
         if (item.itemId != MENU_ITEM_ID) return
         val binding = messagesByMenuItem.remove(item) ?: messagesByMenuGroup.remove(item.groupId)
         clearMenuMessageBinding()
-        val activity = WeChatApis.currentActivity()?.currentActivity() ?: return
         if (binding == null || VoicePanelNativeMessages.id(binding.nativeMessage) != binding.msgId) return
+        val activity = binding.activity.get()?.takeIf(::alive) ?: return
         // A menu action opts in persistently; subsequent bubble clicks observe this value immediately.
         setTakeover(true)
         // Leave the original menu callback running so WeChat clears native selection/menu state.
-        main.post { if (enabled() && alive(activity)) showPreview(activity, binding.nativeMessage) }
+        activity.window.decorView.postOnAnimation {
+            if (enabled() && takeoverEnabled() && alive(activity)) showPreview(activity, binding.nativeMessage)
+        }
     }
 
     private fun interceptNativeVoice(activity: Activity, message: Any): Boolean {
@@ -195,7 +172,7 @@ private class VoicePreviewRuntime(
                 sender = senderLabel,
                 sentAtMillis = sentAt,
                 takeoverEnabled = takeoverEnabled(),
-                onTakeoverChanged = { if (!closed && !it) setTakeover(false) },
+                onTakeoverChanged = { if (!closed) setTakeover(it) },
 
                 prepareAudio = { session.prepare() },
                 onDismiss = {
@@ -257,21 +234,10 @@ private class VoicePreviewRuntime(
         (KavaReflector.invokeMethod(menu, "findItem", MENU_ITEM_ID) as? MenuItem)?.let { return it }
         val groupId = readMenuGroupId(menu)
         val iconRes = menuIconResId(view)
-        val method = KavaReflector.declaredMethods(menu.javaClass).firstOrNull { candidate ->
-            val types = candidate.parameterTypes
-            candidate.name == "c" && types.size == 5 &&
-                types[0] == Integer.TYPE && types[1] == Integer.TYPE && types[2] == Integer.TYPE &&
-                types[3].isAssignableFrom(String::class.java) && types[4] == Integer.TYPE
-        }
-        if (KavaReflector.invokeSuccessfully(method, menu, groupId, MENU_ITEM_ID, 0, MENU_TITLE, iconRes)) {
-            return KavaReflector.invokeMethod(menu, "findItem", MENU_ITEM_ID) as? MenuItem
-        }
-        val added = KavaReflector.invokeMethod(menu, "add", groupId, MENU_ITEM_ID, 0, MENU_TITLE)
-            ?: KavaReflector.invokeMethod(menu, "add", groupId, MENU_ITEM_ID, 0, MENU_TITLE as CharSequence)
-            ?: KavaReflector.invokeMethod(menu, "f", MENU_ITEM_ID, MENU_TITLE)
-        val item = added as? MenuItem ?: KavaReflector.invokeMethod(menu, "findItem", MENU_ITEM_ID) as? MenuItem
-        item?.let { runCatching { it.setIcon(iconRes) } }
-        return item
+        val method = KavaReflector.findMethod(menu.javaClass, "c", Integer.TYPE, Integer.TYPE,
+            Integer.TYPE, CharSequence::class.java, Integer.TYPE)
+        // Verified i4.c returns the newly added MenuItem; do not throw its result away.
+        return KavaReflector.invokeOrThrow(method, menu, groupId, MENU_ITEM_ID, 0, MENU_TITLE, iconRes) as? MenuItem
     }
     private fun readMenuGroupId(menu: Any): Int {
         val size = (KavaReflector.invokeMethod(menu, "size") as? Number)?.toInt() ?: 0

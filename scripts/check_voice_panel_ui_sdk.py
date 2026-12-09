@@ -336,6 +336,9 @@ def main() -> int:
         "Compose runtime": "androidx/compose/runtime/Composer.class",
         "Compose foundation": "androidx/compose/foundation/CanvasKt.class",
         "Compose UI": "androidx/compose/ui/Modifier.class",
+        "Compose Canvas DrawScope": "androidx/compose/ui/graphics/drawscope/DrawScope.class",
+        "Compose TextMeasurer": "androidx/compose/ui/text/TextMeasurer.class",
+        "Compose button semantics": "androidx/compose/ui/semantics/Role.class",
         "Miuix Text": "top/yukonga/miuix/kmp/basic/TextKt.class",
         "Miuix Switch": "top/yukonga/miuix/kmp/basic/SwitchKt.class",
         "NavigationEvent Compose": "androidx/navigationevent/compose/NavigationEventHandlerKt.class",
@@ -397,6 +400,10 @@ def main() -> int:
                    "real_voice_panel_forward_api_probe": True,
                    "voice_panel_forward_api_probe_cases": ["legacy positional arguments", "legacy named arguments",
                        "optional nullable onForward after onDismiss", "original sourcePath + realDurationMillis callback"],
+                   "real_compose_control_apis": ["Canvas/DrawScope/Path/Size", "Role.Button/contentDescription",
+                        "rememberTextMeasurer/TextStyle/FontFamily.Monospace", "BoxWithConstraints/Dp slots/wrapping Text"],
+                   "controls_behavior_suite": "scripts/test_voice_panel_geometry.py",
+                   "device_tested": False,
                    "compile_only": True, "gradle_invoked": False}
         (report / "result.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
         if before != after:
@@ -410,6 +417,7 @@ def main() -> int:
         print("PASS: VoicePreviewPanelDialog.show legacy positional/named calls + optional nullable onForward + original source/duration callback")
         print("PASS: complete production VoicePreviewMiuixPage (single authoritative takeover switch + live preference listener)")
         print("PASS: project settings UI stub signatures extracted from production; Miuix scroll/title/blur APIs remain real")
+        print("PASS: production geometric Canvas glyph/track, button semantics and measured monospace/wrapping time layout compile against real Compose/Miuix APIs (compile-only; no device claim)")
         print(f"Evidence: {report}")
         return 0
 

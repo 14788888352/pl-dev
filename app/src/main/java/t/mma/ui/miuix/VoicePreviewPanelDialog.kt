@@ -21,10 +21,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigationevent.NavigationEventInfo
@@ -309,22 +321,23 @@ object VoicePreviewPanelDialog {
                     Text(if (loading) "正在解析真实语音时长…" else failure, color = secondary, fontSize = 13.sp,
                         modifier = Modifier.padding(vertical = 12.dp))
                 }
-                Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(46.dp).clip(CircleShape).background(blue.copy(alpha = .12f))
-                        .clickable(enabled = ready) {
-                            if (playing) pause() else runCatching {
-                                if (position >= duration) { player?.seekTo(0); position = 0 }
-                                player?.start(); playing = true
-                            }.onFailure { failure = "播放失败" }
-                        }, contentAlignment = Alignment.Center) {
-                        Text(if (playing) "Ⅱ" else "▶", color = blue, fontSize = 24.sp,
-                            fontWeight = FontWeight.Bold)
+                Column(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 10.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(46.dp).clip(CircleShape).background(blue.copy(alpha = .12f))
+                            .semantics { contentDescription = if (playing) "暂停" else "播放" }
+                            .clickable(enabled = ready, role = Role.Button) {
+                                if (playing) pause() else runCatching {
+                                    if (position >= duration) { player?.seekTo(0); position = 0 }
+                                    player?.start(); playing = true
+                                }.onFailure { failure = "播放失败" }
+                            }, contentAlignment = Alignment.Center) {
+                            Canvas(Modifier.size(24.dp)) { drawPlaybackGlyph(playing, blue) }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        PlaybackTimes(position, duration, secondary, Modifier.weight(1f))
                     }
-                    Spacer(Modifier.width(8.dp))
-                    Text(time(position), color = secondary, fontSize = 12.sp)
-                    val progress = if (duration > 0) position.toFloat() / duration else 0f
-                    Canvas(Modifier.weight(1f).height(40.dp).padding(horizontal = 12.dp)
+                    // A dedicated full-width row: neither time label participates in track measurement.
+                    Canvas(Modifier.fillMaxWidth().height(40.dp).padding(horizontal = 12.dp)
                         .pointerInput(ready, duration) {
                             detectTapGestures { if (ready) seek(it.x / size.width.coerceAtLeast(1)) }
                         }.pointerInput(ready, duration) {
@@ -332,13 +345,8 @@ object VoicePreviewPanelDialog {
                                 if (ready) { change.consume(); seek(change.position.x / size.width.coerceAtLeast(1)) }
                             }
                         }) {
-                        val y = size.height / 2
-                        val x = size.width * progress.coerceIn(0f, 1f)
-                        drawLine(blue.copy(alpha = .10f), Offset(0f, y), Offset(size.width, y), 12.dp.toPx())
-                        drawLine(blue, Offset(0f, y), Offset(x, y), 12.dp.toPx())
-                        drawLine(blue, Offset(x, y - 16.dp.toPx()), Offset(x, y + 16.dp.toPx()), 3.dp.toPx())
+                        drawTimeline(clampedPosition(position, duration), duration, blue)
                     }
-                    Text(time(duration), color = secondary, fontSize = 12.sp)
                 }
                 Row(Modifier.fillMaxWidth().padding(bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     listOf(.5f, .75f, 1f, 1.5f, 2f).forEach { rate ->
@@ -372,15 +380,15 @@ object VoicePreviewPanelDialog {
                     .clip(RoundedCornerShape(15.dp)).background(tile).padding(horizontal = 12.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Text("接管微信语音播放", color = ink, fontSize = 15.sp, modifier = Modifier.weight(1f))
-                    Switch(checked = takeover, enabled = takeover, onCheckedChange = { value ->
-                        // Enabling belongs to settings / the long-press entry, never a historical panel.
-                        if (!value && takeover) {
+                    Switch(checked = takeover, onCheckedChange = { value ->
+                        if (value != takeover) {
                             try {
-                                onTakeoverChanged(false)
-                                syncTakeoverFromPreferences()
+                                onTakeoverChanged(value)
                             } catch (error: Throwable) {
                                 HLog.e("[Hchat:VoicePanel] 保存接管开关失败", error)
                                 Toast.makeText(activity, "开关保存失败", Toast.LENGTH_SHORT).show()
+                            } finally {
+                                syncTakeoverFromPreferences()
                             }
                         }
                     })
@@ -402,6 +410,86 @@ object VoicePreviewPanelDialog {
                             Action("转发", blue, canForward, Modifier.fillMaxWidth()) { forward() }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    private fun DrawScope.drawPlaybackGlyph(playing: Boolean, color: Color) {
+        if (playing) {
+            val barSize = Size(size.width * .16f, size.height * .5f)
+            drawRect(color, Offset(size.width * .28f, size.height * .25f), barSize)
+            drawRect(color, Offset(size.width * .56f, size.height * .25f), barSize)
+        } else {
+            // The filled triangle's centroid, not its bounding box, is exactly at the canvas center.
+            val triangle = Path().apply {
+                moveTo(size.width * .36f, size.height * .25f)
+                lineTo(size.width * .36f, size.height * .75f)
+                lineTo(size.width * .78f, size.height * .5f)
+                close()
+            }
+            drawPath(triangle, color)
+        }
+    }
+
+    private fun clampedPosition(position: Int, duration: Int): Int {
+        return position.coerceIn(0, duration.coerceAtLeast(0))
+    }
+
+    private fun DrawScope.drawTimeline(position: Int, duration: Int, color: Color) {
+        val progress = if (duration > 0) clampedPosition(position, duration).toFloat() / duration else 0f
+        val y = size.height / 2
+        val x = size.width * progress.coerceIn(0f, 1f)
+        drawLine(color.copy(alpha = .10f), Offset(0f, y), Offset(size.width, y), 12.dp.toPx())
+        drawLine(color, Offset(0f, y), Offset(x, y), 12.dp.toPx())
+        drawLine(color, Offset(x, y - 16.dp.toPx()), Offset(x, y + 16.dp.toPx()), 3.dp.toPx())
+    }
+
+    private fun timeSlotHeightPx(duration: Int, measureHeight: (String) -> Int): Int {
+        // Equal-width decimal digits have identical wrapping opportunities for each minute-digit count.
+        // Measure every possible formatted shape, including the actual duration, with real TextMeasurer.
+        val minuteDigits = (duration.coerceAtLeast(0) / 60000).toString().length
+        return (1..minuteDigits).maxOf { measureHeight("8".repeat(it) + ":88.8") }
+            .coerceAtLeast(measureHeight(time(duration)))
+    }
+
+    @Composable private fun PlaybackTimes(position: Int, duration: Int, color: Color, modifier: Modifier) {
+        val durationText = time(duration)
+        val timeStyle = TextStyle(fontSize = 12.sp, lineHeight = 16.sp,
+            fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Normal)
+        val textMeasurer = rememberTextMeasurer()
+        // Measured with the actual density/fontScale/resolved monospace font, never a character-width guess.
+        // The only changing label is clamped to duration, so its formatted length cannot exceed this slot.
+        val slotWidthPx = remember(durationText, timeStyle, textMeasurer) {
+            maxOf(textMeasurer.measure(durationText, style = timeStyle, softWrap = false, maxLines = 1).size.width,
+                textMeasurer.measure("0:00.0", style = timeStyle, softWrap = false, maxLines = 1).size.width)
+        }
+        val slotWidth = with(LocalDensity.current) { slotWidthPx.toDp() }
+        val positionText = time(clampedPosition(position, duration))
+        BoxWithConstraints(modifier) {
+            if (slotWidth * 2 + 8.dp <= maxWidth) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(positionText, color = color, style = timeStyle, modifier = Modifier.width(slotWidth),
+                        textAlign = TextAlign.Start, maxLines = 1, softWrap = false)
+                    Text(durationText, color = color, style = timeStyle, modifier = Modifier.width(slotWidth),
+                        textAlign = TextAlign.End, maxLines = 1, softWrap = false)
+                }
+            } else {
+                // Reserve both wrapped slots independently of position, keeping the track's y stable too.
+                val slotHeightPx = remember(duration, timeStyle, textMeasurer, constraints.maxWidth) {
+                    timeSlotHeightPx(duration) { sample ->
+                        textMeasurer.measure(sample, style = timeStyle, softWrap = true,
+                            constraints = Constraints(maxWidth = constraints.maxWidth)).size.height
+                    }
+                }
+                val slotHeight = with(LocalDensity.current) { slotHeightPx.toDp() }
+                Column(Modifier.fillMaxWidth()) {
+                    Text(positionText, color = color, style = timeStyle,
+                        modifier = Modifier.fillMaxWidth().height(slotHeight),
+                        textAlign = TextAlign.Start, softWrap = true)
+                    Text(durationText, color = color, style = timeStyle,
+                        modifier = Modifier.fillMaxWidth().height(slotHeight),
+                        textAlign = TextAlign.End, softWrap = true)
                 }
             }
         }

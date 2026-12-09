@@ -29,10 +29,13 @@ def verify(settings, provider, groups, page, runtime, clicks, inspector, ui, fil
     assert 'if (!enabled() || !takeoverEnabled()) return false' in runtime
     assert 'resolvePath(native, fileName)' in runtime
     assert 'VoicePreviewPanelDialog.show(' in runtime and 'onTakeoverChanged' in runtime
-    assert 'if (!closed && !it) setTakeover(false)' in runtime
+    assert 'if (!closed) setTakeover(it)' in runtime
     assert 'getContact(it)?.nickname' in runtime and 'getGroupMemberRoomDisplayName' in runtime
     assert 'VoicePanelSenderNames.senderId' in runtime and 'substringBefore(\':\')' in runtime
-    assert 'else "未知昵称"' in runtime and 'SingleMessageMenuLocator' in runtime
+    assert 'else "未知昵称"' in runtime and 'VoicePanelMenus(context, ::addPreviewMenu, ::handlePreviewClick, logger)' in runtime
+    assert 'SingleMessageMenuLocator' not in runtime and 'VoicePanelNativeMessages.resolve' not in runtime
+    assert 'WeakReference(activity)' in runtime and 'binding.activity.get()?.takeIf(::alive)' in runtime
+    assert 'menuHooks.install()' in runtime and 'menuHooks.close()' in runtime
     assert 'info.versionName != "8.0.78" || versionCode != 3180L' in clicks
     assert 'if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()' in clicks
     for owner in ('bq', 'iq'):
@@ -57,14 +60,18 @@ def verify(settings, provider, groups, page, runtime, clicks, inspector, ui, fil
     assert 'listOf(.5f, .75f, 1f, 1.5f, 2f)' in ui
     assert 'detectDragGestures' in ui and 'detectTapGestures' in ui
     assert 'media?.release()' in ui and 'unregisterActivityLifecycleCallbacks' in ui
-    assert 'Switch(checked = takeover, enabled = takeover' in ui
-    assert 'if (!value && takeover)' in ui and 'onTakeoverChanged(false)' in ui
+    assert 'Switch(checked = takeover, onCheckedChange' in ui
+    assert 'if (value != takeover)' in ui and 'onTakeoverChanged(value)' in ui
+    assert 'enabled = takeover' not in ui
     sync = ui.split('fun syncTakeoverFromPreferences() {', 1)[1].split('DisposableEffect(prefs)', 1)[0]
     assert 'takeover = prefs.getBoolean' in sync
     assert 'pause()' not in sync and 'close()' not in sync and 'foreground.set' not in sync
     assert 'syncTakeoverFromPreferences()' in ui
     assert 'onForward: ((VoicePanelAudio) -> Unit)? = null' in ui
     assert 'Modifier.size(46.dp).clip(CircleShape).background(' in ui
+    assert 'Canvas(Modifier.size(24.dp)) { drawPlaybackGlyph(playing, blue) }' in ui
+    assert 'Canvas(Modifier.fillMaxWidth().height(40.dp)' in ui
+    assert 'PlaybackTimes(position, duration, secondary, Modifier.weight(1f))' in ui
     assert ui.count('Action("转发", blue, canForward,') == 2
     assert 'Action("关闭",' not in ui
     assert 'onBackCompleted = close' in ui and '.clickable(onClick = close)' in ui
@@ -98,6 +105,8 @@ mutations = [(0, 'DEFAULT_TAKEOVER_ENABLE = false', 'DEFAULT_TAKEOVER_ENABLE = t
              (5, 'entry(voice, "q", Void.TYPE, 1, 2, Integer.TYPE, chat, message)', 'entry(voice, "q", Void.TYPE, 0, 1, Integer.TYPE, chat, message)'),
              (5, 'true else null', 'false else null'),
              (7, 'takeover = prefs.getBoolean', 'close(); takeover = prefs.getBoolean'),
+             (7, 'if (value != takeover)', 'if (!value && takeover)'),
+             (7, 'Canvas(Modifier.fillMaxWidth().height(40.dp)', 'Canvas(Modifier.width(100.dp).height(40.dp)'),
              (7, 'RoundedCornerShape(percent = 50)', 'RoundedCornerShape(0.dp)'),
              (10, '"voice_panel_takeover_enable"', '"voice_preview_enable"')]
 for index, before, after in mutations:
@@ -106,4 +115,4 @@ for index, before, after in mutations:
     try: verify(*changed)
     except AssertionError: pass
     else: raise AssertionError(f'Contract failed to reject mutation {index}: {before}')
-print('PASS voice takeover wiring: single default-off switch, first menu opt-in, verified five native entries, typed native suppression, panel/settings preference synchronization, nickname-only sender, capsules, save removal; 8 negative mutations rejected')
+print('PASS voice takeover wiring: single default-off switch, first menu opt-in, verified five native entries, typed native suppression, panel/settings preference synchronization, nickname-only sender, centered Canvas glyph, stable dedicated track, bidirectional panel toggle, native menu accessors, capsules, save removal; 10 negative mutations rejected')

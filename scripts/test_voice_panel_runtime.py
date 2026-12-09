@@ -1,7 +1,8 @@
 """Exercise production voice takeover against verified WeChat 8.0.78 ABI fixtures.
 No Gradle, JNI, device or host UI operations. The actual modern Xposed bridge,
-XC_MethodHook and KavaReflector are compiled; only the framework/DexKit/UI edges
-are doubled. nq.g/e/h/q control flow and MVVM tag structure come from smali.
+XC_MethodHook, KavaReflector and exact VoicePanelMenus are compiled; framework,
+scheduling, UI and host bodies are synthetic doubles with ABI projected from smali.
+This is a host/JVM regression, not a phone or Android UI execution.
 Set VOICE_TEST_JAVA / VOICE_TEST_KOTLIN_LIB if needed; all output stays under the repo.
 """
 from pathlib import Path
@@ -95,10 +96,16 @@ open class View(val context:android.content.Context=android.content.Context()) {
  fun setOnClickListener(listener:OnClickListener?){nativeListener=listener}
  open fun performClick():Boolean {nativeDispatches++;val listener=nativeListener?:return false;listener.onClick(this);return true}
  open fun callOnClick():Boolean {nativeDispatches++;val listener=nativeListener?:return false;listener.onClick(this);return true}
+ fun postOnAnimation(action:Runnable){FrameQueue.pending+=action}
  companion object {const val NO_ID=-1}
 }
 class ViewGroup:View(){val children=mutableListOf<View>();val childCount get()=children.size;fun getChildAt(i:Int)=children[i];fun addView(v:View){children+=v;v.parent=this}}
 interface MenuItem {val itemId:Int;val groupId:Int;fun setIcon(i:Int):MenuItem}
+interface ContextMenu {interface ContextMenuInfo}
+object FrameQueue {
+ val pending=mutableListOf<Runnable>()
+ fun drain(){while(pending.isNotEmpty())pending.removeAt(0).run()}
+}
 ''',
 'Toast.kt': '''package android.widget
 class Toast {fun show(){};companion object{const val LENGTH_SHORT=0;fun makeText(c:android.content.Context,s:String,d:Int)=Toast()}}
@@ -194,7 +201,11 @@ class FeatureContext(private val host:android.content.Context=android.content.Co
  fun hostContext()=host;fun hostClassLoader()=loader
 }
 object DexInstallScheduler {
- class Installation {var closed=false;fun schedule(f:()->Boolean){if(!closed)f()};fun close(){closed=true}}
+ val pending=mutableListOf<Installation>()
+ class Installation {var closed=false;var task:(()->Boolean)?=null
+  fun schedule(f:()->Boolean){if(!closed){task=f;if(this !in pending)pending+=this}}
+  fun close(){closed=true;task=null;pending.remove(this)}
+ }
  fun installation(k:String,n:String)=Installation()
  fun <T> queryDexKit(f:()->T):T=f()
 }
@@ -239,12 +250,7 @@ class Contacts {
 class Media{fun voices():Voice?=Voice()}
 class Voice{fun resolvePath(n:Any,f:String)=f}
 ''',
-'MessageApi.kt': '''package t.mma.hooks.api.message
-object SingleMessageMenuLocator {
- fun menuCreateMethods(c:t.mma.hooks.core.FeatureContext,l:(String,Throwable?)->Unit)=listOf(com.tencent.mm.test.MenuCallbacks::class.java.getDeclaredMethod("create",com.tencent.mm.test.Menu::class.java,android.view.View::class.java,Any::class.java))
- fun menuClickMethods(c:t.mma.hooks.core.FeatureContext,l:(String,Throwable?)->Unit)=listOf(com.tencent.mm.test.MenuCallbacks::class.java.getDeclaredMethod("click",android.view.MenuItem::class.java,Integer.TYPE))
-}
-''',
+
 'MediaApi.kt': '''package t.mma.hooks.api.media
 object VoiceMessageDurationResolver{fun resolve(n:Any,f:String,id:Long,c:List<String>,d:Int)=d}
 ''',
@@ -262,6 +268,7 @@ object VoicePreviewPanelDialog {
  var forward:((VoicePanelAudio)->Unit)?=null;var handle:VoiceForwardMiuixDialog.DialogHandle?=null
  fun show(activity:Activity,declaredDurationMillis:Int,sender:String,sentAtMillis:Long,takeoverEnabled:Boolean,onTakeoverChanged:(Boolean)->Unit,prepareAudio:()->VoicePanelAudio?,onDismiss:()->Unit,onForward:((VoicePanelAudio)->Unit)?=null):VoiceForwardMiuixDialog.DialogHandle {
   shows++;lastActivity=activity;lastSender=sender;toggled=onTakeoverChanged;prepare=prepareAudio;forward=onForward
+  com.tencent.mm.test.MenuTrace.events+="panel-show"
   check(!throwOnShow){"fixture panel failure"}
   return object:VoiceForwardMiuixDialog.DialogHandle {
    var showing=showEnabled
@@ -298,7 +305,12 @@ class e9:dx0.p3(){override fun getType()=super.getType()}
 ''',
 'ChatContext.kt': '''package gk5
 // Verified d.smali: g() delegates l:BaseChattingUIFragment -> MMFragment.getContext().
-class d(@JvmField val l:com.tencent.mm.ui.chatting.BaseChattingUIFragment){fun g():android.app.Activity?=l.getContext()}
+class d(fragment:com.tencent.mm.ui.chatting.BaseChattingUIFragment){
+ // Synthetic stress graph precedes l; only the g() ABI/body is projected from verified smali.
+ @JvmField val c=com.tencent.mm.test.BusyGraph()
+ @JvmField val l=fragment
+ fun g():android.app.Activity?=l.getContext()
+}
 ''',
 'FragmentBase.kt': '''package com.tencent.mm.ui
 open class MMFragment(var fixtureActivity:android.app.Activity?){fun getContext():android.app.Activity?=fixtureActivity}
@@ -316,14 +328,23 @@ class d(@JvmField val d:hn5.a)
 class a(@JvmField val a:gk5.d,@JvmField val b:com.tencent.mm.storage.e9)
 ''',
 'Host.kt': '''package com.tencent.mm.test
-class Data(@JvmField var message:Any)
-class MenuCallbacks {
- var nativeClicks=0
- fun create(m:Menu,v:android.view.View,i:Any){}
- fun click(item:android.view.MenuItem,i:Int){nativeClicks++}
-}
+class BusyNode
+class BusyGraph {val nodes=Array(96){BusyNode()}}
+object MenuTrace {val events=mutableListOf<String>()}
 class Item(override val itemId:Int,override val groupId:Int,val title:String):android.view.MenuItem {var icon=0;override fun setIcon(i:Int):android.view.MenuItem{icon=i;return this}}
-class Menu {val items=mutableListOf<Item>();fun findItem(id:Int)=items.firstOrNull{it.itemId==id};fun add(g:Int,id:Int,o:Int,t:String)=Item(id,g,t).also{items+=it};fun removeItem(id:Int){items.removeAll{it.itemId==id}};fun size()=items.size;fun getItem(i:Int)=items[i]}
+''',
+'NativeMenu.kt': '''package kj5
+// Exact verified i4 signatures; bodies/counters below are synthetic instrumentation.
+class i4 {
+ val items=mutableListOf<com.tencent.mm.test.Item>();var cCalls=0
+ fun c(g:Int,id:Int,order:Int,title:CharSequence,icon:Int):android.view.MenuItem {
+  cCalls++;com.tencent.mm.test.MenuTrace.events+="menu-insert"
+  return com.tencent.mm.test.Item(id,g,title.toString()).also{it.icon=icon;items+=it}
+ }
+ fun findItem(id:Int):android.view.MenuItem?=items.firstOrNull{it.itemId==id}
+ fun removeItem(id:Int){items.removeAll{it.itemId==id}}
+ fun size()=items.size;fun getItem(i:Int):android.view.MenuItem=items[i]
+}
 ''',
 'HostHolder.kt': '''package com.tencent.mm.ui.chatting.viewitems
 import t.mma.hooks.core.HookRegistry
@@ -332,7 +353,7 @@ import com.tencent.mm.plugin.msgquote.model.MsgQuoteItem
 // Minimal ABI/control-flow projection of verified 8.0.78 smali, not arbitrary guessed holder fields.
 open class h0(@JvmField var clickArea:android.view.View)
 class mq(area:android.view.View,@JvmField val d:android.view.View):h0(area)
-open class ps(@JvmField val a:am5.d){fun c():e9=a.d.b}
+open class ps(@JvmField val a:am5.d){var getterCalls=0;fun c():e9 {getterCalls++;return a.d.b}}
 class ap(a:am5.d):ps(a)
 class nq {
  companion object {
@@ -354,6 +375,21 @@ class nq {
  fun instanceGate(ctx:gk5.d,msg:e9,quote:MsgQuoteItem?):Boolean=true
 }
 open class b0
+class m0
+class o0(@JvmField val b:m0,item:b0,@JvmField val a:gk5.d){
+ var nativeCreates=0;var throwOnCreate=false
+ fun a(menu:kj5.i4,view:android.view.View,info:android.view.ContextMenu.ContextMenuInfo?){
+  check(info==null){"verified native call has nullable ContextMenuInfo"};nativeCreates++
+  com.tencent.mm.test.MenuTrace.events+="native-create"
+  check(!throwOnCreate){"synthetic menu create failure"}
+ }
+}
+class r0(@JvmField val e:m0){
+ @JvmField var d:ps?=null;var nativeClicks=0
+ fun onMMMenuItemSelected(item:android.view.MenuItem,index:Int){
+  nativeClicks++;com.tencent.mm.test.MenuTrace.events+="native-cleanup"
+ }
+}
 class bq:b0(){companion object {
  @JvmStatic fun g0(v:android.view.View,ctx:gk5.d,msg:e9,tag:ps,quote:MsgQuoteItem?):Boolean {
   nq.callerBodies++;nq.h(ctx,tag,quote);return true
@@ -417,14 +453,14 @@ fun main(args:Array<String>){
   repeat(16){val v=node?:return null;val value=v.tag
    if(value!=null&&value.javaClass.name.startsWith("com.tencent.mm.ui.chatting.viewitems.")){
     val a=t.mma.utils.KavaReflector.readField(value,"clickArea") as? View
-    if(a!=null){if(clicked!==a)return null;return VoicePanelNativeMessages.resolve(clicked.tag)}
+    if(a!=null){if(clicked!==a)return null;return (clicked.tag as? com.tencent.mm.ui.chatting.viewitems.ps)?.c()}
    };node=v.parent
   };return null
  }
  check(bubble!==holder.clickArea&&historicalTarget(bubble)==null)
- check(tag.c()===message&&VoicePanelNativeMessages.resolve(bubble.tag)===message){
-  "native resolver: id=${VoicePanelNativeMessages.id(message)},type=${VoicePanelNativeMessages.value(message,"getType","field_type","type")}, tagFields=${t.mma.utils.KavaReflector.declaredFields(tag.javaClass.superclass)}, dataFields=${t.mma.utils.KavaReflector.declaredFields(tag.a.javaClass)}"
- }
+ val directMessage=t.mma.utils.KavaReflector.findDeclaredMethod(com.tencent.mm.ui.chatting.viewitems.ps::class.java,"c")!!
+ check(t.mma.utils.KavaReflector.invokeOrThrow(directMessage,tag)===message&&tag.getterCalls==1)
+ check(tag.a.d.a.c.nodes.size>48) // Stress-only graph, never reflected by the production menu bridge.
  check(t.mma.utils.KavaReflector.findMethodRecursive(message.javaClass,"getMsgId")!!.declaringClass.name=="im.c8")
  check(t.mma.utils.KavaReflector.readField(message,"field_type")==34)
  check(VoicePanelNativeMessages.isVoice(message)&&VoicePanelNativeMessages.id(message)==1L)
@@ -511,6 +547,39 @@ fun main(args:Array<String>){
  check(api27.install());check(HookRegistry.active()==5);api27.close();android.os.Build.VERSION.SDK_INT=36
  println("PASS exact ABI loading with real KavaRef; API27 versionCode fallback, unsupported version/missing class rejection, partial hook retry and duplicate/destroy ownership")
 
+ // Execute production VoicePanelMenus against exact instance ABIs, not a synthetic locator.
+ val nativeOwner=com.tencent.mm.ui.chatting.viewitems.o0(com.tencent.mm.ui.chatting.viewitems.m0(),com.tencent.mm.ui.chatting.viewitems.bq(),chat)
+ val nativeSelection=com.tencent.mm.ui.chatting.viewitems.r0(nativeOwner.b).apply{d=tag}
+ val create=nativeOwner.javaClass.getDeclaredMethod("a",kj5.i4::class.java,View::class.java,android.view.ContextMenu.ContextMenuInfo::class.java)
+ val menuClick=nativeSelection.javaClass.getDeclaredMethod("onMMMenuItemSelected",android.view.MenuItem::class.java,Integer.TYPE)
+ check(!java.lang.reflect.Modifier.isStatic(create.modifiers)&&!java.lang.reflect.Modifier.isStatic(menuClick.modifiers))
+ var menuCreates=0;var menuSelects=0
+ val menuHooks=VoicePanelMenus(t.mma.hooks.core.FeatureContext(),{_,v,msg,a->
+  check(v===bubble&&msg===message&&a===activity)
+  check(com.tencent.mm.test.MenuTrace.events.last()=="native-create");menuCreates++
+ },{menuSelects++},{s,_->diagnostics+=s})
+ check(menuHooks.install());check(menuHooks.install());check(HookRegistry.active()==2)
+ val getterBeforeMenu=tag.getterCalls;val bareMenu=kj5.i4()
+ HookRegistry.fire(create,nativeOwner,bareMenu,bubble,null)
+ check(menuCreates==1&&tag.getterCalls==getterBeforeMenu+1)
+ val rawItem=com.tencent.mm.test.Item(77,9,"native")
+ HookRegistry.fire(menuClick,nativeSelection,rawItem,0)
+ check(menuSelects==1&&nativeSelection.nativeClicks==1&&HookRegistry.framework.receiverProceeds>0)
+ // The bridge forwards nonvoice/zero-id too: runtime must clear stale bindings before deciding item visibility.
+ message.fixtureType(1);HookRegistry.fire(create,nativeOwner,kj5.i4(),bubble,null);check(menuCreates==2);message.fixtureType(34)
+ message.fixtureId(0);HookRegistry.fire(create,nativeOwner,kj5.i4(),bubble,null);check(menuCreates==3);message.fixtureId(1)
+ nativeOwner.throwOnCreate=true
+ check(runCatching{HookRegistry.fire(create,nativeOwner,kj5.i4(),bubble,null)}.isFailure&&menuCreates==3)
+ nativeOwner.throwOnCreate=false
+ menuHooks.close();menuHooks.close();check(HookRegistry.active()==0&&!menuHooks.install())
+ HookRegistry.fire(create,nativeOwner,kj5.i4(),bubble,null);check(menuCreates==3)
+ val menuRejected=VoicePanelMenus(t.mma.hooks.core.FeatureContext(wrongVersion),{_,_,_,_->error("version")},{error("version")},{s,_->diagnostics+=s})
+ check(!menuRejected.install()&&HookRegistry.active()==0);menuRejected.close()
+ val menuRetry=VoicePanelMenus(t.mma.hooks.core.FeatureContext(),{_,_,_,_->},{},{s,_->diagnostics+=s})
+ HookRegistry.failNextHook=true;check(!menuRetry.install());check(HookRegistry.active()==1)
+ check(menuRetry.install()&&HookRegistry.active()==2);menuRetry.close();check(HookRegistry.active()==0)
+ println("PASS production menu bridge: exact instance o0.a/r0 selection, null ContextMenuInfo, direct ps.c with large chat graph, after-create order, native cleanup, invalid message, partial/duplicate install and destroy")
+
  // Export/save leases keep audio files alive across panel closure and are idempotent.
  val leasedWork=File(root,"leased")
  val leased=VoicePanelPreparation(silk,leasedWork,{_,_->}){_,dir,_->dir.mkdirs();File(dir,"audio").writeText("retained");audio}
@@ -531,22 +600,40 @@ fun main(args:Array<String>){
  fun invoke(name:String,vararg args:Any?):Any?=runtimeClass.declaredMethods.single{it.name==name}.apply{isAccessible=true}.invoke(runtime,*args)
  invoke("scheduleInstall");invoke("scheduleInstall")
  check(HookRegistry.active()==7)
- val callbacks=com.tencent.mm.test.MenuCallbacks()
- val create=callbacks.javaClass.getDeclaredMethod("create",com.tencent.mm.test.Menu::class.java,View::class.java,Any::class.java)
- val menuClick=callbacks.javaClass.getDeclaredMethod("click",android.view.MenuItem::class.java,Integer.TYPE)
- fun menu():com.tencent.mm.test.Menu {
-  val menu=com.tencent.mm.test.Menu();HookRegistry.fire(create,callbacks,menu,bubble,Any());return menu
+ check(t.mma.hooks.core.DexInstallScheduler.pending.size==1) // Queue is deliberately never executed.
+ check((entries+listOf(create,menuClick)).all{HookRegistry.framework.activeFor(it)==1})
+ fun menu():kj5.i4 {
+  val menu=kj5.i4();HookRegistry.fire(create,nativeOwner,menu,bubble,null);return menu
  }
  message.fixtureId(3)
  val contacts=WeChatApis.contactApi;contacts.names["wxid_friend"]="好友昵称"
  val initialShows=Panel.shows
  val defaultNative=nativePlays()
  entry(receiveEntry);check(Panel.shows==initialShows&&nativePlays()==defaultNative+1)
- val menuItem=menu().findItem(0x48435650)!!;check(menuItem.title=="语音接管"&&menuItem.icon!=0)
- HookRegistry.fire(menuClick,callbacks,menuItem,0)
- check(callbacks.nativeClicks==1) // The original callback clears native selection.
+ WeChatApis.current.activity=null // Only business binding supplies the authoritative Activity.
+ val staleTextItem=menu().findItem(0x48435650)!!
+ message.fixtureType(1);check(menu().items.isEmpty());message.fixtureType(34)
+ HookRegistry.fire(menuClick,nativeSelection,staleTextItem,0);android.view.FrameQueue.drain()
+ check(Panel.shows==initialShows&&!prefs.getBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE,false))
+ val staleZeroItem=menu().findItem(0x48435650)!!
+ message.fixtureId(0);check(menu().items.isEmpty());message.fixtureId(3)
+ HookRegistry.fire(menuClick,nativeSelection,staleZeroItem,0);android.view.FrameQueue.drain()
+ check(Panel.shows==initialShows&&!prefs.getBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE,false))
+ val firstMenu=menu();val menuItem=firstMenu.findItem(0x48435650)!! as com.tencent.mm.test.Item
+ check(menuItem.title=="语音接管"&&menuItem.icon!=0&&firstMenu.cCalls==1)
+ com.tencent.mm.test.MenuTrace.events.clear()
+ val cleanupBefore=nativeSelection.nativeClicks
+ HookRegistry.fire(menuClick,nativeSelection,menuItem,0)
+ check(nativeSelection.nativeClicks==cleanupBefore+1) // Original body owns selection cleanup.
  check(prefs.getBoolean(VoicePreviewSettings.KEY_ENABLE,false)&&prefs.getBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE,false))
- check(Panel.shows==initialShows+1&&Panel.lastSender=="好友昵称")
+ check(Panel.shows==initialShows&&android.view.FrameQueue.pending.size==1)
+ check(com.tencent.mm.test.MenuTrace.events==listOf("native-cleanup"))
+ android.view.FrameQueue.drain()
+ check(Panel.shows==initialShows+1&&Panel.lastSender=="好友昵称"&&Panel.lastActivity===activity)
+ check(com.tencent.mm.test.MenuTrace.events==listOf("native-cleanup","panel-show"))
+ val repeatedSelectShows=Panel.shows
+ HookRegistry.fire(menuClick,nativeSelection,menuItem,0);android.view.FrameQueue.drain()
+ check(Panel.shows==repeatedSelectShows&&nativeSelection.nativeClicks==cleanupBefore+2)
  check(menu().items.isEmpty())
  val runtimeNative=nativePlays()
  for(method in entries){val shows=Panel.shows;entry(method);check(Panel.shows==shows+1&&nativePlays()==runtimeNative);check(Panel.lastActivity===activity)}
@@ -559,12 +646,21 @@ fun main(args:Array<String>){
  for(method in entries){val shows=Panel.shows;entry(method);check(Panel.shows==shows+1&&nativePlays()==failedNative)}
  Panel.throwOnShow=false
  entry(receiveEntry) // Return to a successful live panel before testing retained OFF state.
- // The panel can turn OFF; its stale ON callback cannot re-enable takeover.
+ // The same live panel supports ON->OFF->ON for several cycles, without rebuilding its handle.
  val retainedHandle=Panel.handle!!;val closesBeforeOff=Panel.closed
- Panel.toggled!!(false)
- check(Panel.handle===retainedHandle&&retainedHandle.isShowing()&&Panel.closed==closesBeforeOff)
- check(!prefs.getBoolean(VoicePreviewSettings.KEY_ENABLE,true)&&!prefs.getBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE,true))
- Panel.toggled!!(true);check(!prefs.getBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE,true))
+ val liveToggle=Panel.toggled!!
+ repeat(3){
+  liveToggle(false)
+  check(Panel.handle===retainedHandle&&retainedHandle.isShowing()&&Panel.closed==closesBeforeOff)
+  check(!prefs.getBoolean(VoicePreviewSettings.KEY_ENABLE,true)&&!prefs.getBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE,true))
+  check(menu().findItem(0x48435650)!=null)
+  val disabledShows=Panel.shows;val disabledNative=nativePlays();entry(receiveEntry)
+  check(Panel.shows==disabledShows&&nativePlays()==disabledNative+1)
+  liveToggle(true)
+  check(prefs.getBoolean(VoicePreviewSettings.KEY_ENABLE,false)&&prefs.getBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE,false))
+  check(menu().items.isEmpty()&&retainedHandle.isShowing()&&Panel.closed==closesBeforeOff)
+ }
+ liveToggle(false)
  check(menu().findItem(0x48435650)!=null)
  val offShows=Panel.shows;val runtimeOffNative=nativePlays()
  for(method in entries)entry(method)
@@ -590,7 +686,7 @@ fun main(args:Array<String>){
   check(Panel.shows==shows+1&&nativePlays()==native);check(Panel.prepare!!.invoke()==null)
  }
  message.fixturePath(silk.absolutePath)
- println("PASS production runtime defaults OFF first-use menu, native menu cleanup, persisted dual keys, immediate settings, panel OFF-only callback, all five native entries and missing-file consumption")
+ println("PASS production runtime: seven synchronous hooks with scheduler queue unrun; OFF/null-info menu; binding Activity with global tracker null; cleanup before animation-frame single panel; bidirectional ON/OFF/ON; forward/audio and all five playback entries")
 
  fun model(talker:String,content:String,outgoing:Boolean=false,self:String="")=WeChatMessage(3L,0L,34,0,if(outgoing)1 else 0,0L,talker,content,silk.absolutePath,"","",0,"",self)
  val group=model("room@chatroom","wxid_member:1800:0:")
@@ -635,7 +731,7 @@ with tempfile.TemporaryDirectory(prefix='.voice-panel-test-', dir=ROOT) as temp:
                    check=True, timeout=30)
     sources = list(target.glob('*.kt'))
     sources += [BASE / 'hooks/items/voicepreview' / name for name in [
-        'VoicePreviewFeature.kt', 'VoicePreviewSettings.kt', 'VoicePanelAudioInspector.kt', 'VoicePanelMessageClicks.kt']]
+        'VoicePreviewFeature.kt', 'VoicePreviewSettings.kt', 'VoicePanelAudioInspector.kt', 'VoicePanelMessageClicks.kt', 'VoicePanelMenus.kt']]
     sources += [BASE / 'hooks/api/model' / name for name in ['WeChatMessageTypes.kt', 'WeChatMessage.kt']]
     sources += [BASE / 'utils/KavaReflector.kt']
     sources += list((BASE / 'compat/kavaref').rglob('*.kt'))

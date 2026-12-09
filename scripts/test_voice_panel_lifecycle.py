@@ -284,8 +284,8 @@ def player_fixture():
         raise AssertionError('Production foreground state is missing')
     prepared = production_block(source, 'media.setOnPreparedListener {')
     pause = production_block(source, 'fun pause() {')
-    playback = production_block(source, '.clickable(enabled = ready) {').replace(
-        '.clickable(enabled = ready) {', 'fun clickPlayback() {', 1)
+    playback = production_block(source, '.clickable(enabled = ready, role = Role.Button) {').replace(
+        '.clickable(enabled = ready, role = Role.Button) {', 'fun clickPlayback() {', 1)
     forward = production_block(source, 'fun forward() {')
     callbacks = production_block(source, 'val callbacks = object : android.app.Application.ActivityLifecycleCallbacks {')
     takeover = production_block(source, 'var takeover by remember(prefs) {')
@@ -295,7 +295,10 @@ def player_fixture():
         'onCheckedChange = { value ->', 'fun checkedChange(value: Boolean) {', 1)
     clock = source[source.index('private fun time(ms: Int)'):source.index('private fun seconds(ms: Int)')].strip()
     assert 'mutableStateOf(initialTakeover)' not in source
-    assert 'Switch(checked = takeover, enabled = takeover' in source
+    assert 'Switch(checked = takeover, onCheckedChange' in source
+    assert 'enabled = takeover' not in source
+    assert 'if (value != takeover)' in switch and 'onTakeoverChanged(value)' in switch
+    assert 'finally {' in switch and 'syncTakeoverFromPreferences()' in switch
     assert 'HchatStorage.preferences(activity, VoicePreviewSettings.PREFS_NAME)' in source
     assert 'pause()' not in sync and 'close()' not in sync and 'foreground' not in sync
     assert 'onForward: ((VoicePanelAudio) -> Unit)? = null' in source
@@ -332,6 +335,7 @@ class PlayerLifecycleFixture(val activity: Activity, val prefs: MemoryPreference
     var changes = 0
     var persistChanges = true
     var failPersist = false
+    var failAfterPersist = false
     var busy = false
     var position = 0
     var audio: VoicePanelAudio? = VoicePanelAudio("decoded-cache.wav", "original-message.silk", 2700, "SILK", 24000, 800)
@@ -345,6 +349,7 @@ class PlayerLifecycleFixture(val activity: Activity, val prefs: MemoryPreference
         changes++
         if (failPersist) error("injected preference write failure")
         if (persistChanges) prefs.edit().putBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE, value).apply()
+        if (failAfterPersist) error("injected failure after preference write")
     }
     FOREGROUND
     TAKEOVER
@@ -526,8 +531,16 @@ fun main(args: Array<String>) {
     val preferences = MemoryPreferences()
     val historical = PlayerLifecycleFixture(Host(app), preferences)
     check(!historical.takeover && historical.closes == 0 && preferences.listeners.size == 1)
+    historical.checkedChange(false)
+    check(!historical.takeover && historical.changes == 0) { "duplicate off dispatched a write" }
     historical.checkedChange(true)
-    check(!historical.takeover && historical.changes == 0 && historical.closes == 0) { "historical panel enabled takeover" }
+    check(historical.takeover && historical.changes == 1 && historical.closes == 0) { "panel could not enable takeover" }
+    historical.checkedChange(true)
+    check(historical.changes == 1) { "duplicate on dispatched a write" }
+    historical.checkedChange(false)
+    check(!historical.takeover && historical.changes == 2 && historical.closes == 0) { "panel could not disable takeover" }
+    historical.checkedChange(false)
+    check(historical.changes == 2)
     preferences.edit().putBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE, true).apply()
     check(historical.takeover && historical.closes == 0) { "external enable did not update panel" }
     preferences.edit().putBoolean(VoicePreviewSettings.KEY_ENABLE, false).apply()
@@ -575,13 +588,20 @@ fun main(args: Array<String>) {
     }
     enabledPanel.clickPlayback(); enabledPanel.clickPlayback()
     check(enabledPanel.playing && enabledPanel.media.starts == 2 && enabledPanel.media.pauses == 1)
+    enabledPanel.checkedChange(false)
+    check(enabledPanel.changes == 1) { "duplicate off dispatched a write" }
     enabledPanel.checkedChange(true)
-    check(!enabledPanel.takeover && enabledPanel.changes == 1) { "disabled panel switch enabled takeover" }
+    check(enabledPanel.takeover && enabledPanel.changes == 2 && enabledPanel.closes == 0 && enabledPanel.playing) {
+        "switch did not reopen takeover while preserving playback"
+    }
+    enabledPanel.checkedChange(true)
+    check(enabledPanel.changes == 2) { "duplicate on dispatched a write" }
+    enabledPrefs.edit().putBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE, false).apply()
     enabledPrefs.edit().putBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE, true).apply()
     check(enabledPanel.takeover && enabledPanel.closes == 0 && enabledPanel.playing)
     enabledPanel.persistChanges = false
     enabledPanel.checkedChange(false)
-    check(enabledPanel.takeover && enabledPanel.changes == 2) { "switch displayed an unpersisted requested value" }
+    check(enabledPanel.takeover && enabledPanel.changes == 3) { "switch displayed an unpersisted requested value" }
     enabledPanel.failPersist = true
     val preferenceErrors = t.mma.utils.HLog.errors.size
     val preferenceToasts = android.widget.Toast.shown.size
@@ -590,8 +610,24 @@ fun main(args: Array<String>) {
     check(t.mma.utils.HLog.errors.size == preferenceErrors + 1 && android.widget.Toast.shown.size == preferenceToasts + 1)
     enabledPanel.preferenceCleanup!!()
     check(enabledPrefs.listeners.isEmpty())
+    val offPanel = PlayerLifecycleFixture(Host(app))
+    offPanel.persistChanges = false
+    offPanel.checkedChange(true)
+    check(!offPanel.takeover && offPanel.changes == 1) { "unpersisted enable changed the checked state" }
+    offPanel.failPersist = true
+    offPanel.checkedChange(true)
+    check(!offPanel.takeover && offPanel.changes == 2 && offPanel.closes == 0)
+    offPanel.preferenceCleanup!!()
+    val partial = PlayerLifecycleFixture(Host(app), MemoryPreferences().apply {
+        edit().putBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE, true).apply()
+    })
+    partial.preferenceCleanup!!() // Force the callback's finally resync, not the listener, to observe the write.
+    partial.failAfterPersist = true
+    partial.checkedChange(false)
+    check(!partial.takeover && partial.changes == 1 && partial.closes == 0) { "write-then-throw skipped actual preference resync" }
     check(enabledPanel.time(2700) == "0:02.7" && enabledPanel.time(60000) == "1:00.0" && enabledPanel.time(-1) == "0:00.0")
-    println("PASS verbatim panel preferences: initial real read; bidirectional external sync; legacy master ignored; off preserves active panel/play/pause/replay; no first enable; persisted-state resync; background guard independent; listener/queued callback disposal; save failure log/toast; decimal duration")
+    check(enabledPanel.time(Int.MAX_VALUE) == "35791:23.6")
+    println("PASS verbatim panel preferences: initial real read; bidirectional panel/external changes; duplicate values ignored; legacy master ignored; off preserves active panel/play/pause/replay; persisted-state resync on success/no-write/error/write-then-error; background guard independent; listener/queued callback disposal; save failure log/toast; decimal and Int.MAX_VALUE duration")
 
     // Execute the production forward function: close now, original metadata callback next frame.
     val forwardHost = Host(app)

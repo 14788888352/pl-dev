@@ -10,7 +10,6 @@ import t.mma.utils.HLog
 import t.mma.utils.KavaReflector
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
-import java.util.Collections
 
 /** Verified against 8.0.78/3180 APK 41f7dc1f…c9c1ba.
  * mq.d/TextView#brp dispatches through s0 -> bq/iq.T -> g0, not holder.clickArea.
@@ -127,23 +126,4 @@ internal object VoicePanelNativeMessages {
     fun value(source: Any, getter: String, field: String, fallback: String): Any? =
         KavaReflector.invokeMethod(source, getter) ?: KavaReflector.readField(source, field)
             ?: KavaReflector.readField(source, fallback)
-    fun resolve(source: Any?): Any? = resolve(source, Collections.newSetFromMap(java.util.IdentityHashMap()), 0)
-    private fun resolve(source: Any?, visited: MutableSet<Any>, depth: Int): Any? {
-        source ?: return null
-        if (depth > 5 || visited.size >= 48 || !visited.add(source)) return null
-        if (source is View) return resolve(source.tag, visited, depth + 1)
-        if (source.javaClass.name.startsWith("com.tencent.mm.storage.") && id(source) > 0L) return source
-        val name = source.javaClass.name
-        if (name.startsWith("java.") || name.startsWith("android.") || name.startsWith("kotlin.")) return null
-        var type: Class<*>? = source.javaClass
-        while (type != null && type != Any::class.java) {
-            for (field in KavaReflector.declaredFields(type)) {
-                if (KavaReflector.isStatic(field) || field.type.isPrimitive || field.type == String::class.java ||
-                    View::class.java.isAssignableFrom(field.type)) continue
-                resolve(KavaReflector.readField(field, source), visited, depth + 1)?.let { return it }
-            }
-            type = type.superclass
-        }
-        return null
-    }
 }
