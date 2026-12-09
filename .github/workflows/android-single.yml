@@ -78,6 +78,7 @@ jobs:
           export JSON_JAR=/tmp/hchat-voice-json.jar
           python3 scripts/test_voice_panel_runtime.py
           python3 scripts/test_voice_panel_contracts.py
+          python3 scripts/check_voice_panel_native_apk.py
           python3 scripts/test_voice_panel_lifecycle.py
           python3 scripts/test_chat_toolbar_new_message_chip.py --negative-controls
           python3 scripts/check_chat_new_message_position_static.py

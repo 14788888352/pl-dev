@@ -33,11 +33,20 @@ def verify(settings, provider, groups, page, runtime, clicks, inspector, ui, fil
     assert 'getContact(it)?.nickname' in runtime and 'getGroupMemberRoomDisplayName' in runtime
     assert 'VoicePanelSenderNames.senderId' in runtime and 'substringBefore(\':\')' in runtime
     assert 'else "未知昵称"' in runtime and 'SingleMessageMenuLocator' in runtime
-    assert 'listOf("performClick", "callOnClick")' in clicks
-    assert 'param.result = true' in clicks and 'param.thisObject as? View' in clicks
-    assert 'if (clicked !== area) return null' in clicks
-    assert 'clicked.context.packageName != context.hostContext().packageName' in clicks
-    for retired in ('mOnClickListener', 'BUBBLE_IDS', 'locateBindMethod', 'DexMethodCache', 'WeakHashMap'):
+    assert 'info.versionName != "8.0.78" || versionCode != 3180L' in clicks
+    assert 'if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()' in clicks
+    for owner in ('bq', 'iq'):
+        assert f'entry(cls("com.tencent.mm.ui.chatting.viewitems.{owner}"), "g0", java.lang.Boolean.TYPE, 1, 2,' in clicks
+    assert 'entry(voice, "b", Void.TYPE, 2, 3, View::class.java,' in clicks
+    for name in ('e', 'q'):
+        assert f'entry(voice, "{name}", Void.TYPE, 1, 2, Integer.TYPE, chat, message)' in clicks
+    assert 'param.result = if (entry.method.returnType == java.lang.Boolean.TYPE) true else null' in clicks
+    assert 'KavaReflector.invokeOrThrow(b.activity, chat) as? Activity' in clicks
+    assert 'param.args.getOrNull(entry.messageIndex)' in clicks
+    assert 'private fun interceptNativeVoice(activity: Activity, message: Any)' in runtime
+    installation = runtime.split('fun scheduleInstall()', 1)[1].split('@Synchronized', 1)[0]
+    assert installation.index('clickHooks.install()') < installation.index('installation.schedule')
+    for retired in ('"performClick"', '"callOnClick"', 'VoicePanelClickTarget', 'mOnClickListener', 'BUBBLE_IDS', 'locateBindMethod', 'DexMethodCache', 'WeakHashMap'):
         assert retired not in clicks
     assert not re.search(r'\.setOnClickListener\s*\(', clicks)
     assert 'declaredDurationMillis' not in inspector and 'VoiceMessageDurationResolver' not in inspector
@@ -75,8 +84,8 @@ verify(*args)
 mutations = [(0, 'DEFAULT_TAKEOVER_ENABLE = false', 'DEFAULT_TAKEOVER_ENABLE = true'),
              (1, 'CATEGORY_ENHANCE', 'CATEGORY_PRACTICAL'),
              (4, 'if (!enabled() || !takeoverEnabled()) return false', 'if (!enabled()) return false'),
-             (5, 'if (clicked !== area) return null', 'if (false) return null'),
-             (5, 'param.result = true', 'param.result = null'),
+             (5, 'entry(voice, "q", Void.TYPE, 1, 2, Integer.TYPE, chat, message)', 'entry(voice, "q", Void.TYPE, 0, 1, Integer.TYPE, chat, message)'),
+             (5, 'true else null', 'false else null'),
              (7, 'foreground.set(false); pause(); close()', 'foreground.set(false); close()'),
              (7, 'RoundedCornerShape(percent = 50)', 'RoundedCornerShape(0.dp)'),
              (10, '"voice_panel_takeover_enable"', '"voice_preview_enable"')]
@@ -86,4 +95,4 @@ for index, before, after in mutations:
     try: verify(*changed)
     except AssertionError: pass
     else: raise AssertionError(f'Contract failed to reject mutation {index}: {before}')
-print('PASS voice takeover wiring: single default-off switch, first menu opt-in, exact live clickArea, boolean native suppression, panel/settings preference synchronization, nickname-only sender, capsules, save removal; 8 negative mutations rejected')
+print('PASS voice takeover wiring: single default-off switch, first menu opt-in, verified five native entries, typed native suppression, panel/settings preference synchronization, nickname-only sender, capsules, save removal; 8 negative mutations rejected')

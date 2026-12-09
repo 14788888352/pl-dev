@@ -1,60 +1,62 @@
 # 语音面板接管
 
-## 2026-12-09 用户反馈修正
+## 2026-12-09 再次实机反馈的根因
 
-上一版手机反馈为接管已开启但语音仍由微信播放、面板状态未同步、发送者显示 `wxid:duration:flag`。源码复核发现旧入口把气泡背景 ID 与同节点的消息标签／原生监听器当作必备条件，而已有 `MessageBubbleFeature` 的宿主结构证据把 `itemView.tag` 识别为原生 holder、`holder.clickArea` 识别为业务点击区域；背景节点本身并非播放点击入口。旧 JVM 夹具错误地把消息和监听器都放在背景节点，未覆盖真实层级。本轮删除该背景 ID、私有 `mListenerInfo`、旧适配器定位和弱绑定方案。
+前两版依次依赖背景节点监听器、全局 `View.performClick/callOnClick` 加 `clicked === holder.clickArea`，用户两次反馈开启接管仍原生播放。本轮取得并反汇编真实官方微信 **8.0.78/3180**，不再从项目气泡绘制逻辑外推点击行为。
 
-## 入口与状态
+样本：[官方地址](https://dldir1v6.qq.com/weixin/android/weixin8078android3180_0x28004e32_arm64.apk)，280614450 字节，SHA-256 `41f7dc1f720767fa78fa20dd13ea034b817bbf6ebd23dfd1324c647499c9c1ba`。入口清单及 DEX 哈希见 [逆向依据](VOICE_PANEL_NATIVE_8078_EVIDENCE.json)。
 
-设置位于 **实用 → 增强 → 语音面板接管**。页面仅显示“接管微信语音播放”一个开关，唯一权威项为 `Hchat_voice_preview_config/voice_panel_takeover_enable`，默认 `false`。历史 `voice_preview_enable` 保留并随显式操作兼容写入，不作为第二道播放门槛。首页状态摘要同样读取接管项。
+实际语音节点为 `mq.d:TextView#brp(0x7f0a10d1)`，标签 `ap extends ps`，监听器 `s0 extends h6`。`h0.clickArea` 查找 `bkg(0x7f0a0f6d)`，接收／发送语音布局没有这个节点；回退 `getMainContainerView()` 只返回 `mq.o:FrameLayout#brq(0x7f0a10d2)`，是实际点击节点的父容器。因此上版的身份相等硬门槛必然排除实际点击。
 
-| 播放接管 | 点击语音 | 长按语音 | 面板开关 |
-| --- | --- | --- | --- |
-| 关闭／首次使用 | 微信原生播放 | 带图标的“接管语音” | 历史面板显示关闭且禁用开启 |
-| 开启 | 直接打开语音面板，消费原生点击分发 | 隐藏“接管语音” | 显示开启，可关闭 |
+真实主链：
 
-首次启用只来自设置页或长按“接管语音”，后者先持久写入再打开选中语音面板。接管入口发现常驻，不要求先打开旧总开关。普通点击和面板回调均不隐式开启接管。设置与面板分别注册／注销同一偏好监听器，注册后重读以覆盖初始读取与注册之间的变动。面板发现 `true → false` 时立即关闭前台播放门控、暂停并关闭；初始关闭的历史面板不会因此循环关闭。下次点击恢复原生，长按入口重新出现。
+```text
+mq.e -> mq.d.setTag(ap) / setOnClickListener(s0)
+h6.onClick -> s0.a(View,chat,e9) -> bq/iq.T
+-> bq/iq.g0(View,chat,e9,ps,quote)
+-> nq.h -> nq.g -> x0.i -> 原生播放队列
+```
 
-开启接管后，即使本地语音文件缺失或面板创建失败，也不偷偷转回原生播放。缺文件面板展示解析失败状态；当前路径只负责本地音频，不实现下载。用户关闭接管后可使用微信原生下载／播放。
+另外三个已经核验的分支：
 
-## 点击执行边界
+- `bq/iq.g0` 先检查下载状态，未下载消息在进入 `nq.h/g` 前分流，接管必须在该检查之前。
+- `nq.q` 在 `nq.g(false)` 后仍跳到 `cond_83` 并继续调用 `x0.i`，单独把门控结果设成 false 仍会原生播放。
+- `nq.b(View,mq,chat,e9)` 的继续播放／倍速操作直接调用 `x0.f/t/seek`，完全绕过 `nq.g`。
 
-安装 Android 具体 `View.performClick()` 与 `View.callOnClick()` 的 before Hook；仅在接管开启时检查当前点击对象，成功识别后设置布尔结果 `true`，跳过原始监听器分发。关闭状态快速放行，模块销毁时卸载两条 Hook。
+## 新入口与安装时序
 
-检查严格限定为：
+删除全局 View Hook、holder 点击区域解析、背景 ID 和私有监听器依赖。使用同一已核验版本的五个具体可执行静态方法：
 
-1. 当前 View 已附着，Context 包名与当前宿主包名相同（兼容实际宿主克隆包名）。
-2. 向上最多 16 层找到当前 `com.tencent.mm.ui.chatting.viewitems.*` 原生 holder。
-3. 实际点击执行 View **必须等于** holder 当前 `clickArea`，缺该字段时只尝试既有 `getMainContainerView()` 返回值；同一消息行、背景命中或任意后代都不是充分条件。
-4. 从点击区域到该行当前标签解析原生消息，要求消息 ID 有效且类型为语音；消息解析限制深度与访问数，跳过 View 字段。
+| 入口 | Context / 消息参数下标 | 消费结果 |
+| --- | --- | --- |
+| `bq.g0(View,gk5.d,e9,ps,MsgQuoteItem):boolean` | 1 / 2 | `true` |
+| `iq.g0(View,gk5.d,e9,ps,MsgQuoteItem):boolean` | 1 / 2 | `true` |
+| `nq.b(View,mq,gk5.d,e9):void` | 2 / 3 | `null`，跳过原方法 |
+| `nq.e(int,gk5.d,e9):void` | 1 / 2 | `null`，跳过原方法 |
+| `nq.q(int,gk5.d,e9):void` | 1 / 2 | `null`，跳过原方法 |
 
-头像、语音转文字、独立可点击子控件、其它消息、不同宿主与脱离行均放行。读取发生在点击执行时，因此不依赖背景 ID、列表滚动／重新绑定、监听器何时安装或替换，也不读取 Android 私有 ListenerInfo。框架正常点击分发为本轮修正范围；直接调用自定义 listener 的另行路径未经目标 APK 证实，不添加猜测定位。
+本轮仅核验上述微信 8.0.78/3180 样本，运行时检查 versionName 和版本号（API28 起读 longVersionCode，API27 读 versionCode），其他版本记录明确诊断，不猜测复用混淆描述符。五个入口同步安装在菜单 Dex 查询和共享调度队列之前；类延迟加载或部分 Hook 失败再由既有调度器补装。长按菜单继续使用共享 `SingleMessageMenuLocator`；播放入口无需 DexKit、无需定位缓存。安装日志分别输出五个具体描述符，避免把“功能排队”当作“入口已安装”。
 
-## 播放器与元数据
+每次调用实时读取接管开关，直接使用宿主传入的当前 `e9` 消息；`getMsgId/getType` 均在实际 DEX 中确认保留。Activity 从同次调用的 `gk5.d.g()` 获取，避免当前 Activity API 尚未跟踪导致放行。仅处理有效语音和当前宿主 Activity，释放时卸载所有持有 Hook。普通点播、继续播放及后台播放入口均在下载、队列和播放器副作用之前消费，同一次调用只打开一次面板。
 
-浅蓝圆角／深色适配播放器保留：声明与真实时长不符提示、播放暂停、点击和拖动进度、0.5×／0.75×／1.0×／1.5×／2.0× 倍速、元数据卡和接管开关。底部只保留“下载 WAV”“下载 MP3”“关闭”，均为最小 44dp 的圆角胶囊背景，宽屏等分三列、窄屏纵向铺满。
+已经在开启开关前启动的原生自动连播队列并非这五个主动业务入口；本轮没有全局屏蔽底层 SceneVoicePlayer，也不修改其它功能持有的播放器实例。
 
-- 真实时长独立读取音频字节／容器；SILK 完整解码为单声道 16 位 PCM 后计算，WAV 解析 `fmt `/`data`，其它音频读取 Android 元数据。
-- 声明时长来自原生消息／已有语音记录，未知独立展示，不用于填充真实时长。
-- 时间显示十分秒精度，例如 `0:02.7`，避免把 2.7 秒截成 2 秒。
-- 格式读取原始文件头；文件大小与实际码率使用原始字节，SILK 采样率展示解码输出 24 kHz。
-- 发送者从当前消息确定账号：群语音内容先拆 `sender:duration:flag`，联系人查询只传账号部分；自己优先 `selfName()`，其它发送者优先联系人 `nickname`、群内昵称补充，过滤原始账号和群 ID，缺失显示“未知昵称”，不把 ID 或原始 content 展示给用户。
-- 发送时间使用消息创建时间而非面板打开时间。
+## 开关与面板保持约定
 
-解析／转码放在后台。离开前台暂停，迟到的 prepared 回调受前台门控；关闭释放播放器。解码进行中及导出租约仍被持有时延后清理临时目录，最后释放后删除。
+设置位于 **实用 → 增强 → 语音面板接管**，唯一权威项为 `Hchat_voice_preview_config/voice_panel_takeover_enable`，默认 `false`。历史 `voice_preview_enable` 随显式操作兼容写入，不作为第二道门槛。
 
-## 导出与移除保存入口
+首次启用只来自设置或带图标的长按“接管语音”；开启后隐藏长按入口。面板与设置监听同一偏好，面板 `true → false` 时暂停、关闭并同步设置；后续点击恢复原生，长按入口重新出现。面板只允许关闭，不承担首次启用。缺文件也打开面板错误状态，不转回原生播放／下载。
 
-WAV／MP3 导出先形成独立缓存，面板完全关闭后下一帧打开系统创建文档选择器。选择取消、空 URI、目标写入失败及宿主最终销毁均清暂存；配置重建通过保存状态独立 token 转移结果 owner，防止旋转后结果丢失或被其它 Activity 消费。
+保留浅蓝圆角与深色播放器、真实／声明时长、十分秒显示、文件格式／大小／采样率／码率、发送者昵称与消息时间、进度拖动和倍速。底部三个胶囊按钮为“下载 WAV”“下载 MP3”“关闭”。已移除保存到面板及列表实现，历史用户数据继续保留。
 
-“保存到面板”“已保存语音”的按钮、设置入口及保存／列表实现均已移除。已有用户资源不删除，统一配置备份继续保留历史资源；本轮不新增保存数据。临时播放／导出缓存仍排除在备份之外。
+解码、导出、关闭资源租约和后台晚 prepared 静音门控保持原实现；导出暂存文件在面板关闭后交系统创建文档选择器，配置旋转迁移 owner，取消／失败／最终销毁清理。
 
-## 自动化验证及边界
+## 验证
 
-- `scripts/test_voice_panel_runtime.py`：编译真实 runtime／点击分发／音频检查器及真实消息模型，以 Android／宿主替身执行双布尔入口、原生分发与监听器执行计数、无背景 ID／空 clicked tag 的祖先 holder、头像／文字／子点击隔离、监听器晚安装／替换、设置实时启停、首用菜单、缺文件及打开失败不回原生、昵称和资源租约。
-- `scripts/test_voice_panel_lifecycle.py`：完整导出类与原文提取播放器回调／偏好监听／开关块，执行外部设置同步、初始关闭、面板只关、回调销毁、后台晚 prepared、旋转重建、取消及失败清理。
-- `scripts/check_voice_panel_ui_sdk.py`：真实 Android SDK、Compose、Miuix 及 Compose 编译插件定向类型检查两个完整 UI 文件与完整设置函数。
-- `scripts/test_voice_panel_contracts.py`：单开关权威值、状态摘要、点击边界、昵称、胶囊、保存移除及八个反向变体。
-- 既有未读提示定位回归与配置资源备份回归继续执行，远端正式单频道工作流先跑回归再编译 APK。
+- `check_voice_panel_native_apk.py --apk <样本>`：独立 Python DEX 解析器核验 APK 及两个 DEX 的 SHA-256、五个真实可执行方法签名／静态标记、Activity 和消息 getter，并交叉检查生产入口清单。
+- `test_voice_panel_runtime.py`：编译生产 runtime／音频检查器／真实消息模型、真实 KavaReflector 与 KavaRef、真实 modern XC_MethodHook／ModernXposedRuntime；fake chain 计数 proceed，验证五个入口结果类型、OFF→ON→OFF、单次面板、消息参数、缺文件、打开失败、生命周期释放、昵称及租约。按原生 mq.d/ps 结构复现旧身份门槛失败，并保留 `q(g=false)` 仍播的反例。
+- `test_voice_panel_contracts.py`：状态同步、精确五入口、安装时序、版本边界及八个反向变体。
+- `test_voice_panel_lifecycle.py` 和 `check_voice_panel_ui_sdk.py`：保留偏好同步／导出生命周期和真实 Android／Compose／Miuix 类型检查。
+- 正式工作流执行上述运行时／契约／入口清单与已有未读提示、配置备份回归后才编译 APK。
 
-测试分为 JVM 合成 Android 边界与真实 SDK 类型检查，不把测试原生分发计数冒充目标手机实测。当前工作区无目标版本微信 APK；宿主 holder／clickArea 依据为已有项目实现，不新增混淆资源映射或跨版本逆向结论。本轮不执行本地 Gradle、生成、下载或安装 APK；发布在远端正式工作流中进行。
+真实 APK 静态链路与 JVM 运行边界均提供证据；本机无连接手机，尚未取得新实现的手机点击日志。此次不在本地执行 Gradle、构建、下载或安装 Hchat APK，正式包由远端工作流生成。

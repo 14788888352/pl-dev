@@ -60,12 +60,22 @@ private class VoicePreviewRuntime(
     private val messagesByMenuItem = Collections.synchronizedMap(WeakHashMap<MenuItem, MenuMessageBinding>())
     private val messagesByMenuGroup = HashMap<Int, MenuMessageBinding>()
     private val installation = DexInstallScheduler.installation(VoicePreviewFeature.ID, "语音面板")
-    private val clickHooks = VoicePanelMessageClicks(context, { enabled() && takeoverEnabled() }, ::interceptVoiceClick, logger)
+    private val clickHooks = VoicePanelMessageClicks(context, { enabled() && takeoverEnabled() }, ::interceptNativeVoice, logger)
     @Volatile private var closed = false
     private var previewDialog: VoiceForwardMiuixDialog.DialogHandle? = null
     private var preparation: VoicePanelPreparation? = null
 
-    fun scheduleInstall() { if (!closed) installation.schedule { install() } }
+    fun scheduleInstall() {
+        if (closed) return
+        // Verified descriptors need no DexKit; install playback before any menu query/queue.
+        clickHooks.install()
+        installation.schedule {
+            // Retry descriptor loading through the shared lifecycle if host classes arrive later.
+            val playback = clickHooks.install()
+            val menus = install()
+            playback && menus
+        }
+    }
     @Synchronized private fun install(): Boolean {
         if (closed) return true
         val createHooked = SingleMessageMenuLocator.menuCreateMethods(context, logger).count { method ->
@@ -78,8 +88,7 @@ private class VoicePreviewRuntime(
                 override fun beforeHookedMethod(param: MethodHookParam) { if (!closed) handlePreviewClick(param) }
             })
         }
-        val messageClicksHooked = clickHooks.install()
-        return createHooked > 0 && menuClickHooked > 0 && messageClicksHooked
+        return createHooked > 0 && menuClickHooked > 0
     }
 
     fun destroy() {
@@ -143,10 +152,9 @@ private class VoicePreviewRuntime(
         main.post { if (enabled() && alive(activity)) showPreview(activity, binding.nativeMessage) }
     }
 
-    private fun interceptVoiceClick(view: View, message: Any): Boolean {
+    private fun interceptNativeVoice(activity: Activity, message: Any): Boolean {
         if (!enabled() || !takeoverEnabled()) return false
-        val activity = WeChatApis.currentActivity()?.currentActivity() ?: return false
-        if (!alive(activity) || !view.isAttachedToWindow) return false
+        if (!alive(activity)) return false
         // Once the user opts in, a voice click never silently falls back to native playback.
         runCatching { showPreview(activity, message) }.onFailure {
             logger("打开接管语音面板失败", it)

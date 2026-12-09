@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "sample": {
+    "package": "com.tencent.mm",
+    "versionName": "8.0.78",
+    "versionCode": 3180,
+    "bytes": 280614450,
+    "sha256": "41f7dc1f720767fa78fa20dd13ea034b817bbf6ebd23dfd1324c647499c9c1ba",
+    "source": "https://dldir1v6.qq.com/weixin/android/weixin8078android3180_0x28004e32_arm64.apk"
+  },
+  "dex_sha256": {
+    "classes11.dex": "25e427d13ba8917bf1a523f1289fbc9f6f0ecf77b470306eace2c36926ebd7e8",
+    "classes12.dex": "718d9c9bba0ed0fad76ae8bcc35e4fd283c39a5dd7de4f3b5610e4306a8e3fcb"
+  },
+  "entries": [
+    {
+      "descriptor": "Lcom/tencent/mm/ui/chatting/viewitems/bq;->g0(Landroid/view/View;Lgk5/d;Lcom/tencent/mm/storage/e9;Lcom/tencent/mm/ui/chatting/viewitems/ps;Lcom/tencent/mm/plugin/msgquote/model/MsgQuoteItem;)Z",
+      "dex": "classes12.dex", "chatIndex": 1, "messageIndex": 2, "consumedResult": true
+    },
+    {
+      "descriptor": "Lcom/tencent/mm/ui/chatting/viewitems/iq;->g0(Landroid/view/View;Lgk5/d;Lcom/tencent/mm/storage/e9;Lcom/tencent/mm/ui/chatting/viewitems/ps;Lcom/tencent/mm/plugin/msgquote/model/MsgQuoteItem;)Z",
+      "dex": "classes12.dex", "chatIndex": 1, "messageIndex": 2, "consumedResult": true
+    },
+    {
+      "descriptor": "Lcom/tencent/mm/ui/chatting/viewitems/nq;->b(Landroid/view/View;Lcom/tencent/mm/ui/chatting/viewitems/mq;Lgk5/d;Lcom/tencent/mm/storage/e9;)V",
+      "dex": "classes12.dex", "chatIndex": 2, "messageIndex": 3, "consumedResult": null
+    },
+    {
+      "descriptor": "Lcom/tencent/mm/ui/chatting/viewitems/nq;->e(ILgk5/d;Lcom/tencent/mm/storage/e9;)V",
+      "dex": "classes12.dex", "chatIndex": 1, "messageIndex": 2, "consumedResult": null
+    },
+    {
+      "descriptor": "Lcom/tencent/mm/ui/chatting/viewitems/nq;->q(ILgk5/d;Lcom/tencent/mm/storage/e9;)V",
+      "dex": "classes12.dex", "chatIndex": 1, "messageIndex": 2, "consumedResult": null
+    }
+  ],
+  "activityGetter": "Lgk5/d;->g()Landroid/app/Activity;",
+  "click": {
+    "node": "mq.d:TextView#brp",
+    "nodeId": "0x7f0a10d1",
+    "parent": "mq.o:FrameLayout#brq",
+    "parentId": "0x7f0a10d2",
+    "oldClickAreaId": "0x7f0a0f6d",
+    "tag": "ap extends ps; ps.c -> am5.d.d -> hn5.a.b -> e9",
+    "chain": "mq.e -> mq.d.setOnClickListener(s0 extends h6) -> h6.onClick -> s0.a -> bq/iq.T -> bq/iq.g0 -> nq.h -> nq.g -> x0.i"
+  },
+  "counterexamples": {
+    "oldViewScope": "clickArea is bkg, absent from voice layouts; main container brq is parent of clicked brp, so exact identity rejects the real click",
+    "guardOnly": "nq.q goes to cond_83 after nq.g(false), then still invokes x0.i; nq.b bypasses nq.g entirely",
+    "download": "bq/iq.g0 check nq.o and branch before nq.h/g; hook g0 before this check"
+  },
+  "validation": {"target_apk_signatures_verified": true, "device_execution": false}
+}

@@ -1,6 +1,7 @@
-"""Compile production voice-panel runtime and exercise click dispatch with host doubles.
-No Gradle, JNI, device or host UI operations. The Xposed double executes the original
-method only when before-hook setResult has not requested an early return.
+"""Exercise production voice takeover against verified WeChat 8.0.78 ABI fixtures.
+No Gradle, JNI, device or host UI operations. The actual modern Xposed bridge,
+XC_MethodHook and KavaReflector are compiled; only the framework/DexKit/UI edges
+are doubled. nq.g/e/h/q control flow and MVVM tag structure come from smali.
 Set VOICE_TEST_JAVA / VOICE_TEST_KOTLIN_LIB if needed; all output stays under the repo.
 """
 from pathlib import Path
@@ -8,18 +9,55 @@ import os
 import shutil
 import subprocess
 import tempfile
+import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLCHAIN = ROOT.parents[1] / '.toolchain'
 JAVA = os.environ.get('VOICE_TEST_JAVA') or shutil.which('java') or str(TOOLCHAIN / 'jdk-21.0.13+9/bin/java.exe')
 LIB = Path(os.environ['VOICE_TEST_KOTLIN_LIB']) if os.environ.get('VOICE_TEST_KOTLIN_LIB') else next((TOOLCHAIN / 'gradle-home/wrapper/dists/gradle').glob('*/gradle-*/lib'))
 STDLIB = next(LIB.glob('kotlin-stdlib-*.jar'))
+JAVAC = str(Path(JAVA).with_name('javac.exe' if os.name == 'nt' else 'javac'))
 BASE = ROOT / 'app/src/main/java/t/mma'
+MODERN = ROOT / 'app/src/modern/java'
+
+# CI runners do not carry the developer's Gradle cache; fetch the tiny reflection
+# runtime from Maven Central when VOICE_TEST_KOTLIN_LIB is the only input.
+_DEP_CACHE = Path(os.environ.get('VOICE_TEST_DEPS_CACHE', str(Path.home() / '.cache' / 'hchat-voice-panel')))
+_MAVEN = 'https://repo.maven.apache.org/maven2'
+def _dependency(group, artifact, version, filename=None):
+    filename = filename or f'{artifact}-{version}.jar'
+    local = _DEP_CACHE / filename
+    if not local.is_file():
+        local.parent.mkdir(parents=True, exist_ok=True)
+        url = f'{_MAVEN}/{group.replace(".", "/")}/{artifact}/{version}/{filename}'
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=local.parent, suffix='.part', delete=False) as stream:
+                temporary = Path(stream.name)
+                with urllib.request.urlopen(url, timeout=60) as response:
+                    shutil.copyfileobj(response, stream)
+            assert temporary.read_bytes().startswith(b'PK'), f'Expected JAR from {url}'
+            os.replace(temporary, local)
+        finally:
+            if temporary is not None and temporary.exists():
+                temporary.unlink()
+    return local
+
+def _cached_or_maven(group, artifact, version):
+    candidates = list((TOOLCHAIN / 'gradle-home/caches/modules-2/files-2.1' / group / artifact / version).glob('**/*.jar'))
+    return candidates[0] if candidates else _dependency(group, artifact, version)
+
+KAVA = [_cached_or_maven('com.highcapable.kavaref', artifact, '1.1.0')
+        for artifact in ('kavaref-core', 'kavaref-extension')]
+_KOTLIN_VERSION = STDLIB.stem.removeprefix('kotlin-stdlib-')
+REFLECT = next(LIB.glob(f'kotlin-reflect-{_KOTLIN_VERSION}.jar'), None) or _cached_or_maven('org.jetbrains.kotlin', 'kotlin-reflect', _KOTLIN_VERSION)
 STUBS = {
 'Android.kt': '''package android.content
 open class Context(val packageName:String="com.tencent.mm") {
  val cacheDir=java.io.File(System.getProperty("java.io.tmpdir"));val resources=android.content.res.Resources()
+ val packageManager=android.content.pm.PackageManager()
 }
+
 interface SharedPreferences {fun getBoolean(k:String,d:Boolean):Boolean;fun edit():Editor;interface Editor {fun putBoolean(k:String,v:Boolean):Editor;fun apply()}}
 class Prefs:SharedPreferences {
  val values=mutableMapOf<String,Boolean>()
@@ -28,6 +66,10 @@ class Prefs:SharedPreferences {
   override fun putBoolean(k:String,v:Boolean)=apply{values[k]=v};override fun apply(){}
  }
 }
+''',
+'PackageManager.kt': '''package android.content.pm
+class PackageInfo {var versionName="8.0.78";var versionCode=3180;var longVersionCode=3180L}
+class PackageManager {val info=PackageInfo();fun getPackageInfo(n:String,f:Int)=info}
 ''',
 'Resources.kt': '''package android.content.res
 class Resources {
@@ -39,6 +81,7 @@ class Resources {
 class Activity:android.content.Context(){var isFinishing=false;var isDestroyed=false;val window=Window();class Window{var decorView:android.view.View=android.view.ViewGroup()}}
 ''',
 'Os.kt': '''package android.os
+object Build {object VERSION {var SDK_INT=36}}
 class Looper {companion object {val main=Looper();fun getMainLooper()=main;fun myLooper()=main}}
 class Handler(l:Looper) {fun post(r:Runnable):Boolean{r.run();return true};fun removeCallbacksAndMessages(x:Any?) {}}
 ''',
@@ -68,16 +111,74 @@ class MediaFormat {fun getString(k:String):String?="audio/test";fun containsKey(
 class MediaExtractor {var trackCount=1;fun setDataSource(s:String){};fun getTrackFormat(i:Int)=MediaFormat();fun release(){}}
 class MediaMetadataRetriever {fun setDataSource(s:String){};fun extractMetadata(k:Int)="2500";fun release(){};companion object{const val METADATA_KEY_DURATION=9}}
 ''',
-'X.kt': '''package de.robv.android.xposed
-open class XC_MethodHook {
- open fun beforeHookedMethod(p:MethodHookParam){};open fun afterHookedMethod(p:MethodHookParam){}
- class Unhook(val method:java.lang.reflect.Method,val callback:XC_MethodHook){var active=true}
- class MethodHookParam(val thisObject:Any?,val args:Array<Any?>){
-  var returnEarly=false;private set
-  var result:Any?=null
-   set(value){field=value;returnEarly=true}
-  fun recordOriginal(value:Any?){result=value;returnEarly=false}
-  fun hasThrowable()=false
+'Log.java': '''package android.util;
+public final class Log {
+ public static final int INFO=4, ERROR=6;
+ public static int println(int p,String t,String m){return 0;}
+ public static String getStackTraceString(Throwable t){return t.toString();}
+}
+''',
+'XposedInterface.java': '''package io.github.libxposed.api;
+import java.lang.reflect.Executable;
+import java.util.List;
+public interface XposedInterface {
+ enum ExceptionMode { PROTECTIVE }
+ HookBuilder hook(Executable method);
+ void log(int priority,String tag,String message);
+ void log(int priority,String tag,String message,Throwable throwable);
+ interface HookBuilder {
+  HookBuilder setPriority(int priority);
+  HookBuilder setExceptionMode(ExceptionMode mode);
+  HookHandle intercept(Interceptor interceptor);
+ }
+ interface HookHandle {void unhook();}
+ interface Interceptor {Object intercept(Chain chain) throws Throwable;}
+ interface Chain {
+  Object getThisObject();
+  List<Object> getArgs();
+  Object proceed(Object[] args) throws Throwable;
+  Object proceedWith(Object receiver,Object[] args) throws Throwable;
+ }
+}
+''',
+'FakeXposed.java': '''package t.mma.test;
+import io.github.libxposed.api.XposedInterface;
+import java.lang.reflect.*;
+import java.util.*;
+public final class FakeXposed implements XposedInterface {
+ public static final class Entry {
+  final Executable method; final Interceptor interceptor; boolean active=true;
+  Entry(Executable method,Interceptor interceptor){this.method=method;this.interceptor=interceptor;}
+ }
+ public final List<Entry> entries=new ArrayList<>();
+ public int originalCalls,argsOnlyProceeds,receiverProceeds;
+ public HookBuilder hook(Executable method){return new HookBuilder(){
+  public HookBuilder setPriority(int priority){return this;}
+  public HookBuilder setExceptionMode(ExceptionMode mode){return this;}
+  public HookHandle intercept(Interceptor interceptor){Entry e=new Entry(method,interceptor);entries.add(e);return ()->e.active=false;}
+ };}
+ public void log(int p,String t,String m){}
+ public void log(int p,String t,String m,Throwable e){}
+ public int activeCount(){return (int)entries.stream().filter(e->e.active).count();}
+ public int activeFor(Method method){return (int)entries.stream().filter(e->e.active&&e.method.equals(method)).count();}
+ public Object invoke(Method method,Object receiver,Object... args) throws Throwable {
+  List<Entry> selected=new ArrayList<>();for(Entry e:entries)if(e.active&&e.method.equals(method))selected.add(e);
+  return next(selected,0,method,receiver,args);
+ }
+ private Object next(List<Entry> hooks,int index,Method method,Object receiver,Object[] args) throws Throwable {
+  if(index==hooks.size()){
+   originalCalls++;method.setAccessible(true);
+   try{return method.invoke(receiver,args);}catch(InvocationTargetException e){throw e.getCause();}
+  }
+  return hooks.get(index).interceptor.intercept(new Chain(){
+   public Object getThisObject(){return receiver;}
+   public List<Object> getArgs(){return Arrays.asList(args);}
+   public Object proceed(Object[] replacement) throws Throwable{argsOnlyProceeds++;return next(hooks,index+1,method,receiver,replacement);}
+   public Object proceedWith(Object replacement,Object[] values) throws Throwable{
+    if(replacement==null)throw new IllegalArgumentException("modern static receiver must use args-only proceed");
+    receiverProceeds++;return next(hooks,index+1,method,replacement,values);
+   }
+  });
  }
 }
 ''',
@@ -89,48 +190,31 @@ open class BaseFeature {
  fun registerSettingsProvider(p:Any){};fun trackResource(f:()->Unit){}
  fun <T>subscribe(c:Class<T>,f:(T)->Unit){};fun logError(s:String,e:Throwable?){}
 }
-class FeatureContext(private val host:android.content.Context=android.content.Context()) {fun hostContext()=host;fun hostClassLoader()=javaClass.classLoader!!}
+class FeatureContext(private val host:android.content.Context=android.content.Context(),private val loader:ClassLoader=FeatureContext::class.java.classLoader!!) {
+ fun hostContext()=host;fun hostClassLoader()=loader
+}
 object DexInstallScheduler {
  class Installation {var closed=false;fun schedule(f:()->Boolean){if(!closed)f()};fun close(){closed=true}}
  fun installation(k:String,n:String)=Installation()
+ fun <T> queryDexKit(f:()->T):T=f()
 }
 object HookRegistry {
- val handles=mutableListOf<XC_MethodHook.Unhook>();fun get()=this
- fun hook(m:java.lang.reflect.Method,c:XC_MethodHook)=XC_MethodHook.Unhook(m,c).also{handles+=it}
- fun unhook(u:XC_MethodHook.Unhook){u.active=false}
- fun fire(m:java.lang.reflect.Method,o:Any?,vararg a:Any?):XC_MethodHook.MethodHookParam {
-  val p=XC_MethodHook.MethodHookParam(o,arrayOf(*a))
-  val entered=mutableListOf<XC_MethodHook.Unhook>()
-  for(h in handles.filter{it.active&&it.method==m}){
-   entered+=h;h.callback.beforeHookedMethod(p);if(p.returnEarly)break
-  }
-  if(!p.returnEarly){m.isAccessible=true;p.recordOriginal(m.invoke(o,*p.args))}
-  entered.asReversed().forEach{it.callback.afterHookedMethod(p)}
-  return p
+ val framework=t.mma.test.FakeXposed().also{t.mma.modern.ModernXposedRuntime.attach(it)}
+ var failNextHook=false
+ fun get()=this
+ fun hook(m:java.lang.reflect.Method,c:XC_MethodHook):XC_MethodHook.Unhook {
+  if(failNextHook){failNextHook=false;error("fixture native hook failure")}
+  return t.mma.modern.ModernXposedRuntime.hook(m,c)
  }
+ fun unhook(u:XC_MethodHook.Unhook)=u.unhook()
+ fun fire(m:java.lang.reflect.Method,o:Any?,vararg a:Any?):Any?=framework.invoke(m,o,*a)
+ fun active()=framework.activeCount()
 }
 ''',
-'Reflect.kt': '''package t.mma.utils
-object KavaReflector {
- var hiddenViewReads=0
- fun declaredFields(c:Class<*>)=c.declaredFields.toList();fun declaredMethods(c:Class<*>)=c.declaredMethods.toList()
- fun isStatic(f:java.lang.reflect.Field)=java.lang.reflect.Modifier.isStatic(f.modifiers)
- fun accessible(m:java.lang.reflect.Method)=m.apply{isAccessible=true}
- fun findMethodRecursive(type:Class<*>,name:String,vararg args:Class<*>):java.lang.reflect.Method? {
-  var c:Class<*>?=type
-  while(c!=null){val m=runCatching{c!!.getDeclaredMethod(name,*args)}.getOrNull();if(m!=null)return accessible(m);c=c.superclass}
-  return null
- }
- fun readField(f:java.lang.reflect.Field?,o:Any?):Any?=runCatching{f?.isAccessible=true;f?.get(o)}.getOrNull()
- fun readField(o:Any,n:String):Any? {
-  if(n=="mListenerInfo"||n=="mOnClickListener"){hiddenViewReads++;error("Hidden View listener reflection is unavailable")}
-  var c:Class<*>?=o.javaClass
-  while(c!=null){val f=c.declaredFields.firstOrNull{it.name==n};if(f!=null)return readField(f,o);c=c.superclass};return null
- }
- fun invokeMethod(o:Any,n:String,vararg a:Any?):Any?=runCatching{val m=o.javaClass.methods.firstOrNull{it.name==n&&it.parameterTypes.size==a.size}?:return null;m.isAccessible=true;m.invoke(o,*a)}.getOrNull()
- fun invokeSuccessfully(m:java.lang.reflect.Method?,o:Any,vararg a:Any?):Boolean=runCatching{m?:return false;m.isAccessible=true;m.invoke(o,*a);true}.getOrDefault(false)
-}
+'Log.kt': '''package t.mma.utils
+object HLog {val messages=mutableListOf<String>();fun i(s:String){messages+=s}}
 ''',
+
 'Events.kt': '''package t.mma.event
 object Events{class DexReady}
 ''',
@@ -143,7 +227,7 @@ object WeChatApis {
  fun currentActivity():Current?=current;fun messageStore():Store?=store
  fun account():Account?=accountApi;fun contacts():Contacts?=contactApi;fun media():Media?=Media()
 }
-class Current{val activity=android.app.Activity();fun currentActivity()=activity}
+class Current{var activity:android.app.Activity?=android.app.Activity();fun currentActivity()=activity}
 class Store {val messages=mutableMapOf<Long,t.mma.hooks.api.model.WeChatMessage>();fun getMessageById(id:Long)=messages[id]}
 class Account {var nickname="自己的昵称";fun selfWxId()="wxid_self";fun selfName()=nickname}
 data class Contact(val nickname:String)
@@ -173,10 +257,11 @@ import android.app.Activity
 data class VoicePanelAudio(val playablePath:String,val sourcePath:String,val realDurationMillis:Int,val format:String,val sampleRate:Int,val sourceBytes:Long,val pcmPath:String="",val pcmSampleRate:Int=24000,val retain:()->AutoCloseable={AutoCloseable{}})
 object VoiceForwardMiuixDialog{interface DialogHandle{fun close();fun isShowing():Boolean}}
 object VoicePreviewPanelDialog {
- var shows=0;var closed=0;var showEnabled=true;var lastSender=""
+ var shows=0;var closed=0;var showEnabled=true;var lastSender="";var lastActivity:Activity?=null;var throwOnShow=false
  var toggled:((Boolean)->Unit)?=null;var prepare:(()->VoicePanelAudio?)?=null
  fun show(activity:Activity,declaredDurationMillis:Int,sender:String,sentAtMillis:Long,takeoverEnabled:Boolean,onTakeoverChanged:(Boolean)->Unit,prepareAudio:()->VoicePanelAudio?,onDismiss:()->Unit):VoiceForwardMiuixDialog.DialogHandle {
-  shows++;lastSender=sender;toggled=onTakeoverChanged;prepare=prepareAudio
+  shows++;lastActivity=activity;lastSender=sender;toggled=onTakeoverChanged;prepare=prepareAudio
+  check(!throwOnShow){"fixture panel failure"}
   return object:VoiceForwardMiuixDialog.DialogHandle {
    var showing=showEnabled
    override fun close(){if(showing){showing=false;closed++;onDismiss()}}
@@ -188,11 +273,39 @@ object VoicePreviewPanelDialog {
 'SettingsProvider.kt': '''package t.mma.hooks.items.voicepreview
 class VoicePreviewSettingsProvider
 ''',
-'Native.kt': '''package com.tencent.mm.storage
-class Voice(@JvmField var type:Int=34,@JvmField var msgId:Long=1,@JvmField var field_imgPath:String="") {
- @JvmField var field_isSend=0;@JvmField var field_talker="wxid_friend";@JvmField var field_content=""
- fun getType()=type;fun getMsgId()=msgId
+'NativeBase.kt': '''package im
+// Verified c8.smali: private native fields; inherited getMsgId/getType are stable names.
+open class c8 {
+ private var field_type=34;private var field_msgId=1L;private var field_imgPath=""
+ private var field_isSend=0;private var field_talker="wxid_friend";private var field_content=""
+ open fun getType()=field_type;fun getMsgId()=field_msgId
+ fun fixtureType(v:Int){field_type=v};fun fixtureId(v:Long){field_msgId=v};fun fixturePath(v:String){field_imgPath=v}
 }
+''',
+'NativeParent.kt': '''package dx0
+open class p3:im.c8()
+''',
+'Native.kt': '''package com.tencent.mm.storage
+class e9:dx0.p3(){override fun getType()=super.getType()}
+''',
+'ChatContext.kt': '''package gk5
+// Verified d.smali: g() delegates l:BaseChattingUIFragment -> MMFragment.getContext().
+class d(@JvmField val l:com.tencent.mm.ui.chatting.BaseChattingUIFragment){fun g():android.app.Activity?=l.getContext()}
+''',
+'FragmentBase.kt': '''package com.tencent.mm.ui
+open class MMFragment(var fixtureActivity:android.app.Activity?){fun getContext():android.app.Activity?=fixtureActivity}
+''',
+'Fragment.kt': '''package com.tencent.mm.ui.chatting
+class BaseChattingUIFragment(a:android.app.Activity?):com.tencent.mm.ui.MMFragment(a)
+''',
+'Quote.kt': '''package com.tencent.mm.plugin.msgquote.model
+class MsgQuoteItem
+''',
+'MvvmData.kt': '''package am5
+class d(@JvmField val d:hn5.a)
+''',
+'MvvmMessage.kt': '''package hn5
+class a(@JvmField val a:gk5.d,@JvmField val b:com.tencent.mm.storage.e9)
 ''',
 'Host.kt': '''package com.tencent.mm.test
 class Data(@JvmField var message:Any)
@@ -205,12 +318,53 @@ class Item(override val itemId:Int,override val groupId:Int,val title:String):an
 class Menu {val items=mutableListOf<Item>();fun findItem(id:Int)=items.firstOrNull{it.itemId==id};fun add(g:Int,id:Int,o:Int,t:String)=Item(id,g,t).also{items+=it};fun removeItem(id:Int){items.removeAll{it.itemId==id}};fun size()=items.size;fun getItem(i:Int)=items[i]}
 ''',
 'HostHolder.kt': '''package com.tencent.mm.ui.chatting.viewitems
-open class BaseViewHolder(@JvmField var clickArea:android.view.View,@JvmField var message:Any)
-class VoiceHolder(area:android.view.View,message:Any):BaseViewHolder(area,message)
-class MainContainerHolder(private val area:android.view.View,@JvmField var message:Any){fun getMainContainerView()=area}
+import t.mma.hooks.core.HookRegistry
+import com.tencent.mm.storage.e9
+import com.tencent.mm.plugin.msgquote.model.MsgQuoteItem
+// Minimal ABI/control-flow projection of verified 8.0.78 smali, not arbitrary guessed holder fields.
+open class h0(@JvmField var clickArea:android.view.View)
+class mq(area:android.view.View,@JvmField val d:android.view.View):h0(area)
+open class ps(@JvmField val a:am5.d){fun c():e9=a.d.b}
+class ap(a:am5.d):ps(a)
+class nq {
+ companion object {
+  var gates=0;var nativePlays=0;var callerBodies=0;var nativeGateResult=true
+  fun gateMethod()=nq::class.java.getDeclaredMethod("g",gk5.d::class.java,e9::class.java,MsgQuoteItem::class.java)
+  fun gate(ctx:gk5.d,msg:e9,quote:MsgQuoteItem?):Boolean=HookRegistry.fire(gateMethod(),null,ctx,msg,quote) as Boolean
+  @JvmStatic fun g(ctx:gk5.d,msg:e9,quote:MsgQuoteItem?):Boolean {gates++;return nativeGateResult}
+  @JvmStatic fun h(ctx:gk5.d,tag:ps,quote:MsgQuoteItem?){callerBodies++;if(!gate(ctx,tag.c(),quote))return;nativePlays++}
+  @JvmStatic fun b(view:android.view.View,holder:mq,ctx:gk5.d,msg:e9){callerBodies++;nativePlays++}
+  @JvmStatic fun e(mode:Int,ctx:gk5.d,msg:e9){callerBodies++;if(!gate(ctx,msg,null))return;nativePlays++}
+  // nq.q.smali:2795 branches to 2895 on false and STILL calls x0.i at 2921.
+  @JvmStatic fun q(mode:Int,ctx:gk5.d,msg:e9){callerBodies++;gate(ctx,msg,null);nativePlays++}
+  @JvmStatic fun wrongReturn(mode:Int,ctx:gk5.d,msg:e9):Boolean=true
+  @JvmStatic fun wrongFirst(ctx:gk5.d,mode:Int,msg:e9){}
+  @JvmStatic fun wrongMessage(mode:Int,ctx:gk5.d,msg:Any){}
+  @JvmStatic fun wrongQuote(ctx:gk5.d,msg:e9,quote:Any):Boolean=true
+  @JvmStatic fun wrongPrimitive(ctx:Int,msg:e9,quote:MsgQuoteItem?):Boolean=true
+ }
+ fun instanceGate(ctx:gk5.d,msg:e9,quote:MsgQuoteItem?):Boolean=true
+}
+open class b0
+class bq:b0(){companion object {
+ @JvmStatic fun g0(v:android.view.View,ctx:gk5.d,msg:e9,tag:ps,quote:MsgQuoteItem?):Boolean {
+  nq.callerBodies++;nq.h(ctx,tag,quote);return true
+ }
+ // Normal row/listener reaches the exact static ABI; no View hook is involved.
+ @JvmStatic fun T(v:android.view.View,ctx:gk5.d,msg:e9,tag:ps):Boolean =
+  HookRegistry.fire(bq::class.java.getDeclaredMethod("g0",android.view.View::class.java,gk5.d::class.java,e9::class.java,ps::class.java,MsgQuoteItem::class.java),null,v,ctx,msg,tag,null) as Boolean
+}}
+class iq:b0(){companion object {
+ @JvmStatic fun g0(v:android.view.View,ctx:gk5.d,msg:e9,tag:ps,quote:MsgQuoteItem?):Boolean {
+  nq.callerBodies++;nq.h(ctx,tag,quote);return true
+ }
+ @JvmStatic fun T(v:android.view.View,ctx:gk5.d,msg:e9,tag:ps):Boolean =
+  HookRegistry.fire(iq::class.java.getDeclaredMethod("g0",android.view.View::class.java,gk5.d::class.java,e9::class.java,ps::class.java,MsgQuoteItem::class.java),null,v,ctx,msg,tag,null) as Boolean
+}}
+
 ''',
 'ForeignHolder.kt': '''package example.other
-class Holder(@JvmField val clickArea:android.view.View,@JvmField val message:Any)
+class ForeignGate {companion object {@JvmStatic fun g0(v:android.view.View,ctx:gk5.d,msg:com.tencent.mm.storage.e9,tag:com.tencent.mm.ui.chatting.viewitems.ps,quote:com.tencent.mm.plugin.msgquote.model.MsgQuoteItem?):Boolean {com.tencent.mm.ui.chatting.viewitems.nq.nativePlays++;return true}}}
 ''',
 'Test.kt': '''package t.mma.hooks.items.voicepreview
 import java.io.File
@@ -243,77 +397,111 @@ fun main(args:Array<String>){
  val writer=Thread{ returned=session.prepare() };writer.start();check(entered.await(3,TimeUnit.SECONDS));session.close();check(work.exists());finish.countDown();writer.join(3000);check(!writer.isAlive&&returned==null&&!work.exists());session.close();check(session.prepare()==null)
  println("PASS production headers, PCM/WAV duration, decode-close race and no late files")
 
- // No resource ID and no clicked tag: the real click target is held by an ancestor native holder.
- val row=ViewGroup();val area=ViewGroup();val avatar=View();val transcript=View();val independentChild=View()
- row.addView(area);row.addView(avatar);row.addView(transcript);area.addView(independentChild)
- val message=com.tencent.mm.storage.Voice(field_imgPath=silk.absolutePath)
- val holder=com.tencent.mm.ui.chatting.viewitems.VoiceHolder(area,message);row.tag=holder
- check(area.id==View.NO_ID&&area.tag==null)
- val perform=View::class.java.getDeclaredMethod("performClick")
- val call=View::class.java.getDeclaredMethod("callOnClick")
- val entries=listOf(perform,call)
- var enabled=true;var accept=true;var intercepted=0
- val hooks=VoicePanelMessageClicks(t.mma.hooks.core.FeatureContext(),{enabled},{_,native->check(native===message);intercepted++;accept},{_,e->if(e!=null)throw e})
- check(hooks.install());check(hooks.install());check(HookRegistry.handles.count{it.active}==2)
- // setResult(true) suppresses the original boolean method, even before any native listener exists.
- for(entry in entries){val p=HookRegistry.fire(entry,area);check(p.result==true&&p.returnEarly);check(area.nativeDispatches==0)}
- check(intercepted==2)
- // Late installation and replacement never need a bind callback or hidden ListenerInfo reads.
- var firstNative=0;var secondNative=0
- area.setOnClickListener{firstNative++}
- for(entry in entries){check(HookRegistry.fire(entry,area).result==true)}
- area.setOnClickListener{secondNative++}
- for(entry in entries){check(HookRegistry.fire(entry,area).result==true)}
- check(firstNative==0&&secondNative==0&&area.nativeDispatches==0)
- // Siblings and independently clickable descendants share the voice tag, but are not the clickArea.
- for(v in listOf(avatar,transcript,independentChild)){
-  v.tag=com.tencent.mm.test.Data(message);var own=0;v.setOnClickListener{own++}
-  val before=intercepted
-  for(entry in entries){check(HookRegistry.fire(entry,v).result==true)}
-  check(intercepted==before&&v.nativeDispatches==2&&own==2)
+ val activity=android.app.Activity()
+ val chat=gk5.d(com.tencent.mm.ui.chatting.BaseChattingUIFragment(activity))
+ val message=com.tencent.mm.storage.e9().apply{fixturePath(silk.absolutePath)}
+ val tag=com.tencent.mm.ui.chatting.viewitems.ap(am5.d(hn5.a(chat,message)))
+ val row=ViewGroup();val area=View();val bubble=View();row.addView(area);row.addView(bubble)
+ val holder=com.tencent.mm.ui.chatting.viewitems.mq(area,bubble);row.tag=holder;bubble.tag=tag
+ // Historical production resolver required clicked === holder.clickArea. mq.d is the real listener target.
+ fun historicalTarget(clicked:View):Any? {
+  var node:View?=clicked
+  repeat(16){val v=node?:return null;val value=v.tag
+   if(value!=null&&value.javaClass.name.startsWith("com.tencent.mm.ui.chatting.viewitems.")){
+    val a=t.mma.utils.KavaReflector.readField(value,"clickArea") as? View
+    if(a!=null){if(clicked!==a)return null;return VoicePanelNativeMessages.resolve(clicked.tag)}
+   };node=v.parent
+  };return null
  }
- val bareVoice=View().apply{tag=message}
- val foreign=View(android.content.Context("example.other"));val foreignRow=ViewGroup()
- foreignRow.addView(foreign);foreignRow.tag=example.other.Holder(foreign,message)
- val foreignWithNativeHolder=View(android.content.Context("example.other"));val foreignNativeRow=ViewGroup()
- foreignNativeRow.addView(foreignWithNativeHolder)
- foreignNativeRow.tag=com.tencent.mm.ui.chatting.viewitems.VoiceHolder(foreignWithNativeHolder,message)
- val localWithForeignHolder=View();val localForeignRow=ViewGroup()
- localForeignRow.addView(localWithForeignHolder);localForeignRow.tag=example.other.Holder(localWithForeignHolder,message)
- for(v in listOf(bareVoice,foreign,foreignWithNativeHolder,localWithForeignHolder)){
-  val before=intercepted
-  for(entry in entries){check(HookRegistry.fire(entry,v).result==false)}
-  check(intercepted==before&&v.nativeDispatches==2)
+ check(bubble!==holder.clickArea&&historicalTarget(bubble)==null)
+ check(tag.c()===message&&VoicePanelNativeMessages.resolve(bubble.tag)===message){
+  "native resolver: id=${VoicePanelNativeMessages.id(message)},type=${VoicePanelNativeMessages.value(message,"getType","field_type","type")}, tagFields=${t.mma.utils.KavaReflector.declaredFields(tag.javaClass.superclass)}, dataFields=${t.mma.utils.KavaReflector.declaredFields(tag.a.javaClass)}"
  }
- // Real data tags wrap the message; the current tag and holder are read on every execution.
- area.tag=com.tencent.mm.test.Data(com.tencent.mm.test.Data(message))
- check(HookRegistry.fire(perform,area).returnEarly)
- area.tag=null;message.type=1
- val beforeText=intercepted;check(!HookRegistry.fire(call,area).returnEarly);check(intercepted==beforeText&&secondNative==1)
- message.type=34;area.isAttachedToWindow=false
- check(!HookRegistry.fire(perform,area).returnEarly);check(secondNative==2);area.isAttachedToWindow=true
- enabled=false
- check(!HookRegistry.fire(perform,area).returnEarly);check(secondNative==3)
- enabled=true;accept=false
- check(!HookRegistry.fire(call,area).returnEarly);check(secondNative==4)
- accept=true;check(HookRegistry.fire(call,area).returnEarly);check(secondNative==4)
- val replacement=View();row.addView(replacement);holder.clickArea=replacement
- check(!HookRegistry.fire(perform,area).returnEarly);check(secondNative==5)
- check(HookRegistry.fire(perform,replacement).returnEarly)
- holder.clickArea=area
- hooks.close();hooks.close();check(HookRegistry.handles.none{it.active})
- check(!HookRegistry.fire(perform,area).returnEarly&&secondNative==6)
- check(t.mma.utils.KavaReflector.hiddenViewReads==0)
- // Package scope follows the runtime host, so an actual clone package remains supported.
- val cloneContext=android.content.Context("com.tencent.mm.clone");val clone=View(cloneContext);val cloneRow=ViewGroup()
- cloneRow.addView(clone);cloneRow.tag=com.tencent.mm.ui.chatting.viewitems.VoiceHolder(clone,message)
- var cloneIntercepts=0
- val cloneHooks=VoicePanelMessageClicks(t.mma.hooks.core.FeatureContext(cloneContext),{true},{_,_->cloneIntercepts++;true},{_,e->if(e!=null)throw e})
- check(cloneHooks.install())
- for(entry in entries){check(HookRegistry.fire(entry,clone).returnEarly)}
- check(cloneIntercepts==2&&clone.nativeDispatches==0)
- cloneHooks.close();check(HookRegistry.handles.none{it.active})
- println("PASS actual boolean dispatch skips native listeners; no ids/ListenerInfo/bind dependency; late/replaced listeners; exact clickArea scope; avatar/transcript/child/foreign passthrough; clone package scope")
+ check(t.mma.utils.KavaReflector.findMethodRecursive(message.javaClass,"getMsgId")!!.declaringClass.name=="im.c8")
+ check(t.mma.utils.KavaReflector.readField(message,"field_type")==34)
+ check(VoicePanelNativeMessages.isVoice(message)&&VoicePanelNativeMessages.id(message)==1L)
+ val gate=com.tencent.mm.ui.chatting.viewitems.nq.gateMethod()
+ val eEntry=com.tencent.mm.ui.chatting.viewitems.nq::class.java.getDeclaredMethod("e",Integer.TYPE,gk5.d::class.java,message.javaClass)
+ val qEntry=com.tencent.mm.ui.chatting.viewitems.nq::class.java.getDeclaredMethod("q",Integer.TYPE,gk5.d::class.java,message.javaClass)
+ val hEntry=com.tencent.mm.ui.chatting.viewitems.nq::class.java.getDeclaredMethod("h",gk5.d::class.java,com.tencent.mm.ui.chatting.viewitems.ps::class.java,com.tencent.mm.plugin.msgquote.model.MsgQuoteItem::class.java)
+ val bEntry=com.tencent.mm.ui.chatting.viewitems.nq::class.java.getDeclaredMethod("b",View::class.java,holder.javaClass,gk5.d::class.java,message.javaClass)
+ val bubbleTypes=arrayOf(View::class.java,gk5.d::class.java,message.javaClass,com.tencent.mm.ui.chatting.viewitems.ps::class.java,com.tencent.mm.plugin.msgquote.model.MsgQuoteItem::class.java)
+ val receiveEntry=com.tencent.mm.ui.chatting.viewitems.bq::class.java.getDeclaredMethod("g0",*bubbleTypes)
+ val sendEntry=com.tencent.mm.ui.chatting.viewitems.iq::class.java.getDeclaredMethod("g0",*bubbleTypes)
+ fun entry(method:java.lang.reflect.Method,ctx:gk5.d=chat,msg:com.tencent.mm.storage.e9=message):Any?=when(method){
+  gate->HookRegistry.fire(method,null,ctx,msg,null)
+  hEntry->HookRegistry.fire(method,null,ctx,tag,null)
+  bEntry->HookRegistry.fire(method,null,bubble,holder,ctx,msg)
+  receiveEntry,sendEntry->HookRegistry.fire(method,null,bubble,ctx,msg,tag,null)
+  else->HookRegistry.fire(method,null,0,ctx,msg)
+ }
+ fun nativePlays()=com.tencent.mm.ui.chatting.viewitems.nq.nativePlays
+ fun nativeGates()=com.tencent.mm.ui.chatting.viewitems.nq.gates
+ fun nativeBodies()=com.tencent.mm.ui.chatting.viewitems.nq.callerBodies
+ val entries=listOf(receiveEntry,sendEntry,bEntry,eEntry,qEntry)
+ // Negative control: only hook g=false. h/e stop, but the authentic q(false)->x0.i path still plays.
+ val gateOnly=HookRegistry.hook(gate,object:de.robv.android.xposed.XC_MethodHook(){
+  override fun beforeHookedMethod(p:MethodHookParam){p.result=false}
+ })
+ val negativeNative=nativePlays();entry(eEntry);entry(hEntry);check(nativePlays()==negativeNative)
+ entry(qEntry);check(nativePlays()==negativeNative+1);gateOnly.unhook();check(HookRegistry.active()==0)
+ println("PASS authentic MVVM mq.d != h0.clickArea regression, real KavaReflector inherited/private fields; gate-only q(false) negative control")
+
+ var enabled=true;var accept=true;var intercepted=0;var interceptedActivity:android.app.Activity?=null
+ val diagnostics=mutableListOf<String>()
+ val hooks=VoicePanelMessageClicks(t.mma.hooks.core.FeatureContext(),{enabled},{a,native->check(native===message);interceptedActivity=a;intercepted++;accept},{s,_->diagnostics+=s})
+ check(hooks.install());check(hooks.install());check(HookRegistry.active()==5)
+ check(entries.all{HookRegistry.framework.activeFor(it)==1})
+ check(HookRegistry.framework.activeFor(gate)==0)
+ val nativeBefore=nativePlays();val gatesBefore=nativeGates();val bodiesBefore=nativeBodies()
+ for(method in entries){val before=intercepted;val result=entry(method);check(intercepted==before+1);check(result==if(method.returnType==java.lang.Boolean.TYPE)true else null)}
+ check(nativePlays()==nativeBefore&&nativeGates()==gatesBefore&&nativeBodies()==bodiesBefore)
+ check(interceptedActivity===activity)
+ val callerIntercepts=intercepted
+ check(com.tencent.mm.ui.chatting.viewitems.bq.T(bubble,chat,message,tag))
+ check(com.tencent.mm.ui.chatting.viewitems.iq.T(bubble,chat,message,tag))
+ check(intercepted==callerIntercepts+2&&nativePlays()==nativeBefore)
+ val foreignGate=example.other.ForeignGate::class.java.getDeclaredMethod("g0",*bubbleTypes)
+ val foreignBefore=nativePlays();HookRegistry.fire(foreignGate,null,bubble,chat,message,tag,null)
+ check(nativePlays()==foreignBefore+1&&intercepted==callerIntercepts+2)
+ // The actual modern bridge must use args-only proceed on static entries when OFF.
+ enabled=false;val offNative=nativePlays();val staticProceeds=HookRegistry.framework.argsOnlyProceeds
+ for(method in entries)entry(method)
+ check(nativePlays()==offNative+5&&HookRegistry.framework.argsOnlyProceeds>staticProceeds)
+ enabled=true;accept=false;val declined=nativePlays();entry(qEntry);check(nativePlays()==declined+1)
+ accept=true;val accepted=nativePlays();entry(qEntry);check(nativePlays()==accepted)
+ message.fixtureType(1);val textNative=nativePlays();val textIntercepts=intercepted;entry(qEntry)
+ check(nativePlays()==textNative+1&&intercepted==textIntercepts);message.fixtureType(34)
+ message.fixtureId(0);val invalidNative=nativePlays();entry(qEntry);check(nativePlays()==invalidNative+1);message.fixtureId(1)
+ // Chat Activity is authoritative; absent/foreign Activity passes through instead of opening stale global UI.
+ val fallback=WeChatApis.current.activity;WeChatApis.current.activity=null
+ entry(qEntry);check(interceptedActivity===activity)
+ val nullChat=gk5.d(com.tencent.mm.ui.chatting.BaseChattingUIFragment(null))
+ val missingNative=nativePlays();entry(qEntry,nullChat);check(nativePlays()==missingNative+1)
+ WeChatApis.current.activity=fallback
+ val stillMissing=nativePlays();entry(qEntry,nullChat);check(nativePlays()==stillMissing+1)
+ activity.isDestroyed=true;val deadNative=nativePlays();entry(qEntry);check(nativePlays()==deadNative+1);activity.isDestroyed=false
+ hooks.close();hooks.close();check(HookRegistry.active()==0);check(!hooks.install())
+ val destroyedNative=nativePlays();entry(qEntry);check(nativePlays()==destroyedNative+1)
+ println("PASS five production native entries via real modern bridge: bubble send/receive, continue bypass gate, q(false), one interception per call, static proceed, OFF/nonvoice/id/activity/foreign passthrough and destroy")
+
+ // Exact version/descriptor mapping must fail safely outside the verified APK or when a class is missing.
+ val wrongVersion=android.content.Context().apply{packageManager.info.versionName="8.0.77"}
+ val rejected=VoicePanelMessageClicks(t.mma.hooks.core.FeatureContext(wrongVersion),{true},{_,_->error("unsupported version callback")},{s,_->diagnostics+=s})
+ check(!rejected.install());check(HookRegistry.active()==0);rejected.close()
+ val missingLoader=object:ClassLoader(chat.javaClass.classLoader){override fun loadClass(name:String):Class<*> {
+  if(name=="com.tencent.mm.ui.chatting.viewitems.iq")throw ClassNotFoundException(name)
+  return super.loadClass(name)
+ }}
+ val incomplete=VoicePanelMessageClicks(t.mma.hooks.core.FeatureContext(loader=missingLoader),{true},{_,_->true},{s,_->diagnostics+=s})
+ check(!incomplete.install());incomplete.close();check(HookRegistry.active()==0)
+ val retry=VoicePanelMessageClicks(t.mma.hooks.core.FeatureContext(),{true},{_,_->true},{s,_->diagnostics+=s})
+ HookRegistry.failNextHook=true;check(!retry.install());check(retry.install());check(HookRegistry.active()==5);retry.close()
+ check(HookRegistry.active()==0)
+ android.os.Build.VERSION.SDK_INT=27
+ val api27=VoicePanelMessageClicks(t.mma.hooks.core.FeatureContext(),{true},{_,_->true},{s,_->diagnostics+=s})
+ check(api27.install());check(HookRegistry.active()==5);api27.close();android.os.Build.VERSION.SDK_INT=36
+ println("PASS exact ABI loading with real KavaRef; API27 versionCode fallback, unsupported version/missing class rejection, partial hook retry and duplicate/destroy ownership")
 
  // Export/save leases keep audio files alive across panel closure and are idempotent.
  val leasedWork=File(root,"leased")
@@ -329,62 +517,61 @@ fun main(args:Array<String>){
  check(!prefs.getBoolean(VoicePreviewSettings.KEY_ENABLE,false)&&!prefs.getBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE,false))
  val runtimeClass=Class.forName("t.mma.hooks.items.voicepreview.VoicePreviewRuntime")
  val ctor=runtimeClass.declaredConstructors.single().apply{isAccessible=true}
- val log:(String,Throwable?)->Unit={_,e->if(e!=null)throw e}
+ val runtimeErrors=mutableListOf<Throwable>()
+ val log:(String,Throwable?)->Unit={_,e->if(e!=null)runtimeErrors+=e}
  val runtime=ctor.newInstance(t.mma.hooks.core.FeatureContext(),log)
  fun invoke(name:String,vararg args:Any?):Any?=runtimeClass.declaredMethods.single{it.name==name}.apply{isAccessible=true}.invoke(runtime,*args)
- check(invoke("install")==true);check(invoke("install")==true)
- check(HookRegistry.handles.count{it.active}==4)
+ invoke("scheduleInstall");invoke("scheduleInstall")
+ check(HookRegistry.active()==7)
  val callbacks=com.tencent.mm.test.MenuCallbacks()
  val create=callbacks.javaClass.getDeclaredMethod("create",com.tencent.mm.test.Menu::class.java,View::class.java,Any::class.java)
  val menuClick=callbacks.javaClass.getDeclaredMethod("click",android.view.MenuItem::class.java,Integer.TYPE)
  fun menu():com.tencent.mm.test.Menu {
-  val menu=com.tencent.mm.test.Menu();HookRegistry.fire(create,callbacks,menu,area,Any());return menu
+  val menu=com.tencent.mm.test.Menu();HookRegistry.fire(create,callbacks,menu,bubble,Any());return menu
  }
- message.msgId=3;area.tag=com.tencent.mm.test.Data(message)
+ message.fixtureId(3)
  val contacts=WeChatApis.contactApi;contacts.names["wxid_friend"]="好友昵称"
  val initialShows=Panel.shows
- val defaultNative=secondNative
- check(!HookRegistry.fire(perform,area).returnEarly&&Panel.shows==initialShows&&secondNative==defaultNative+1)
- val entry=menu().findItem(0x48435650)!!;check(entry.title=="接管语音"&&entry.icon!=0)
- val menuResult=HookRegistry.fire(menuClick,callbacks,entry,0)
- check(!menuResult.returnEarly&&callbacks.nativeClicks==1) // The original callback clears native selection.
+ val defaultNative=nativePlays()
+ entry(receiveEntry);check(Panel.shows==initialShows&&nativePlays()==defaultNative+1)
+ val menuItem=menu().findItem(0x48435650)!!;check(menuItem.title=="接管语音"&&menuItem.icon!=0)
+ HookRegistry.fire(menuClick,callbacks,menuItem,0)
+ check(callbacks.nativeClicks==1) // The original callback clears native selection.
  check(prefs.getBoolean(VoicePreviewSettings.KEY_ENABLE,false)&&prefs.getBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE,false))
  check(Panel.shows==initialShows+1&&Panel.lastSender=="好友昵称")
  check(menu().items.isEmpty())
- val nativeBefore=secondNative
- for(method in entries){val shows=Panel.shows;check(HookRegistry.fire(method,area).result==true);check(Panel.shows==shows+1&&secondNative==nativeBefore)}
- // Once opted in, even a failed UI open must keep both native dispatch entries blocked.
+ val runtimeNative=nativePlays()
+ for(method in entries){val shows=Panel.shows;entry(method);check(Panel.shows==shows+1&&nativePlays()==runtimeNative);check(Panel.lastActivity===activity)}
+ // Opted-in UI failure remains consumed at all native boundaries, not a fallback into native audio.
  Panel.showEnabled=false
- val failedNative=secondNative;val failedDispatches=area.nativeDispatches
- for(method in entries){
-  val shows=Panel.shows;val failed=HookRegistry.fire(method,area)
-  check(failed.result==true&&failed.returnEarly&&Panel.shows==shows+1)
- }
- check(secondNative-failedNative==0&&area.nativeDispatches-failedDispatches==0)
+ val failedNative=nativePlays()
+ for(method in entries){val shows=Panel.shows;entry(method);check(Panel.shows==shows+1&&nativePlays()==failedNative)}
  Panel.showEnabled=true
+ Panel.throwOnShow=true
+ for(method in entries){val shows=Panel.shows;entry(method);check(Panel.shows==shows+1&&nativePlays()==failedNative)}
+ Panel.throwOnShow=false
  // The panel can turn OFF; its stale ON callback cannot re-enable takeover.
  Panel.toggled!!(false)
  check(!prefs.getBoolean(VoicePreviewSettings.KEY_ENABLE,true)&&!prefs.getBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE,true))
  Panel.toggled!!(true);check(!prefs.getBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE,true))
  check(menu().findItem(0x48435650)!=null)
- val offShows=Panel.shows;val offNative=secondNative
- for(method in entries){check(!HookRegistry.fire(method,area).returnEarly)}
- check(Panel.shows==offShows&&secondNative==offNative+2)
+ val offShows=Panel.shows;val runtimeOffNative=nativePlays()
+ for(method in entries)entry(method)
+ check(Panel.shows==offShows&&nativePlays()==runtimeOffNative+5)
  // Settings change takes effect immediately; the historical master key is not an extra gate.
  prefs.values[VoicePreviewSettings.KEY_ENABLE]=false;prefs.values[VoicePreviewSettings.KEY_TAKEOVER_ENABLE]=true
- for(method in entries){val shows=Panel.shows;check(HookRegistry.fire(method,area).returnEarly&&Panel.shows==shows+1)}
+ for(method in entries){val shows=Panel.shows;val native=nativePlays();entry(method);check(Panel.shows==shows+1&&nativePlays()==native)}
  prefs.values[VoicePreviewSettings.KEY_TAKEOVER_ENABLE]=false
- check(!HookRegistry.fire(perform,area).returnEarly)
+ val toggledNative=nativePlays();entry(receiveEntry);check(nativePlays()==toggledNative+1)
  prefs.values[VoicePreviewSettings.KEY_TAKEOVER_ENABLE]=true
- // Missing audio still opens the independent panel; preparation reports missing data without native playback.
- message.field_imgPath=File(root,"missing.amr").absolutePath
+ // Missing audio opens the independent panel at all five boundaries; it never starts native playback.
+ message.fixturePath(File(root,"missing.amr").absolutePath)
  for(method in entries){
-  val shows=Panel.shows;val native=secondNative
-  check(HookRegistry.fire(method,area).returnEarly&&Panel.shows==shows+1&&secondNative==native)
-  check(Panel.prepare!!.invoke()==null)
+  val shows=Panel.shows;val native=nativePlays();entry(method)
+  check(Panel.shows==shows+1&&nativePlays()==native);check(Panel.prepare!!.invoke()==null)
  }
- message.field_imgPath=silk.absolutePath
- println("PASS production runtime first-use menu at both defaults OFF; native menu cleanup; persisted dual keys; immediate settings; panel OFF-only callback; both click entries; missing-file panel without native playback")
+ message.fixturePath(silk.absolutePath)
+ println("PASS production runtime defaults OFF first-use menu, native menu cleanup, persisted dual keys, immediate settings, panel OFF-only callback, all five native entries and missing-file consumption")
 
  fun model(talker:String,content:String,outgoing:Boolean=false,self:String="")=WeChatMessage(3L,0L,34,0,if(outgoing)1 else 0,0L,talker,content,silk.absolutePath,"","",0,"",self)
  val group=model("room@chatroom","wxid_member:1800:0:")
@@ -403,14 +590,13 @@ fun main(args:Array<String>){
  contacts.names["wxid_member"]="成员昵称";contacts.rooms["room@chatroom" to "wxid_member"]="群备注"
  for((stored,expected) in listOf(group to "成员昵称",model("wxid_friend","file:1800:0:") to "好友昵称",model("room@chatroom","file:1800:0:",true,"wxid_self") to "自己的昵称",model("wxid_stranger","file:1800:0:") to "未知昵称")){
   WeChatApis.store.messages[3L]=stored
-  check(HookRegistry.fire(perform,area).returnEarly);check(Panel.lastSender==expected){"label=${Panel.lastSender}, expected=$expected"}
+  val senderShows=Panel.shows;entry(receiveEntry);check(Panel.shows==senderShows+1);check(Panel.lastSender==expected){"label=${Panel.lastSender}, expected=$expected"}
  }
  check(contacts.lookups.none{it.contains(':')})
  WeChatApis.store.messages.clear()
- invoke("destroy");invoke("destroy");check(HookRegistry.handles.none{it.active})
- val afterDestroy=Panel.shows;check(!HookRegistry.fire(perform,area).returnEarly&&Panel.shows==afterDestroy)
- check(invoke("interceptVoiceClick",area,message)==false)
- check(t.mma.utils.KavaReflector.hiddenViewReads==0)
+ invoke("destroy");invoke("destroy");check(HookRegistry.active()==0)
+ val afterDestroy=Panel.shows;val destroyNative=nativePlays();entry(receiveEntry);check(Panel.shows==afterDestroy&&nativePlays()==destroyNative+1)
+ check(invoke("interceptNativeVoice",activity,message)==false)
  println("PASS production sender parsing: group colon content, contact.nickname before room alias, private/self/unknown labels without raw IDs; destroy releases hooks")
 }
 '''
@@ -422,13 +608,20 @@ with tempfile.TemporaryDirectory(prefix='.voice-panel-test-', dir=ROOT) as temp:
     (target / 'files').mkdir()
     for name, text in STUBS.items():
         (target / name).write_text(text, encoding='utf-8')
+    java_sources = list(target.glob('*.java')) + [MODERN / name for name in [
+        'de/robv/android/xposed/XC_MethodHook.java', 't/mma/modern/ModernXposedRuntime.java']]
+    subprocess.run([JAVAC, '-encoding', 'UTF-8', '-d', str(target / 'classes'), *map(str, java_sources)],
+                   check=True, timeout=30)
     sources = list(target.glob('*.kt'))
     sources += [BASE / 'hooks/items/voicepreview' / name for name in [
         'VoicePreviewFeature.kt', 'VoicePreviewSettings.kt', 'VoicePanelAudioInspector.kt', 'VoicePanelMessageClicks.kt']]
     sources += [BASE / 'hooks/api/model' / name for name in ['WeChatMessageTypes.kt', 'WeChatMessage.kt']]
+    sources += [BASE / 'utils/KavaReflector.kt']
+    sources += list((BASE / 'compat/kavaref').rglob('*.kt'))
+    classpath = os.pathsep.join(map(str, [target / 'classes', STDLIB, REFLECT, *KAVA]))
     subprocess.run([JAVA, '-Xmx384m', '-Djava.io.tmpdir=' + str(target / 'files'), '-cp', str(LIB / '*'),
-                    'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-nowarn', '-no-stdlib', '-no-reflect',
-                    '-classpath', str(STDLIB), '-d', str(target / 'classes'), *map(str, sources)], check=True, timeout=90)
-    subprocess.run([JAVA, '-Djava.io.tmpdir=' + str(target / 'files'), '-cp', os.pathsep.join([str(target / 'classes'), str(STDLIB)]),
+                    'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-nowarn', '-no-stdlib', '-no-reflect', '-jvm-target', '17',
+                    '-classpath', classpath, '-d', str(target / 'classes'), *map(str, sources)], check=True, timeout=90)
+    subprocess.run([JAVA, '-Djava.io.tmpdir=' + str(target / 'files'), '-cp', classpath,
                     't.mma.hooks.items.voicepreview.TestKt', str(target / 'files')], check=True, timeout=20)
-print('PASS complete production runtime/inspector/message-click/sender model compilation and execution with host doubles')
+print('PASS complete production runtime/inspector/message/sender with real KavaReflector, XC_MethodHook and modern bridge')
