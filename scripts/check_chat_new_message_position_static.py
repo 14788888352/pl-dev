@@ -5,7 +5,6 @@ import hashlib
 import json
 import re
 import struct
-import subprocess
 import zipfile
 from pathlib import Path
 
@@ -25,13 +24,14 @@ def body(source, signature):
 
 
 def source_checks():
-    position = (BASE / "ChatToolbarNewMessagePosition.kt").read_text()
-    runtime = (BASE / "ChatToolbarRuntime.kt").read_text()
-    feature = (BASE / "ChatToolbarFeature.kt").read_text()
-    header = (BASE.parent / "floatingchat/ChatHeaderMount.kt").read_text()
-    assert 'val historyId = named("bm4")' in position
+    position = (BASE / "ChatToolbarNewMessagePosition.kt").read_text(encoding='utf-8')
+    runtime = (BASE / "ChatToolbarRuntime.kt").read_text(encoding='utf-8')
+    feature = (BASE / "ChatToolbarFeature.kt").read_text(encoding='utf-8')
+    header = (BASE.parent / "floatingchat/ChatHeaderMount.kt").read_text(encoding='utf-8')
+    assert 'named("bm4")' not in position and 'historyId' not in position
     assert 'val quoteId = named("bm2")' in position
-    assert 'chips = arrayOf(Chip(historyId), Chip(quoteId))' in position
+    assert 'chips = arrayOf(Chip(quoteId))' in position
+    assert 'if (contentId == 0 || inputId == 0 || quoteId == 0) return' in position
     assert 'input = footer.findViewById<View>(inputId)' in position
     assert 'observer = footer.viewTreeObserver' in position
     assert 'val anchor = if (toolbar.isShown && toolbar.height > 0) toolbar else input' in position
@@ -69,9 +69,7 @@ def source_checks():
     assert 'if (active) updateRuntime(context, preferences)' in feature
     assert 'if (isNewMessageChip(view)) return false' in header
     assert 'Gravity.TOP' in body(header, 'private fun isTopNewMessageChip(')
-    old = subprocess.check_output(['git', 'show', '5a24858:app/src/main/java/t/mma/hooks/items/chattoolbar/ChatToolbarNewMessagePosition.kt'], cwd=ROOT, text=True)
-    assert 'named("bm4")' not in old and '"bm2"' in old
-    print('PASS source contracts: bm4/bm2, footer-off ownership, scheduler renewal, native click preservation, bounded lookups, cleanup; old revision fails bm4 contract')
+    print('PASS source contracts: quote-only target, no history resource dependency, footer-off quote ownership, scheduler renewal, native click preservation, bounded lookups and cleanup')
 
 
 def geometry_checks():
@@ -96,18 +94,18 @@ def geometry_checks():
 
 
 def native_checks(decoded, apk):
-    public = (decoded / 'res/values/public.xml').read_text()
+    public = (decoded / 'res/values/public.xml').read_text(encoding='utf-8')
     def resource(name):
         return int(re.search(r'<public type="id" name="' + name + r'" id="(0x[0-9a-f]+)"', public).group(1), 16)
     assert resource('bm4') == 0x7f0a0fc0
     assert resource('bm2') == 0x7f0a0fbd
     hh = decoded / 'smali_classes11/com/tencent/mm/ui/chatting/component/hh.smali'
     sk = decoded / 'smali_classes8/com/tencent/mm/ui/chatting/component/sk.smali'
-    history, quote = hh.read_text(), sk.read_text()
+    history, quote = hh.read_text(encoding='utf-8'), sk.read_text(encoding='utf-8')
     assert 'const v1, 0x7f0a0fc0' in history.split('.method public a()V')[1].split('.end method')[0]
     assert 'const v1, 0x7f0a0fbd' in quote.split('.method public a()V')[1].split('.end method')[0]
     assert 'const v0, 0x7f100d26' in history.split('.method public S0(I)V')[1].split('.end method')[0]
-    assert 'name="b2_">%d条新消息' in (decoded / 'res/values/strings.xml').read_text()
+    assert 'name="b2_">%d条新消息' in (decoded / 'res/values/strings.xml').read_text(encoding='utf-8')
     native_position = history.split('.method public R0(IZ)V')[1].split('.end method')[0]
     assert '0x800055' in native_position and 'FrameLayout$LayoutParams;->gravity:I' in native_position
     assert 'setOnClickListener' in history.split('.method public S0(I)V')[1].split('.end method')[0]

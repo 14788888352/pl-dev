@@ -5,7 +5,7 @@ import t.mma.ui.SimpleFeatureSettingsProvider
 
 class VoicePreviewSettingsProvider : SimpleFeatureSettingsProvider(
     VoicePreviewFeature.ID,
-    "语音消息预览",
-    "长按聊天语音查看时长并播放",
-    FeatureSettingsProvider.CATEGORY_PRACTICAL
+    "语音面板接管",
+    "独立播放面板、真实时长检测与语音接管",
+    FeatureSettingsProvider.CATEGORY_ENHANCE
 )

@@ -1889,6 +1889,16 @@ internal fun VoicePreviewMiuixPage(
     onBack: () -> Unit
 ) {
     val sp = remember { HchatStorage.preferences(context, VoicePreviewSettings.PREFS_NAME) }
+    var panelEnabled by remember { mutableStateOf(sp.getBoolean(VoicePreviewSettings.KEY_ENABLE, VoicePreviewSettings.DEFAULT_ENABLE)) }
+    var takeoverEnabled by remember { mutableStateOf(sp.getBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE, VoicePreviewSettings.DEFAULT_TAKEOVER_ENABLE)) }
+    DisposableEffect(sp) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+            panelEnabled = sp.getBoolean(VoicePreviewSettings.KEY_ENABLE, VoicePreviewSettings.DEFAULT_ENABLE)
+            takeoverEnabled = sp.getBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE, VoicePreviewSettings.DEFAULT_TAKEOVER_ENABLE)
+        }
+        sp.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { sp.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
     val listState = rememberLazyListState()
     val scrollBehavior = MiuixScrollBehavior()
 
@@ -1906,16 +1916,33 @@ internal fun VoicePreviewMiuixPage(
                 bottom = padding.calculateBottomPadding() + 12.dp
             )
         ) {
-            item { SmallTitle(text = "聊天语音") }
+            item { SmallTitle(text = "语音面板") }
             item {
                 SettingsCard {
                     SwitchRow(
-                        sp,
-                        VoicePreviewSettings.KEY_ENABLE,
-                        "语音消息预览",
-                        "长按聊天语音后查看时长并播放",
-                        VoicePreviewSettings.DEFAULT_ENABLE
+                        checked = panelEnabled,
+                        title = "语音面板接管",
+                        summary = "启用后，长按语音可通过“接管语音”打开独立播放器；关闭功能时恢复原生播放",
+                        onCheckedChange = { value ->
+                            sp.edit().putBoolean(VoicePreviewSettings.KEY_ENABLE, value).apply()
+                            panelEnabled = value
+                        }
                     )
+                    InsetDivider()
+                    SwitchRow(
+                        checked = takeoverEnabled,
+                        title = "接管微信语音播放",
+                        summary = "默认关闭；开启后点击语音显示面板，关闭后恢复原生播放并重新显示长按入口",
+                        enabled = panelEnabled,
+                        onCheckedChange = { value ->
+                            sp.edit().putBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE, value).apply()
+                            takeoverEnabled = value
+                        }
+                    )
+                    InsetDivider()
+                    ActionRow("已保存语音", "查看保存到面板的语音") {
+                        (context as? Activity)?.let { VoicePanelFiles.showSaved(it) }
+                    }
                 }
             }
         }

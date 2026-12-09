@@ -2,7 +2,7 @@
 from pathlib import Path
 import subprocess,tempfile,os
 repo=Path(__file__).resolve().parents[3]
-lib=Path('/tmp/pl-kotlin-libs');stdlib=next(lib.glob('kotlin-stdlib-[0-9]*.jar'))
+lib=Path(os.environ.get('KOTLIN_LIB_DIR','/tmp/pl-kotlin-libs'));stdlib=next(lib.glob('kotlin-stdlib-[0-9]*.jar'))
 jsonjar=Path(os.environ.get('JSON_JAR','/tmp/backup-json.jar'))
 assert jsonjar.exists(), 'Set JSON_JAR to org.json:json:20240303 (Maven Central)'
 sources={
@@ -324,6 +324,28 @@ fun main(args:Array<String>){
  voicePrefs.edit().putBoolean("enable",false).commit();HchatConfigBackup.exportToUri(voice,Uri(voiceZip));HchatConfigBackup.importFromUri(voiceOut,Uri(voiceZip))
  check(!Store.preferences(voiceOut,"Hchat_voice_to_text_config").getBoolean("enable",true))
  println("PASS: voice-to-text toggle true/false round trip and runtime exclusion")
+ for(mask in 0..3) {
+   val panel=Context(File(base,"panel-source-$mask"),"com.panel.source.$mask")
+   val panelOut=Context(File(base,"panel-target-$mask"),"com.panel.target.$mask")
+   val prefs=Store.preferences(panel,"Hchat_voice_preview_config")
+   check(!prefs.getBoolean("voice_preview_enable",false) && !prefs.getBoolean("voice_panel_takeover_enable",false))
+   prefs.edit().putBoolean("voice_preview_enable",mask and 1 != 0).putBoolean("voice_panel_takeover_enable",mask and 2 != 0).commit()
+   val resources=Store.resourceDirectory(panel,"voice_panel")
+   File(resources,"saved.wav").writeBytes(byteArrayOf(82,73,70,70,1,2,3))
+   File(resources,"saved.json").writeText(JSONObject().put("file","saved.wav").toString())
+   Store.runtimePreferences(panel,"Hchat_voice_panel_method_cache").edit().putString("locator","exclude").commit()
+   val panelZip=File(base,"voice-panel-$mask.zip")
+   val exported=HchatConfigBackup.exportToUri(panel,Uri(panelZip))
+   check(exported.resources==2 && exported.items==2)
+   HchatConfigBackup.importFromUri(panelOut,Uri(panelZip))
+   val restoredPanel=Store.preferences(panelOut,"Hchat_voice_preview_config")
+   check(restoredPanel.getBoolean("voice_preview_enable",false)==(mask and 1 != 0))
+   check(restoredPanel.getBoolean("voice_panel_takeover_enable",false)==(mask and 2 != 0))
+   check(File(Store.resourceDirectory(panelOut,"voice_panel"),"saved.wav").readBytes().contentEquals(byteArrayOf(82,73,70,70,1,2,3)))
+   check(JSONObject(File(Store.resourceDirectory(panelOut,"voice_panel"),"saved.json").readText()).getString("file")=="saved.wav")
+   check("Hchat_voice_panel_method_cache" !in Store.backupPreferenceNames(panelOut))
+ }
+ println("PASS: voice panel four toggle combinations, saved audio/relative metadata archive round trip, runtime exclusion")
  val nick=Context(File(base,"nick-source"),"com.nick.source")
  val nickPrefs=Store.preferences(nick,"Hchat_group_nickname_width_config")
  check(!nickPrefs.getBoolean("enable",false))
@@ -487,11 +509,16 @@ fun main(args:Array<String>){
  check(runCatching{HchatConfigBackup.importFromUri(b,Uri(evil))}.isFailure)
  // Symbolic links must not escape a managed directory.
  val external=File(base,"outside").apply{mkdirs()}
- java.nio.file.Files.createSymbolicLink(File(Store.resourceDirectory(b,"future"),"link").toPath(),external.toPath())
- val bad=File(base,"link.zip")
- ZipOutputStream(bad.outputStream()).use{it.putNextEntry(ZipEntry("resources/resources/future/link/bad"));it.write(byteArrayOf(1));it.closeEntry()}
- check(runCatching{HchatConfigBackup.importFromUri(b,Uri(bad))}.isFailure)
- println("PASS: automatic new/unopened stores; runtime exclusion; all value types; resources; path relocation; legacy JSON; validation; commit rollback; traversal and links")
+ if (System.getProperty("os.name").startsWith("Windows")) {
+  println("SKIP Windows symlink creation requires host privilege; Linux CI executes the unchanged symlink escape case")
+ } else {
+  java.nio.file.Files.createSymbolicLink(File(Store.resourceDirectory(b,"future"),"link").toPath(),external.toPath())
+  val bad=File(base,"link.zip")
+  ZipOutputStream(bad.outputStream()).use{it.putNextEntry(ZipEntry("resources/resources/future/link/bad"));it.write(byteArrayOf(1));it.closeEntry()}
+  check(runCatching{HchatConfigBackup.importFromUri(b,Uri(bad))}.isFailure)
+  println("PASS symbolic link escape rejection")
+ }
+ println("PASS: automatic new/unopened stores; runtime exclusion; all value types; resources; path relocation; legacy JSON; validation; commit rollback; traversal")
 }
 '''}
 with tempfile.TemporaryDirectory() as td:
@@ -499,5 +526,19 @@ with tempfile.TemporaryDirectory() as td:
  for n,s in sources.items():(p/n).write_text(s)
  jar=p/'test.jar'
  production=[repo/'app/src/main/java/t/mma/hooks/items/mentionextension/AvatarMentionSettings.kt',repo/'app/src/main/java/t/mma/hooks/items/automerge/AutoMergeSettings.kt',repo/'app/src/main/java/t/mma/preferences/HchatStorage.kt',repo/'app/src/main/java/t/mma/preferences/ConversationGroupingExclusion.kt',repo/'app/src/main/java/t/mma/ui/miuix/HchatConfigBackup.kt']
- subprocess.run(['java','-Xmx384m','-cp',':'.join(map(str,lib.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-classpath',f'{stdlib}:{jsonjar}','-d',str(jar),*[str(p/n) for n in sources],*map(str,production)],check=True,timeout=60)
- subprocess.run(['java','-cp',f'{jar}:{stdlib}:{jsonjar}','t.mma.ui.miuix.MainKt',str(p/'data')],check=True,timeout=30)
+ if os.name == 'nt':
+  # Android production uses POSIX paths; adapt separators in a temporary JVM copy.
+  # Archive validation and transaction code remain otherwise unchanged.
+  original=production[-1];text=original.read_text(encoding='utf-8')
+  adaptations={
+   'rootDir.canonicalPath + "/" + path':'rootDir.canonicalPath + File.separator + path.replace(\'/\', File.separatorChar)',
+   'root.canonicalPath + "/" + relative':'root.canonicalPath + File.separator + relative.replace(\'/\', File.separatorChar)',
+   'value.startsWith("$oldRoot/")':'value.startsWith(oldRoot + File.separator)',
+  }
+  for before,after in adaptations.items():
+   assert before in text,before
+   text=text.replace(before,after)
+  host=p/'HchatConfigBackup.kt';host.write_text(text,encoding='utf-8');production[-1]=host
+  print('Windows JVM host: three explicit separator adaptations in temporary copy; repository production untouched',flush=True)
+ subprocess.run(['java','-Xmx384m','-cp',str(lib/'*'),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-classpath',os.pathsep.join(map(str,[stdlib,jsonjar])),'-d',str(jar),*[str(p/n) for n in sources],*map(str,production)],check=True,timeout=60)
+ subprocess.run(['java','-cp',os.pathsep.join(map(str,[jar,stdlib,jsonjar])),'t.mma.ui.miuix.MainKt',str(p/'data')],check=True,timeout=30)

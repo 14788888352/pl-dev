@@ -52,6 +52,37 @@ jobs:
         with:
           packages: platform-tools
 
+      - name: 回归语音面板与原生未读提示
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/hchat-voice-regression
+          base=https://repo.maven.apache.org/maven2
+          artifacts=(
+            org/jetbrains/kotlin/kotlin-compiler-embeddable/2.4.0/kotlin-compiler-embeddable-2.4.0.jar
+            org/jetbrains/kotlin/kotlin-build-tools-api/2.4.0/kotlin-build-tools-api-2.4.0.jar
+            org/jetbrains/kotlin/kotlin-stdlib/2.4.0/kotlin-stdlib-2.4.0.jar
+            org/jetbrains/kotlin/kotlin-script-runtime/2.4.0/kotlin-script-runtime-2.4.0.jar
+            org/jetbrains/kotlin/kotlin-reflect/1.6.10/kotlin-reflect-1.6.10.jar
+            org/jetbrains/kotlin/kotlin-daemon-embeddable/2.4.0/kotlin-daemon-embeddable-2.4.0.jar
+            org/jetbrains/kotlinx/kotlinx-coroutines-core-jvm/1.8.0/kotlinx-coroutines-core-jvm-1.8.0.jar
+            org/jetbrains/annotations/13.0/annotations-13.0.jar
+          )
+          for artifact in "${artifacts[@]}"; do
+            curl --fail --silent --show-error --location --retry 3 \
+              "$base/$artifact" -o "/tmp/hchat-voice-regression/${artifact##*/}"
+          done
+          curl --fail --silent --show-error --location --retry 3 \
+            "$base/org/json/json/20240303/json-20240303.jar" -o /tmp/hchat-voice-json.jar
+          export KOTLIN_LIB_DIR=/tmp/hchat-voice-regression
+          export VOICE_TEST_KOTLIN_LIB="$KOTLIN_LIB_DIR"
+          export JSON_JAR=/tmp/hchat-voice-json.jar
+          python3 scripts/test_voice_panel_runtime.py
+          python3 scripts/test_voice_panel_contracts.py
+          python3 scripts/test_voice_panel_lifecycle.py
+          python3 scripts/test_chat_toolbar_new_message_chip.py --negative-controls
+          python3 scripts/check_chat_new_message_position_static.py
+          python3 scripts/tests/config_backup/archive.py
+
       - name: 安装 Android NDK
         run: sdkmanager "ndk;26.3.11579264"
 

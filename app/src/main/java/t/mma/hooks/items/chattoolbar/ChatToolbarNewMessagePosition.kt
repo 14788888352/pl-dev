@@ -8,7 +8,7 @@ import android.widget.FrameLayout
 import java.io.Closeable
 import kotlin.math.roundToInt
 
-/** Footer-owned positioning; keeps native parents, LayoutParams and click listeners intact. */
+/** Footer-owned quote positioning; native history/new-message hints remain entirely host-owned. */
 internal class ChatToolbarNewMessagePosition(
     private val footer: ViewGroup,
     private val toolbar: View,
@@ -62,16 +62,16 @@ internal class ChatToolbarNewMessagePosition(
         fun named(name: String): Int = root.resources.getIdentifier(name, "id", host.packageName)
         val contentId = named("bki")
         val inputId = named("ssr")
-        val historyId = named("bm4")
         val quoteId = named("bm2")
-        if (contentId == 0 || inputId == 0 || historyId == 0 || quoteId == 0) return
+        if (contentId == 0 || inputId == 0 || quoteId == 0) return
         val parent = root.findViewById<View>(contentId) as? ViewGroup ?: return
         if (parent.javaClass.name != "com.tencent.mm.pluginsdk.ui.chat.ChattingContent" ||
             parent.parent !== footer.parent) return
         input = footer.findViewById<View>(inputId) ?: return
         content = parent
-        // hh.a()/S0()/R0(): bm4 is history/new-message; sk.a(): bm2 is quote-message.
-        chips = arrayOf(Chip(historyId), Chip(quoteId))
+        // sk.a(): bm2 is quote-message. Native history/new-message positioning and
+        // animation belong to WeChat; never select that chip for translation.
+        chips = arrayOf(Chip(quoteId))
         childCount = -1
         observer = footer.viewTreeObserver.also { it.addOnPreDrawListener(preDraw) }
     }
