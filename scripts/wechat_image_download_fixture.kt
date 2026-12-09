@@ -120,8 +120,18 @@ fun main() {
     test("completed normal image is not an original") {
         db.images["987"] = longArrayOf(17, 0, 12, 12)
         installed(); expect(!api.isDownloadedForMessage(message()) && api.originalLengthForMessage(message()) == 0L, "normal completion does not certify HD")
-        expect(api.downloadForMessage(message()), "native original still requested")
-        expect(nativeScene().mode == 1, "never falls back to medium mode 0")
+        expect(!api.downloadForMessage(message()), "mode one without an HD parent is rejected before queue admission")
+        expect(queue.requests.isEmpty(), "no id-zero scene and no implicit normal downgrade")
+        expect(api.downloadNormalForMessage(message()), "explicit full received-image request remains available")
+        expect(nativeScene().mode == 0, "caller chooses received image mode explicitly")
+    }
+    test("invalid or missing HD parent never queues an id zero scene") {
+        installed()
+        for (parent in listOf(0L, -1L, 17L)) {
+            queue.requests.clear(); db.images["987"] = longArrayOf(17, parent, 0, 100)
+            expect(!api.downloadForMessage(message(), true), "invalid HD link rejected: $parent")
+            expect(queue.requests.isEmpty(), "invalid HD request has no queue side effect: $parent")
+        }
     }
     test("only exact complete HD parent reports original length") {
         installed(); db.parents["29"] = longArrayOf(100, 100)

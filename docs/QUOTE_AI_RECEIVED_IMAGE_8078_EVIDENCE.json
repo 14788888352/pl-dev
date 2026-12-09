@@ -1,0 +1,472 @@
+{
+  "schema_version": 1,
+  "task": "引用问AI收到图片原图获取45秒超时静态取证",
+  "recorded_at": "2026-12-10T06:30:40+08:00",
+  "evidence_root_workspace_relative": "hc-quote-image-fix/evidence",
+  "scope": {
+    "device_execution": false,
+    "production_source_modified_by_evidence_agent": false,
+    "gradle_executed": false,
+    "new_downloads": false,
+    "sample_version_only": true,
+    "runtime_unique_cause_proven": false
+  },
+  "apk": {
+    "workspace_relative_path": "hc-voice-native-fix/evidence/wechat8078.apk",
+    "package_name": "com.tencent.mm",
+    "version_name": "8.0.78",
+    "version_code": 3180,
+    "bytes": 280614450,
+    "sha256": "41f7dc1f720767fa78fa20dd13ea034b817bbf6ebd23dfd1324c647499c9c1ba"
+  },
+  "findings": [
+    {
+      "id": "original-mode-requires-linked-parent",
+      "confidence": "direct_dex_branch",
+      "statement": "t0六参构造先以imageId查当前行；compress=1时无条件把当前行reserved1作为实际工作行ID m，再J2(parentId)读取；它不创建父行。reserved1=0导致m=0，doScene读取默认id=0后返回-1，无法产生成功下载。",
+      "evidence": [
+        {
+          "path": "smali/classes12/l51/t0.smali",
+          "lines": [
+            161,
+            302
+          ],
+          "descriptor": "Ll51/t0;-><init>(JJLjava/lang/String;ILcom/tencent/mm/modelbase/v0;I)V"
+        },
+        {
+          "path": "smali/classes12/l51/t0.smali",
+          "lines": [
+            2920,
+            2987
+          ],
+          "descriptor": "Ll51/t0;->doScene(Lcom/tencent/mm/network/s;Lcom/tencent/mm/modelbase/u0;)I"
+        },
+        {
+          "path": "smali/classes12/l51/l0.smali",
+          "lines": [
+            2356,
+            2422
+          ],
+          "descriptor": "Ll51/l0;->J2(Ljava/lang/Long;)Ll51/b0;"
+        },
+        {
+          "path": "smali/classes12/l51/b0.smali",
+          "lines": [
+            654,
+            662
+          ],
+          "descriptor": "Ll51/b0;->c()Landroid/content/ContentValues;"
+        }
+      ]
+    },
+    {
+      "id": "normal-mode-is-complete-received-payload",
+      "confidence": "direct_dex_dataflow",
+      "statement": "compress=0保持当前图片行；CDN元数据为cdnmidimgurl+length或tpurl+tplength，fileType=2；compress=1为cdnbigimgurl+hdlength或tphdurl+tphdlength，fileType=1。普通模式不是缩略图，但不能据此声称它是发送者原始文件。TP分支会覆盖fileType为19，不能套用普通CDN类型。",
+      "evidence": [
+        {
+          "path": "smali/classes12/l51/t0.smali",
+          "lines": [
+            255,
+            302
+          ],
+          "descriptor": "Ll51/t0;-><init>(JJLjava/lang/String;ILcom/tencent/mm/modelbase/v0;I)V"
+        },
+        {
+          "path": "smali/classes12/l51/t0.smali",
+          "lines": [
+            579,
+            696
+          ],
+          "descriptor": "Ll51/t0;->H(Ll51/b0;Ljava/lang/String;J)Z"
+        },
+        {
+          "path": "smali/classes12/l51/t0.smali",
+          "lines": [
+            3262,
+            3272
+          ],
+          "descriptor": "Ll51/t0;->doScene(Lcom/tencent/mm/network/s;Lcom/tencent/mm/modelbase/u0;)I"
+        },
+        {
+          "path": "smali/classes12/l51/t0.smali",
+          "lines": [
+            1421,
+            1447
+          ],
+          "descriptor": "Ll51/t0;->H(Ll51/b0;Ljava/lang/String;J)Z"
+        },
+        {
+          "path": "smali/classes12/l51/t0.smali",
+          "lines": [
+            1479,
+            1497
+          ],
+          "descriptor": "Ll51/t0;->H(Ll51/b0;Ljava/lang/String;J)Z"
+        }
+      ]
+    },
+    {
+      "id": "parent-preparation-is-message-ingestion",
+      "confidence": "direct_dex_branch",
+      "statement": "已找到的父行初始化在入站l51.m0.a消息解析：hdlength>0或tphdlength>0才创建独立b0行、分配本地id、msgSvrId设0、compressType设1、保存XML、调用l0.H4插入，成功后把该HD行id写到普通行reserved1再插入普通行；非独立可安全重放的下载接口。DownloadImgService只排队并原样构造t0。",
+      "evidence": [
+        {
+          "path": "smali/classes12/l51/m0.smali",
+          "lines": [
+            1089,
+            1270
+          ],
+          "descriptor": "Ll51/m0;->a(Lcom/tencent/mm/modelbase/p0;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lcom/tencent/mm/storage/e9;"
+        },
+        {
+          "path": "smali/classes12/l51/l0.smali",
+          "lines": [
+            2196,
+            2216
+          ],
+          "descriptor": "Ll51/l0;->H4(Ljava/lang/String;Ljava/lang/String;Ll51/b0;)J"
+        },
+        {
+          "path": "smali/classes12/l51/j.smali",
+          "lines": [
+            1248,
+            1267
+          ],
+          "descriptor": "Ll51/j;->i(I)V"
+        }
+      ]
+    },
+    {
+      "id": "received-compressType-does-not-certify-hd",
+      "confidence": "direct_dex_dataflow",
+      "statement": "入站解析会给独立HD行与持有该链接的普通行都设compressType=1，因此收到行compressType==1不表示该行自身保存了原图；下载mode1仍沿reserved1。",
+      "evidence": [
+        {
+          "path": "smali/classes12/l51/m0.smali",
+          "lines": [
+            1184,
+            1246
+          ]
+        },
+        {
+          "path": "smali/classes12/l51/b0.smali",
+          "lines": [
+            748,
+            756
+          ]
+        },
+        {
+          "path": "smali/classes12/l51/b0.smali",
+          "lines": [
+            1038,
+            1047
+          ]
+        }
+      ]
+    },
+    {
+      "id": "callback-is-progress-not-terminal-status",
+      "confidence": "direct_interface_and_callsite",
+      "statement": "六参构造第5参是modelbase.v0接口，其S(long,long,m1)参数为offset,totalLen,scene；构造会投递初始进度，成功更新图片记录后再投递进度。它没有errType/errCode，不是终态成功或失败回调。终态由modelbase.u0.onSceneEnd通知，DownloadImgService再转w90.w.c的错误参数。",
+      "evidence": [
+        {
+          "path": "smali/classes11/com/tencent/mm/modelbase/v0.smali",
+          "lines": [
+            1,
+            8
+          ],
+          "descriptor": "Lcom/tencent/mm/modelbase/v0;->S(JJLcom/tencent/mm/modelbase/m1;)V"
+        },
+        {
+          "path": "smali/classes12/l51/t0.smali",
+          "lines": [
+            469,
+            502
+          ]
+        },
+        {
+          "path": "smali/classes12/l51/u0.smali",
+          "lines": [
+            38,
+            53
+          ]
+        },
+        {
+          "path": "smali/classes12/l51/t0$$a.smali",
+          "lines": [
+            30,
+            51
+          ]
+        },
+        {
+          "path": "smali/classes12/l51/t0.smali",
+          "lines": [
+            2308,
+            2354
+          ]
+        },
+        {
+          "path": "smali/classes12/l51/j.smali",
+          "lines": [
+            1537,
+            1577
+          ],
+          "descriptor": "Ll51/j;->onSceneEnd(IILjava/lang/String;Lcom/tencent/mm/modelbase/m1;)V"
+        }
+      ]
+    },
+    {
+      "id": "completion-is-working-row-and-file",
+      "confidence": "direct_dex_dataflow",
+      "statement": "宿主b0.l()要求totalLen非0且offset==totalLen；t0.I把实际工作行m更新回库。普通模式查当前row，原图模式查reserved1关联parent，并校验实际文件可读及字节数；不能只以任务提交成功、路径非空、缩略图存在或收到行compressType作为完成证据。",
+      "evidence": [
+        {
+          "path": "smali/classes12/l51/b0.smali",
+          "lines": [
+            947,
+            966
+          ],
+          "descriptor": "Ll51/b0;->l()Z"
+        },
+        {
+          "path": "smali/classes12/l51/t0.smali",
+          "lines": [
+            1758,
+            1773
+          ],
+          "descriptor": "Ll51/t0;->I(Ll51/b0;III[B)Z"
+        },
+        {
+          "path": "smali/classes12/l51/t0.smali",
+          "lines": [
+            2308,
+            2319
+          ]
+        },
+        {
+          "path": "smali/classes12/l51/b0.smali",
+          "lines": [
+            546,
+            580
+          ]
+        }
+      ]
+    }
+  ],
+  "constructor": {
+    "descriptor": "Ll51/t0;-><init>(JJLjava/lang/String;ILcom/tencent/mm/modelbase/v0;I)V",
+    "access_flags": [
+      "public",
+      "constructor"
+    ],
+    "static": false,
+    "argument_indices_zero_based": [
+      {
+        "index": 0,
+        "type": "long",
+        "meaning": "received ImgInfo2.id, not message.msgId or HD parent id"
+      },
+      {
+        "index": 1,
+        "type": "long",
+        "meaning": "local message.msgId"
+      },
+      {
+        "index": 2,
+        "type": "String",
+        "meaning": "message.talker"
+      },
+      {
+        "index": 3,
+        "type": "int",
+        "meaning": "compress 0=current received row; 1=reserved1 linked HD row"
+      },
+      {
+        "index": 4,
+        "type": "com.tencent.mm.modelbase.v0",
+        "meaning": "progress listener S(offset,totalLen,scene)"
+      },
+      {
+        "index": 5,
+        "type": "int",
+        "meaning": "input overwritten at first const-string p8; original integer not used in this sample"
+      }
+    ],
+    "original_parameter_indices_correct": true,
+    "fault_is_unconditional_original_mode_without_parent": true
+  },
+  "xml_parser": {
+    "verified_owner": "Lh95/a;",
+    "xml_container_owner": "Lh95/d;",
+    "hdlength": {
+      "schema_index_hex": "0xe",
+      "schema_lines": [
+        188,
+        196
+      ],
+      "getter": "Lh95/a;->r()J",
+      "getter_lines": [
+        1159,
+        1170
+      ]
+    },
+    "tphdlength": {
+      "schema_index_hex": "0x1b",
+      "schema_lines": [
+        318,
+        326
+      ],
+      "getter": "Lh95/a;->z()J",
+      "getter_lines": [
+        1303,
+        1314
+      ]
+    },
+    "gallery_reference": {
+      "descriptor": "Lcom/tencent/mm/ui/chatting/gallery/ImageGalleryUI;->m8(Ll51/b0;)I",
+      "path": "smali/classes4/com/tencent/mm/ui/chatting/gallery/ImageGalleryUI.smali",
+      "lines": [
+        20200,
+        20261
+      ],
+      "semantics": "parse same row XML hdlength, fallback tphdlength when hdlength is zero; malformed XML returns -1"
+    },
+    "m11_serverlen_mapping_complete": false,
+    "m11_note": "l51.m11 requested export did not exist; pc5.m11 is unrelated FinderContact/recommendReason protobuf. No assertion is made that an unqualified m11 or serverlen accessor was mapped.",
+    "no_hd_evidence_does_not_prove_server_has_no_hd": true,
+    "gallery_normal_download_selector_fully_traced": false
+  },
+  "repair_guidance": [
+    "The current minimal native guard checks only parentId<=0 or parentId==imageId before mode1 submission; it does not add a separate parent-row existence check. The reserved1=0 to scene.m=0 failure is directly proven; self-link is rejected as invalid linkage but does not itself resolve scene id0.",
+    "A dangling positive parentId remains a separate possible failure path; no claim is made that the current guard detects it. Existing metadata-based CDN retrieval can proceed independently, without treating zero parent length as proof that a parent row is absent.",
+    "When all available metadata for this exact message contains no independent HD evidence and there is a positive explicit normal payload length, request mode0 and certify the exact received row's complete payload and file, not a thumbnail.",
+    "If HD metadata exists but the parent is missing, use the existing validated HD CDN path or report missing original state; do not silently mark mode0 as HD.",
+    "Maintain bounded waiting and cancellation, but fix mode/resource identity rather than increasing timeout.",
+    "Prefer truthful label 完整接收图 or 本消息未提供独立原图; missing metadata alone does not establish that the sender never uploaded an original.",
+    "Do not replay the full inbound message parser or fabricate ImgInfo2 rows to initialize a parent."
+  ],
+  "validation": {
+    "device_execution": false,
+    "hash_validation": "passed: exact APK, four related DEX and sixteen selected Smali",
+    "static_assertions": "passed: constructor mode and row, missing-parent failure, XML/CDN modes, parent creation, callback semantics, completion predicate and gallery length parser",
+    "command": "python -B hc-quote-image-fix/evidence/verify_received_image_evidence.py",
+    "first_export_incomplete_request": "l51.m11 was absent; requested j/t0 were exported and hash-verified; subsequent targeted exports completed successfully"
+  },
+  "dex_sha256": [
+    {
+      "entry": "classes.dex",
+      "sha256": "f7794d11eddc225135544e0963e0ae385ba52d8e0e77bd9851ea9b142d50a269"
+    },
+    {
+      "entry": "classes11.dex",
+      "sha256": "25e427d13ba8917bf1a523f1289fbc9f6f0ecf77b470306eace2c36926ebd7e8"
+    },
+    {
+      "entry": "classes12.dex",
+      "sha256": "718d9c9bba0ed0fad76ae8bcc35e4fd283c39a5dd7de4f3b5610e4306a8e3fcb"
+    },
+    {
+      "entry": "classes4.dex",
+      "sha256": "7f35fd044aacab6eddb7cab2a0fd04a98c8af4907ec827b324ca149a139ff70d"
+    }
+  ],
+  "smali_sha256": [
+    {
+      "dex": "classes12.dex",
+      "descriptor": "Ll51/j;",
+      "path": "smali/classes12/l51/j.smali",
+      "sha256": "bef507ba6da07618d9ff67e4bf95f62dfefdddc28139109262e3031bd3508c36"
+    },
+    {
+      "dex": "classes12.dex",
+      "descriptor": "Ll51/t0;",
+      "path": "smali/classes12/l51/t0.smali",
+      "sha256": "281ba6e888e48ef905b0b72e6be28327582f4b40090a3aaae68a6706388fef31"
+    },
+    {
+      "dex": "classes.dex",
+      "descriptor": "Lpc5/m11;",
+      "path": "smali/classes/pc5/m11.smali",
+      "sha256": "af897ccbefbed5092be3576dd28065c577cbe73b8814f9b2fe804f3b2ed51a9a"
+    },
+    {
+      "dex": "classes11.dex",
+      "descriptor": "Lcom/tencent/mm/modelbase/v0;",
+      "path": "smali/classes11/com/tencent/mm/modelbase/v0.smali",
+      "sha256": "6d8963f16b07f61f1914b3fe3ecf8e4dbbaafec02403f88416b3c28986a2007c"
+    },
+    {
+      "dex": "classes12.dex",
+      "descriptor": "Ll51/b0;",
+      "path": "smali/classes12/l51/b0.smali",
+      "sha256": "b70cb84418ad27652b65841134bd9ad961b633bc78c8df4d5c20708c41361ac4"
+    },
+    {
+      "dex": "classes12.dex",
+      "descriptor": "Ll51/b1;",
+      "path": "smali/classes12/l51/b1.smali",
+      "sha256": "b59790d4b88c3c8a401dd6693ccba14d8180c7ffa2fcc3dd6d3a767091fcdcf6"
+    },
+    {
+      "dex": "classes12.dex",
+      "descriptor": "Ll51/h;",
+      "path": "smali/classes12/l51/h.smali",
+      "sha256": "4e97de588e0b12323a6e44a31b3b69175591f9e6168b7b7dce03c1cd9f9af856"
+    },
+    {
+      "dex": "classes12.dex",
+      "descriptor": "Ll51/i;",
+      "path": "smali/classes12/l51/i.smali",
+      "sha256": "9b01c4bb93eaf11f1aa7e459b89146ba79eb7417107fe94569c3a05f9b446741"
+    },
+    {
+      "dex": "classes12.dex",
+      "descriptor": "Ll51/v0;",
+      "path": "smali/classes12/l51/v0.smali",
+      "sha256": "cab528a1382070dafa8b4b8ec815be7355a82322db09903f22c9b3e9545fefe0"
+    },
+    {
+      "dex": "classes12.dex",
+      "descriptor": "Ll51/l0;",
+      "path": "smali/classes12/l51/l0.smali",
+      "sha256": "15d20f2c872bcf233ba2fa3696c2d030d61c3bdc64ca0eee1cf94615779c3e3e"
+    },
+    {
+      "dex": "classes4.dex",
+      "descriptor": "Lcom/tencent/mm/ui/chatting/gallery/ImageGalleryUI;",
+      "path": "smali/classes4/com/tencent/mm/ui/chatting/gallery/ImageGalleryUI.smali",
+      "sha256": "178f825673e12f7de69eb46ad8e74642d205f25efe8db0ed9012e64d29f5c340"
+    },
+    {
+      "dex": "classes12.dex",
+      "descriptor": "Lh95/a;",
+      "path": "smali/classes12/h95/a.smali",
+      "sha256": "e33a98b2e1e6dced5e7f88931e9fe4f0e059da3cee7615ee51ecf087bd754ec7"
+    },
+    {
+      "dex": "classes12.dex",
+      "descriptor": "Lh95/d;",
+      "path": "smali/classes12/h95/d.smali",
+      "sha256": "5881dfc8f00aa1a7e765e57c8b1b4bd409fee6bc839f5f269902a182c8915b9e"
+    },
+    {
+      "dex": "classes12.dex",
+      "descriptor": "Ll51/m0;",
+      "path": "smali/classes12/l51/m0.smali",
+      "sha256": "43954790dc428b07c6e36d5ccff99335d52a637198c086f7049c78cc9357c9af"
+    },
+    {
+      "dex": "classes12.dex",
+      "descriptor": "Ll51/t0$$a;",
+      "path": "smali/classes12/l51/t0$$a.smali",
+      "sha256": "b823daa79dd6f1dea0b0b2915ebfde0c33b89e7353bd5a6ffa650d321fb0f216"
+    },
+    {
+      "dex": "classes12.dex",
+      "descriptor": "Ll51/u0;",
+      "path": "smali/classes12/l51/u0.smali",
+      "sha256": "a22723e5349b736a8aeab8c90e4a1580c152c2efd2373eed4714e291d01382e8"
+    }
+  ]
+}

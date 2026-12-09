@@ -57,6 +57,8 @@ class WeChatImageApi {
     @Volatile var bestPath=""
     var nativeReady=false
     var nativeSubmit=true
+    var nativeParentGuard=false
+    val nativeAcceptedRequests=CopyOnWriteArrayList<WeChatMessage>()
     @Volatile var nativeLength=0L
     @Volatile var nativeInfo:ImageDownloadInfo?=null
     class ImageSourceInfo(val originalPath:String,val normalPath:String,val secondaryPath:String,
@@ -101,7 +103,10 @@ class WeChatImageApi {
     fun downloadForMessage(message:WeChatMessage,requireOriginal:Boolean=true):Boolean {
         nativeRequests+=message;nativeModes+=requireOriginal;nativeSubmitted.countDown()
         nativeOriginalError?.let { throw it }
-        nativeBeforeDownload?.invoke();nativeOriginalBeforeDownload?.invoke();return nativeOriginalSubmit ?: nativeSubmit
+        if(nativeParentGuard && requireOriginal && (nativeInfo?.originalId ?: 0L)<=0) return false
+        val accepted=nativeOriginalSubmit ?: nativeSubmit
+        if(accepted) { nativeAcceptedRequests+=message;nativeBeforeDownload?.invoke();nativeOriginalBeforeDownload?.invoke() }
+        return accepted
     }
     fun downloadNormalForMessage(message:WeChatMessage):Boolean {
         nativeRequests+=message;nativeModes+=false;nativeNormalSubmitted.countDown()
@@ -185,7 +190,7 @@ class WeChatImageApi {
     fun completeWithFile(file:File,index:Int=0) { callbacks[index].onSuccess(file) }
     fun reset() {
         bestPath="";tokenPath="";originalTokenPath="";originalTokenCalls=0;beforeOriginalToken=null;bestCalls=0;tokenCalls=0;canDownload=true;downloadReadyCalls=0
-        nativeReady=false;nativeSubmit=true;nativeLength=0L;nativeInfo=null;nativeBeforeDownload=null
+        nativeReady=false;nativeSubmit=true;nativeParentGuard=false;nativeAcceptedRequests.clear();nativeLength=0L;nativeInfo=null;nativeBeforeDownload=null
         sourceInfo=null;sourceInfoCalls.set(0);sourceInfoMessages.clear();beforeSourceInfo=null
         beforeNativeStatus=null;nativeOriginalSubmit=null;nativeNormalSubmit=null
         nativeOriginalBeforeDownload=null;nativeNormalBeforeDownload=null;nativeOriginalError=null;nativeNormalError=null

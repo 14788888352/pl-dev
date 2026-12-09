@@ -2,8 +2,10 @@
 
 No Gradle, dependency downloads or Android execution. The deterministic decoder test
 uses BitmapFactory/Handler doubles; geometry, edit/send/generation/lifecycle policy
-run from the exact production Kotlin. Dialog/Canvas/ValueAnimator signatures compile
-against the existing Android platform JAR. No screenshot or device result is claimed.
+and extracted progress-binding blocks run from the exact production Kotlin. The
+progress matrix records visibility/text commands, not native drawable frames.
+Dialog/Canvas/ProgressBar/ValueAnimator signatures compile against the existing
+Android platform JAR. No screenshot or device result is claimed.
 """
 from __future__ import annotations
 
@@ -198,6 +200,102 @@ fun main(args:Array<String>){
 }
 '''
 
+PROGRESS_MAIN = r'''package t.mma.hooks.items.quoteai
+import java.io.File
+private object View {const val VISIBLE=0;const val INVISIBLE=4;const val GONE=8}
+private class TextDouble {var text=""}
+private class IndicatorDouble {var visibility=View.GONE}
+private class ProgressHarness(initial:QuoteAiTaskSnapshot) {
+ val state=QuoteAiPanelState(initial)
+ private val progress=TextDouble()
+ private val busyIndicator=IndicatorDouble()
+ private var ownerStarted=true
+ private var disposed=false
+ val text get()=progress.text
+ val visibility get()=busyIndicator.visibility
+ fun bind(){bindProgress()}
+ fun owner(started:Boolean){setOwnerStarted(started)}
+ fun dispose(){disposed=true;updateBusyIndicator()}
+ /*PRODUCTION_PROGRESS_METHODS*/
+ companion object {
+ /*PRODUCTION_PHASE_TEXT*/
+ }
+}
+fun main(args:Array<String>){
+ var checks=0
+ fun expect(value:Boolean,label:String){check(value){label};checks++}
+ val directory=File(args[0]).apply{mkdirs()}
+ val original=File(directory,"original").apply{writeText("quoted source")}
+ val result=File(directory,"result").apply{writeText("new image")}
+ val base=QuoteAiTaskSnapshot("progress",description="问题")
+ val modes=listOf("text" to base,"image recognition" to base.copy(originalImage=original),
+  "image edit" to base.copy(imageTask=true,originalImage=original),
+  "image generation" to base.copy(imageTask=true,generationMode=true))
+ val busyPhases=setOf(QuoteAiTaskPhase.PREPARING,QuoteAiTaskPhase.CONNECTING,
+  QuoteAiTaskPhase.WORKING,QuoteAiTaskPhase.DOWNLOADING,QuoteAiTaskPhase.SENDING)
+ val fallbacks=mapOf(QuoteAiTaskPhase.PREPARING to "准备中",QuoteAiTaskPhase.CONNECTING to "正在连接 AI",
+  QuoteAiTaskPhase.WORKING to "处理中",QuoteAiTaskPhase.DOWNLOADING to "正在下载结果",
+  QuoteAiTaskPhase.READY to "已完成，可编辑或发送",QuoteAiTaskPhase.SENDING to "正在发送",
+  QuoteAiTaskPhase.FAILED to "任务失败",QuoteAiTaskPhase.CANCELLED to "已取消",QuoteAiTaskPhase.SENT to "已发送")
+ for((mode,snapshot) in modes)for(phase in QuoteAiTaskPhase.entries){
+  val busy=phase in busyPhases
+  val label="$mode/$phase"
+  val actualText="实际阶段 · $label"
+  val ui=ProgressHarness(snapshot.copy(phase=phase,progressText=actualText))
+  ui.bind()
+  expect(ui.text==actualText,"snapshot progress preserved: $label")
+  expect(ui.visibility==if(busy)View.VISIBLE else View.GONE,"foreground visibility: $label")
+  ui.owner(false)
+  expect(ui.visibility==if(busy)View.INVISIBLE else View.GONE,"stopped owner pauses slot: $label")
+  expect(ui.text==actualText,"background retains actual stage: $label")
+  ui.bind()
+  expect(ui.visibility==if(busy)View.INVISIBLE else View.GONE,"background progress cannot restart indicator: $label")
+  ui.owner(true)
+  expect(ui.visibility==if(busy)View.VISIBLE else View.GONE,"started owner restores current phase: $label")
+  ui.dispose();expect(ui.visibility==View.GONE,"dispose hides even busy indicator: $label")
+  ui.owner(true);ui.bind();expect(ui.visibility==View.GONE,"late bind/start cannot revive disposed indicator: $label")
+  val fallback=ProgressHarness(snapshot.copy(phase=phase,progressText=""));fallback.bind()
+  expect(fallback.text==fallbacks[phase],"blank progress uses real phase: $label")
+ }
+ val send=ProgressHarness(base.copy(phase=QuoteAiTaskPhase.READY,resultText="edited",progressText="确认后发送"))
+ send.bind();expect(send.visibility==View.GONE,"READY has no waiting animation")
+ expect(send.state.beginSend(false),"optimistic send admitted");send.bind()
+ expect(send.visibility==View.VISIBLE&&send.text=="确认后发送","send click animates before runtime SENDING without invented progress")
+ send.owner(false);expect(send.visibility==View.INVISIBLE,"optimistic send pauses in background")
+ send.owner(true);expect(send.visibility==View.VISIBLE,"optimistic send resumes")
+ send.state.sendRejected();send.bind();expect(send.visibility==View.GONE,"rejected send stops animation")
+ val ui=ProgressHarness(base.copy(imageTask=true,phase=QuoteAiTaskPhase.READY,originalImage=original,
+  resultImages=listOf(result),progressText="任务完成，可确认后发送"))
+ expect(ui.state.expandPrompt(),"expand re-draw description");ui.bind()
+ expect(ui.text=="填写描述后点击生图"&&ui.visibility==View.GONE,"expanded prompt is idle")
+ expect(ui.state.beginGeneration("重绘"),"generation admitted");ui.bind()
+ expect(ui.text=="准备生成新图"&&ui.visibility==View.VISIBLE,"generation click immediately animates")
+ ui.state.generationRejected();ui.bind();expect(ui.visibility==View.GONE,"generation startup failure stops waiting")
+ expect(ui.state.beginGeneration("重试"),"generation retry admitted")
+ expect(ui.state.accept(ui.state.snapshot.copy(revision=1,phase=QuoteAiTaskPhase.CONNECTING,
+  resultImages=emptyList(),progressText="连接模型")),"new generation revision accepted");ui.bind()
+ expect(ui.text=="连接模型"&&ui.visibility==View.VISIBLE,"new revision uses runtime progress")
+ expect(!ui.state.accept(base.copy(revision=0,phase=QuoteAiTaskPhase.FAILED)),"old revision ignored");ui.bind()
+ expect(ui.text=="连接模型"&&ui.visibility==View.VISIBLE,"old failure cannot stop current indicator")
+ ui.owner(false)
+ expect(ui.state.accept(ui.state.snapshot.copy(phase=QuoteAiTaskPhase.READY,resultImages=listOf(result),
+  progressText="任务完成，可确认后发送")),"completion accepted while backgrounded");ui.bind()
+ expect(ui.visibility==View.GONE,"background completion clears waiting slot")
+ ui.owner(true);expect(ui.visibility==View.GONE,"return to completed task stays idle")
+ println("PASS extracted production progress binding: $checks assertions; 4 task modes x all 9 phases; snapshot text/fallback; busy visibility; owner stop/start; dispose guard; optimistic send; redraw/retry; stale revision and background completion")
+ println("Boundary: text/visibility commands executed verbatim with minimal doubles; native ProgressBar attach/detach/window animation frames require Android runtime, not simulated here")
+}
+'''
+
+
+def progress_harness() -> str:
+    panel = (BASE / "QuoteAiTaskPanel.kt").read_text(encoding="utf-8")
+    methods = panel[panel.index("    private fun bindProgress()"):panel.index("    private fun updateSendButton()")]
+    phase = panel[panel.index("        private fun phaseText("):panel.rindex("\n    }\n}")]
+    assert "updateBusyIndicator()" in methods and "ownerStarted" in methods and "disposed" in methods
+    return PROGRESS_MAIN.replace(" /*PRODUCTION_PROGRESS_METHODS*/", methods).replace(" /*PRODUCTION_PHASE_TEXT*/", phase)
+
+
 DECODER_STUBS = {
     "Bitmap.kt": r'''package android.graphics
 class Bitmap(val tag:String) {
@@ -347,6 +445,25 @@ def source_contracts() -> None:
     assert "setOnApplyWindowInsetsListener" in panel and "textAlignment = View.TEXT_ALIGNMENT_CENTER" in panel
     assert "setBackgroundBlurRadius" not in panel
     assert "onActivityDestroyed" in panel and "unregisterActivityLifecycleCallbacks" in panel
+    assert "android.R.attr.progressBarStyleSmall" in panel and "progressBarStyleHorizontal" not in panel
+    assert "isIndeterminate = true" in panel and "indeterminateTintList = ColorStateList.valueOf" in panel
+    assert "setPadding(dp(3), dp(3), dp(3), dp(3))" in panel
+    assert "importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO" in panel
+    assert "progress.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE" in panel
+    assert "progress.setHorizontallyScrolling(false)" in panel
+    assert "progressRow.orientation = LinearLayout.HORIZONTAL" in panel
+    assert "progressRow.gravity = Gravity.CENTER_VERTICAL" in panel
+    assert "progressRow.addView(busyIndicator, LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(8) })" in panel
+    assert "progressRow.addView(progress, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))" in panel
+    assert panel.index("content.addView(progressRow, row(top = 12))") < panel.index("content.addView(imageSection")
+    binding = panel[panel.index("    private fun bindCurrent()"):panel.index("    private fun bindProgress()")]
+    assert binding.index("bindProgress()") < binding.index("\n        if (task.imageTask) {")
+    assert "override fun onActivityStarted(started: Activity) { if (started === activity) setOwnerStarted(true) }" in panel
+    assert "override fun onActivityStopped(stopped: Activity) { if (stopped === activity) setOwnerStarted(false) }" in panel
+    disposal = panel[panel.index("    private fun dispose()"):panel.index("    private fun hideKeyboard()")]
+    assert disposal.index("disposed = true") < disposal.index("updateBusyIndicator()") < disposal.index("unregisterActivityLifecycleCallbacks")
+    # Native ProgressBar owns attach/window/drawable animation; the panel only gates visibility.
+    assert "ValueAnimator" not in panel and "postDelayed" not in panel and "clearAnimation" not in panel
     assert "generateToggle.visibility = if (state.canDescribeNewImage) View.VISIBLE else View.GONE" in panel
     assert "compare.clearPreviews()" not in panel
     assert panel.index("content.addView(saveButton") < panel.index("content.addView(bottom")
@@ -369,7 +486,7 @@ def run_regression() -> None:
     android = sdk_path()
     with zipfile.ZipFile(android) as archive:
         for required in ("android/app/Dialog.class", "android/graphics/Canvas.class", "android/animation/ValueAnimator.class",
-                         "android/graphics/BitmapFactory.class", "android/view/Window.class"):
+                         "android/graphics/BitmapFactory.class", "android/view/Window.class", "android/widget/ProgressBar.class"):
             assert required in archive.namelist(), required
     temp_root = Path(os.environ.get("HCHAT_TEST_TMP", str(REPO.parent.parent)))
     with tempfile.TemporaryDirectory(prefix="qpanel-", dir=temp_root) as td:
@@ -379,6 +496,10 @@ def run_regression() -> None:
         logic = compile_kotlin(java, lib, std, temp / "logic", [state, policy], {"Result.kt": RESULT, "Main.kt": LOGIC_MAIN})
         subprocess.run([java, "-cp", os.pathsep.join(map(str, [logic, std])), "t.mma.hooks.items.quoteai.MainKt",
                         str(temp / "data")], check=True, timeout=25)
+        progress = compile_kotlin(java, lib, std, temp / "progress", [state, policy],
+                                  {"Result.kt": RESULT, "Main.kt": progress_harness()})
+        subprocess.run([java, "-Dfile.encoding=UTF-8", "-cp", os.pathsep.join(map(str, [progress, std])),
+                        "t.mma.hooks.items.quoteai.MainKt", str(temp / "progress-data")], check=True, timeout=25)
         decoder = compile_kotlin(java, lib, std, temp / "decode", [state, policy, BASE / "QuoteAiPanelBitmaps.kt"],
                                  DECODER_STUBS | {"Result.kt": RESULT, "Log.kt": LOG, "Main.kt": DECODER_MAIN})
         subprocess.run([java, "-cp", os.pathsep.join(map(str, [decoder, std])), "t.mma.hooks.items.quoteai.MainKt",
@@ -390,8 +511,8 @@ def run_regression() -> None:
             assert (sdk / "t/mma/hooks/items/quoteai" / (name + ".class")).is_file(), name
         subprocess.run([java, "-Dfile.encoding=UTF-8", "-cp", os.pathsep.join(map(str, [sdk, std, android])),
                         "t.mma.hooks.items.quoteai.QualityMainKt", str(temp / "quality-data")], check=True, timeout=25)
-    print("PASS panel real-Android SDK typecheck: TaskPanel/CompareView/Bitmaps/production policy + TaskState; Dialog, Canvas clipping, touch/accessibility, ValueAnimator, window, Activity lifecycle and EditText APIs")
-    print("Boundary: executable production policy/decoder tests use deterministic BitmapFactory/Handler doubles; SDK UI signatures are real; no Gradle, APK, R8, software screenshot or device run")
+    print("PASS panel real-Android SDK typecheck: TaskPanel/CompareView/Bitmaps/production policy + TaskState; circular ProgressBar/status row, Dialog, Canvas clipping, touch/accessibility, ValueAnimator, window, Activity lifecycle and EditText APIs")
+    print("Boundary: executable production policy/decoder/progress-binding tests use deterministic doubles; SDK UI signatures are real; native ProgressBar animation/attachment/window frames are not executed; no Gradle, APK, R8, software screenshot or device run")
 
 
 def main() -> None:

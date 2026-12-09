@@ -87,8 +87,9 @@ private fun finalProgress(progress: List<String>, label: String, data: ByteArray
     eq(progress.filter { it.startsWith("源图：") }, listOf("源图：$label · ${width}×${height} · ${(data.size + 1023) / 1024}KB"), "one final source quality/dimensions/ceil-KB report")
 }
 private fun noThumb() = expect(api.requests.none { it.type == 3 }, "thumbnail CDN fileType=3 is never submitted")
-private fun incomingFailure(message: WeChatMessage, output: File = directory(), timeoutMillis: Long = 500): Throwable {
-    val error = runCatching { received(message, output, timeoutMillis = timeoutMillis) }.exceptionOrNull()
+private fun incomingFailure(message: WeChatMessage, output: File = directory(), timeoutMillis: Long = 500,
+    quotedContent: String = ""): Throwable {
+    val error = runCatching { received(message, output, timeoutMillis = timeoutMillis, quotedContent = quotedContent) }.exceptionOrNull()
     expect(error is IOException, "incoming missing/invalid complete image fails with IO: $error")
     expect(output.listFiles().orEmpty().isEmpty(), "incoming failure removes every owned task file")
     noThumb()
@@ -546,11 +547,15 @@ fun main(args: Array<String>) {
         incomingFailure(msg(send = 0, hd = 0, big = "", mid = "", key = ""))
         bytes(host, thumbnail)
     }
-    test("incoming known normal with same HD encoded length is never HD", filter) {
+    test("incoming own row exact independent HD length works without parent", filter) {
         val host = file(original); api.bestPath = host.absolutePath
         api.sourceInfo = sourceInfo(normalPath = host.absolutePath)
-        api.failingUrls += "original-cdn"
-        incomingFailure(msg(send = 0, normal = original.size)); bytes(host)
+        api.nativeInfo = ImageDownloadInfo(17, 0, original.size.toLong(), original.size.toLong(), 0, 0)
+        val progress = mutableListOf<String>()
+        bytes(received(msg(send = 0, normal = original.size), progress = progress::add)); bytes(host)
+        eq(api.requests.size, 0, "independent hdlength authenticates own row without a parent or CDN")
+        eq(api.nativeRequests.size, 0, "cache hit is independent of native installer")
+        finalProgress(progress, "高清原图")
     }
     test("incoming message thumbnail token both bool branches are excluded", filter) {
         val host = file(original); api.bestPath = host.absolutePath
@@ -584,10 +589,224 @@ fun main(args: Array<String>) {
         bytes(prepare(msg(send = 0, path = "vfs://HD")))
         eq(api.requests.size, 0, "verified VFS HD avoids network")
     }
-    test("incoming stale first quoted path does not hide later original", filter) {
+    test("incoming stale first quoted path does not hide later exact HD", filter) {
         val host = file(original)
         bytes(prepare(msg(send = 0, path = "missing-token"), quotedContent = "<img imgpath='missing'/><img imgpath='${host.absolutePath}'/>"))
-        eq(api.requests.single().type, 1, "unproven quote paths cannot replace real original download")
+        eq(api.requests.size, 0, "identity-checked quoted path with independent hdlength avoids CDN")
+    }
+    test("incoming no parent secondary image2 path matches independent hdlength", filter) {
+        val host = file(original)
+        api.sourceInfo = sourceInfo(secondaryPath = "secondary-original")
+        api.storagePaths["secondary-original"] = host.absolutePath
+        api.canDownload = false
+        bytes(prepare(msg(send = 0, big = "", mid = "", key = "")))
+        eq(api.requests.size, 0, "secondary current-row source needs no HD parent")
+    }
+    test("incoming no parent direct and VFS message paths match independent hdlength", filter) {
+        val host = file(original)
+        api.canDownload = false
+        for (path in listOf(host.absolutePath, "vfs://unparented-HD")) {
+            api.vfsPaths["vfs://unparented-HD"] = host.absolutePath
+            bytes(prepare(msg(send = 0, path = path, big = "", mid = "", key = "")))
+        }
+        eq(api.nativeRequests.size, 0, "path cache works before native installer")
+        eq(api.tokenCalls, 0, "generic preview resolver remains unused")
+    }
+    test("incoming no parent raw token only uses independently validated branch", filter) {
+        val host = file(original)
+        api.originalTokenPaths["selected-original"] = host.absolutePath
+        api.normalTokenPaths["selected-original"] = file(thumbnail).absolutePath
+        api.canDownload = false
+        bytes(prepare(msg(send = 0, path = "selected-original", big = "", mid = "", key = "")))
+        expect("selected-original" in api.tokenRequests, "selected original token resolved")
+        expect(api.imageTokenModes.none { !it }, "normal token branch excluded for selected source")
+    }
+    test("incoming no parent rejected native still observes external same row HD", filter) {
+        val host = file(thumbnail)
+        api.nativeReady = true; api.nativeParentGuard = true; api.pending = true
+        api.sourceInfo = sourceInfo(normalPath = host.absolutePath)
+        api.nativeInfo = ImageDownloadInfo(17, 0, 1, original.size.toLong(), 0, 0)
+        api.nativeOriginalBeforeDownload = { error("guarded original request must never execute scene side effects") }
+        api.beforeSourceInfo = { call -> if (call >= 5) {
+            // Independent host/cache producer, not an effect of the rejected module scene.
+            host.writeBytes(original)
+            api.nativeInfo = ImageDownloadInfo(17, 0, original.size.toLong(), original.size.toLong(), 0, 0)
+        } }
+        val output = directory()
+        bytes(prepare(msg(send = 0), output))
+        eq(api.nativeModes.toList(), listOf(true), "original request attempted without inventing a normal request")
+        eq(api.nativeAcceptedRequests.size, 0, "parent zero admits no native scene or side effects")
+        eq(api.requests.size, 1, "real original CDN keeps one shared wait active")
+        api.completeLate(original)
+        eq(output.listFiles().orEmpty().size, 1, "native rejected cache winner cleans late CDN target")
+    }
+    test("incoming group member prefix preserves original tuple and current row cache", filter) {
+        val host = file(original)
+        val base = msg(send = 0, path = host.absolutePath, big = "", mid = "", key = "")
+        val grouped = WeChatMessage(base.msgId, base.msgSvrId, 3, 2, 0, 1, base.talker,
+            "other-member:\n${base.content}", base.imagePath, "", "", 0)
+        api.canDownload = false
+        bytes(prepare(grouped))
+        eq(grouped.sendTalker(), "other-member", "actual group member retained")
+        eq(grouped.getImageMsg()?.bigLength, original.size, "member prefix removed before image XML parsing")
+    }
+    test("incoming same thumbnail encoded length never authenticates own row HD", filter) {
+        val host = file(original)
+        api.sourceInfo = sourceInfo(normalPath = host.absolutePath)
+        api.canDownload = false
+        incomingFailure(msg(send = 0, thumbLength = original.size))
+        bytes(host)
+    }
+    test("incoming no parent corrupt own row falls through to real CDN original", filter) {
+        val damaged = original.copyOf(); java.util.Arrays.fill(damaged, 41, damaged.size, 0.toByte())
+        val host = file(damaged)
+        api.sourceInfo = sourceInfo(normalPath = host.absolutePath)
+        bytes(prepare(msg(send = 0)))
+        eq(api.requests.single().type, 1, "exact length still requires real sampled decode")
+    }
+    test("incoming credentials never mix primary URL with quote AES or length", filter) {
+        val primary = msg(send = 0, big = "stored-HD", mid = "", key = "", hd = 0)
+        val quote = metadata(big = "quoted-HD", key = "quoted-aes", hd = original.size)
+        bytes(prepare(primary, quotedContent = quote))
+        val request = api.requests.single()
+        eq(request.url, "quoted-HD", "complete fallback document selected as a whole")
+        eq(request.key, "quoted-aes", "AES belongs to selected URL document")
+        eq(request.length, original.size, "length belongs to selected URL document")
+    }
+    test("incoming credentials never fill missing tuple fields from another document", filter) {
+        api.canDownload = true
+        incomingFailure(msg(send = 0, big = "stored-HD", mid = "", key = ""),
+            quotedContent = metadata(key = "quote-only-aes", hd = original.size))
+        eq(api.requests.size, 0, "split URL and AES never submit a fabricated CDN request")
+    }
+    test("incoming CDN documents keep independent known and unknown HD lengths", filter) {
+        val primary = msg(send = 0, big = "unknown-HD", mid = "", hd = 0)
+        // Two full ImageIO payloads can outlive the short fixture budget under concurrent JVMs.
+        // Production still uses its unchanged 45s limit; only this success fixture gets 5s.
+        bytes(prepare(primary, quotedContent = metadata(big = "known-HD", key = "known-key", hd = original.size), timeoutMillis = 5_000))
+        eq(api.requests.map { it.url to it.length }, listOf("unknown-HD" to 0, "known-HD" to original.size),
+            "quote length never leaks onto stored URL")
+    }
+    test("incoming normal only complete own row succeeds with honest quality", filter) {
+        val host = file(original)
+        api.sourceInfo = sourceInfo(normalPath = host.absolutePath)
+        api.nativeInfo = ImageDownloadInfo(17, 0, original.size.toLong(), original.size.toLong(), 0, 0)
+        api.canDownload = false
+        val progress = mutableListOf<String>()
+        bytes(received(msg(send = 0, big = "", hd = 0, normal = original.size), progress = progress::add))
+        finalProgress(progress, "完整接收图（当前无独立高清版本）")
+        eq(api.requests.size, 0, "complete received cache avoids nonexistent original request")
+        eq(api.nativeRequests.size, 0, "complete cache works before native installer")
+    }
+    test("incoming normal only native mode zero fills same received row", filter) {
+        val host = file(thumbnail)
+        api.nativeReady = true; api.canDownload = false
+        api.sourceInfo = sourceInfo(secondaryPath = "received-secondary")
+        api.storagePaths["received-secondary"] = host.absolutePath
+        api.nativeInfo = ImageDownloadInfo(17, 0, 1, original.size.toLong(), 0, 0)
+        api.nativeNormalBeforeDownload = {
+            host.writeBytes(original)
+            api.nativeInfo = ImageDownloadInfo(17, 0, original.size.toLong(), original.size.toLong(), 0, 0)
+        }
+        val progress = mutableListOf<String>()
+        bytes(received(msg(send = 0, big = "", hd = 0, mid = "", key = "", normal = original.size), progress = progress::add))
+        eq(api.nativeModes.toList(), listOf(false), "complete normal receive requests native mode zero")
+        finalProgress(progress, "完整接收图（当前无独立高清版本）")
+    }
+    test("incoming normal partial cache cannot hand off even exact readable bytes", filter) {
+        val host = file(original)
+        api.sourceInfo = sourceInfo(normalPath = host.absolutePath)
+        api.nativeInfo = ImageDownloadInfo(17, 0, 1, original.size.toLong(), 0, 0)
+        api.canDownload = false
+        incomingFailure(msg(send = 0, big = "", hd = 0, mid = "", key = "", normal = original.size))
+        bytes(host)
+    }
+    test("incoming normal mismatched and thumbnail caches stay excluded", filter) {
+        val host = file(thumbnail)
+        api.sourceInfo = sourceInfo(normalPath = host.absolutePath, thumbPath = host.absolutePath)
+        api.nativeInfo = ImageDownloadInfo(17, 0, original.size.toLong(), original.size.toLong(), 0, 0)
+        api.canDownload = false
+        incomingFailure(msg(send = 0, big = "", hd = 0, mid = "", key = "", normal = original.size))
+        bytes(host, thumbnail)
+    }
+    test("incoming normal CDN cannot win after HD metadata appears", filter) {
+        api.beforeRequest = { request -> if (request.type == 2) {
+            api.sourceInfo = sourceInfo(originalMetadata = metadata(big = "new-HD", key = "new-HD-key", hd = original.size))
+        } }
+        api.payloadsByType["medium-cdn" to 2] = thumbnail
+        val progress = mutableListOf<String>()
+        // This upgrade validates two different encoded payloads; do not impose a 1.4s decoder benchmark.
+        bytes(received(msg(send = 0, big = "", hd = 0, normal = thumbnail.size), progress = progress::add, timeoutMillis = 5_000))
+        eq(api.requests.map { it.type }, listOf(2, 1), "new HD evidence upgrades rather than returning old normal")
+        finalProgress(progress, "高清原图")
+    }
+    test("incoming HD parent evidence blocks normal only fallback", filter) {
+        val host = file(original)
+        api.sourceInfo = sourceInfo(normalPath = host.absolutePath)
+        api.nativeInfo = ImageDownloadInfo(17, 29, original.size.toLong(), original.size.toLong(), 1, original.size.toLong())
+        api.canDownload = false
+        incomingFailure(msg(send = 0, big = "", hd = 0, mid = "", key = "", normal = original.size))
+        eq(api.nativeNormalSubmitted.count, 1L, "partial parent never opts into normal fallback")
+    }
+    test("incoming third party HD metadata blocks ordinary receive while parent is late", filter) {
+        val host = file(original)
+        api.sourceInfo = sourceInfo(normalPath = host.absolutePath)
+        api.nativeInfo = ImageDownloadInfo(17, 0, original.size.toLong(), original.size.toLong(), 0, 0)
+        val base = msg(send = 0, big = "", hd = 0, normal = original.size)
+        for (extra in listOf("tphdlength='1234'", "tphdurl='third-party-HD'", "tphdlength='999999999999999999999'")) {
+            val raw = base.content.replace("<img ", "<img $extra ")
+            val message = WeChatMessage(base.msgId, base.msgSvrId, 3, 2, 0, 1, base.talker,
+                "other-member:\n$raw", base.imagePath, "", "", 0)
+            incomingFailure(message)
+        }
+        eq(api.requests.size, 0, "TPHD never reinterprets mid URL as verified original or normal")
+        eq(api.nativeNormalSubmitted.count, 1L, "late TPHD parent never triggers mode zero")
+    }
+    test("incoming late HD evidence invalidates an already pending unknown probe", filter) {
+        api.pending = true
+        api.beforeRequest = {
+            api.sourceInfo = sourceInfo(originalMetadata = "<msg><img tphdlength=\"1234\" /></msg>")
+        }
+        val started = System.nanoTime()
+        val error = incomingFailure(msg(send = 0, big = "", hd = 0, mid = "medium-cdn", key = "aes-secret", normal = 0), timeoutMillis = 1_200)
+        eq(api.requests.map { it.type }, listOf(1), "late HD evidence does not create a normal request")
+        expect(!error.message.orEmpty().contains("超时"), "an ineligible pending probe is not kept alive as a real download")
+        expect((System.nanoTime() - started) / 1_000_000 < 1_000, "invalid pending probe exits without consuming its deadline")
+        api.completeLate(thumbnail)
+        expect(!File(api.requests.single().path).exists(), "late stale probe callback cleans its owned target")
+    }
+    test("incoming late HD evidence rejects an already completed unknown probe before copy", filter) {
+        api.pending = true
+        api.beforeSourceInfo = { call -> if (call >= 4 && api.requests.isNotEmpty()) {
+            api.sourceInfo = sourceInfo(originalMetadata = "<msg><img tphdlength=\"1234\" /></msg>")
+            api.completeLate(thumbnail)
+        } }
+        incomingFailure(msg(send = 0, big = "", hd = 0, mid = "medium-cdn", key = "aes-secret", normal = 0))
+        eq(api.requests.map { it.type }, listOf(1), "old fullsize probe cannot replace newly required HD")
+    }
+    test("incoming HD evidence during probe decode revokes result before handoff", filter) {
+        BitmapFactory.beforeDecodeFile = { _, options -> if (options?.inJustDecodeBounds == false) {
+            api.sourceInfo = sourceInfo(originalMetadata = "<msg><img tphdurl=\"third-party-HD\" /></msg>")
+        } }
+        incomingFailure(msg(send = 0, big = "", hd = 0, mid = "medium-cdn", key = "aes-secret", normal = 0))
+        eq(api.requests.map { it.type }, listOf(1), "decoded probe is discarded when HD metadata arrives")
+    }
+    test("incoming CDN error survives accepted native wait deadline", filter) {
+        api.nativeReady = true; api.downloadError = true
+        api.downloadErrorMessage = "errorCode=-510305 aes-secret original-cdn /private/path"
+        val error = incomingFailure(msg(send = 0), timeoutMillis = 350)
+        expect(error.message.orEmpty().contains("-510305"), "exact CDN error code survives native pending timeout")
+        expect(error.message.orEmpty().contains("缓存仍未完成"), "native accepted is not called completion")
+        expect(!error.message.orEmpty().contains("aes-secret"), "credentials remain redacted")
+    }
+    test("incoming normal source cancellation removes owned snapshot", filter) {
+        val host = file(original)
+        api.sourceInfo = sourceInfo(normalPath = host.absolutePath)
+        api.nativeInfo = ImageDownloadInfo(17, 0, original.size.toLong(), original.size.toLong(), 0, 0)
+        BitmapFactory.beforeDecodeFile = { _, options -> if (options?.inJustDecodeBounds == false) Thread.currentThread().interrupt() }
+        val error = incomingFailure(msg(send = 0, big = "", hd = 0, normal = original.size))
+        expect(error is InterruptedIOException, "normal source decode cancellation propagates")
+        bytes(host)
     }
     test("incoming dynamic parent XML reveals separate original AES and URL", filter) {
         api.nativeReady = true; api.canDownload = true
@@ -617,14 +836,14 @@ fun main(args: Array<String>) {
         incomingFailure(msg(send = 0, hd = 0, big = ""))
         eq(api.requests.map { it.url }, listOf("parent-HD"), "normal fileid never competes with explicit HD")
     }
-    test("incoming mid fileid is requested using FULLSIZE type1 only", filter) {
-        val progress = mutableListOf<String>()
-        bytes(received(msg(send = 0, hd = 0, big = "", normal = thumbnail.size), progress = progress::add))
+    test("incoming normal only CDN uses its complete received resource honestly", filter) {
+        val progress = mutableListOf<String>(); api.payload = thumbnail
+        bytes(received(msg(send = 0, hd = 0, big = "", normal = thumbnail.size), progress = progress::add), thumbnail)
         val request = api.requests.single()
-        eq(request.url, "medium-cdn", "actual fileid reused without URL guessing")
-        eq(request.type, 1, "FULLSIZE rather than normal type2")
-        eq(request.length, 0, "midlength never becomes HD expected length")
-        finalProgress(progress, "完整尺寸图")
+        eq(request.url, "medium-cdn", "actual received fileid reused without URL guessing")
+        eq(request.type, 2, "no original evidence requests complete received type2")
+        eq(request.length, thumbnail.size, "independent same-document normal length")
+        finalProgress(progress, "完整接收图（当前无独立高清版本）", thumbnail, 24, 16)
     }
     test("incoming known HD length remains strict on mid fileid probe", filter) {
         api.payload = thumbnail

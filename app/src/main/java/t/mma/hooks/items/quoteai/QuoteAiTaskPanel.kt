@@ -52,10 +52,13 @@ internal class QuoteAiTaskPanel private constructor(
     private val scroll = BoundedScroll(activity)
     private val title = label("引用问 AI", 21f, true)
     private val description = label("", 15f)
+    private val progressRow = LinearLayout(activity)
     private val progress = label("准备中", 14f)
-    private val busyIndicator = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
+    private val busyIndicator = ProgressBar(activity, null, android.R.attr.progressBarStyleSmall).apply {
         isIndeterminate = true
+        setPadding(dp(3), dp(3), dp(3), dp(3))
         indeterminateTintList = ColorStateList.valueOf(if (dark) 0xffb2c8ed.toInt() else 0xff5378ad.toInt())
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
     private val errorText = label("", 14f)
     private val resultEditor = editor("AI 结果，可编辑后发送", 4)
@@ -79,6 +82,7 @@ internal class QuoteAiTaskPanel private constructor(
     private val sendButton = pill("发送", 0x754d8fdb)
     private var writingEditor = false
     private var registeredLifecycle = false
+    private var ownerStarted = true
     private var disposed = false
     private var lastWidth = 0
     private var lastMaxHeight = 0
@@ -96,10 +100,10 @@ internal class QuoteAiTaskPanel private constructor(
     private val lifecycle = object : Application.ActivityLifecycleCallbacks {
         override fun onActivityDestroyed(destroyed: Activity) { if (destroyed === activity) close() }
         override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
-        override fun onActivityStarted(activity: Activity) = Unit
+        override fun onActivityStarted(started: Activity) { if (started === activity) setOwnerStarted(true) }
         override fun onActivityResumed(activity: Activity) = Unit
         override fun onActivityPaused(activity: Activity) = Unit
-        override fun onActivityStopped(activity: Activity) = Unit
+        override fun onActivityStopped(stopped: Activity) { if (stopped === activity) setOwnerStarted(false) }
         override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
     }
 
@@ -119,8 +123,13 @@ internal class QuoteAiTaskPanel private constructor(
         content.addView(description, row(top = 9))
         progress.setTextColor(if (dark) 0xffb2c8ed.toInt() else 0xff426899.toInt())
         progress.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-        content.addView(progress, row(top = 12))
-        content.addView(busyIndicator, LinearLayout.LayoutParams(-1, dp(5)).apply { topMargin = dp(8) })
+        progress.setHorizontallyScrolling(false)
+        progressRow.orientation = LinearLayout.HORIZONTAL
+        progressRow.gravity = Gravity.CENTER_VERTICAL
+        // A 28dp slot with 3dp padding leaves a 22dp animated circular drawable.
+        progressRow.addView(busyIndicator, LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(8) })
+        progressRow.addView(progress, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        content.addView(progressRow, row(top = 12))
         errorText.setTextColor(if (dark) 0xffffb0b4.toInt() else 0xffad243c.toInt())
         errorText.setTextIsSelectable(true)
         content.addView(errorText, row(top = 9))
@@ -258,12 +267,7 @@ internal class QuoteAiTaskPanel private constructor(
         title.text = if (task.imageTask) "引用问 AI · 图片" else "引用问 AI"
         description.text = task.description
         description.visibility = if (task.description.isBlank()) View.GONE else View.VISIBLE
-        progress.text = when {
-            state.generationRequested -> "准备生成新图"
-            state.previewCleared && state.promptExpanded && task.phase == QuoteAiTaskPhase.READY -> "填写描述后点击生图"
-            else -> task.progressText.ifBlank { phaseText(task.phase) }
-        }
-        busyIndicator.visibility = if (state.busy || state.sendRequested) View.VISIBLE else View.GONE
+        bindProgress()
         errorText.text = task.error
         errorText.visibility = if (task.error.isBlank()) View.GONE else View.VISIBLE
         val isSending = state.sendRequested || task.phase == QuoteAiTaskPhase.SENDING
@@ -299,6 +303,34 @@ internal class QuoteAiTaskPanel private constructor(
         updateSendButton()
         updateSaveButton()
         updateBounds()
+    }
+
+    private fun bindProgress() {
+        val task = state.snapshot
+        progress.text = when {
+            state.generationRequested -> "准备生成新图"
+            state.previewCleared && state.promptExpanded && task.phase == QuoteAiTaskPhase.READY -> "填写描述后点击生图"
+            else -> task.progressText.ifBlank { phaseText(task.phase) }
+        }
+        updateBusyIndicator()
+    }
+
+    /** Native ProgressBar owns animation on attach/detach and window visibility changes.
+     * GONE also stops its indeterminate drawable; keeping it visible on return lets the
+     * framework resume it. No independent animator or delayed callbacks outlive the View.
+     */
+    private fun updateBusyIndicator() {
+        busyIndicator.visibility = when {
+            disposed -> View.GONE
+            // Keep the busy slot measured while backgrounded; native visibility stops drawing.
+            state.busy || state.sendRequested -> if (ownerStarted) View.VISIBLE else View.INVISIBLE
+            else -> View.GONE
+        }
+    }
+
+    private fun setOwnerStarted(started: Boolean) {
+        ownerStarted = started
+        updateBusyIndicator()
     }
 
     private fun updateSendButton() {
@@ -337,6 +369,7 @@ internal class QuoteAiTaskPanel private constructor(
     private fun dispose() {
         if (disposed) return
         disposed = true
+        updateBusyIndicator()
         val cancel = state.dismissShouldCancel()
         if (scroll.viewTreeObserver.isAlive) scroll.viewTreeObserver.removeOnGlobalLayoutListener(geometryListener)
         dialog.window?.decorView?.setOnApplyWindowInsetsListener(null)
