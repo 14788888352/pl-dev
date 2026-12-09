@@ -5,11 +5,9 @@ import android.content.Context
 import android.content.Intent
 import android.widget.Toast
 import de.robv.android.xposed.XC_MethodHook
-import org.json.JSONObject
 import t.mma.hooks.core.HookRegistry
 import t.mma.hooks.items.voicepreview.VoicePanelAudioHeaders
 import t.mma.media.AudioTransformBridge
-import t.mma.preferences.HchatStorage
 import t.mma.utils.HLog
 import t.mma.utils.KavaReflector
 import java.io.File
@@ -21,7 +19,7 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
 
-/** User-owned library lives below the automatically backed-up resources root. */
+/** Independent staged WAV / MP3 exports; legacy saved-library data is left untouched. */
 internal object VoicePanelFiles {
     private const val REQUEST = 0x4856
     private const val LIMIT = 64L * 1024 * 1024
@@ -163,62 +161,4 @@ internal object VoicePanelFiles {
         return clearPending()
     }
 
-    private fun library(context: Context) = File(HchatStorage.storageDir(context), "resources/voice_panel")
-        .apply { check(isDirectory || mkdirs()) }
-
-    fun saveToPanel(context: Context, audio: VoicePanelAudio, sender: String, sentAt: Long, declared: Int) {
-        val dir = library(context)
-        check((dir.listFiles()?.count { it.extension == "json" } ?: 0) < 200) { "语音面板最多保存 200 条" }
-        val source = File(audio.playablePath)
-        check(source.isFile && source.length() in 1L..LIMIT)
-        val suffix = when (VoicePanelAudioHeaders.detect(source)) {
-            "WAV" -> "wav"; "MP3" -> "mp3"; "AMR", "AMR-WB" -> "amr"; "OGG" -> "ogg"; "FLAC" -> "flac"; else -> "m4a"
-        }
-        val id = UUID.randomUUID().toString()
-        val target = File(dir, "$id.$suffix")
-        val info = File(dir, "$id.json")
-        val stage = File(dir, "$id.tmp")
-        try {
-            source.copyTo(stage)
-            check(stage.renameTo(target))
-            info.writeText(JSONObject().apply {
-                put("file", target.name); put("sender", sender); put("sentAt", sentAt)
-                put("declared", declared); put("duration", audio.realDurationMillis)
-                put("format", VoicePanelAudioHeaders.detect(target)); put("rate", audio.sampleRate); put("bytes", target.length())
-            }.toString(), Charsets.UTF_8)
-        } catch (error: Throwable) { target.delete(); info.delete(); throw error }
-        finally { stage.delete() }
-    }
-
-    fun showSaved(activity: Activity) {
-        io.execute {
-            val items = runCatching {
-                library(activity).listFiles().orEmpty().filter { it.extension == "json" }.sortedByDescending { it.lastModified() }
-                    .take(200).mapNotNull { info -> runCatching {
-                        val json = JSONObject(info.readText(Charsets.UTF_8))
-                        val file = File(info.parentFile, json.getString("file"))
-                        check(file.parentFile?.canonicalFile == info.parentFile?.canonicalFile && file.isFile)
-                        json to file
-                    }.getOrNull() }
-            }.getOrElse { HLog.e("[Hchat:VoicePanel] 读取保存语音失败", it); emptyList() }
-            activity.runOnUiThread {
-                if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
-                VoiceForwardMiuixDialog.showListChoices(activity, "已保存语音", "保存到面板的语音随配置资源备份保留",
-                    items.map { (json, _) -> json.optString("sender", "语音") to
-                        "${json.optInt("duration") / 1000} 秒 · ${json.optString("format")}" },
-                    onSelected = { index ->
-                        val (json, file) = items[index]
-                        val prefs = HchatStorage.preferences(activity, t.mma.hooks.items.voicepreview.VoicePreviewSettings.PREFS_NAME)
-                        VoicePreviewPanelDialog.show(activity, json.optInt("declared"), json.optString("sender"),
-                            json.optLong("sentAt"), prefs.getBoolean(t.mma.hooks.items.voicepreview.VoicePreviewSettings.KEY_TAKEOVER_ENABLE, false),
-                            onTakeoverChanged = { enabled ->
-                                prefs.edit().putBoolean(t.mma.hooks.items.voicepreview.VoicePreviewSettings.KEY_TAKEOVER_ENABLE, enabled).apply()
-                            },
-                            prepareAudio = { VoicePanelAudio(file.absolutePath, file.absolutePath,
-                                json.optInt("duration"), json.optString("format"), json.optInt("rate"), json.optLong("bytes")) },
-                            onDismiss = {})
-                    }, onDismiss = {}, searchable = true)
-            }
-        }
-    }
 }

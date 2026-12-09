@@ -16,7 +16,6 @@ import t.mma.hooks.core.BaseFeature
 import t.mma.hooks.core.DexInstallScheduler
 import t.mma.hooks.core.FeatureContext
 import t.mma.hooks.core.HookRegistry
-import t.mma.hooks.core.PreferenceRuntimeOwner
 import t.mma.preferences.HchatStorage
 import t.mma.ui.miuix.VoiceForwardMiuixDialog
 import t.mma.ui.miuix.VoicePreviewPanelDialog
@@ -30,7 +29,7 @@ import java.util.UUID
 import java.util.WeakHashMap
 
 class VoicePreviewFeature : BaseFeature() {
-    // The setting observer remains installed while the expensive runtime is disabled.
+    // Keep the menu entry discoverable before the first explicit opt-in.
     override fun isEnabled(context: FeatureContext) = true
     override fun featureId(): String = ID
     override fun name(): String = "语音面板接管"
@@ -38,22 +37,12 @@ class VoicePreviewFeature : BaseFeature() {
         registerSettingsProvider(VoicePreviewSettingsProvider())
     }
     override fun onFeatureInstall(context: FeatureContext) {
-        val prefs = HchatStorage.preferences(context.hostContext(), VoicePreviewSettings.PREFS_NAME)
-        var current: VoicePreviewRuntime? = null
-        val owner = PreferenceRuntimeOwner(
-            prefs, setOf(VoicePreviewSettings.KEY_ENABLE),
-            enabled = { prefs.getBoolean(VoicePreviewSettings.KEY_ENABLE, VoicePreviewSettings.DEFAULT_ENABLE) },
-            create = { resources ->
-                val runtime = VoicePreviewRuntime(context, ::logFeatureError)
-                current = runtime
-                resources.register { try { runtime.destroy() } finally { if (current === runtime) current = null } }
-                runtime.scheduleInstall()
-            },
-            onError = { logFeatureError("语音面板启停失败", it) }
-        )
-        trackResource { owner.close() }
-        owner.start()
-        subscribe(Events.DexReady::class.java) { owner.refresh(); current?.scheduleInstall() }
+        // Entry discovery remains available while takeover is OFF, including first use.
+        // Only the one persisted takeover switch controls playback interception.
+        val runtime = VoicePreviewRuntime(context, ::logFeatureError)
+        trackResource { runtime.destroy() }
+        runtime.scheduleInstall()
+        subscribe(Events.DexReady::class.java) { runtime.scheduleInstall() }
     }
     private fun logFeatureError(message: String, throwable: Throwable?) { logError(message, throwable) }
     companion object { const val ID = "voice_preview" }
@@ -71,7 +60,7 @@ private class VoicePreviewRuntime(
     private val messagesByMenuItem = Collections.synchronizedMap(WeakHashMap<MenuItem, MenuMessageBinding>())
     private val messagesByMenuGroup = HashMap<Int, MenuMessageBinding>()
     private val installation = DexInstallScheduler.installation(VoicePreviewFeature.ID, "语音面板")
-    private val clickHooks = VoicePanelMessageClicks(context, { enabled() }, ::interceptVoiceClick, logger)
+    private val clickHooks = VoicePanelMessageClicks(context, { enabled() && takeoverEnabled() }, ::interceptVoiceClick, logger)
     @Volatile private var closed = false
     private var previewDialog: VoiceForwardMiuixDialog.DialogHandle? = null
     private var preparation: VoicePanelPreparation? = null
@@ -150,7 +139,6 @@ private class VoicePreviewRuntime(
         if (binding == null || VoicePanelNativeMessages.id(binding.nativeMessage) != binding.msgId) return
         // A menu action opts in persistently; subsequent bubble clicks observe this value immediately.
         setTakeover(true)
-        clickHooks.scanCurrentDecor()
         // Leave the original menu callback running so WeChat clears native selection/menu state.
         main.post { if (enabled() && alive(activity)) showPreview(activity, binding.nativeMessage) }
     }
@@ -159,15 +147,18 @@ private class VoicePreviewRuntime(
         if (!enabled() || !takeoverEnabled()) return false
         val activity = WeChatApis.currentActivity()?.currentActivity() ?: return false
         if (!alive(activity) || !view.isAttachedToWindow) return false
-        // Missing/download-in-progress voice files must keep the host click/download path.
-        val source = resolveSource(message) ?: return false
-        return showPreview(activity, message, source)
+        // Once the user opts in, a voice click never silently falls back to native playback.
+        runCatching { showPreview(activity, message) }.onFailure {
+            logger("打开接管语音面板失败", it)
+            toast(activity, "语音面板打开失败，请重试")
+        }
+        return true
     }
 
     private fun showPreview(activity: Activity, native: Any, resolved: Source? = null): Boolean {
         if (!enabled() || !alive(activity)) return false
         val source = resolved ?: resolveSource(native) ?: run {
-            toast(activity, "语音文件尚未下载，请先点击原语音下载")
+            toast(activity, "语音消息信息读取失败")
             return false
         }
         previewDialog?.close()
@@ -178,14 +169,13 @@ private class VoicePreviewRuntime(
         val message = source.message
         val declared = VoiceMessageDurationResolver.resolve(native, source.fileName, message.msgId,
             listOf(message.bodyContent(), message.content), 0)
-        val senderId = if (message.isOutgoing()) {
-            message.selfWxId.ifBlank { WeChatApis.account()?.selfWxId().orEmpty() }
-        } else message.sendTalker()
+        val senderId = VoicePanelSenderNames.senderId(message,
+            WeChatApis.account()?.selfWxId().orEmpty())
         val contacts = WeChatApis.contacts()
-        val sender = if (message.isGroupChat()) {
-            contacts?.getGroupMemberDisplayName(message.talker, senderId).orEmpty()
-        } else contacts?.getDisplayName(senderId).orEmpty()
-        val senderLabel = sender.ifBlank { if (message.isOutgoing()) "我" else senderId.ifBlank { "未知发送者" } }
+        val senderLabel = VoicePanelSenderNames.nickname(senderId, message.isOutgoing(),
+            contactName = { contacts?.getContact(it)?.nickname.orEmpty() },
+            roomName = { if (message.isGroupChat()) contacts?.getGroupMemberRoomDisplayName(message.talker, it).orEmpty() else "" },
+            selfName = { WeChatApis.account()?.selfName().orEmpty() })
         val sentAt = message.createTime.let { if (it in 1L..99_999_999_999L) it * 1000L else it }
         return runCatching {
             var handle: VoiceForwardMiuixDialog.DialogHandle? = null
@@ -195,12 +185,7 @@ private class VoicePreviewRuntime(
                 sender = senderLabel,
                 sentAtMillis = sentAt,
                 takeoverEnabled = takeoverEnabled(),
-                onTakeoverChanged = {
-                    if (!closed) {
-                        setTakeover(it)
-                        clickHooks.scanCurrentDecor()
-                    }
-                },
+                onTakeoverChanged = { if (!closed && !it) setTakeover(false) },
 
                 prepareAudio = { session.prepare() },
                 onDismiss = {
@@ -229,7 +214,8 @@ private class VoicePreviewRuntime(
         if (!VoicePanelNativeMessages.isVoice(native)) return null
         val id = VoicePanelNativeMessages.id(native)
         if (id <= 0) return null
-        val stored = WeChatApis.messageStore()?.getMessageById(id)
+        val stored = runCatching { WeChatApis.messageStore()?.getMessageById(id) }
+            .onFailure { logger("语音消息记录读取失败", it) }.getOrNull()
         fun value(getter: String, field: String, fallback: String) = VoicePanelNativeMessages.value(native, getter, field, fallback)
         val message = stored ?: WeChatMessage(
             id, 0L, 34, 0, (value("getIsSend", "field_isSend", "isSend") as? Number)?.toInt() ?: 0,
@@ -246,10 +232,11 @@ private class VoicePreviewRuntime(
             fileName = if (parts.size >= 3 && '<' !in body) (if (parts.size == 4) parts[1] else parts[0]).trim()
                 else WeChatMessage.xmlAttr(body, "filename").ifBlank { WeChatMessage.xmlTag(body, "filename") }
         }
-        if (fileName.isBlank()) return null
-        val path = WeChatApis.media()?.voices()?.resolvePath(native, fileName).orEmpty()
-        val file = File(path)
-        return if (file.isFile && file.length() > 0L) Source(native, message, fileName, file) else null
+        val path = runCatching { WeChatApis.media()?.voices()?.resolvePath(native, fileName).orEmpty() }
+            .onFailure { logger("语音消息路径读取失败", it) }.getOrDefault("")
+        val file = if (path.isNotBlank()) File(path)
+            else File(context.hostContext().cacheDir, "unavailable_voice_$id")
+        return Source(native, message, fileName, file)
     }
 
     private fun clearMenuMessageBinding() { messagesByMenuItem.clear(); messagesByMenuGroup.clear() }
@@ -290,12 +277,41 @@ private class VoicePreviewRuntime(
         }
         return android.R.drawable.ic_media_play
     }
-    private fun enabled() = !closed && prefs.getBoolean(VoicePreviewSettings.KEY_ENABLE, VoicePreviewSettings.DEFAULT_ENABLE)
+    private fun enabled() = !closed
     private fun takeoverEnabled() = prefs.getBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE, VoicePreviewSettings.DEFAULT_TAKEOVER_ENABLE)
-    private fun setTakeover(enabled: Boolean) { prefs.edit().putBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE, enabled).apply() }
+    private fun setTakeover(enabled: Boolean) {
+        prefs.edit().putBoolean(VoicePreviewSettings.KEY_ENABLE, enabled)
+            .putBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE, enabled).apply()
+    }
     private fun alive(activity: Activity) = !closed && !activity.isFinishing && !activity.isDestroyed
     private fun toast(activity: Activity, message: String) { if (alive(activity)) Toast.makeText(activity, message, Toast.LENGTH_SHORT).show() }
     private companion object { const val MENU_ITEM_ID = 0x48435650; const val MENU_TITLE = "接管语音" }
+}
+
+/** Voice content can contain sender:duration:flag, never pass that raw string to contacts. */
+internal object VoicePanelSenderNames {
+    fun senderId(message: WeChatMessage, self: String): String {
+        if (message.isOutgoing()) return message.selfWxId.ifBlank { self }.trim()
+        if (!message.isGroupChat()) return message.talker.trim()
+        return message.content.substringBefore(':').trim()
+            .takeIf { it.isNotBlank() && '<' !in it && '\n' !in it && it != message.talker }
+            ?: message.sendTalker().substringBefore(':').trim().takeUnless { it == message.talker }.orEmpty()
+    }
+
+    fun nickname(id: String, outgoing: Boolean, contactName: (String) -> String,
+                 roomName: (String) -> String, selfName: () -> String): String {
+        fun display(raw: String): String? = raw.trim().takeIf { name ->
+            name.isNotEmpty() && name != id && !name.startsWith("wxid_") &&
+                !name.endsWith("@chatroom") && !name.endsWith("@im.chatroom") &&
+                !Regex(".*:[0-9]+:[0-9]+.*").matches(name)
+        }
+        if (outgoing) runCatching { display(selfName()) }.getOrNull()?.let { return it }
+        if (id.isNotBlank()) {
+            runCatching { display(contactName(id)) }.getOrNull()?.let { return it }
+            runCatching { display(roomName(id)) }.getOrNull()?.let { return it }
+        }
+        return if (outgoing) "我" else "未知昵称"
+    }
 }
 
 /** Closing during native decode defers deletion until the writer exits; no late file recreation. */

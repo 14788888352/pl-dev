@@ -1,6 +1,7 @@
 package t.mma.ui.miuix
 
 import android.app.Activity
+import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.media.MediaPlayer
 import android.media.PlaybackParams
@@ -33,6 +34,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import t.mma.hooks.items.voicepreview.VoicePreviewSettings
+import t.mma.preferences.HchatStorage
 import t.mma.utils.HLog
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
@@ -56,6 +59,7 @@ data class VoicePanelAudio(
 )
 
 object VoicePreviewPanelDialog {
+    @Suppress("UNUSED_PARAMETER") // Keep the runtime call API; the shared preference is authoritative.
     fun show(
         activity: Activity,
         declaredDurationMillis: Int,
@@ -72,7 +76,7 @@ object VoicePreviewPanelDialog {
                 isBackEnabled = true,
                 onBackCompleted = close
             )
-            Panel(activity, declaredDurationMillis, sender, sentAtMillis, takeoverEnabled,
+            Panel(activity, declaredDurationMillis, sender, sentAtMillis,
                 onTakeoverChanged, prepareAudio, close)
         }
     }
@@ -83,7 +87,6 @@ object VoicePreviewPanelDialog {
         declared: Int,
         sender: String,
         sentAtMillis: Long,
-        initialTakeover: Boolean,
         onTakeoverChanged: (Boolean) -> Unit,
         prepareAudio: () -> VoicePanelAudio?,
         close: () -> Unit
@@ -98,7 +101,10 @@ object VoicePreviewPanelDialog {
         var audio by remember { mutableStateOf<VoicePanelAudio?>(null) }
         var loading by remember { mutableStateOf(true) }
         var failure by remember { mutableStateOf("") }
-        var takeover by remember { mutableStateOf(initialTakeover) }
+        val prefs = remember(activity) { HchatStorage.preferences(activity, VoicePreviewSettings.PREFS_NAME) }
+        var takeover by remember(prefs) {
+            mutableStateOf(prefs.getBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE, VoicePreviewSettings.DEFAULT_TAKEOVER_ENABLE))
+        }
         var player by remember { mutableStateOf<MediaPlayer?>(null) }
         var ready by remember { mutableStateOf(false) }
         var playing by remember { mutableStateOf(false) }
@@ -170,6 +176,29 @@ object VoicePreviewPanelDialog {
         fun pause() {
             if (ready && playing) runCatching { player?.pause() }
             playing = false
+        }
+        fun syncTakeoverFromPreferences() {
+            val enabled = prefs.getBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE, VoicePreviewSettings.DEFAULT_TAKEOVER_ENABLE)
+            val turnedOff = takeover && !enabled
+            takeover = enabled
+            // Historical panels may start with takeover off; only an actual off transition closes them.
+            if (turnedOff) { foreground.set(false); pause(); close() }
+        }
+        DisposableEffect(prefs) {
+            val observing = AtomicBoolean(true)
+            val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+                if (key == null || key == VoicePreviewSettings.KEY_TAKEOVER_ENABLE) {
+                    activity.runOnUiThread {
+                        if (observing.get() && alive.get()) syncTakeoverFromPreferences()
+                    }
+                }
+            }
+            prefs.registerOnSharedPreferenceChangeListener(listener)
+            syncTakeoverFromPreferences() // Cover writes between initial read and listener registration.
+            onDispose {
+                observing.set(false)
+                prefs.unregisterOnSharedPreferenceChangeListener(listener)
+            }
         }
         DisposableEffect(activity) {
             val callbacks = object : android.app.Application.ActivityLifecycleCallbacks {
@@ -321,44 +350,34 @@ object VoicePreviewPanelDialog {
                     .clip(RoundedCornerShape(15.dp)).background(tile).padding(horizontal = 12.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Text("接管微信语音播放", color = ink, fontSize = 15.sp, modifier = Modifier.weight(1f))
-                    Switch(checked = takeover, onCheckedChange = { value ->
-                        try {
-                            onTakeoverChanged(value)
-                            takeover = value
-                            if (!value) { pause(); close() }
-                        } catch (error: Throwable) {
-                            HLog.e("[Hchat:VoicePanel] 保存接管开关失败", error)
-                            Toast.makeText(activity, "开关保存失败", Toast.LENGTH_SHORT).show()
+                    Switch(checked = takeover, enabled = takeover, onCheckedChange = { value ->
+                        // Enabling belongs to settings / the long-press entry, never a historical panel.
+                        if (!value && takeover) {
+                            try {
+                                onTakeoverChanged(false)
+                                syncTakeoverFromPreferences()
+                            } catch (error: Throwable) {
+                                HLog.e("[Hchat:VoicePanel] 保存接管开关失败", error)
+                                Toast.makeText(activity, "开关保存失败", Toast.LENGTH_SHORT).show()
+                            }
                         }
                     })
                 }
                 Divider(ink)
-                Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Action("下载 WAV", blue, audio != null && !busy) { export("wav") }
-                    Action("下载 MP3", blue, audio != null && !busy) { export("mp3") }
-                    Action(if (busy) "处理中…" else "保存到面板", blue, audio != null && !busy) {
-                        val source = audio ?: return@Action
-                        busy = true
-                        scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
-                            val lease = source.retain()
-                            try {
-                                withContext(Dispatchers.IO) { VoicePanelFiles.saveToPanel(activity, source, sender, sentAtMillis, declared) }
-                                if (alive.get()) Toast.makeText(activity, "已保存到语音面板", Toast.LENGTH_SHORT).show()
-                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                                throw cancelled
-                            } catch (error: Throwable) {
-                                HLog.e("[Hchat:VoicePanel] 保存面板语音失败", error)
-                                if (alive.get()) Toast.makeText(activity, "保存失败", Toast.LENGTH_SHORT).show()
-                            } finally { lease.close(); busy = false }
+                BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 4.dp)) {
+                    val canExport = audio != null && !busy
+                    if (maxWidth >= 320.dp) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Action("下载 WAV", blue, canExport, Modifier.weight(1f)) { export("wav") }
+                            Action("下载 MP3", blue, canExport, Modifier.weight(1f)) { export("mp3") }
+                            Action("关闭", blue, true, Modifier.weight(1f), close)
                         }
-                    }
-                    Action("关闭", blue, true, close)
-                }
-                Action("已保存语音", secondary, !busy) {
-                    pause(); close()
-                    activity.window.decorView.postOnAnimation {
-                        if (!activity.isFinishing && !activity.isDestroyed) VoicePanelFiles.showSaved(activity)
+                    } else {
+                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Action("下载 WAV", blue, canExport, Modifier.fillMaxWidth()) { export("wav") }
+                            Action("下载 MP3", blue, canExport, Modifier.fillMaxWidth()) { export("mp3") }
+                            Action("关闭", blue, true, Modifier.fillMaxWidth(), close)
+                        }
                     }
                 }
             }
@@ -368,10 +387,14 @@ object VoicePreviewPanelDialog {
     @Composable private fun Divider(ink: Color) {
         Box(Modifier.fillMaxWidth().height(1.dp).background(ink.copy(alpha = .13f)))
     }
-    @Composable private fun Action(label: String, color: Color, enabled: Boolean, click: () -> Unit) {
-        Text(label, color = if (enabled) color else color.copy(alpha = .4f), fontSize = 12.sp,
-            modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(enabled = enabled, onClick = click)
-                .padding(horizontal = 3.dp, vertical = 10.dp))
+    @Composable private fun Action(label: String, color: Color, enabled: Boolean,
+        modifier: Modifier = Modifier, click: () -> Unit) {
+        Box(modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(percent = 50))
+            .background(color.copy(alpha = if (enabled) .12f else .06f))
+            .clickable(enabled = enabled, onClick = click).padding(horizontal = 12.dp, vertical = 10.dp),
+            contentAlignment = Alignment.Center) {
+            Text(label, color = if (enabled) color else color.copy(alpha = .4f), fontSize = 12.sp)
+        }
     }
     @Composable private fun MetadataRow(a: String, av: String, b: String, bv: String, ink: Color, secondary: Color) {
         Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -387,6 +410,7 @@ object VoicePreviewPanelDialog {
             }
         }
     }
-    private fun time(ms: Int): String = String.format(Locale.US, "%d:%02d", ms.coerceAtLeast(0) / 60000, ms.coerceAtLeast(0) / 1000 % 60)
+    private fun time(ms: Int): String = String.format(Locale.US, "%d:%02d.%d",
+        ms.coerceAtLeast(0) / 60000, ms.coerceAtLeast(0) / 1000 % 60, ms.coerceAtLeast(0) / 100 % 10)
     private fun seconds(ms: Int): String = String.format(Locale.US, "%.1f", ms / 1000.0)
 }

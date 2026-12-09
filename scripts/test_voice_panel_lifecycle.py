@@ -101,6 +101,11 @@ class Intent(val action: String = "") {
 interface SharedPreferences {
     fun getBoolean(key: String, default: Boolean): Boolean
     fun edit(): Editor
+    fun registerOnSharedPreferenceChangeListener(listener: OnSharedPreferenceChangeListener)
+    fun unregisterOnSharedPreferenceChangeListener(listener: OnSharedPreferenceChangeListener)
+    fun interface OnSharedPreferenceChangeListener {
+        fun onSharedPreferenceChanged(preferences: SharedPreferences, key: String?)
+    }
     interface Editor { fun putBoolean(key: String, value: Boolean): Editor; fun apply() }
 }
 ''',
@@ -212,19 +217,28 @@ object VoicePanelAudioHeaders {
     fun writeWav(pcm: java.io.File, target: java.io.File, rate: Int) { error("unused codec") }
 }
 ''',
-    'Storage.kt': r'''package t.mma.preferences
-object HchatStorage {
-    fun storageDir(context: android.content.Context) = java.io.File(context.cacheDir, "storage").apply { mkdirs() }
-    fun preferences(context: android.content.Context, name: String): android.content.SharedPreferences = error("unused preferences")
+    'Preferences.kt': r'''package t.mma.ui.miuix
+import android.content.SharedPreferences
+import kotlin.reflect.KProperty
+class State<T>(var value: T) {
+    operator fun getValue(owner: Any?, property: KProperty<*>): T = value
+    operator fun setValue(owner: Any?, property: KProperty<*>, newValue: T) { value = newValue }
 }
-''',
-    'Json.kt': r'''package org.json
-class JSONObject(text: String = "") {
-    fun put(key: String, value: Any?) = this
-    fun getString(key: String): String = error("unused saved library")
-    fun optString(key: String, default: String = "") = default
-    fun optInt(key: String) = 0
-    fun optLong(key: String) = 0L
+fun <T> mutableStateOf(value: T) = State(value)
+class MemoryPreferences: SharedPreferences {
+    private val values = mutableMapOf<String, Boolean>()
+    val listeners = linkedSetOf<SharedPreferences.OnSharedPreferenceChangeListener>()
+    override fun getBoolean(key: String, default: Boolean) = values[key] ?: default
+    override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) { check(listeners.add(listener)) }
+    override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) { check(listeners.remove(listener)) }
+    override fun edit() = object: SharedPreferences.Editor {
+        private val changed = linkedMapOf<String, Boolean>()
+        override fun putBoolean(key: String, value: Boolean): SharedPreferences.Editor { changed[key] = value; return this }
+        override fun apply() {
+            values.putAll(changed)
+            changed.keys.forEach { key -> listeners.toList().forEach { it.onSharedPreferenceChanged(this@MemoryPreferences, key) } }
+        }
+    }
 }
 ''',
     'Ui.kt': r'''package t.mma.ui.miuix
@@ -232,15 +246,6 @@ import android.app.Activity
 fun android.content.Intent.preferSystemDocumentsUi(context: android.content.Context) = this
 class VoicePanelAudio(val playablePath: String, val sourcePath: String, val realDurationMillis: Int,
     val format: String, val sampleRate: Int, val sourceBytes: Long)
-object VoiceForwardMiuixDialog {
-    fun showListChoices(activity: Activity, title: String, summary: String,
-        choices: List<Pair<String, String>>, onSelected: (Int) -> Unit,
-        onDismiss: () -> Unit, searchable: Boolean) {}
-}
-object VoicePreviewPanelDialog {
-    fun show(activity: Activity, declared: Int, sender: String, sentAt: Long, takeover: Boolean,
-        onTakeoverChanged: (Boolean) -> Unit, prepareAudio: () -> VoicePanelAudio?, onDismiss: () -> Unit) {}
-}
 ''',
     'Media.kt': r'''package android.media
 class MediaPlayer {
@@ -265,27 +270,54 @@ def player_fixture():
     prepared = production_block(source, 'media.setOnPreparedListener {')
     pause = production_block(source, 'fun pause() {')
     callbacks = production_block(source, 'val callbacks = object : android.app.Application.ActivityLifecycleCallbacks {')
+    takeover = production_block(source, 'var takeover by remember(prefs) {')
+    sync = production_block(source, 'fun syncTakeoverFromPreferences() {')
+    observation = production_block(source, 'DisposableEffect(prefs) {')
+    switch = production_block(source, 'onCheckedChange = {').replace(
+        'onCheckedChange = { value ->', 'fun checkedChange(value: Boolean) {', 1)
+    clock = source[source.index('private fun time(ms: Int)'):source.index('private fun seconds(ms: Int)')].strip()
+    assert 'mutableStateOf(initialTakeover)' not in source
+    assert 'Switch(checked = takeover, enabled = takeover' in source
+    assert 'HchatStorage.preferences(activity, VoicePreviewSettings.PREFS_NAME)' in source
     return '''package t.mma.ui.miuix
 import android.app.Activity
 import android.media.MediaPlayer
+import android.content.SharedPreferences
+import android.widget.Toast
+import t.mma.hooks.items.voicepreview.VoicePreviewSettings
 import t.mma.utils.HLog
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
-class PlayerLifecycleFixture(val activity: Activity) {
+class PlayerLifecycleFixture(val activity: Activity, val prefs: MemoryPreferences = MemoryPreferences()) {
     fun <T> remember(block: () -> T): T = block()
+    fun remember(key: Any?, block: () -> State<Boolean>): State<Boolean> = block()
+    var preferenceCleanup: (() -> Unit)? = null
+    fun onDispose(cleanup: () -> Unit) { preferenceCleanup = cleanup }
+    fun DisposableEffect(key: Any?, effect: () -> Unit) { effect() }
+    val alive = AtomicBoolean(true)
     var disposed = false
     var ready = false
     var playing = false
     var failure = ""
     var closes = 0
+    var changes = 0
     val media = MediaPlayer()
     val player: MediaPlayer? = media
     fun close() { closes++ }
+    fun onTakeoverChanged(value: Boolean) {
+        changes++
+        prefs.edit().putBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE, value).apply()
+    }
     FOREGROUND
-    init { PREPARED }
+    TAKEOVER
+    init { PREPARED; OBSERVATION }
     PAUSE
+    SYNC
+    SWITCH
+    CLOCK
     CALLBACKS
 }
-'''.replace('FOREGROUND', foreground.group()).replace('PREPARED', prepared).replace('PAUSE', pause).replace('CALLBACKS', callbacks)
+'''.replace('FOREGROUND', foreground.group()).replace('PREPARED', prepared).replace('    TAKEOVER\n', takeover + '\n').replace('OBSERVATION', observation).replace('PAUSE', pause).replace('SYNC', sync).replace('SWITCH', switch).replace('CLOCK', clock.replace('private fun', 'fun', 1)).replace('CALLBACKS', callbacks)
 
 
 TEST = r'''package t.mma.ui.miuix
@@ -295,6 +327,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import t.mma.hooks.core.HookRegistry
+import t.mma.hooks.items.voicepreview.VoicePreviewSettings
 import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.TimeUnit
@@ -448,6 +481,42 @@ fun main(args: Array<String>) {
     broken.media.failStart = true; broken.media.prepared()
     check(broken.failure.isNotBlank() && !broken.playing)
     println("PASS verbatim player callbacks: foreground autoplay; pause; late prepared stays silent; foreign owner ignored; resume guard; destroy; disposed/error callbacks")
+
+    // Execute the production preference initialization / listener / panel switch callback verbatim.
+    val preferences = MemoryPreferences()
+    val historical = PlayerLifecycleFixture(Host(app), preferences)
+    check(!historical.takeover && historical.closes == 0 && preferences.listeners.size == 1)
+    historical.checkedChange(true)
+    check(!historical.takeover && historical.changes == 0 && historical.closes == 0) { "historical panel enabled takeover" }
+    preferences.edit().putBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE, true).apply()
+    check(historical.takeover && historical.closes == 0) { "external enable did not update panel" }
+    preferences.edit().putBoolean(VoicePreviewSettings.KEY_ENABLE, false).apply()
+    check(historical.takeover && historical.closes == 0) { "legacy master incorrectly gated takeover" }
+    historical.media.prepared()
+    check(historical.playing)
+    preferences.edit().putBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE, false).apply()
+    check(!historical.takeover && !historical.playing && historical.closes == 1 && historical.media.pauses == 1)
+    historical.media.prepared()
+    check(historical.media.starts == 1 && !historical.playing) { "late preparation played after takeover disabled" }
+    preferences.edit().putBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE, false).apply()
+    check(historical.closes == 1) { "repeated false closed historical panel again" }
+    historical.preferenceCleanup!!()
+    check(preferences.listeners.isEmpty())
+    preferences.edit().putBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE, true).apply()
+    check(!historical.takeover) { "disposed listener still received preferences" }
+    val enabledPrefs = MemoryPreferences().apply {
+        edit().putBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE, true).apply()
+    }
+    val enabledPanel = PlayerLifecycleFixture(Host(app), enabledPrefs)
+    check(enabledPanel.takeover) { "panel initial state did not read actual preference" }
+    enabledPanel.checkedChange(true)
+    check(enabledPanel.changes == 0)
+    enabledPanel.checkedChange(false)
+    check(!enabledPanel.takeover && enabledPanel.changes == 1 && enabledPanel.closes == 1)
+    enabledPanel.preferenceCleanup!!()
+    check(enabledPrefs.listeners.isEmpty())
+    check(enabledPanel.time(2700) == "0:02.7" && enabledPanel.time(60000) == "1:00.0" && enabledPanel.time(-1) == "0:00.0")
+    println("PASS verbatim panel preferences: initial real read; external enable/disable sync; legacy master ignored; first false stays open; enable callback rejected; off transition pauses/closes once; late prepared silent; listener disposal; decimal duration")
 }
 '''
 

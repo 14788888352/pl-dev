@@ -78,7 +78,6 @@ import android.content.Context
 import android.content.SharedPreferences
 import java.io.File
 object HchatStorage {
-    fun storageDir(context: Context): File = TODO()
     fun preferences(context: Context, name: String): SharedPreferences = TODO()
 }
 ''',
@@ -382,7 +381,7 @@ def main() -> int:
             return result.returncode
         print("PASS: unmodified voice-panel targets + real Android SDK36 + Compose/Miuix + Compose compiler plugin")
         print("PASS: ACTION_CREATE_DOCUMENT, startActivityForResult, onActivityResult override, URI output APIs")
-        print("PASS: complete production VoicePreviewMiuixPage (preference listener + master gate + saved voice action)")
+        print("PASS: complete production VoicePreviewMiuixPage (single authoritative takeover switch + live preference listener)")
         print("PASS: project settings UI stub signatures extracted from production; Miuix scroll/title/blur APIs remain real")
         print(f"Evidence: {report}")
         return 0
