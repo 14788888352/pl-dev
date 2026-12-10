@@ -78,6 +78,10 @@ def verify(settings, provider, groups, page, runtime, clicks, inspector, ui, fil
     assert timeline.count('modifier = Modifier.weight(1f)') == 2
     assert timeline.count('maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis') == 2
     assert 'Column(modifier)' in timeline and 'Row(Modifier.fillMaxWidth()' in timeline
+    assert 'val timeLabelsHeight = with(LocalDensity.current) { timeStyle.lineHeight.toDp() }' in timeline
+    assert 'Spacer(Modifier.height(timeLabelsHeight))' in timeline
+    assert 'Row(Modifier.fillMaxWidth().height(timeLabelsHeight),' in timeline
+    assert timeline.index('Spacer(Modifier.height(timeLabelsHeight))') < timeline.index('Canvas(Modifier.fillMaxWidth().height(40.dp)')
     assert 'rememberTextMeasurer' not in timeline and 'horizontalScroll' not in timeline
     assert 'val animateWave = waveAnimationEnabled(visible, ready, position, duration)' in timeline
     assert 'LaunchedEffect(animateWave)' in timeline and 'if (!animateWave) return@LaunchedEffect' in timeline

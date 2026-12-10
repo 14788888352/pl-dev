@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
@@ -592,6 +593,7 @@ object VoicePreviewPanelDialog {
         val positionText = time(clampedPosition(position, duration))
         val timeStyle = TextStyle(fontSize = 12.sp, lineHeight = 16.sp,
             fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium)
+        val timeLabelsHeight = with(LocalDensity.current) { timeStyle.lineHeight.toDp() }
         val seek by rememberUpdatedState(onSeek)
         var phase by remember { mutableFloatStateOf(0f) }
         val animateWave = waveAnimationEnabled(visible, ready, position, duration)
@@ -606,6 +608,8 @@ object VoicePreviewPanelDialog {
             }
         }
         Column(modifier) {
+            // Balance the lower time labels so the track and play button share the card's center.
+            Spacer(Modifier.height(timeLabelsHeight))
             // The parent width alone sizes this track. Neither changing time text nor phase measures it.
             Canvas(Modifier.fillMaxWidth().height(40.dp)
                 .semantics {
@@ -628,7 +632,7 @@ object VoicePreviewPanelDialog {
                 }) {
                 drawTimeline(clampedPosition(position, duration), duration, phase, blue)
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth().height(timeLabelsHeight), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(positionText, color = secondary, style = timeStyle, modifier = Modifier.weight(1f),
                     textAlign = TextAlign.Start, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                 Text(durationText, color = secondary, style = timeStyle, modifier = Modifier.weight(1f),

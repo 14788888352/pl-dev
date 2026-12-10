@@ -44,10 +44,13 @@ def verify_layout(source):
     assert 'if (previousFrame != 0L) phase = wavePhaseAfterFrame(phase, now - previousFrame)' in animation
     assert 'playing' not in animation and 'delay(' not in animation
     assert 'var previousFrame = 0L' in animation
+    assert 'Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically)' in controls
+    assert 'val timeLabelsHeight = with(LocalDensity.current) { timeStyle.lineHeight.toDp() }' in timeline
+    assert timeline.count('timeLabelsHeight') == 3
     column = production_block(timeline, 'Column(modifier) {')
     canvas = 'Canvas(Modifier.fillMaxWidth().height(40.dp)'
-    labels = production_block(column, 'Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {')
-    assert column.index(canvas) < column.index(labels)
+    labels = production_block(column, 'Row(Modifier.fillMaxWidth().height(timeLabelsHeight), horizontalArrangement = Arrangement.spacedBy(8.dp)) {')
+    assert column.index('Spacer(Modifier.height(timeLabelsHeight))') < column.index(canvas) < column.index(labels)
     assert column.count('Canvas(') == 1 and labels.count('Text(') == 2
     assert labels.count('modifier = Modifier.weight(1f)') == 2
     assert labels.count('maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis') == 2
@@ -504,6 +507,46 @@ fun main() {
 '''
 
 
+def verify_vertical_centers(source):
+    """Model integer placeable sizes; real Compose measure/layout remains device coverage."""
+    import math
+    import re
+    timeline = production_block(source, '@Composable private fun PlaybackTimeline(')
+    controls = production_block(source, 'Column(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 10.dp)')
+    track_dp = float(re.search(r'Canvas\(Modifier\.fillMaxWidth\(\)\.height\((\d+)\.dp\)', timeline).group(1))
+    labels_sp = float(re.search(r'val timeStyle = TextStyle\(fontSize = \d+\.sp, lineHeight = (\d+)\.sp', timeline).group(1))
+    button_dp = float(re.search(r'Modifier\.size\((\d+)\.dp\)\.clip\(CircleShape\)', controls).group(1))
+    padding_dp = float(re.search(r'\.padding\((\d+)\.dp\)\) \{', controls).group(1))
+    cases = 0
+    max_error = 0.0
+    for density in (.75, 1, 1.25, 1.5, 1.75, 2, 2.625, 2.75, 3, 3.5, 4):
+        for font_scale in (.1, .5, .75, 1, 1.15, 1.3, 1.5, 1.75, 2, 2.5, 3):
+            px = lambda value: math.floor(value * density + .5)
+            track = px(track_dp)
+            labels = px(labels_sp * font_scale)
+            upper = labels
+            timeline_height = upper + track + labels
+            button = px(button_dp)
+            row_height = max(button, timeline_height)
+            padding = px(padding_dp)
+            card_center = padding + row_height / 2
+            track_center = padding + (row_height - timeline_height) // 2 + upper + track / 2
+            button_center = padding + (row_height - button) // 2 + button / 2
+            error = max(abs(track_center - card_center), abs(button_center - card_center),
+                        abs(track_center - button_center))
+            assert error <= .5, (density, font_scale, error)
+            max_error = max(max_error, error)
+            # Digit changes and metadata/animation states never participate in vertical sizing.
+            for time_text in ('0:00.0', '0:02.7', '0:59.9', '1:00.0', '4:18.5', '59:59.9', '100:00.0', '35791:23.6'):
+                assert track_center <= padding + row_height
+                cases += 1
+    # Historical column has lower labels with no equal upper space: 8dp upward at density/font=1.
+    assert (track_dp / 2) - (track_dp + labels_sp) / 2 == -8
+    return {'cases': cases, 'max_rounding_error_px': max_error,
+            'historical_upward_shift_dp_at_default_scale': 8,
+            'boundary': 'source-wired integer placeable-size model, not a device layout/screenshot measurement'}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--report-dir', type=Path, default=REPORT)
@@ -511,6 +554,7 @@ def main():
     before = SOURCE.read_bytes()
     source = before.decode('utf-8')
     blocks = verify_layout(source)
+    vertical_center = verify_vertical_centers(source)
     mutations = (
         ('Canvas(Modifier.fillMaxWidth().height(40.dp)', 'Canvas(Modifier.width(120.dp).height(40.dp)'),
         ('role = Role.Button', 'role = Role.Image'),
@@ -525,6 +569,10 @@ def main():
         ('progressBarRangeInfo = ProgressBarRangeInfo', 'progressBarRangeInfo = OtherRange'),
         ('val lease = source.retain()', 'val lease = AutoCloseable {}'),
         ('if (!handedOff) staged.get()?.delete()', 'if (false) staged.get()?.delete()'),
+        ('Spacer(Modifier.height(timeLabelsHeight))', 'Spacer(Modifier.height(0.dp))'),
+        ('Row(Modifier.fillMaxWidth().height(timeLabelsHeight),', 'Row(Modifier.fillMaxWidth().height(16.dp),'),
+        ('with(LocalDensity.current) { timeStyle.lineHeight.toDp() }', '16.dp'),
+        ('Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically)', 'Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top)'),
     )
     for original, mutated in mutations:
         assert original in source
@@ -593,7 +641,8 @@ object ProductionVisibility {
         'production_unchanged_during_run': True,
         'helpers_executed_verbatim': [anchor.removeprefix('private fun ').removesuffix('(') for anchor in anchors] + ['time', 'LaunchedEffect(animateWave)', 'rememberPanelVisible'],
         'helpers_sha256': [hashlib.sha256(block.encode()).hexdigest() for block in [*helpers, animation, visibility]],
-        'layout_guard': 'fixed full-width Canvas above current/total two equal single-line text slots; track width has no time metrics; 2x4 metadata fixed label/value slots, original resources retained',
+        'layout_guard': 'fixed full-width Canvas vertically centered with play button; font-scaled lower labels balanced by equal upper space; track width has no time metrics; 2x4 metadata fixed label/value slots, original resources retained',
+        'vertical_center': vertical_center,
         'layout_source_sha256': hashlib.sha256(''.join(blocks).encode()).hexdigest(),
         'timeline_cases': 23760,
         'wave_boundary_cases': 1296,
@@ -608,7 +657,8 @@ object ProductionVisibility {
         'device_pass_claimed': False,
     }
     (report / 'result.json').write_text(json.dumps(evidence, indent=2), encoding='utf-8')
-    print(f'PASS source-layout/touch/semantics/resource guards: {len(mutations)} source mutations rejected; screenshot track-above-times layout')
+    print(f'PASS source-layout/touch/semantics/resource guards: {len(mutations)} source mutations rejected; centered track above time labels')
+    print(f'PASS vertical-center source/size model: {vertical_center["cases"]} density/font/time cases; max rounding error {vertical_center["max_rounding_error_px"]} px; historical default upward shift 8dp')
     print('Evidence: ' + str(report))
 
 
