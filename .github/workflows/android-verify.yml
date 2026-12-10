@@ -132,6 +132,7 @@ jobs:
             scripts/tests/config_backup/archive.py
             scripts/test_floating_header_top_inset.py
             scripts/test_floating_header_viewport_inset.py
+            scripts/test_native_new_message_chip_position.py
             scripts/test_group_bar_background_geometry.py
           )
           failed=0

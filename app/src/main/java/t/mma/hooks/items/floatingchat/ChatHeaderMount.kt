@@ -97,6 +97,7 @@ internal class HeaderRuntime(private val context: FeatureContext) {
     private val statusWrapperColors = WeakHashMap<View, Int?>()
     private val statusWrappersByLayout = WeakHashMap<ViewGroup, View>()
     private val contentCardTranslations = WeakHashMap<View, Float>()
+    private val newMessageChipPosition = NativeNewMessageChipPosition()
 
     private val initializedStatusWrappers = WeakHashMap<View, Boolean>()
     private val chatTopPaddings = WeakHashMap<ViewGroup, Int>()
@@ -852,21 +853,17 @@ internal class HeaderRuntime(private val context: FeatureContext) {
             ?.let { it + layoutLocation[1] - contentLocation[1] + gap }
         for (index in 0 until content.childCount) {
             val child = content.getChildAt(index)
-            if (!isTopNewMessageChip(child)) continue
+            if (!isNewMessageChip(child)) continue
+            if (!isTopNewMessageChip(child)) {
+                // WeChat reuses this native View for bottom/new-message state; never
+                // carry the old top-history offset into that native placement.
+                newMessageChipPosition.restore(child)
+                continue
+            }
             val chipTop = maxOf(nextTop, tipsBottomInContent ?: 0)
-            placeContentView(child, content, chipTop)
+            newMessageChipPosition.place(child, content, chipTop)
             nextTop = chipTop + child.height + gap
         }
-    }
-
-    private fun placeContentView(view: View, content: View, targetTop: Int) {
-        val contentLocation = IntArray(2).also(content::getLocationOnScreen)
-        val viewLocation = IntArray(2).also(view::getLocationOnScreen)
-        val baseTranslation = contentCardTranslations.getOrPut(view) { view.translationY }
-        val currentTop = viewLocation[1] - contentLocation[1] - view.translationY.roundToInt() +
-            baseTranslation.roundToInt()
-        val targetTranslation = baseTranslation + targetTop - currentTop
-        if (view.translationY != targetTranslation) view.translationY = targetTranslation
     }
 
     private fun isTopNewMessageChip(view: View): Boolean {
@@ -988,6 +985,7 @@ internal class HeaderRuntime(private val context: FeatureContext) {
 
     private fun restore(layout: ViewGroup) {
         presentationWatch.remove(layout)
+        releaseSafely { restoreNewMessageChipPositions(layout) }
         releaseSafely { restoreChatListTopInset(layout) }
         releaseSafely { restoreChatTopInset(layout) }
         releaseSafely { restoreChatStatusWrapper(layout) }
@@ -1005,6 +1003,14 @@ internal class HeaderRuntime(private val context: FeatureContext) {
         }
         releaseWindowOverlay(layout)
     }
+    private fun restoreNewMessageChipPositions(layout: ViewGroup) {
+        val contentId = resourceId(layout, "bki")
+        val content = if (contentId != 0) layout.findViewById<View>(contentId) as? ViewGroup else null
+        if (content?.javaClass?.name == CHATTING_CONTENT_CLASS) {
+            newMessageChipPosition.restoreChildren(content)
+        }
+    }
+
     private fun restoreView(view: View, reattach: Boolean = true) {
         (view as? ViewGroup)?.let { statisticsSurface.restore(it); presentationModes.remove(it) }
         releaseSafely { (view as? ViewGroup)?.let(capsule::restore) }
@@ -1081,6 +1087,7 @@ internal class HeaderRuntime(private val context: FeatureContext) {
         releaseEntries(statusWrapperColors) { view, color -> if (color != null) invokeStatusBarColor(view, color) }
         statusWrappersByLayout.clear()
         headersByLayout.clear()
+        releaseSafely { newMessageChipPosition.restoreAll() }
         releaseEntries(contentCardTranslations) { view, translation ->
             releaseSafely { view.translationY = translation }
             releaseSafely { FloatingChatCardVisuals.restore(view) }

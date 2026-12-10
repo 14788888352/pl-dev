@@ -99,6 +99,7 @@ jobs:
           python3 scripts/test_quote_ai_panel.py
           python3 scripts/test_quote_ai_runtime.py
           python3 scripts/test_chat_toolbar_new_message_chip.py --negative-controls
+          python3 scripts/test_native_new_message_chip_position.py
           python3 scripts/check_chat_new_message_position_static.py
           python3 scripts/tests/config_backup/archive.py
 
