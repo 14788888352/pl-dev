@@ -240,12 +240,25 @@ object WeChatApis {
 }
 class Current{var activity:android.app.Activity?=android.app.Activity();fun currentActivity()=activity}
 class Store {val messages=mutableMapOf<Long,t.mma.hooks.api.model.WeChatMessage>();fun getMessageById(id:Long)=messages[id]}
-class Account {var nickname="自己的昵称";fun selfWxId()="wxid_self";fun selfName()=nickname}
-data class Contact(val nickname:String)
+class Account {
+ var nickname="自己的昵称";var failName=false;var nameCalls=0
+ fun selfWxId()="wxid_self"
+ fun selfName():String {nameCalls++;check(!failName){"fixture account nickname failure"};return nickname}
+}
+data class Contact(val nickname:String,val remarkName:String)
 class Contacts {
- val names=mutableMapOf<String,String>();val rooms=mutableMapOf<Pair<String,String>,String>();val lookups=mutableListOf<String>()
- fun getContact(s:String):Contact? {lookups+=s;return names[s]?.let(::Contact)}
- fun getGroupMemberRoomDisplayName(t:String,s:String):String {lookups+=s;return rooms[t to s].orEmpty()}
+ val names=mutableMapOf<String,String>();val remarks=mutableMapOf<String,String>()
+ val rooms=mutableMapOf<Pair<String,String>,String>();val lookups=mutableListOf<String>()
+ val roomLookups=mutableListOf<Pair<String,String>>()
+ val failContacts=mutableSetOf<String>();val failRooms=mutableSetOf<Pair<String,String>>()
+ fun getContact(s:String):Contact? {
+  lookups+=s;check(s !in failContacts){"fixture contact failure"}
+  return if(s in names||s in remarks)Contact(names[s].orEmpty(),remarks[s].orEmpty()) else null
+ }
+ fun getGroupMemberRoomDisplayName(t:String,s:String):String {
+  lookups+=s;roomLookups+=t to s;check((t to s) !in failRooms){"fixture room nickname failure"}
+  return rooms[t to s].orEmpty()
+ }
 }
 class Media{fun voices():Voice?=Voice()}
 class Voice{fun resolvePath(n:Any,f:String)=f}
@@ -690,31 +703,107 @@ fun main(args:Array<String>){
 
  fun model(talker:String,content:String,outgoing:Boolean=false,self:String="")=WeChatMessage(3L,0L,34,0,if(outgoing)1 else 0,0L,talker,content,silk.absolutePath,"","",0,"",self)
  val group=model("room@chatroom","wxid_member:1800:0:")
+ val prefixedGroup=model("room@chatroom","wxid_member:\\nfile:1800:0:")
+ val outgoingGroup=model("room@chatroom","wxid_other:1800:0:",true,"wxid_self")
  check(VoicePanelSenderNames.senderId(group,"wxid_self")=="wxid_member")
- check(VoicePanelSenderNames.senderId(model("room@chatroom","wxid_member:\\nfile:1800:0:"),"wxid_self")=="wxid_member")
- check(VoicePanelSenderNames.senderId(model("wxid_friend","file:1800:0:"),"wxid_self")=="wxid_friend")
- check(VoicePanelSenderNames.senderId(model("room@chatroom","file:1800:0:",true,"wxid_self"),"other")=="wxid_self")
- check(VoicePanelSenderNames.nickname("wxid_member",false,{"真实昵称"},{"群备注"},{"自己"})=="真实昵称")
- check(VoicePanelSenderNames.nickname("wxid_member",false,{"wxid_member"},{"群昵称"},{"自己"})=="群昵称")
- for(raw in listOf("wxid_stranger","other@chatroom","wxid_member:1800:0:","")){
-  check(VoicePanelSenderNames.nickname("wxid_stranger",false,{raw},{raw},{raw})=="未知昵称")
+ check(VoicePanelSenderNames.senderId(prefixedGroup,"wxid_self")=="wxid_member")
+ check(VoicePanelSenderNames.senderId(model("imroom@im.chatroom","wxid_member:1800:0:"),"wxid_self")=="wxid_member")
+ check(VoicePanelSenderNames.senderId(model("wxid_friend","wxid_other:1800:0:"),"wxid_self")=="wxid_friend")
+ check(VoicePanelSenderNames.senderId(outgoingGroup,"other")=="wxid_self")
+ check(VoicePanelSenderNames.senderId(model("room@chatroom","wxid_other:1800:0:",true),"wxid_self")=="wxid_self")
+ check(VoicePanelSenderNames.senderId(model("wxid_friend","wxid_other:1800:0:",true,"wxid_self"),"other")=="wxid_self")
+ check(VoicePanelSenderNames.senderId(model("room@chatroom","<msg/>"),"wxid_self").isEmpty())
+ val nameOrder=mutableListOf<String>()
+ check(VoicePanelSenderNames.nickname("wxid_member",false,{nameOrder+="contact";"真实昵称"},{nameOrder+="room";"群昵称"},{nameOrder+="self";"自己"})=="群昵称")
+ check(nameOrder==listOf("room"));nameOrder.clear()
+ check(VoicePanelSenderNames.nickname("wxid_self",true,{nameOrder+="contact";"自己联系人昵称"},{nameOrder+="room";"自己的群昵称"},{nameOrder+="self";"自己的昵称"})=="自己的群昵称")
+ check(nameOrder==listOf("room"));nameOrder.clear()
+ check(VoicePanelSenderNames.nickname("wxid_self",true,{nameOrder+="contact";"自己联系人昵称"},{nameOrder+="room";""},{nameOrder+="self";"自己的昵称"})=="自己的昵称")
+ check(nameOrder==listOf("room","self"));nameOrder.clear()
+ check(VoicePanelSenderNames.nickname("wxid_self",true,{nameOrder+="contact";"自己联系人昵称"},{nameOrder+="room";""},{nameOrder+="self";""})=="自己联系人昵称")
+ check(nameOrder==listOf("room","self","contact"))
+ for(raw in listOf("wxid_member","wxid_stranger","other@chatroom","other@im.chatroom","wxid_member:1800:0:","")){
+  check(VoicePanelSenderNames.nickname("wxid_member",false,{"微信昵称"},{raw},{"自己"})=="微信昵称")
+  check(VoicePanelSenderNames.nickname("wxid_member",false,{raw},{raw},{raw})=="未知昵称")
  }
- check(VoicePanelSenderNames.nickname("wxid_self",true,{"联系人名"},{"群名"},{"自己的昵称"})=="自己的昵称")
+ check(VoicePanelSenderNames.nickname("wxid_member",false,{"微信昵称"},{error("room failed")},{error("incoming self must stay unused")})=="微信昵称")
+ check(VoicePanelSenderNames.nickname("wxid_self",true,{"自己联系人昵称"},{error("room failed")},{error("account failed")})=="自己联系人昵称")
  check(VoicePanelSenderNames.nickname("wxid_self",true,{"wxid_self"},{"wxid_self"},{"wxid_self"})=="我")
- // Observe the label actually passed to the production panel, not only the helper return value.
- contacts.names["wxid_member"]="成员昵称";contacts.rooms["room@chatroom" to "wxid_member"]="群备注"
- for((stored,expected) in listOf(group to "成员昵称",model("wxid_friend","file:1800:0:") to "好友昵称",model("room@chatroom","file:1800:0:",true,"wxid_self") to "自己的昵称",model("wxid_stranger","file:1800:0:") to "未知昵称")){
-  WeChatApis.store.messages[3L]=stored
-  val senderShows=Panel.shows;entry(receiveEntry);check(Panel.shows==senderShows+1);check(Panel.lastSender==expected){"label=${Panel.lastSender}, expected=$expected"}
+ check(VoicePanelSenderNames.nickname("wxid_member",false,{error("contact failed")},{error("room failed")},{error("account failed")})=="未知昵称")
+ check(VoicePanelSenderNames.nickname("wxid_self",true,{error("contact failed")},{error("room failed")},{error("account failed")})=="我")
+ check(VoicePanelSenderNames.nickname("",false,{error("empty contact id")},{error("empty room id")},{error("incoming account")})=="未知昵称")
+ println("PASS sender helper: actual group/private/outgoing identity, room before WeChat nickname, outgoing account before contact nickname, ID/content rejection and exception fallbacks")
+
+ // Observe production panel arguments and exact (talker, sender), never aliases as identity keys.
+ var senderPanelCases=0
+ fun panelSender(stored:WeChatMessage,expected:String,senderId:String,roomId:String?=null){
+  WeChatApis.store.messages[3L]=stored;contacts.lookups.clear();contacts.roomLookups.clear()
+  val senderShows=Panel.shows;entry(receiveEntry)
+  check(Panel.shows==senderShows+1);check(Panel.lastSender==expected){"label=${Panel.lastSender}, expected=$expected"}
+  check(contacts.lookups.all{it==senderId}){"sender lookup leaked: ${contacts.lookups}"}
+  check(contacts.lookups.none{it.contains(':')})
+  check(contacts.roomLookups==if(roomId==null)emptyList<Pair<String,String>>() else listOf(roomId to senderId)){"room lookup leaked: ${contacts.roomLookups}"}
+  senderPanelCases++
  }
- check(contacts.lookups.none{it.contains(':')})
+ contacts.names["wxid_member"]="成员微信昵称";contacts.remarks["wxid_member"]="成员联系人备注"
+ contacts.rooms["room@chatroom" to "wxid_member"]="成员群昵称"
+ panelSender(group,"成员群昵称","wxid_member","room@chatroom")
+ panelSender(prefixedGroup,"成员群昵称","wxid_member","room@chatroom")
+ contacts.rooms["other@chatroom" to "wxid_member"]="另一群昵称"
+ panelSender(model("other@chatroom","wxid_member:1800:0:"),"另一群昵称","wxid_member","other@chatroom")
+ contacts.rooms["imroom@im.chatroom" to "wxid_member"]="企业群昵称"
+ panelSender(model("imroom@im.chatroom","wxid_member:1800:0:"),"企业群昵称","wxid_member","imroom@im.chatroom")
+ for(raw in listOf("","wxid_member","wxid_stranger","other@chatroom","other@im.chatroom","wxid_member:1800:0:")){
+  contacts.rooms["room@chatroom" to "wxid_member"]=raw
+  panelSender(group,"成员微信昵称","wxid_member","room@chatroom")
+ }
+ contacts.failRooms+="room@chatroom" to "wxid_member"
+ panelSender(group,"成员微信昵称","wxid_member","room@chatroom")
+ contacts.failContacts+="wxid_member"
+ panelSender(group,"未知昵称","wxid_member","room@chatroom")
+ contacts.failRooms.clear();contacts.failContacts.clear()
+ contacts.names.remove("wxid_member")
+ panelSender(group,"未知昵称","wxid_member","room@chatroom") // A remark alone is never a nickname.
+ contacts.names["wxid_member"]="成员微信昵称"
+
+ // Private talkers and outgoing self remain distinct from both group and content prefixes.
+ contacts.rooms["wxid_friend" to "wxid_friend"]="错误的私聊群昵称"
+ panelSender(model("wxid_friend","wxid_other:1800:0:"),"好友昵称","wxid_friend")
+ panelSender(model("wxid_stranger","file:1800:0:"),"未知昵称","wxid_stranger")
+ panelSender(model("room@chatroom","<msg/>"),"未知昵称","")
+ contacts.names["wxid_self"]="自己联系人微信昵称";contacts.remarks["wxid_self"]="自己联系人备注"
+ contacts.rooms["room@chatroom" to "wxid_self"]="自己的群昵称"
+ val accountNameCalls=WeChatApis.accountApi.nameCalls
+ panelSender(outgoingGroup,"自己的群昵称","wxid_self","room@chatroom")
+ check(WeChatApis.accountApi.nameCalls==accountNameCalls&&contacts.lookups==listOf("wxid_self"))
+ panelSender(model("room@chatroom","wxid_other:1800:0:",true),"自己的群昵称","wxid_self","room@chatroom")
+ contacts.rooms["wxid_friend" to "wxid_self"]="错误的私聊自发群昵称"
+ panelSender(model("wxid_friend","wxid_other:1800:0:",true,"wxid_self"),"自己的昵称","wxid_self")
+ contacts.rooms["room@chatroom" to "wxid_self"]=""
+ panelSender(outgoingGroup,"自己的昵称","wxid_self","room@chatroom")
+ WeChatApis.accountApi.nickname=""
+ panelSender(outgoingGroup,"自己联系人微信昵称","wxid_self","room@chatroom")
+ WeChatApis.accountApi.failName=true
+ panelSender(outgoingGroup,"自己联系人微信昵称","wxid_self","room@chatroom")
+ contacts.failRooms+="room@chatroom" to "wxid_self";contacts.failContacts+="wxid_self"
+ panelSender(outgoingGroup,"我","wxid_self","room@chatroom")
+ contacts.failRooms.clear();contacts.failContacts.clear();WeChatApis.accountApi.failName=false;WeChatApis.accountApi.nickname="自己的昵称"
+
+ // UI ellipsizing must not mutate or shorten identity data, including surrogate pairs/combining marks.
+ val longNickname="群昵称😀e\\u0301汉字".repeat(160)
+ contacts.rooms["room@chatroom" to "wxid_member"]=longNickname
+ panelSender(group,longNickname,"wxid_member","room@chatroom")
+ check(Panel.lastSender.length==longNickname.length&&Panel.lastSender.toByteArray().contentEquals(longNickname.toByteArray()))
+ contacts.rooms["room@chatroom" to "wxid_member"]="";contacts.names["wxid_member"]=longNickname
+ panelSender(group,longNickname,"wxid_member","room@chatroom")
+ println("PASS production sender labels: $senderPanelCases panel cases, exact room/member isolation, room/self/contact order, blank/invalid/throwing fallbacks, no remarks, private no-room calls, untruncated Unicode")
  WeChatApis.store.messages.clear()
  invoke("destroy");invoke("destroy");check(HookRegistry.active()==0&&VoicePanelForwarder.closed)
  val forwardsAtDestroy=VoicePanelForwarder.calls.size;Panel.forward!!(forwardedAudio)
  check(VoicePanelForwarder.calls.size==forwardsAtDestroy)
  val afterDestroy=Panel.shows;val destroyNative=nativePlays();entry(receiveEntry);check(Panel.shows==afterDestroy&&nativePlays()==destroyNative+1)
  check(invoke("interceptNativeVoice",activity,message)==false)
- println("PASS production sender parsing: group colon content, contact.nickname before room alias, private/self/unknown labels without raw IDs; destroy releases hooks")
+ println("PASS production sender parsing: room nickname before WeChat nickname, private/self/unknown labels without raw IDs; destroy releases hooks")
 }
 '''
 }

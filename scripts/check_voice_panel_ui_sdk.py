@@ -1,14 +1,14 @@
 """Compile the voice-panel UI against real Android/Compose/Miuix, without Gradle.
 
 Run with Python 3.10+: python scripts/check_voice_panel_ui_sdk.py
-Default toolchain: ../../.toolchain relative to the repository root.
+Default toolchain: discover the nearest ancestor .toolchain directory.
 The two full target production Kotlin files and the complete extracted production
 VoicePreviewMiuixPage function are compiled unmodified. Project-only collaborators
 are explicit temporary stubs; shared settings UI stub signatures are extracted
 from production. Android, Compose, Miuix, coroutines, navigationevent and the
 modern XC_MethodHook source are real dependencies.
-The matching Kotlin Compose compiler plugin is downloaded from Maven Central
-once when absent (use --offline to require an already cached plugin).
+The matching Kotlin Compose compiler plugin must already exist in the cache.
+This check is always offline; --offline remains accepted for existing callers.
 Evidence, arguments, classpath, bytecode and diagnostics go under build/reports/
 voice-panel-ui-sdk. No Gradle entry point, task, daemon or app build is run.
 """
@@ -23,7 +23,6 @@ import re
 import subprocess
 import sys
 import tempfile
-import urllib.request
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -189,18 +188,7 @@ def compose_plugin(toolchain: Path, modules: Path, version: str, offline: bool) 
         return matches[0]
     if cached.is_file():
         return cached
-    if offline:
-        raise FileNotFoundError(f"Missing Compose compiler plugin: {name}")
-    url = ("https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/"
-           f"kotlin-compose-compiler-plugin-embeddable/{version}/{name}")
-    print(f"Download matching Compose compiler plugin: {url}", flush=True)
-    payload = urllib.request.urlopen(url, timeout=90).read()
-    expected = urllib.request.urlopen(url + ".sha1", timeout=30).read().decode().strip().split()[0]
-    if hashlib.sha1(payload).hexdigest() != expected:
-        raise ValueError("Compose compiler Maven checksum mismatch")
-    cached.parent.mkdir(parents=True, exist_ok=True)
-    cached.write_bytes(payload)
-    return cached
+    raise FileNotFoundError(f"Missing cached Compose compiler plugin (offline check): {name}")
 
 
 def arg_quote(value: str) -> str:
@@ -288,14 +276,56 @@ import top.yukonga.miuix.kmp.blur.Backdrop
     return [settings, rows, MAIN / "ui/FeatureSettingsProvider.kt"], boundaries
 
 
+def discover_toolchain() -> Path:
+    for ancestor in (ROOT, *ROOT.parents):
+        candidate = ancestor / ".toolchain"
+        if candidate.is_dir():
+            return candidate
+    raise FileNotFoundError("Cached .toolchain directory was not found in repository ancestors")
+
+
+def document_extension() -> str:
+    page = (MAIN / "ui/miuix/MiuixSettingsPage.kt").read_text(encoding="utf-8")
+    marker = "internal fun Intent.preferSystemDocumentsUi(context: Context): Intent {"
+    start = page.index(marker)
+    end = page.index("\n}\n", start) + 2
+    return page[start:end]
+
+
+def compilation_dependency_hashes() -> dict[str, str]:
+    """Hash only content passed to Kotlin, not unrelated functions in shared files."""
+    full_sources = [*TARGETS, MAIN / "ui/FeatureSettingsProvider.kt",
+                    MAIN / "hooks/items/voicepreview/VoicePreviewSettings.kt",
+                    ROOT / "app/src/modern/java/de/robv/android/xposed/XC_MethodHook.java"]
+    values = {str(path.relative_to(ROOT)): digest(path) for path in full_sources}
+    block, _ = production_composable(SETTINGS_PAGE, "VoicePreviewMiuixPage")
+    values[str(SETTINGS_PAGE.relative_to(ROOT)) + "::VoicePreviewMiuixPage"] = hashlib.sha256(block.encode()).hexdigest()
+    for filename, name, overload in (
+        ("MiuixSettingsPagePart20.kt", "PageScaffold", 0),
+        ("MiuixSettingsPagePart20.kt", "SettingsCard", 0),
+        ("MiuixSettingsPagePart20.kt", "SwitchRow", 0),
+        ("MiuixSettingsPagePart20.kt", "SwitchRow", 1),
+        ("MiuixSettingsPagePart21.kt", "ActionRow", 0),
+        ("MiuixSettingsPagePart21.kt", "BottomActionBar", 0),
+        ("MiuixSettingsPagePart22.kt", "InsetDivider", 0),
+    ):
+        path = MAIN / "ui/miuix" / filename
+        declaration, _ = production_composable(path, name, overload)
+        signature = declaration[:re.search(r"\)\s*\{", declaration).end() - 1].rstrip()
+        values[str(path.relative_to(ROOT)) + f"::{name}[{overload}] signature"] = hashlib.sha256(signature.encode()).hexdigest()
+    values["MiuixSettingsPage.kt::preferSystemDocumentsUi"] = hashlib.sha256(document_extension().encode()).hexdigest()
+    return values
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--toolchain", type=Path, default=ROOT.parent.parent / ".toolchain")
+    parser.add_argument("--toolchain", type=Path, default=None)
     parser.add_argument("--report-dir", type=Path, default=ROOT / "build/reports/voice-panel-ui-sdk")
-    parser.add_argument("--offline", action="store_true")
+    parser.add_argument("--offline", action="store_true", default=True, help="Always offline; retained for compatibility")
     parser.add_argument("--timeout", type=int, default=180)
     args = parser.parse_args()
-    toolchain, report = args.toolchain.resolve(), args.report_dir.resolve()
+    toolchain = (args.toolchain or discover_toolchain()).resolve()
+    report = args.report_dir.resolve()
     report.mkdir(parents=True, exist_ok=True)
     java = toolchain / "jdk-21.0.13+9/bin" / ("java.exe" if os.name == "nt" else "java")
     android = toolchain / "android-sdk/platforms/android-36/android.jar"
@@ -308,6 +338,7 @@ def main() -> int:
         if not file.is_file():
             raise FileNotFoundError(file)
     before = {str(file.relative_to(ROOT)): digest(file) for file in PRODUCTION_INPUTS}
+    dependency_before = compilation_dependency_hashes()
     plugin = compose_plugin(toolchain, modules, version, args.offline)
     # Full AAR bytecode is preferred to transformed API jars because Compose's
     # inline functions require their method bodies in JVM IR code generation.
@@ -337,7 +368,9 @@ def main() -> int:
         "Compose foundation": "androidx/compose/foundation/CanvasKt.class",
         "Compose UI": "androidx/compose/ui/Modifier.class",
         "Compose Canvas DrawScope": "androidx/compose/ui/graphics/drawscope/DrawScope.class",
-        "Compose TextMeasurer": "androidx/compose/ui/text/TextMeasurer.class",
+        "Compose frame clock": "androidx/compose/runtime/MonotonicFrameClock.class",
+        "Compose lifecycle effects": "androidx/compose/runtime/EffectsKt.class",
+        "Compose progress semantics": "androidx/compose/ui/semantics/ProgressBarRangeInfo.class",
         "Compose button semantics": "androidx/compose/ui/semantics/Role.class",
         "Miuix Text": "top/yukonga/miuix/kmp/basic/TextKt.class",
         "Miuix Switch": "top/yukonga/miuix/kmp/basic/SwitchKt.class",
@@ -364,12 +397,8 @@ def main() -> int:
             sources.append(source)
         # Extract this one unchanged production extension, not the huge settings
         # page. This makes document resolver calls use their real SDK signatures.
-        page = (MAIN / "ui/miuix/MiuixSettingsPage.kt").read_text(encoding="utf-8")
-        marker = "internal fun Intent.preferSystemDocumentsUi(context: Context): Intent {"
-        start = page.index(marker)
-        end = page.index("\n}\n", start) + 2
         extension = synthetic / "ProductionDocumentsExtension.kt"
-        extension.write_text("package t.mma.ui.miuix\nimport android.content.Intent\nimport android.content.Context\n" + page[start:end] + "\n", encoding="utf-8")
+        extension.write_text("package t.mma.ui.miuix\nimport android.content.Intent\nimport android.content.Context\n" + document_extension() + "\n", encoding="utf-8")
         settings_sources, settings_boundaries = extracted_settings_sources(synthetic, report)
         sources += [*settings_sources, extension, MAIN / "hooks/items/voicepreview/VoicePreviewSettings.kt",
                     ROOT / "app/src/modern/java/de/robv/android/xposed/XC_MethodHook.java"]
@@ -388,11 +417,18 @@ def main() -> int:
         (report / "compiler.log").write_text(log, encoding="utf-8")
         print(log, end="", flush=True)
         after = {str(file.relative_to(ROOT)): digest(file) for file in PRODUCTION_INPUTS}
+        dependency_after = compilation_dependency_hashes()
+        observed_changes = [key for key in before if before[key] != after[key]]
         summary = {"exit_code": result.returncode, "kotlin_version": version,
                    "android_sdk": 36, "compose_plugin": str(plugin),
                    "compose_plugin_sha256": digest(plugin),
                    "sources_sha256_before": before, "sources_sha256_after": after,
-                   "production_targets_unchanged": before == after,
+                   "production_targets_unchanged": all(before[str(path.relative_to(ROOT))] == after[str(path.relative_to(ROOT))] for path in TARGETS),
+                   "observed_whole_source_changes": observed_changes,
+                   "compilation_dependencies_sha256_before": dependency_before,
+                   "compilation_dependencies_sha256_after": dependency_after,
+                   "compilation_dependencies_unchanged": dependency_before == dependency_after,
+                   "offline": True, "network_downloads": False,
                    "project_stubs": [*STUBS, "ProjectSettingsUi.kt"], "output": str(output),
                    "settings_page_full_function_compiled": "VoicePreviewMiuixPage",
                    "settings_page_ui_stubs_from_production_signatures": settings_boundaries,
@@ -401,7 +437,9 @@ def main() -> int:
                    "voice_panel_forward_api_probe_cases": ["legacy positional arguments", "legacy named arguments",
                        "optional nullable onForward after onDismiss", "original sourcePath + realDurationMillis callback"],
                    "real_compose_control_apis": ["Canvas/DrawScope/Path/Size", "Role.Button/contentDescription",
-                        "rememberTextMeasurer/TextStyle/FontFamily.Monospace", "inline fixed time slots/weighted Canvas/horizontalScroll"],
+                        "TextStyle/FontFamily.Monospace", "full-width Canvas above current/total equal slots",
+                         "LaunchedEffect/withFrameNanos/mutableFloatStateOf", "ProgressBarRangeInfo/setProgress/stateDescription",
+                         "LocalView visibility and lifecycle registration cleanup"],
                    "controls_behavior_suite": "scripts/test_voice_panel_geometry.py",
                    "device_tested": False,
                    "compile_only": True, "gradle_invoked": False}
@@ -417,7 +455,7 @@ def main() -> int:
         print("PASS: VoicePreviewPanelDialog.show legacy positional/named calls + optional nullable onForward + original source/duration callback")
         print("PASS: complete production VoicePreviewMiuixPage (single authoritative takeover switch + live preference listener)")
         print("PASS: project settings UI stub signatures extracted from production; Miuix scroll/title/blur APIs remain real")
-        print("PASS: production geometric Canvas glyph/track, button semantics and measured fixed-slot inline timeline compile against real Compose/Miuix APIs (compile-only; no device claim)")
+        print("PASS: reference-card layout, played line/remaining sine Canvas, frame clock/visibility cleanup, endpoint times, nickname Ellipsis and progress semantics compile against real Compose/Miuix APIs (offline compile-only; no device claim)")
         print(f"Evidence: {report}")
         return 0
 

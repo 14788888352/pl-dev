@@ -284,11 +284,11 @@ internal object VoicePanelSenderNames {
                 !name.endsWith("@chatroom") && !name.endsWith("@im.chatroom") &&
                 !Regex(".*:[0-9]+:[0-9]+.*").matches(name)
         }
+        // Room aliases belong to (talker, sender), including our own outgoing group messages.
+        if (id.isNotBlank()) runCatching { display(roomName(id)) }.getOrNull()?.let { return it }
+        // Both account.selfName and contact.nickname are WeChat nicknames; never use remarks.
         if (outgoing) runCatching { display(selfName()) }.getOrNull()?.let { return it }
-        if (id.isNotBlank()) {
-            runCatching { display(contactName(id)) }.getOrNull()?.let { return it }
-            runCatching { display(roomName(id)) }.getOrNull()?.let { return it }
-        }
+        if (id.isNotBlank()) runCatching { display(contactName(id)) }.getOrNull()?.let { return it }
         return if (outgoing) "我" else "未知昵称"
     }
 }

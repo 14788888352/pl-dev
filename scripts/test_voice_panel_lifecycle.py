@@ -304,12 +304,12 @@ def player_fixture():
     assert 'onForward: ((VoicePanelAudio) -> Unit)? = null' in source
     assert source.index('onDismiss: () -> Unit,') < source.index('onForward: ((VoicePanelAudio) -> Unit)? = null')
     assert 'val canForward = audio != null && !busy && onForward != null' in source
-    assert source.count('Action("转发", blue, canForward,') == 2
+    assert source.count('Action("转发", blue, canForward,') == 1
     assert 'Action("关闭",' not in source
-    assert 'onBackCompleted = close' in source and '.clickable(onClick = close)' in source
+    assert 'onBackCompleted = close' in source and '.clickable(role = Role.Button, onClick = close)' in source
     assert '.clickable { close() }.statusBarsPadding()' in source
-    assert 'Modifier.size(46.dp).clip(CircleShape).background(blue.copy(alpha = .12f))' in source
-    assert 'contentAlignment = Alignment.Center' in source[source.index('Modifier.size(46.dp)'):source.index('Spacer(Modifier.width(8.dp))')]
+    assert 'Modifier.size(46.dp).clip(CircleShape).background(ink.copy(alpha = .10f))' in source
+    assert 'contentAlignment = Alignment.Center' in source[source.index('Modifier.size(46.dp)'):source.index('Spacer(Modifier.width(12.dp))')]
     assert 'playablePath' not in forward and 'pcmPath' not in forward and 'VoicePanelFiles' not in forward
     return '''package t.mma.ui.miuix
 import android.app.Activity

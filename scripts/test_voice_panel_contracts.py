@@ -69,19 +69,35 @@ def verify(settings, provider, groups, page, runtime, clicks, inspector, ui, fil
     assert 'syncTakeoverFromPreferences()' in ui
     assert 'onForward: ((VoicePanelAudio) -> Unit)? = null' in ui
     assert 'Modifier.size(46.dp).clip(CircleShape).background(' in ui
-    assert 'Canvas(Modifier.size(24.dp)) { drawPlaybackGlyph(playing, blue) }' in ui
-    assert 'Canvas(Modifier.weight(1f).height(40.dp).padding(horizontal = 12.dp)' in ui
-    assert 'PlaybackTimeline(position, duration, ready, blue, secondary, Modifier.weight(1f)) { seek(it) }' in ui
+    assert 'Canvas(Modifier.size(24.dp)) { drawPlaybackGlyph(playing, ink) }' in ui
+    assert 'PlaybackTimeline(position, duration, ready, panelVisible, blue, secondary, Modifier.weight(1f)) { seek(it) }' in ui
     timeline = ui.split('@Composable private fun PlaybackTimeline(', 1)[1].split('@Composable private fun Divider(', 1)[0]
-    assert timeline.index('Text(positionText,') < timeline.index('Canvas(Modifier.weight(1f)') < timeline.index('Text(durationText,')
-    assert timeline.count('modifier = Modifier.width(slotWidth)') == 2
-    assert timeline.count('maxLines = 1, softWrap = false') >= 2
-    assert 'remember(durationText, timeStyle, textMeasurer)' in timeline and 'remember(position' not in timeline
-    assert 'inlineTimelineWidthPx(constraints.maxWidth, slotWidthPx,' in timeline
-    assert 'PlaybackTimes(' not in ui and 'timeSlotHeightPx(' not in ui
-    assert ui.count('Action("转发", blue, canForward,') == 2
+    assert timeline.index('Canvas(Modifier.fillMaxWidth().height(40.dp)') < timeline.index('Text(positionText,') < timeline.index('Text(durationText,')
+    assert timeline.count('modifier = Modifier.weight(1f)') == 2
+    assert timeline.count('maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis') == 2
+    assert 'Column(modifier)' in timeline and 'Row(Modifier.fillMaxWidth()' in timeline
+    assert 'rememberTextMeasurer' not in timeline and 'horizontalScroll' not in timeline
+    assert 'val animateWave = waveAnimationEnabled(visible, ready, position, duration)' in timeline
+    assert 'LaunchedEffect(animateWave)' in timeline and 'if (!animateWave) return@LaunchedEffect' in timeline
+    assert 'withFrameNanos' in timeline and 'while (isActive)' in timeline and 'playing' not in timeline
+    assert 'phase = wavePhaseAfterFrame(phase, now - previousFrame)' in timeline
+    assert 'waveAnimationEnabled(visible: Boolean, ready: Boolean, position: Int, duration: Int)' in ui
+    assert 'return visible && ready && duration > 0 && clampedPosition(position, duration) < duration' in ui
+    assert 'drawTimeline(clampedPosition(position, duration), duration, phase, blue)' in timeline
+    assert 'val panelVisible by rememberPanelVisible(activity)' in ui
+    assert 'view.isAttachedToWindow && view.isShown' in ui and 'view.windowVisibility == android.view.View.VISIBLE' in ui
+    assert 'unregisterActivityLifecycleCallbacks(visibilityCallbacks)' in ui
+    assert 'removeOnGlobalLayoutListener(layoutListener)' in ui and 'removeOnWindowFocusChangeListener(focusListener)' in ui
+    assert 'view.removeOnAttachStateChangeListener(attachListener)' in ui
+    assert 'progressBarRangeInfo = ProgressBarRangeInfo' in timeline and 'setProgress { value ->' in timeline
+    assert 'PlaybackTimes(' not in ui and 'inlineTimelineWidthPx(' not in ui
+    names = runtime.split('internal object VoicePanelSenderNames {', 1)[1].split('/** Closing', 1)[0]
+    assert names.index('display(roomName(id))') < names.index('display(selfName())') < names.index('display(contactName(id))')
+    assert 'remarkName' not in names
+    assert '语音消息播放器' in ui and '气泡 ${seconds(declared)} 秒 · 真实 ${seconds(duration)} 秒' in ui
+    assert ui.count('Action("转发", blue, canForward,') == 1
     assert 'Action("关闭",' not in ui
-    assert 'onBackCompleted = close' in ui and '.clickable(onClick = close)' in ui
+    assert 'onBackCompleted = close' in ui and '.clickable(role = Role.Button, onClick = close)' in ui
     forward = ui.split('fun forward() {', 1)[1].split('fun export(', 1)[0]
     assert forward.index('pause(); busy = true') < forward.index('close()') < forward.index('postOnAnimation') < forward.index('callback(source)')
     assert 'forwarder.forward(activity, audio.sourcePath, audio.realDurationMillis)' in runtime
@@ -113,15 +129,18 @@ mutations = [(0, 'DEFAULT_TAKEOVER_ENABLE = false', 'DEFAULT_TAKEOVER_ENABLE = t
              (5, 'true else null', 'false else null'),
              (7, 'takeover = prefs.getBoolean', 'close(); takeover = prefs.getBoolean'),
              (7, 'if (value != takeover)', 'if (!value && takeover)'),
-             (7, 'Canvas(Modifier.weight(1f).height(40.dp)', 'Canvas(Modifier.width(100.dp).height(40.dp)'),
-             (7, 'modifier = Modifier.width(slotWidth)', 'modifier = Modifier'),
-             (7, 'remember(durationText, timeStyle, textMeasurer)', 'remember(position, timeStyle, textMeasurer)'),
+             (7, 'Canvas(Modifier.fillMaxWidth().height(40.dp)', 'Canvas(Modifier.width(100.dp).height(40.dp)'),
+             (7, 'modifier = Modifier.weight(1f)', 'modifier = Modifier'),
+             (7, 'LaunchedEffect(animateWave)', 'LaunchedEffect(playing)'),
+             (7, 'return visible && ready && duration > 0', 'return ready && duration > 0'),
+             (7, 'clampedPosition(position, duration) < duration', 'clampedPosition(position, duration) <= duration'),
+             (4, 'display(roomName(id))', 'display(contactName(id))'),
              (7, 'RoundedCornerShape(percent = 50)', 'RoundedCornerShape(0.dp)'),
              (10, '"voice_panel_takeover_enable"', '"voice_preview_enable"')]
 for index, before, after in mutations:
     assert before in args[index]
     changed = args.copy(); changed[index] = changed[index].replace(before, after)
     try: verify(*changed)
-    except AssertionError: pass
+    except (AssertionError, ValueError): pass
     else: raise AssertionError(f'Contract failed to reject mutation {index}: {before}')
-print('PASS voice takeover wiring: single default-off switch, first menu opt-in, verified five native entries, typed native suppression, panel/settings preference synchronization, nickname-only sender, centered Canvas glyph, inline fixed-slot track, bidirectional panel toggle, native menu accessors, capsules, save removal; 12 negative mutations rejected')
+print('PASS voice takeover wiring: reference-card layout, fixed-width track over two endpoint time labels, played straight/remaining animated wave, visibility/completion frame gating, group-first nickname, centered Canvas glyph, single preference and bidirectional toggle, verified native entries, forwarding/export leases; 15 negative mutations rejected')

@@ -1,13 +1,13 @@
-"""Execute verbatim production Canvas geometry and inline width allocation.
+"""Execute verbatim voice-panel sine geometry, frame loop and visibility callbacks.
 
-JVM DrawScope/Path doubles record production drawing calls, not Android pixels.
-The real pure allocation helper runs with injected slot-width fixtures, including
-large font-scale dimensions; these fixtures do not measure or render fonts.
-Source guards check current Text -> weighted Canvas -> duration Text in one Row,
-duration-only actual TextMeasurer slot sizing, and a finite scroll-content width
-that reserves at least 48dp of track plus fixed 24dp padding on narrow screens.
-Real Android/Compose/Miuix and TextMeasurer APIs compile separately in
-check_voice_panel_ui_sdk.py. This suite makes no device/phone-pass claim.
+JVM DrawScope/Path doubles record production draw calls, not Android pixels.
+The real production helpers, LaunchedEffect body and visibility registration body
+execute with deterministic frame/lifecycle/View doubles. This proves arithmetic,
+gating and registration cleanup, not Android vsync or Compose recomposition.
+Source guards enforce the screenshot's fixed full-width track ABOVE two equal
+single-line current/total slots, Canvas-relative clamped touch, slider semantics,
+2x4 metadata, and existing resource ownership. Real APIs compile separately in
+check_voice_panel_ui_sdk.py. No Gradle, APK, downloads or device-pass claim.
 """
 import argparse
 from pathlib import Path
@@ -25,50 +25,86 @@ REPORT = ROOT / 'build/reports/voice-panel-geometry'
 
 
 def verify_layout(source):
-    controls = production_block(source, 'Column(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 10.dp)) {')
-    header = production_block(controls, 'Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {')
-    assert 'Modifier.size(46.dp).clip(CircleShape)' in header
-    assert '.semantics { contentDescription = if (playing) "暂停" else "播放" }' in header
-    assert '.clickable(enabled = ready, role = Role.Button)' in header
-    assert 'Canvas(Modifier.size(24.dp)) { drawPlaybackGlyph(playing, blue) }' in header
-    call = 'PlaybackTimeline(position, duration, ready, blue, secondary, Modifier.weight(1f)) { seek(it) }'
-    assert call in header
-    assert header.index('Spacer(Modifier.width(8.dp))') < header.index(call)
-    assert '"Ⅱ"' not in header and '"▶"' not in header and 'Text(' not in header
-    assert controls.count('Canvas(') == 1  # Only the glyph; the track stays inside PlaybackTimeline.
-    assert 'PlaybackTimes' not in source and 'timeSlotHeightPx' not in source
-    labels = production_block(source, '@Composable private fun PlaybackTimeline(')
-    assert 'rememberTextMeasurer()' in labels and 'FontFamily.Monospace' in labels
-    assert 'TextStyle(fontSize = 12.sp, lineHeight = 16.sp,' in labels
-    assert 'fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Normal)' in labels
-    reservation = production_block(labels, 'val slotWidthPx = remember(')
-    assert 'remember(durationText, timeStyle, textMeasurer)' in reservation
-    assert 'position' not in reservation and 'remember(position' not in labels
-    assert 'textMeasurer.measure(durationText, style = timeStyle, softWrap = false, maxLines = 1).size.width' in reservation
-    assert 'textMeasurer.measure("0:00.0", style = timeStyle, softWrap = false, maxLines = 1).size.width' in reservation
-    assert 'val slotWidth = with(density) { slotWidthPx.toDp() }' in labels
-    assert 'val positionText = time(clampedPosition(position, duration))' in labels
-    allocation = production_block(labels, 'val rowWidth = with(density) {')
-    assert 'inlineTimelineWidthPx(constraints.maxWidth, slotWidthPx, 48.dp.roundToPx(), 12.dp.roundToPx()).toDp()' in allocation
-    assert 'position' not in allocation
-    inline = production_block(labels, 'Row(Modifier.horizontalScroll(rememberScrollState()).width(rowWidth),')
-    assert 'verticalAlignment = Alignment.CenterVertically' in inline
-    assert inline.count('Text(') == 2 and inline.count('Canvas(') == 1
-    assert inline.count('modifier = Modifier.width(slotWidth)') == 2
-    assert inline.count('maxLines = 1, softWrap = false') == 2
-    canvas = 'Canvas(Modifier.weight(1f).height(40.dp).padding(horizontal = 12.dp)'
-    assert inline.index('Text(positionText,') < inline.index(canvas) < inline.index('Text(durationText,')
-    track = inline[inline.index(canvas):inline.index('Text(durationText,')]
-    assert 'drawTimeline(clampedPosition(position, duration), duration, blue)' in track
-    assert track.count('.pointerInput(ready, duration)') == 2
-    assert 'detectTapGestures { if (ready) seek(it.x / size.width.coerceAtLeast(1)) }' in track
-    assert 'if (ready) { change.consume(); seek(change.position.x / size.width.coerceAtLeast(1)) }' in track
-    assert 'val seek by rememberUpdatedState(onSeek)' in labels
-    assert 'Column(' not in labels and 'softWrap = true' not in labels
-    helper = production_block(source, 'private fun inlineTimelineWidthPx(')
-    assert 'return maxOf(availableWidthPx, slotWidthPx * 2 + minTrackWidthPx + trackPaddingPx * 2)' in helper
-    assert 'position' not in helper and 'duration' not in helper
-    return controls, labels
+    controls = production_block(source, 'Column(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 10.dp)')
+    assert '.border(1.dp, outline, RoundedCornerShape(18.dp))' in controls
+    assert 'Modifier.size(46.dp).clip(CircleShape)' in controls
+    assert '.semantics { contentDescription = if (playing) "暂停" else "播放" }' in controls
+    assert '.clickable(enabled = ready, role = Role.Button)' in controls
+    assert 'Canvas(Modifier.size(24.dp)) { drawPlaybackGlyph(playing, ink) }' in controls
+    assert 'PlaybackTimeline(position, duration, ready, panelVisible, blue, secondary, Modifier.weight(1f)) { seek(it) }' in controls
+    assert '"Ⅱ"' not in controls and '"▶"' not in controls
+    timeline = production_block(source, '@Composable private fun PlaybackTimeline(')
+    assert 'val seek by rememberUpdatedState(onSeek)' in timeline
+    assert 'val positionText = time(clampedPosition(position, duration))' in timeline
+    assert 'FontFamily.Monospace' in timeline
+    assert 'val animateWave = waveAnimationEnabled(visible, ready, position, duration)' in timeline
+    animation = production_block(timeline, 'LaunchedEffect(animateWave) {')
+    assert 'if (!animateWave) return@LaunchedEffect' in animation
+    assert 'while (isActive)' in animation and 'withFrameNanos { now ->' in animation
+    assert 'if (previousFrame != 0L) phase = wavePhaseAfterFrame(phase, now - previousFrame)' in animation
+    assert 'playing' not in animation and 'delay(' not in animation
+    assert 'var previousFrame = 0L' in animation
+    column = production_block(timeline, 'Column(modifier) {')
+    canvas = 'Canvas(Modifier.fillMaxWidth().height(40.dp)'
+    labels = production_block(column, 'Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {')
+    assert column.index(canvas) < column.index(labels)
+    assert column.count('Canvas(') == 1 and labels.count('Text(') == 2
+    assert labels.count('modifier = Modifier.weight(1f)') == 2
+    assert labels.count('maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis') == 2
+    assert 'Text(positionText,' in labels and 'Text(durationText,' in labels
+    assert 'textAlign = TextAlign.Start' in labels and 'textAlign = TextAlign.End' in labels
+    assert 'rememberTextMeasurer' not in timeline and 'horizontalScroll' not in timeline
+    assert 'width(slotWidth)' not in timeline and 'inlineTimelineWidthPx' not in source
+    assert timeline.count('.pointerInput(ready, duration)') == 2
+    assert 'detectTapGestures { if (ready && duration > 0) seek(seekFraction(it.x, size.width.toFloat())) }' in timeline
+    assert 'change.consume(); seek(seekFraction(change.position.x, size.width.toFloat()))' in timeline
+    assert 'drawTimeline(clampedPosition(position, duration), duration, phase, blue)' in timeline
+    assert 'progressBarRangeInfo = ProgressBarRangeInfo(timelineProgress(position, duration), 0f..1f)' in timeline
+    assert 'stateDescription = "$positionText / $durationText"' in timeline
+    assert 'if (!ready || duration <= 0) disabled()' in timeline
+    assert 'if (ready && duration > 0 && value.isFinite()) { seek(value.coerceIn(0f, 1f)); true } else false' in timeline
+    gate = production_block(source, 'private fun waveAnimationEnabled(')
+    assert 'visible && ready && duration > 0 && clampedPosition(position, duration) < duration' in gate
+    assert 'playing' not in gate
+    visibility = production_block(source, '@Composable private fun rememberPanelVisible(')
+    assert 'var ownerActive = !activity.isFinishing && !activity.isDestroyed' in visibility
+    assert 'hasWindowFocus' not in visibility
+    assert 'ownerActive && view.isAttachedToWindow && view.isShown' in visibility
+    assert 'view.windowVisibility == android.view.View.VISIBLE' in visibility
+    assert 'observing && !ownerDestroyed && !activity.isFinishing && !activity.isDestroyed' in visibility
+    assert 'ownerDestroyed = true; ownerActive = false; updateVisibility()' in visibility
+    assert 'onViewDetachedFromWindow(v: android.view.View) { visible.value = false }' in visibility
+    disposal = production_block(visibility, 'onDispose {')
+    for required in ('observing = false', 'visible.value = false', 'unregisterActivityLifecycleCallbacks(visibilityCallbacks)',
+                     'removeOnAttachStateChangeListener(attachListener)', 'removeOnGlobalLayoutListener(layoutListener)',
+                     'removeOnWindowFocusChangeListener(focusListener)'):
+        assert required in disposal
+    cell = production_block(source, '@Composable private fun MetadataCell(')
+    assert 'Text(label,' in cell and 'Text(value,' in cell
+    label_text = cell[cell.index('Text(label,'):cell.index('Text(value,')]
+    value_text = cell[cell.index('Text(value,'):]
+    assert 'Modifier.weight' not in label_text
+    assert 'modifier = Modifier.weight(1f)' in value_text
+    assert 'Modifier.weight(.44f)' not in cell and 'Modifier.weight(.56f)' not in cell
+    assert cell.count('maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis') == 2
+    row = production_block(source, '@Composable private fun MetadataRow(')
+    assert row.count('MetadataCell(') == 2 and row.count('Modifier.weight(1f)') == 2
+    panel = production_block(source, 'private fun Panel(')
+    assert panel.count('MetadataRow(') == 4
+    assert 'if (mismatch) {' in panel and '.border(1.dp, outline, RoundedCornerShape(30.dp))' in panel
+    assert 'listOf(.5f, .75f, 1f, 1.5f, 2f)' in panel
+    assert '.background(if (speed == rate) selectedBlue else ink.copy(alpha = .08f))' in panel
+    for label in ('真实时长', '声明时长', '格式', '采样率', '实际码率', '文件大小', '发送者', '发送时间',
+                  '接管微信语音播放', '下载 WAV', '下载 MP3', '转发'):
+        assert '"' + label + '"' in panel
+    # Keep ownership and lifecycle guards even though these behaviors have their own suites.
+    for required in ('val lease = source.retain()', 'lease.close()', 'if (!handedOff) staged.get()?.delete()',
+                     'prefs.registerOnSharedPreferenceChangeListener(listener)',
+                     'prefs.unregisterOnSharedPreferenceChangeListener(listener)',
+                     'foreground.set(false); pause()', 'media?.release()', 'media?.setOnPreparedListener(null)'):
+        assert required in source
+    assert not any(token in source for token in ('Visualizer(', 'AudioRecord(', 'fft(', 'infiniteTransition'))
+    return controls, timeline, visibility, cell
 
 
 STUBS = {
@@ -79,6 +115,7 @@ data class Size(val width: Float, val height: Float)
     'Graphics.kt': '''package androidx.compose.ui.graphics
 import androidx.compose.ui.geometry.Offset
 data class Color(val alpha: Float = 1f)
+enum class StrokeCap { Butt, Round }
 class Path {
     val points = mutableListOf<Offset>()
     var closed = false
@@ -90,13 +127,16 @@ class Path {
     'Units.kt': '''package androidx.compose.ui.unit
 data class Dp(val value: Float)
 val Int.dp get() = Dp(toFloat())
+val Double.dp get() = Dp(toFloat())
 ''',
     'Draw.kt': '''package androidx.compose.ui.graphics.drawscope
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.unit.Dp
+data class Stroke(val width: Float, val cap: StrokeCap = StrokeCap.Butt)
 data class Rect(val topLeft: Offset, val size: Size)
 data class Line(val start: Offset, val end: Offset, val strokeWidth: Float)
 class DrawScope(val size: Size, val density: Float) {
@@ -104,10 +144,89 @@ class DrawScope(val size: Size, val density: Float) {
     val paths = mutableListOf<Path>()
     val lines = mutableListOf<Line>()
     fun drawRect(color: Color, topLeft: Offset, size: Size) { rects += Rect(topLeft, size) }
-    fun drawPath(path: Path, color: Color) { paths += path }
-    fun drawLine(color: Color, start: Offset, end: Offset, strokeWidth: Float) { lines += Line(start, end, strokeWidth) }
+    fun drawPath(path: Path, color: Color, style: Stroke? = null) { paths += path }
+    fun drawLine(color: Color, start: Offset, end: Offset, strokeWidth: Float, cap: StrokeCap = StrokeCap.Butt) {
+        lines += Line(start, end, strokeWidth)
+    }
     fun Dp.toPx() = value * density
 }
+''',
+    'Activity.kt': '''package android.app
+class Activity(val application: Application = Application()) {
+    var isFinishing = false
+    var isDestroyed = false
+}
+class Application {
+    interface ActivityLifecycleCallbacks {
+        fun onActivityCreated(owner: Activity, state: android.os.Bundle?)
+        fun onActivityStarted(owner: Activity)
+        fun onActivityResumed(owner: Activity)
+        fun onActivityPaused(owner: Activity)
+        fun onActivityStopped(owner: Activity)
+        fun onActivitySaveInstanceState(owner: Activity, state: android.os.Bundle)
+        fun onActivityDestroyed(owner: Activity)
+    }
+    val callbacks = linkedSetOf<ActivityLifecycleCallbacks>()
+    fun registerActivityLifecycleCallbacks(value: ActivityLifecycleCallbacks) { check(callbacks.add(value)) }
+    fun unregisterActivityLifecycleCallbacks(value: ActivityLifecycleCallbacks) { check(callbacks.remove(value)) }
+}
+''',
+    'Bundle.kt': '''package android.os
+class Bundle
+''',
+    'View.kt': '''package android.view
+class ViewTreeObserver {
+    fun interface OnGlobalLayoutListener { fun onGlobalLayout() }
+    fun interface OnWindowFocusChangeListener { fun onWindowFocusChanged(focus: Boolean) }
+    val layouts = linkedSetOf<OnGlobalLayoutListener>()
+    val focuses = linkedSetOf<OnWindowFocusChangeListener>()
+    var isAlive = true
+    fun addOnGlobalLayoutListener(value: OnGlobalLayoutListener) { check(layouts.add(value)) }
+    fun removeOnGlobalLayoutListener(value: OnGlobalLayoutListener) { check(layouts.remove(value)) }
+    fun addOnWindowFocusChangeListener(value: OnWindowFocusChangeListener) { check(focuses.add(value)) }
+    fun removeOnWindowFocusChangeListener(value: OnWindowFocusChangeListener) { check(focuses.remove(value)) }
+    fun layout() { layouts.toList().forEach { it.onGlobalLayout() } }
+    fun focus(value: Boolean) { focuses.toList().forEach { it.onWindowFocusChanged(value) } }
+}
+class View {
+    interface OnAttachStateChangeListener {
+        fun onViewAttachedToWindow(v: View)
+        fun onViewDetachedFromWindow(v: View)
+    }
+    var isAttachedToWindow = true
+    var isShown = true
+    var windowVisibility = VISIBLE
+    val viewTreeObserver = ViewTreeObserver()
+    val attaches = linkedSetOf<OnAttachStateChangeListener>()
+    fun addOnAttachStateChangeListener(value: OnAttachStateChangeListener) { check(attaches.add(value)) }
+    fun removeOnAttachStateChangeListener(value: OnAttachStateChangeListener) { check(attaches.remove(value)) }
+    fun detach() { isAttachedToWindow = false; attaches.toList().forEach { it.onViewDetachedFromWindow(this) } }
+    fun attach() { isAttachedToWindow = true; attaches.toList().forEach { it.onViewAttachedToWindow(this) } }
+    companion object { const val VISIBLE = 0; const val GONE = 8 }
+}
+''',
+    'Runtime.kt': '''package androidx.compose.runtime
+annotation class Composable
+class State<T>(var value: T)
+fun <T> mutableStateOf(value: T) = State(value)
+fun <T> remember(vararg keys: Any?, calculate: () -> T): T = calculate()
+object Effects { var dispose: (() -> Unit)? = null }
+class DisposableEffectScope {
+    fun onDispose(block: () -> Unit) { Effects.dispose = block }
+}
+fun DisposableEffect(vararg keys: Any?, block: DisposableEffectScope.() -> Unit) { DisposableEffectScope().block() }
+object Frames {
+    var samples = listOf<Long>()
+    var reads = 0
+    var cancelled = false
+    fun reset(times: List<Long>, cancel: Boolean) { samples = times; reads = 0; cancelled = cancel }
+}
+val isActive get() = !Frames.cancelled && Frames.reads < Frames.samples.size
+fun LaunchedEffect(key: Boolean, block: () -> Unit) { block() }
+fun <T> withFrameNanos(block: (Long) -> T): T { check(isActive); return block(Frames.samples[Frames.reads++]) }
+''',
+    'Platform.kt': '''package androidx.compose.ui.platform
+object LocalView { var current = android.view.View() }
 ''',
 }
 
@@ -116,8 +235,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalView
+import android.app.Activity
 import java.util.Locale
 '''
 
@@ -125,11 +249,15 @@ import java.util.Locale
 def geometry_object(name, helpers):
     return 'object ' + name + ' {\n' + '\n\n'.join(helpers) + '''
     fun glyph(scope: DrawScope, playing: Boolean) { scope.drawPlaybackGlyph(playing, Color()) }
-    fun timeline(scope: DrawScope, position: Int, duration: Int) { scope.drawTimeline(position, duration, Color()) }
+    fun timeline(scope: DrawScope, position: Int, duration: Int, phase: Float) { scope.drawTimeline(position, duration, phase, Color()) }
     fun clamp(position: Int, duration: Int) = clampedPosition(position, duration)
     fun clock(ms: Int) = time(ms)
-    fun inlineWidth(available: Int, slot: Int, minimumTrack: Int, padding: Int) =
-        inlineTimelineWidthPx(available, slot, minimumTrack, padding)
+    fun progress(position: Int, duration: Int) = timelineProgress(position, duration)
+    fun seek(x: Float, width: Float) = seekFraction(x, width)
+    fun enabled(visible: Boolean, ready: Boolean, position: Int, duration: Int) = waveAnimationEnabled(visible, ready, position, duration)
+    fun phase(value: Float, elapsed: Long) = wavePhaseAfterFrame(value, elapsed)
+    fun wave(w: Float, h: Float, p: Float, phase: Float, amp: Float, period: Float, stroke: Float) =
+        timelineWavePoints(w, h, p, phase, amp, period, stroke)
 }
 '''
 
@@ -137,9 +265,13 @@ def geometry_object(name, helpers):
 TEST = r'''package t.mma.ui.miuix
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalView
+import android.app.Activity
+import android.view.View
 import kotlin.math.abs
 
-private fun near(a: Float, b: Float) { check(abs(a - b) <= .002f) { "$a != $b" } }
+private fun near(a: Float, b: Float) { check(a.isFinite() && b.isFinite() && abs(a - b) <= .003f) { "$a != $b" } }
 private fun verifyGlyph(glyph: (DrawScope, Boolean) -> Unit) {
     for (density in listOf(.75f, 1f, 1.25f, 1.5f, 2f, 3f, 4f)) {
         val side = 24f * density
@@ -167,106 +299,207 @@ private fun verifyGlyph(glyph: (DrawScope, Boolean) -> Unit) {
         near(left.topLeft.x, side - (right.topLeft.x + right.size.width))
     }
 }
-private fun verifyTimeline(draw: (DrawScope, Int, Int) -> Unit, clamp: (Int, Int) -> Int) {
+private fun verifyTimeline(draw: (DrawScope, Int, Int, Float) -> Unit, clamp: (Int, Int) -> Int): Int {
     val durations = listOf(-1, 0, 1, 999, 1000, 59999, 60000, 599999, 600000, 3600000, Int.MAX_VALUE)
     val positions = listOf(Int.MIN_VALUE, -1, 0, 1, 999, 1000, 9999, 59999, 60000, 599999, 600000, Int.MAX_VALUE)
+    var cases = 0
     for (density in listOf(.75f, 1f, 1.5f, 2f, 3f, 4f)) {
         for (width in listOf(0f, 1f, 16f, 80f, 240f, 520f)) {
             val size = Size(width * density, 40f * density)
-            for (duration in durations) {
-                var invariantTrack: Any? = null
-                for (position in positions) {
+            for (duration in durations) for (position in positions) {
+                var invariantMarker: Any? = null
+                var invariantLine: Any? = null
+                for (phase in listOf(0f, .125f, .51f, .99f, Float.NaN)) {
                     val scope = DrawScope(size, density)
-                    draw(scope, position, duration)
-                    check(scope.lines.size == 3 && scope.rects.isEmpty() && scope.paths.isEmpty())
-                    val (track, fill, tick) = scope.lines
-                    if (invariantTrack == null) invariantTrack = track else check(invariantTrack == track)
-                    near(track.start.x, 0f); near(track.start.y, size.height / 2)
-                    near(track.end.x, size.width); near(track.end.y, size.height / 2)
-                    near(track.strokeWidth, 12f * density)
-                    check(fill.start == track.start && fill.end.x.isFinite() && fill.end.x in 0f..size.width)
-                    near(fill.end.x, tick.start.x); near(tick.start.x, tick.end.x)
-                    near(tick.start.y, size.height / 2 - 16f * density)
-                    near(tick.end.y, size.height / 2 + 16f * density)
-                    near(tick.strokeWidth, 3f * density)
+                    draw(scope, position, duration, phase)
+                    if (width == 0f) { check(scope.lines.isEmpty() && scope.paths.isEmpty()); cases++; continue }
+                    check(scope.lines.size == 2 && scope.rects.isEmpty())
+                    val (fill, marker) = scope.lines
                     val current = clamp(position, duration)
                     check(current in 0..duration.coerceAtLeast(0))
-                    if (position <= 0 || duration <= 0) { check(current == 0); near(tick.start.x, 0f) }
-                    if (duration > 0 && position >= duration) { check(current == duration); near(tick.start.x, size.width) }
+                    val fraction = if (duration > 0) current.toFloat() / duration else 0f
+                    val expectedX = size.width * fraction
+                    near(fill.start.x, 0f); near(fill.start.y, size.height / 2)
+                    near(fill.end.x, expectedX); near(fill.end.y, size.height / 2)
+                    near(marker.start.x, expectedX); near(marker.end.x, expectedX)
+                    near(marker.start.y, size.height / 2 - 8f * density)
+                    near(marker.end.y, size.height / 2 + 8f * density)
+                    near(fill.strokeWidth, 2.5f * density)
+                    if (invariantMarker == null) invariantMarker = marker else check(invariantMarker == marker) { "phase moved marker" }
+                    if (invariantLine == null) invariantLine = fill else check(invariantLine == fill) { "played line depends on phase" }
+                    if (expectedX >= size.width) { check(scope.paths.isEmpty()) { "100% left a sine" } }
+                    else {
+                        val wave = scope.paths.single()
+                        check(!wave.closed && wave.points.size in 2..2049)
+                        near(wave.points.first().x, expectedX); near(wave.points.first().y, size.height / 2)
+                        near(wave.points.last().x, size.width); near(wave.points.last().y, size.height / 2)
+                        check(wave.points.all { it.x.isFinite() && it.y.isFinite() && it.x >= expectedX && it.x <= size.width + .001f })
+                        check(wave.points.all { it.y >= fill.strokeWidth / 2 && it.y <= size.height - fill.strokeWidth / 2 })
+                        check(wave.points.zipWithNext().all { (a, b) -> b.x >= a.x })
+                    }
+                    if (position <= 0 || duration <= 0) { check(current == 0); near(marker.start.x, 0f) }
+                    if (duration > 0 && position >= duration) { check(current == duration); near(marker.start.x, size.width) }
                     if (position in 0..duration.coerceAtLeast(0)) check(current == position)
                     check(ProductionGeometry.clock(current).length <= ProductionGeometry.clock(duration).length)
+                    cases++
                 }
             }
         }
-    }
-}
-private fun verifyInlineTimeline(allocate: (Int, Int, Int, Int) -> Int): Int {
-    val positions = listOf(Int.MIN_VALUE, -1, 0, 1, 59900, 60000, 599900, 600000,
-        5999900, 6000000, 59999900, 60000000, 599999900, 600000000, Int.MAX_VALUE - 100, Int.MAX_VALUE)
-    val crossings = listOf(59900, 60000, 599900, 600000, 5999900, 6000000,
-        59999900, 60000000, 599999900, 600000000, Int.MAX_VALUE)
-    check(crossings.map(ProductionGeometry::clock) == listOf("0:59.9", "1:00.0", "9:59.9", "10:00.0",
-        "99:59.9", "100:00.0", "999:59.9", "1000:00.0", "9999:59.9", "10000:00.0", "35791:23.6"))
-    var cases = 0
-    for (density in listOf(.75f, 1f, 1.25f, 1.5f, 2f, 3f, 4f)) {
-        for (fontScale in listOf(.85f, 1f, 1.3f, 2f, 3.2f)) {
-            for (duration in listOf(-1, 0, 1, 59900, 60000, 599900, 600000, 5999900, 6000000, Int.MAX_VALUE)) {
-                // Injected width dimensions only, NOT real TextMeasurer/font rendering.
-                val cell = kotlin.math.ceil(8f * density * fontScale).toInt()
-                val slot = maxOf(ProductionGeometry.clock(duration).length, "0:00.0".length) * cell
-                val padding = kotlin.math.round(12f * density).toInt()
-                val minimumTrack = kotlin.math.round(48f * density).toInt()
-                val minimumRow = 2 * slot + 2 * padding + minimumTrack
-                val widths = listOf(0, 1, (48 * density).toInt(), (120 * density).toInt(),
-                    (240 * density).toInt(), (440 * density).toInt(), minimumRow - 1, minimumRow, minimumRow + 1)
-                for (available in widths) {
-                    val row = allocate(available, slot, minimumTrack, padding)
-                    check(row == maxOf(available, minimumRow))
-                    val trackStart = slot + padding
-                    val trackWidth = row - 2 * slot - 2 * padding
-                    check(trackStart >= 0 && trackWidth >= minimumTrack && trackWidth > 0)
-                    check(trackStart + trackWidth + padding + slot == row)
-                    check((row > available) == (available < minimumRow))
-                    for (position in positions) {
-                        val displayed = ProductionGeometry.clock(ProductionGeometry.clamp(position, duration))
-                        check(displayed.length * cell <= slot)
-                        val updatedRow = allocate(available, slot, minimumTrack, padding)
-                        check(updatedRow == row) { "position changed row width" }
-                        check(slot + padding == trackStart && updatedRow - 2 * slot - 2 * padding == trackWidth) {
-                            "position changed track start/width"
-                        }
-                        val scope = DrawScope(Size(trackWidth.toFloat(), 40f * density), density)
-                        ProductionGeometry.timeline(scope, position, duration)
-                        near(scope.lines[0].start.x + trackStart, trackStart.toFloat())
-                        near(scope.lines[0].end.x + trackStart, (trackStart + trackWidth).toFloat())
-                        cases++
-                    }
-                }
-            }
-        }
-    }
-    // Every possible minute value formats within the Int.MAX_VALUE duration slot.
-    val maximumLength = ProductionGeometry.clock(Int.MAX_VALUE).length
-    for (minutes in 0..(Int.MAX_VALUE / 60000)) {
-        check(ProductionGeometry.clock(minutes * 60000).length <= maximumLength)
     }
     return cases
 }
+private fun verifyMovingWave(draw: (DrawScope, Int, Int, Float) -> Unit) {
+    for (position in listOf(0, 250, 650, 990)) {
+        val a = DrawScope(Size(360f, 40f), 1f); draw(a, position, 1000, .0f)
+        val b = DrawScope(Size(360f, 40f), 1f); draw(b, position, 1000, .25f)
+        check(a.lines == b.lines)
+        val first = a.paths.single().points; val second = b.paths.single().points
+        check(first.zip(second).any { (x, y) -> abs(x.y - y.y) > .01f }) { "remaining wave is static" }
+    }
+    // Exact zero envelope produces a centerline seam even at changing phases.
+    val wave = ProductionGeometry.wave(360f, 40f, .25f, .125f, 5f, 36f, 2.5f)
+    val point = wave.first { abs(it.x - 126f) < .001f }
+    near(point.y, 20f + (5 * kotlin.math.sin((126.0 / 36 - .125) * 2 * Math.PI)).toFloat())
+}
+private fun verifyBoundaries(): Int {
+    var cases = 0
+    val invalid = listOf(-1f, 0f, Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY)
+    for (value in invalid) {
+        check(ProductionGeometry.wave(value, 40f, .2f, .2f, 5f, 36f, 2.5f).isEmpty())
+        check(ProductionGeometry.wave(100f, value, .2f, .2f, 5f, 36f, 2.5f).isEmpty())
+        val scope = DrawScope(Size(value, 40f), 1f); ProductionGeometry.timeline(scope, 0, 1, 0f)
+        check(scope.paths.isEmpty() && scope.lines.isEmpty())
+    }
+    for (w in listOf(.0001f, .1f, 1f, 4f, 100f, 1000000f))
+        for (h in listOf(.001f, 1f, 10f, 40f))
+            for (p in listOf(Float.NaN, Float.NEGATIVE_INFINITY, -1f, 0f, .0001f, .5f, .999999f, 1f, 2f))
+                for (phase in listOf(Float.NaN, Float.POSITIVE_INFINITY, -1f, 0f, .25f, .99f)) {
+                    val pts = ProductionGeometry.wave(w, h, p, phase, 1000f, Float.NaN, Float.NaN)
+                    check(pts.size <= 2049)
+                    check(pts.all { it.x.isFinite() && it.y.isFinite() && it.x >= 0f && it.x <= w + .001f && it.y >= 0f && it.y <= h })
+                    if (p.isFinite() && p >= 1f) check(pts.isEmpty())
+                    else if (pts.isNotEmpty()) { near(pts.first().y, h / 2); near(pts.last().y, h / 2) }
+                    cases++
+                }
+    for (p in listOf(0f, .5f, .999f)) for (amplitude in listOf(-1f, 0f, 5f, Float.NaN, Float.POSITIVE_INFINITY)) {
+        val pts = ProductionGeometry.wave(100f, 10f, p, .25f, amplitude, 0f, Float.POSITIVE_INFINITY)
+        check(pts.all { it.y.isFinite() && it.y in 0f..10f })
+    }
+    return cases
+}
+private fun verifySeek(seek: (Float, Float) -> Float) {
+    for (width in listOf(-1f, 0f, 1f, 50f, 100f, Float.NaN, Float.POSITIVE_INFINITY)) {
+        for (x in listOf(Float.NEGATIVE_INFINITY, Float.NaN, -100f, 0f, .5f, 25f, 50f, 100f, 1000f, Float.POSITIVE_INFINITY)) {
+            val expected = if (x.isFinite() && width.isFinite() && width > 0f) (x / width).coerceIn(0f, 1f) else 0f
+            near(seek(x, width), expected)
+        }
+    }
+}
+private fun verifyGate(gate: (Boolean, Boolean, Int, Int) -> Boolean) {
+    for (visible in listOf(false, true)) for (ready in listOf(false, true))
+        for (duration in listOf(-1, 0, 1, 1000, Int.MAX_VALUE))
+            for (position in listOf(Int.MIN_VALUE, -1, 0, 1, 999, 1000, Int.MAX_VALUE)) {
+                val expected = visible && ready && duration > 0 && position.coerceIn(0, duration.coerceAtLeast(0)) < duration
+                check(gate(visible, ready, position, duration) == expected)
+            }
+}
+private fun verifyPhase(phase: (Float, Long) -> Float) {
+    near(phase(0f, 400_000_000L), .25f)
+    near(phase(.9f, 320_000_000L), .1f)
+    near(phase(.25f, 1_600_000_000L), .25f)
+    near(phase(.25f, -1L), .25f)
+    near(phase(Float.NaN, 400_000_000L), .25f)
+    for (start in listOf(-1f, 0f, .25f, .99f, Float.NaN, Float.POSITIVE_INFINITY, Float.MAX_VALUE))
+        for (elapsed in listOf(Long.MIN_VALUE, -1L, 0L, 1L, 16_666_667L, 1_600_000_000L, Long.MAX_VALUE)) {
+            val value = phase(start, elapsed); check(value.isFinite() && value in 0f..1f)
+        }
+}
+private fun verifyFrameLoop() {
+    val samples = listOf(10L, 100_000_010L, 200_000_010L, 400_000_010L)
+    near(ProductionAnimation.run(false, .5f, samples), .5f); check(Frames.reads == 0)
+    // Same effect is independent of playing: paused/never-started audio uses the same active gate.
+    near(ProductionAnimation.run(true, 0f, samples), .25f); check(Frames.reads == samples.size)
+    near(ProductionAnimation.run(true, .25f, listOf(900_000_000L)), .25f) // restart first frame has no catch-up
+    near(ProductionAnimation.run(true, .5f, samples, cancel = true), .5f); check(Frames.reads == 0)
+    for (visible in listOf(false, true)) {
+        val gate = ProductionGeometry.enabled(visible, true, 100, 1000)
+        ProductionAnimation.run(gate, 0f, samples)
+        check(Frames.reads == if (visible) samples.size else 0)
+    }
+    for ((position, duration) in listOf(1000 to 1000, 0 to 0, 0 to -1)) {
+        ProductionAnimation.run(ProductionGeometry.enabled(true, true, position, duration), 0f, samples)
+        check(Frames.reads == 0)
+    }
+}
+private fun verifyVisibility() {
+    val activity = Activity(); val foreign = Activity(); val view = View(); LocalView.current = view
+    val state = ProductionVisibility.create(activity)
+    val callbacks = activity.application.callbacks.single()
+    val observer = view.viewTreeObserver
+    check(state.value && observer.layouts.size == 1 && observer.focuses.size == 1 && view.attaches.size == 1)
+    observer.focus(false); check(state.value) // dialog focus stealing is not owner pause
+    callbacks.onActivityPaused(foreign); check(state.value)
+    callbacks.onActivityPaused(activity); check(!state.value)
+    observer.focus(true); check(!state.value)
+    callbacks.onActivityResumed(foreign); check(!state.value)
+    callbacks.onActivityResumed(activity); check(state.value)
+    view.isShown = false; observer.layout(); check(!state.value)
+    view.isShown = true; observer.layout(); check(state.value)
+    view.windowVisibility = View.GONE; observer.focus(false); check(!state.value)
+    view.windowVisibility = View.VISIBLE; observer.layout(); check(state.value)
+    view.detach(); check(!state.value); view.attach(); check(state.value)
+    callbacks.onActivityStopped(activity); check(!state.value)
+    callbacks.onActivityResumed(activity); check(state.value)
+    callbacks.onActivityDestroyed(activity); check(!state.value)
+    callbacks.onActivityResumed(activity); check(!state.value) // Terminal owner never revives, even a captured callback.
+    Effects.dispose!!.invoke(); check(!state.value)
+    callbacks.onActivityResumed(activity); observer.focus(true); view.detach(); view.attach(); check(!state.value)
+    check(activity.application.callbacks.isEmpty() && view.attaches.isEmpty() && observer.layouts.isEmpty() && observer.focuses.isEmpty())
+    val open = Activity(); val openView = View(); LocalView.current = openView
+    val openState = ProductionVisibility.create(open)
+    val lateCallback = open.application.callbacks.single()
+    val lateLayout = openView.viewTreeObserver.layouts.single()
+    val lateAttach = openView.attaches.single()
+    check(openState.value); Effects.dispose!!.invoke(); check(!openState.value)
+    lateCallback.onActivityResumed(open); lateLayout.onGlobalLayout(); lateAttach.onViewAttachedToWindow(openView)
+    check(!openState.value) // Already queued work cannot reactivate a disposed effect.
+    check(open.application.callbacks.isEmpty() && openView.attaches.isEmpty())
+    val finishing = Activity().apply { isFinishing = true }; LocalView.current = View()
+    check(!ProductionVisibility.create(finishing).value); Effects.dispose!!.invoke()
+    LocalView.current = View().apply { isAttachedToWindow = false }
+    check(!ProductionVisibility.create(Activity()).value); Effects.dispose!!.invoke()
+}
+private fun verifyClock() {
+    check(listOf(59900, 60000, 599900, 600000, 5999900, 6000000, 59999900, 60000000,
+        599999900, 600000000, Int.MAX_VALUE).map(ProductionGeometry::clock) ==
+        listOf("0:59.9", "1:00.0", "9:59.9", "10:00.0", "99:59.9", "100:00.0", "999:59.9", "1000:00.0",
+            "9999:59.9", "10000:00.0", "35791:23.6"))
+    check(ProductionGeometry.clock(-1) == "0:00.0")
+    for (minutes in 0..(Int.MAX_VALUE / 60000)) check(ProductionGeometry.clock(minutes * 60000).length <= "35791:23.6".length)
+}
 fun main() {
     verifyGlyph(ProductionGeometry::glyph)
-    val inlineCases = verifyInlineTimeline(ProductionGeometry::inlineWidth)
-    verifyTimeline(ProductionGeometry::timeline, ProductionGeometry::clamp)
-    check(ProductionGeometry.clock(Int.MAX_VALUE) == "35791:23.6")
-    check(ProductionGeometry.clock(-1) == "0:00.0")
+    val timelineCases = verifyTimeline(ProductionGeometry::timeline, ProductionGeometry::clamp)
+    verifyMovingWave(ProductionGeometry::timeline)
+    val boundaryCases = verifyBoundaries()
+    verifySeek(ProductionGeometry::seek); verifyGate(ProductionGeometry::enabled); verifyPhase(ProductionGeometry::phase)
+    verifyFrameLoop(); verifyVisibility(); verifyClock()
     check(runCatching { verifyGlyph(MutantTriangle::glyph) }.isFailure)
     check(runCatching { verifyGlyph(MutantBars::glyph) }.isFailure)
-    check(runCatching { verifyTimeline(MutantTrack::timeline, MutantTrack::clamp) }.isFailure)
     check(runCatching { verifyTimeline(MutantClamp::timeline, MutantClamp::clamp) }.isFailure)
-    check(runCatching { verifyInlineTimeline(MutantMinimumTrack::inlineWidth) }.isFailure)
-    println("PASS verbatim production Canvas: centered filled triangle centroid; symmetric pause bars; 7 densities; no glyph/font dependency")
-    println("PASS verbatim production timeline: fixed track start/width across 11 durations x 12 positions x 6 densities x 6 widths (4752 cases), including zero/narrow width, negative/overshoot position and Int.MAX_VALUE")
-    println("PASS verbatim inline width allocation: $inlineCases cases; 7 densities x 5 injected font-scale dimensions (max 3.2) x 10 durations x 9 widths x 16 positions; fixed start/width at 0:59.9 -> 1:00.0 -> 9:59.9 -> 10:00.0 and all Int.MAX_VALUE minute-digit crossings; minimum 48dp track remains positive; all 35792 minute values fit reserved slot length")
-    println("PASS negative mutations: off-center triangle, asymmetric pause bars, shortened track, unclamped position and missing minimum track rejected")
+    check(runCatching { verifyTimeline(MutantMarker::timeline, MutantMarker::clamp) }.isFailure)
+    check(runCatching { verifyTimeline(MutantJoin::timeline, MutantJoin::clamp) }.isFailure)
+    check(runCatching { verifyMovingWave(MutantStaticWave::timeline) }.isFailure)
+    check(runCatching { verifySeek(MutantSeek::seek) }.isFailure)
+    check(runCatching { verifyGate(MutantGate::enabled) }.isFailure)
+    check(runCatching { verifyPhase(MutantPhase::phase) }.isFailure)
+    println("PASS verbatim Canvas glyph: centered filled triangle centroid; symmetric pause bars; 7 densities")
+    println("PASS verbatim timeline: $timelineCases cases (11 durations x 12 positions x 6 densities x 6 widths x 5 phases); played segment pure line, remaining sine from exact progress to right edge, continuous endpoints, position-only marker, no sine at 100%")
+    println("PASS moving sine: four progress points at two phases, exact sine sample and $boundaryCases finite/narrow/NaN/amplitude boundary cases; max 2049 points")
+    println("PASS verbatim touch/clamp: 70 seek-coordinate fixtures, negatives/overshoot/non-finite/zero width; duration clock crossings and 35792 minute values")
+    println("PASS verbatim phase/gate/frame-loop with deterministic JVM frame doubles: paused-independent active phase, hidden/foreground/ended/zero-duration stop, first resumed frame no catch-up, cancellation zero callbacks")
+    println("PASS verbatim visibility helper with Activity/View doubles: initial dialog without focus dependency, foreign owner ignored, pause/stop/destroy/hidden/window/detach gated, resume/attach restored, all listener disposal")
+    println("PASS 9 executable negative mutations: triangle/bars/clamp/marker/join/static wave/seek/gate/phase")
 }
 '''
 
@@ -277,57 +510,80 @@ def main():
     report = parser.parse_args().report_dir.resolve()
     before = SOURCE.read_bytes()
     source = before.decode('utf-8')
-    controls, labels = verify_layout(source)
-    for original, mutated in (
-        ('Canvas(Modifier.weight(1f).height(40.dp)', 'Canvas(Modifier.fillMaxWidth().height(40.dp)'),
+    blocks = verify_layout(source)
+    mutations = (
+        ('Canvas(Modifier.fillMaxWidth().height(40.dp)', 'Canvas(Modifier.width(120.dp).height(40.dp)'),
         ('role = Role.Button', 'role = Role.Image'),
         ('time(clampedPosition(position, duration))', 'time(position)'),
-        ('modifier = Modifier.width(slotWidth)', 'modifier = Modifier.width(slotWidth + 1.dp)'),
-        ('remember(durationText, timeStyle, textMeasurer)', 'remember(position, timeStyle, textMeasurer)'),
-        ('horizontalScroll(rememberScrollState()).width(rowWidth)', 'horizontalScroll(rememberScrollState()).fillMaxWidth()'),
-        ('48.dp.roundToPx()', '0.dp.roundToPx()'),
-        ('seek(it.x / size.width.coerceAtLeast(1))', 'seek(it.x / constraints.maxWidth.coerceAtLeast(1))'),
-        ('Text(positionText,', 'Text(durationText,'),
-    ):
+        ('val seek by rememberUpdatedState(onSeek)', 'val seek = onSeek'),
+        ('waveAnimationEnabled(visible, ready, position, duration)', 'waveAnimationEnabled(playing, ready, position, duration)'),
+        ('LaunchedEffect(animateWave)', 'LaunchedEffect(Unit)'),
+        ('if (!animateWave) return@LaunchedEffect', 'if (false) return@LaunchedEffect'),
+        ('seekFraction(it.x, size.width.toFloat())', 'seekFraction(it.x, 200f)'),
+        ('Text(label, color = secondary, fontSize = 11.sp,', 'Text(label, color = secondary, fontSize = 11.sp, modifier = Modifier.weight(.44f),'),
+        ('view.isAttachedToWindow && view.isShown', 'view.isAttachedToWindow'),
+        ('progressBarRangeInfo = ProgressBarRangeInfo', 'progressBarRangeInfo = OtherRange'),
+        ('val lease = source.retain()', 'val lease = AutoCloseable {}'),
+        ('if (!handedOff) staged.get()?.delete()', 'if (false) staged.get()?.delete()'),
+    )
+    for original, mutated in mutations:
         assert original in source
         try:
             verify_layout(source.replace(original, mutated))
         except (AssertionError, ValueError):
             pass
         else:
-            raise AssertionError('Layout guard accepted mutation: ' + mutated)
-    helpers = [production_block(source, anchor) for anchor in (
-        'private fun DrawScope.drawPlaybackGlyph(',
-        'private fun clampedPosition(',
-        'private fun DrawScope.drawTimeline(',
-        'private fun inlineTimelineWidthPx(',
-    )]
+            raise AssertionError('Layout/resource guard accepted mutation: ' + mutated)
+    anchors = ('private fun DrawScope.drawPlaybackGlyph(', 'private fun clampedPosition(',
+               'private fun timelineProgress(', 'private fun seekFraction(', 'private fun waveAnimationEnabled(',
+               'private fun wavePhaseAfterFrame(', 'private fun timelineWavePoints(', 'private fun DrawScope.drawTimeline(')
+    helpers = [production_block(source, anchor) for anchor in anchors]
     helpers.append(source[source.index('private fun time(ms: Int)'):source.index('private fun seconds(ms: Int)')].strip())
     objects = [('ProductionGeometry', helpers)]
     for name, old, new in (
-        ('MutantTriangle', '.78f', '.80f'),
-        ('MutantBars', '.56f', '.59f'),
-        ('MutantTrack', 'Offset(size.width, y)', 'Offset(size.width * .9f, y)'),
+        ('MutantTriangle', '.78f', '.80f'), ('MutantBars', '.56f', '.59f'),
         ('MutantClamp', 'position.coerceIn(0, duration.coerceAtLeast(0))', 'position.coerceAtLeast(0)'),
-        ('MutantMinimumTrack', '+ minTrackWidthPx', '+ 0'),
+        ('MutantMarker', 'val x = size.width * progress', 'val x = size.width * progress + phase'),
+        ('MutantJoin', 'height / 2f\n                else', 'height / 2f + 1f\n                else'),
+        ('MutantStaticWave', ' - turn)', ' - 0.0)'),
+        ('MutantSeek', '(x / width).coerceIn(0f, 1f)', '(x / width)'),
+        ('MutantGate', 'visible && ready &&', 'ready &&'),
+        ('MutantPhase', 'start + turns', 'start + 0.0'),
     ):
-        assert any(old in block for block in helpers)
+        assert any(old in block for block in helpers), old
         objects.append((name, [block.replace(old, new) for block in helpers]))
+    animation = production_block(source, 'LaunchedEffect(animateWave) {')
+    visibility = production_block(source, '@Composable private fun rememberPanelVisible(')
+    phase_helper = production_block(source, 'private fun wavePhaseAfterFrame(')
+    extras = '''object ProductionAnimation {
+    PHASE_HELPER
+    fun run(animateWave: Boolean, initial: Float, samples: List<Long>, cancel: Boolean = false): Float {
+        Frames.reset(samples, cancel)
+        var phase = initial
+        ANIMATION
+        return phase
+    }
+}
+object ProductionVisibility {
+    VISIBILITY
+    fun create(activity: Activity) = rememberPanelVisible(activity)
+}
+'''.replace('PHASE_HELPER', phase_helper).replace('ANIMATION', animation).replace('VISIBILITY', visibility)
     report.mkdir(parents=True, exist_ok=True)
-    (report / 'verbatim-production-helpers.kt').write_text(IMPORTS + geometry_object('ProductionGeometry', helpers), encoding='utf-8')
+    (report / 'verbatim-production-helpers.kt').write_text(IMPORTS + geometry_object('ProductionGeometry', helpers) + extras, encoding='utf-8')
     with tempfile.TemporaryDirectory(prefix='.voice-geometry-test-', dir=ROOT) as temporary:
         target = Path(temporary)
         (target / 'classes').mkdir()
-        production = IMPORTS + '\n'.join(geometry_object(name, blocks) for name, blocks in objects)
+        production = IMPORTS + '\n'.join(geometry_object(name, values) for name, values in objects) + extras
         for name, content in {**STUBS, 'Production.kt': production, 'Test.kt': TEST}.items():
             (target / name).write_text(content, encoding='utf-8')
         subprocess.run([JAVA, '-Xmx384m', '-cp', str(LIB / '*'),
                         'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-nowarn', '-no-stdlib', '-no-reflect',
                         '-classpath', str(STDLIB), '-d', str(target / 'classes'),
                         *map(str, target.glob('*.kt'))], check=True, timeout=90)
-        result = subprocess.run([JAVA, '-cp', os.pathsep.join([str(target / 'classes'), str(STDLIB)]),
-                                 't.mma.ui.miuix.TestKt'], check=True, timeout=20,
-                                capture_output=True, encoding='utf-8')
+        result = subprocess.run([JAVA, '-Xmx384m', '-cp', os.pathsep.join([str(target / 'classes'), str(STDLIB)]),
+                                 't.mma.ui.miuix.TestKt'], check=True, timeout=40,
+                                 capture_output=True, encoding='utf-8')
         print(result.stdout, end='')
         (report / 'test.log').write_text(result.stdout + result.stderr, encoding='utf-8')
     assert SOURCE.read_bytes() == before, 'Production source changed while geometry suite ran; rerun after freeze'
@@ -335,21 +591,24 @@ def main():
         'production_source': str(SOURCE.relative_to(ROOT)),
         'production_sha256': hashlib.sha256(before).hexdigest(),
         'production_unchanged_during_run': True,
-        'helpers_executed_verbatim': ['DrawScope.drawPlaybackGlyph', 'clampedPosition', 'DrawScope.drawTimeline', 'inlineTimelineWidthPx', 'time'],
-        'helpers_sha256': [hashlib.sha256(block.encode()).hexdigest() for block in helpers],
-        'layout_guard': 'one Row contains current Text -> weighted Canvas -> duration Text; two fixed actual TextMeasurer/monospace slot widths remember durationText/style/measurer only; finite scroll-content width reserves 48dp minimum track + fixed 24dp padding',
-        'inline_allocation_cases': 50400,
-        'inline_allocation_fixtures': '7 densities x 5 injected font-scale dimensions (0.85/1/1.3/2/3.2) x 10 durations x 9 viewport/boundary widths x 16 changing/clamped positions; width fixtures are not actual font measurements',
-        'position_boundaries': '0:59.9 -> 1:00.0 -> 9:59.9 -> 10:00.0; 99/100, 999/1000, 9999/10000 minutes; Int.MAX_VALUE; all 35792 minute values fit maximum formatted slot length',
-        'layout_source_sha256': hashlib.sha256((controls + labels).encode()).hexdigest(),
-        'timeline_cases': 4752,
-        'negative_mutations_rejected': 14,
-        'boundary': 'JVM recording DrawScope/Path doubles and source-layout guards, not Android rendering/font measurement/device testing; real Compose APIs compile in check_voice_panel_ui_sdk.py',
+        'helpers_executed_verbatim': [anchor.removeprefix('private fun ').removesuffix('(') for anchor in anchors] + ['time', 'LaunchedEffect(animateWave)', 'rememberPanelVisible'],
+        'helpers_sha256': [hashlib.sha256(block.encode()).hexdigest() for block in [*helpers, animation, visibility]],
+        'layout_guard': 'fixed full-width Canvas above current/total two equal single-line text slots; track width has no time metrics; 2x4 metadata fixed label/value slots, original resources retained',
+        'layout_source_sha256': hashlib.sha256(''.join(blocks).encode()).hexdigest(),
+        'timeline_cases': 23760,
+        'wave_boundary_cases': 1296,
+        'touch_cases': 70,
+        'negative_mutations_rejected': 9 + len(mutations),
+        'animation_execution': 'verbatim frame-loop and visibility helper execute with deterministic JVM LaunchedEffect/withFrameNanos/Activity/View doubles; Android vsync and real Compose recomposition are outside this result',
+        'boundaries': ['NaN/Infinity/zero/narrow dimensions', 'negative/overshoot positions', 'duration<=0',
+                       'progress0/progress1 endpoint join', 'remaining segment still moves paused',
+                       'foreground/hidden/dispose stop', 'phase-independent playhead', 'fixed Canvas width across time digit changes'],
+        'boundary': 'JVM recording DrawScope/Path/frame/lifecycle doubles + source-layout guards; real APIs compile in check_voice_panel_ui_sdk.py; reference screenshot is a design input, not device evidence',
         'gradle_invoked': False,
         'device_pass_claimed': False,
     }
     (report / 'result.json').write_text(json.dumps(evidence, indent=2), encoding='utf-8')
-    print('PASS source-layout guard: inline current/track/duration order; actual TextMeasurer + monospace fixed single-line slots have no position measurement key; Canvas-relative click/drag coordinates; finite horizontalScroll width preserves positive minimum track on narrow/large-font cases; 9 layout mutations rejected')
+    print(f'PASS source-layout/touch/semantics/resource guards: {len(mutations)} source mutations rejected; screenshot track-above-times layout')
     print('Evidence: ' + str(report))
 
 
