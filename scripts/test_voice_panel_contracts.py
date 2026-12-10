@@ -27,7 +27,9 @@ def verify(settings, provider, groups, page, runtime, clicks, inspector, ui, fil
     assert 'MENU_TITLE = "语音接管"' in runtime
     assert 'setTakeover(true)' in runtime and 'removeItem' in runtime
     assert 'if (!enabled() || !takeoverEnabled()) return false' in runtime
-    assert 'resolvePath(native, fileName)' in runtime
+    assert 'resolvePath(native, name)' in runtime and 'VoicePanelSourceNames.candidates' in runtime
+    assert 'VoicePanelPreparation(source.resolveFiles, work, logger)' in runtime
+    assert 'this.close()' in ui.split('if (mismatch) {',1)[1].split('if (loading',1)[0]
     assert 'VoicePreviewPanelDialog.show(' in runtime and 'onTakeoverChanged' in runtime
     assert 'if (!closed) setTakeover(it)' in runtime
     assert 'getContact(it)?.nickname' in runtime and 'getGroupMemberRoomDisplayName' in runtime

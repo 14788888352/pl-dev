@@ -20,6 +20,9 @@ import t.mma.ui.miuix.VoicePanelAudio
 import t.mma.utils.KavaReflector
 import t.mma.utils.HLog
 import java.io.File
+import java.io.IOException
+import java.util.concurrent.CancellationException
+import java.util.concurrent.TimeUnit
 import java.lang.ref.WeakReference
 import java.util.Collections
 import java.util.UUID
@@ -50,7 +53,7 @@ private class VoicePreviewRuntime(
     private val logger: (String, Throwable?) -> Unit
 ) {
     private data class MenuMessageBinding(val msgId: Long, val nativeMessage: Any, val activity: WeakReference<Activity>)
-    private data class Source(val native: Any, val message: WeChatMessage, val fileName: String, val file: File)
+    private data class Source(val native: Any, val message: WeChatMessage, val fileName: String, val resolveFiles: () -> List<File>)
     private val prefs = HchatStorage.preferences(context.hostContext(), VoicePreviewSettings.PREFS_NAME)
     private val main = Handler(Looper.getMainLooper())
     private val messagesByMenuItem = Collections.synchronizedMap(WeakHashMap<MenuItem, MenuMessageBinding>())
@@ -151,7 +154,7 @@ private class VoicePreviewRuntime(
         previewDialog?.close()
         preparation?.close()
         val work = File(File(context.hostContext().cacheDir, "hchat_voice_preview"), "panel_${UUID.randomUUID()}")
-        val session = VoicePanelPreparation(source.file, work, logger)
+        val session = VoicePanelPreparation(source.resolveFiles, work, logger)
         preparation = session
         val message = source.message
         val declared = VoiceMessageDurationResolver.resolve(native, source.fileName, message.msgId,
@@ -205,7 +208,7 @@ private class VoicePreviewRuntime(
         val id = VoicePanelNativeMessages.id(native)
         if (id <= 0) return null
         val stored = runCatching { WeChatApis.messageStore()?.getMessageById(id) }
-            .onFailure { logger("语音消息记录读取失败", it) }.getOrNull()
+            .onFailure { logger("语音消息记录读取失败", it) }.getOrNull()?.takeIf { it.msgId == id }
         fun value(getter: String, field: String, fallback: String) = VoicePanelNativeMessages.value(native, getter, field, fallback)
         val message = stored ?: WeChatMessage(
             id, 0L, 34, 0, (value("getIsSend", "field_isSend", "isSend") as? Number)?.toInt() ?: 0,
@@ -215,18 +218,31 @@ private class VoicePreviewRuntime(
             value("getImgPath", "field_imgPath", "imgPath")?.toString().orEmpty(), "", "", 0,
             "", WeChatApis.account()?.selfWxId().orEmpty()
         )
-        var fileName = message.imagePath
-        if (fileName.isBlank()) {
-            val body = message.bodyContent()
-            val parts = body.trimEnd('\n', '\r').split(':')
-            fileName = if (parts.size >= 3 && '<' !in body) (if (parts.size == 4) parts[1] else parts[0]).trim()
-                else WeChatMessage.xmlAttr(body, "filename").ifBlank { WeChatMessage.xmlTag(body, "filename") }
+        fun candidates(record: WeChatMessage) = VoicePanelSourceNames.candidates(record,
+            value("getImgPath", "field_imgPath", "imgPath")?.toString().orEmpty(),
+            value("getContent", "field_content", "content")?.toString().orEmpty())
+        val fileName = candidates(message).firstOrNull().orEmpty()
+        // The same message may acquire a native storage path after the click. Re-resolve only
+        // this identity in the preparation worker; never scan another message's cache.
+        val resolveFiles = {
+            if (VoicePanelNativeMessages.id(native) != id) throw CancellationException("语音消息已变更")
+            val current = runCatching { WeChatApis.messageStore()?.getMessageById(id) }.getOrNull()
+                ?.takeIf { it.msgId == id && it.talker == message.talker } ?: message
+            val api = WeChatApis.media()?.voices()
+            val paths = LinkedHashSet<String>()
+            for (name in candidates(current) + "") {
+                if (name.isNotBlank() && File(name).isAbsolute) paths.add(name)
+                try {
+                    val path = api?.resolvePath(native, name).orEmpty()
+                    if (path.isNotBlank()) paths.add(path)
+                } catch (error: Throwable) {
+                    if (error is CancellationException || error is java.io.InterruptedIOException || error is InterruptedException) throw error
+                    if (paths.isEmpty() && name.isBlank()) throw IOException("语音文件路径读取失败，请稍后重试", error)
+                }
+            }
+            paths.map(::File)
         }
-        val path = runCatching { WeChatApis.media()?.voices()?.resolvePath(native, fileName).orEmpty() }
-            .onFailure { logger("语音消息路径读取失败", it) }.getOrDefault("")
-        val file = if (path.isNotBlank()) File(path)
-            else File(context.hostContext().cacheDir, "unavailable_voice_$id")
-        return Source(native, message, fileName, file)
+        return Source(native, message, fileName, resolveFiles)
     }
 
     private fun clearMenuMessageBinding() { messagesByMenuItem.clear(); messagesByMenuGroup.clear() }
@@ -267,6 +283,39 @@ private class VoicePreviewRuntime(
     private companion object { const val MENU_ITEM_ID = 0x48435650; const val MENU_TITLE = "语音接管" }
 }
 
+/** Message-local filename hints; a trailing ':' is not a fourth semantic field. */
+internal object VoicePanelSourceNames {
+    fun candidates(message: WeChatMessage, nativePath: String, nativeContent: String): List<String> {
+        val names = LinkedHashSet<String>()
+        fun add(raw: String) {
+            val name = raw.trim()
+            if (name.isNotBlank() && name.length <= 4096 && '\u0000' !in name &&
+                '<' !in name && '\n' !in name && '\r' !in name) names.add(name)
+        }
+        add(message.imagePath)
+        add(nativePath)
+        for (raw in listOf(message.bodyContent(), nativeContent)) {
+            var body = raw.trim()
+            if (message.isGroupChat() && body.contains(":\n")) body = body.substringAfter(":\n").trim()
+            if ('<' in body) {
+                add(WeChatMessage.xmlAttr(body, "filename").ifBlank { WeChatMessage.xmlTag(body, "filename") })
+                continue
+            }
+            val parts = body.trimEnd(':').split(':')
+            val name = when {
+                parts.size == 3 && parts[1].toLongOrNull() != null && parts[2].toLongOrNull() != null -> parts[0]
+                message.isGroupChat() && parts.size == 4 && parts[2].toLongOrNull() != null &&
+                    parts[3].toLongOrNull() != null -> parts[1]
+                else -> ""
+            }
+            // Group voice bodies can be sender:duration:flag rather than a filename.
+            if (name.toLongOrNull() == null && !(message.isGroupChat() &&
+                    (name.startsWith("wxid_") || name.endsWith("@openim") || name == message.talker))) add(name)
+        }
+        return names.take(8)
+    }
+}
+
 /** Voice content can contain sender:duration:flag, never pass that raw string to contacts. */
 internal object VoicePanelSenderNames {
     fun senderId(message: WeChatMessage, self: String): String {
@@ -295,13 +344,19 @@ internal object VoicePanelSenderNames {
 
 /** Closing during native decode defers deletion until the writer exits; no late file recreation. */
 internal class VoicePanelPreparation(
-    private val source: File,
+    private val resolveFiles: () -> List<File>,
     private val directory: File,
     private val logger: (String, Throwable?) -> Unit,
+    private val waitMillis: Long = 3_000L,
     private val inspect: (File, File, () -> Boolean) -> VoicePanelAudio? = { input, work, cancelled ->
         VoicePanelAudioInspector().prepare(input, work, cancelled)
     }
 ) : AutoCloseable {
+    constructor(source: File, directory: File, logger: (String, Throwable?) -> Unit,
+        inspect: (File, File, () -> Boolean) -> VoicePanelAudio? = { input, work, cancelled ->
+            VoicePanelAudioInspector().prepare(input, work, cancelled)
+        }) : this({ listOf(source) }, directory, logger, 3_000L, inspect)
+
     private val lock = Any()
     @Volatile private var closed = false
     private var running = false
@@ -312,19 +367,83 @@ internal class VoicePanelPreparation(
             running = true
         }
         return try {
-            val audio = inspect(source, directory) { closed }
+            val audio = awaitAudio() ?: return null
             synchronized(lock) {
-                if (closed) null else audio?.copy(retain = { retain() })
+                if (closed) null else audio.copy(retain = { retain() })
             }
         } catch (error: Throwable) {
+            if (closed) return null
+            if (error is CancellationException || error is java.io.InterruptedIOException) throw error
+            if (error is InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw java.io.InterruptedIOException("语音读取已取消")
+            }
             logger("语音面板音频准备失败", error)
-            null
+            val message = error.message?.takeIf { it in FAILURE_MESSAGES } ?: DECODE_FAILURE
+            throw IOException(message, error)
         } finally {
             synchronized(lock) {
                 running = false
                 deleteWhenReleased()
             }
         }
+    }
+    private fun awaitAudio(): VoicePanelAudio? {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(waitMillis.coerceIn(0L, 3_000L))
+        val observed = HashMap<String, Pair<Long, Long>>()
+        val attempted = HashSet<Triple<String, Long, Long>>()
+        var foundBytes = false
+        var pathFailed = false
+        var lastFailure: Throwable? = null
+        var attempt = 0
+        while (!closed) {
+            if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException("语音读取已取消")
+            val files = try { resolveFiles().distinctBy { it.absolutePath }.take(16) }
+                catch (error: Throwable) {
+                    if (error is CancellationException || error is java.io.InterruptedIOException || error is InterruptedException) throw error
+                    pathFailed = true
+                    emptyList()
+                }
+            for (file in files) {
+                if (closed) return null
+                if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException("语音读取已取消")
+                val stamp = try {
+                    if (!file.isFile || file.length() <= 0L) continue
+                    file.length() to file.lastModified()
+                } catch (_: SecurityException) { pathFailed = true; continue }
+                foundBytes = true
+                if (observed.put(file.absolutePath, stamp) != stamp) continue
+                if (!attempted.add(Triple(file.absolutePath, stamp.first, stamp.second))) continue
+                // A stable stale path must not block another valid path for this message.
+                // Each failed decoder owns a separate work directory; never remove the host source.
+                val work = File(directory, "candidate_${attempt++}")
+                var accepted = false
+                try {
+                    val audio = inspect(file, work) { closed || Thread.currentThread().isInterrupted }
+                    if (closed) return null
+                    if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException("语音读取已取消")
+                    if (audio == null) throw IOException(DECODE_FAILURE)
+                    accepted = true
+                    return audio
+                } catch (error: Throwable) {
+                    if (closed) return null
+                    if (error is CancellationException || error is java.io.InterruptedIOException || error is InterruptedException) throw error
+                    lastFailure = error
+                } finally {
+                    if (!accepted) work.deleteRecursively()
+                }
+            }
+            if (System.nanoTime() >= deadline) {
+                lastFailure?.let { throw it }
+                throw IOException(when {
+                    foundBytes -> WRITING_FAILURE
+                    pathFailed -> PATH_FAILURE
+                    else -> MISSING_FAILURE
+                })
+            }
+            Thread.sleep(100L)
+        }
+        return null
     }
     private fun retain(): AutoCloseable {
         synchronized(lock) {
@@ -347,5 +466,12 @@ internal class VoicePanelPreparation(
             closed = true
             deleteWhenReleased()
         }
+    }
+    private companion object {
+        const val MISSING_FAILURE = "语音文件尚未下载完成，请稍后重试"
+        const val WRITING_FAILURE = "语音文件仍在写入，请稍后重试"
+        const val PATH_FAILURE = "语音文件路径读取失败，请稍后重试"
+        const val DECODE_FAILURE = "语音文件解码失败或格式暂不支持"
+        val FAILURE_MESSAGES = setOf(MISSING_FAILURE, WRITING_FAILURE, PATH_FAILURE, DECODE_FAILURE)
     }
 }

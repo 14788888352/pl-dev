@@ -142,17 +142,25 @@ object VoicePreviewPanelDialog {
         LaunchedEffect(Unit) {
             try {
                 audio = withContext(Dispatchers.IO) { prepareAudio() }
-                if (audio == null) failure = "语音文件尚未下载或解码失败"
+                if (audio == null) failure = "语音文件尚未下载完成，请稍后重试"
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
                 HLog.e("[Hchat:VoicePanel] 准备音频失败", error)
-                failure = "语音解析失败"
+                failure = preparationFailureMessage(error)
             } finally { loading = false }
         }
         DisposableEffect(audio?.playablePath) {
             var disposed = false
-            val media = audio?.let { MediaPlayer() }
+            val media = audio?.let {
+                try { MediaPlayer() }
+                catch (error: Throwable) {
+                    HLog.e("[Hchat:VoicePanel] 创建播放器失败", error)
+                    ready = false; playing = false
+                    failure = "播放器加载失败"
+                    null
+                }
+            }
             if (media != null) {
                 player = media
                 try {
@@ -178,17 +186,20 @@ object VoicePreviewPanelDialog {
                     media.prepareAsync()
                 } catch (error: Throwable) {
                     HLog.e("[Hchat:VoicePanel] 初始化播放器失败", error)
+                    ready = false; playing = false
                     failure = "播放器加载失败"
                 }
             }
             onDispose {
-                disposed = true
-                ready = false; playing = false
-                media?.setOnPreparedListener(null)
-                media?.setOnCompletionListener(null)
-                media?.setOnErrorListener(null)
-                runCatching { media?.release() }
-                player = null
+                if (!disposed) {
+                    disposed = true
+                    ready = false; playing = false
+                    runCatching { media?.setOnPreparedListener(null) }
+                    runCatching { media?.setOnCompletionListener(null) }
+                    runCatching { media?.setOnErrorListener(null) }
+                    runCatching { media?.release() }
+                    player = null
+                }
             }
         }
         LaunchedEffect(player, playing) {
@@ -332,7 +343,8 @@ object VoicePreviewPanelDialog {
                             val triangle = Path().apply {
                                 moveTo(size.width / 2f, 1.dp.toPx())
                                 lineTo(size.width - 1.dp.toPx(), size.height - 2.dp.toPx())
-                                lineTo(1.dp.toPx(), size.height - 2.dp.toPx()); close()
+                                // Panel.close is a lexical function value; close this Path explicitly.
+                                lineTo(1.dp.toPx(), size.height - 2.dp.toPx()); this.close()
                             }
                             drawPath(triangle, warning, style = Stroke(1.5.dp.toPx()))
                             drawLine(warning, Offset(size.width / 2f, size.height * .35f),
@@ -661,4 +673,13 @@ object VoicePreviewPanelDialog {
     private fun time(ms: Int): String = String.format(Locale.US, "%d:%02d.%d",
         ms.coerceAtLeast(0) / 60000, ms.coerceAtLeast(0) / 1000 % 60, ms.coerceAtLeast(0) / 100 % 10)
     private fun seconds(ms: Int): String = String.format(Locale.US, "%.1f", ms / 1000.0)
+
+    private fun preparationFailureMessage(error: Throwable): String = when {
+        error is java.io.InterruptedIOException -> "语音读取已取消"
+        error.message == "语音文件尚未下载完成，请稍后重试" -> "语音文件尚未下载完成，请稍后重试"
+        error.message == "语音文件仍在写入，请稍后重试" -> "语音文件仍在写入，请稍后重试"
+        error.message == "语音文件路径读取失败，请稍后重试" -> "语音文件路径读取失败，请稍后重试"
+        error.message == "语音文件解码失败或格式暂不支持" -> "语音文件解码失败或格式暂不支持"
+        else -> "语音文件解码失败或格式暂不支持"
+    }
 }

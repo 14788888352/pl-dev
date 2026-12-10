@@ -261,14 +261,23 @@ class Contacts {
  }
 }
 class Media{fun voices():Voice?=Voice()}
-class Voice{fun resolvePath(n:Any,f:String)=f}
+class Voice {
+ fun resolvePath(n:Any,f:String):String { calls+=f;return paths[f] ?: f }
+ companion object {val paths=mutableMapOf<String,String>();val calls=mutableListOf<String>()}
+}
 ''',
 
 'MediaApi.kt': '''package t.mma.hooks.api.media
 object VoiceMessageDurationResolver{fun resolve(n:Any,f:String,id:Long,c:List<String>,d:Int)=d}
 ''',
 'Codec.kt': '''package t.mma.media
-class AudioTransformBridge {fun silkToPcm(input:String,output:String,hz:Int):Int{java.io.File(output).writeBytes(ByteArray(96000));return 0}}
+class AudioTransformBridge {
+ internal data class PcmDecodeResult(val code:Int,val sampleRate:Int)
+ fun silkToPcm(input:String,output:String,hz:Int):Int{java.io.File(output).writeBytes(ByteArray(96000));return 0}
+ internal fun autoToMonoPcmWithInfo(input:String?,output:String?,hz:Int=24000):PcmDecodeResult {
+  error("Fixture must explicitly arrange non-SILK fallback; never infer a real decoder success")
+ }
+}
 ''',
 'Ui.kt': '''package t.mma.ui.miuix
 import android.app.Activity
@@ -445,14 +454,59 @@ fun main(args:Array<String>){
  val pcm=File(root,"raw.pcm");pcm.writeBytes(ByteArray(96000));val wav=File(root,"test.wav");VoicePanelAudioHeaders.writeWav(pcm,wav,24000)
  check(VoicePanelAudioHeaders.wavInfo(wav)==(2000 to 24000));check(wav.length()==96044L)
  check(VoicePanelAudioHeaders.pcmDurationMillis(96000,24000)==2000)
- val silk=File(root,"voice.amr");silk.writeText("#!SILK_V3")
+ val silk=File(root,"voice.amr");silk.writeText("#!SILK_V3fixture-payload")
  val audio=VoicePanelAudioInspector().prepare(silk,File(root,"inspected")){false}!!
  check(audio.format=="SILK"&&audio.realDurationMillis==2000&&audio.sampleRate==24000&&audio.pcmPath.isNotBlank())
  check(VoicePanelAudioHeaders.detect(File(audio.playablePath))=="WAV")
  val entered=CountDownLatch(1);val finish=CountDownLatch(1);val work=File(root,"work");var returned:Any?=1
  val session=VoicePanelPreparation(silk,work,{_,_->}){_,dir,cancelled->dir.mkdirs();File(dir,"before").writeText("x");entered.countDown();check(finish.await(3,TimeUnit.SECONDS));File(dir,"after").writeText("x");check(cancelled());audio}
  val writer=Thread{ returned=session.prepare() };writer.start();check(entered.await(3,TimeUnit.SECONDS));session.close();check(work.exists());finish.countDown();writer.join(3000);check(!writer.isAlive&&returned==null&&!work.exists());session.close();check(session.prepare()==null)
- println("PASS production headers, PCM/WAV duration, decode-close race and no late files")
+ var resolverCalls=0;var inspectorCalls=0
+ val delayedFile=File(root,"late.amr")
+ val latePreparation=VoicePanelPreparation({
+  resolverCalls++
+  if(resolverCalls==2)delayedFile.writeText("complete message audio")
+  listOf(delayedFile)
+ },File(root,"late-work"),{_,_->},1_000L){input,_,_->
+  inspectorCalls++;check(input==delayedFile);audio
+ }
+ check(latePreparation.prepare()!=null && resolverCalls==3 && inspectorCalls==1);latePreparation.close()
+ var writingCalls=0
+ val writingFile=File(root,"writing.amr").apply{writeText("x")}
+ val writingPreparation=VoicePanelPreparation({writingFile.appendText("x");writingCalls++;listOf(writingFile)},
+  File(root,"writing-work"),{_,_->},220L){_,_,_->error("Growing input must stay outside the decoder")}
+ val writingError=runCatching{writingPreparation.prepare()}.exceptionOrNull()
+ check(writingCalls>=3 && writingError?.message=="语音文件仍在写入，请稍后重试");writingPreparation.close()
+ val brokenPath=VoicePanelPreparation({error("/private/voice?key=secret")},File(root,"bad-path"),{_,_->},0L)
+ check(runCatching{brokenPath.prepare()}.exceptionOrNull()?.message=="语音文件路径读取失败，请稍后重试");brokenPath.close()
+ val brokenDecode=VoicePanelPreparation(silk,File(root,"bad-decode"),{_,_->}){_,_,_->error("/private/secret")}
+ check(runCatching{brokenDecode.prepare()}.exceptionOrNull()?.message=="语音文件解码失败或格式暂不支持");brokenDecode.close()
+ val cancelPreparation=VoicePanelPreparation({emptyList()},File(root,"cancel-source"),{_,_->})
+ val cancelResult=java.util.concurrent.atomic.AtomicReference<Any?>()
+ val cancelledThread=Thread{cancelResult.set(cancelPreparation.prepare())};cancelledThread.start()
+ cancelPreparation.close();cancelledThread.join(1_000);check(!cancelledThread.isAlive&&cancelResult.get()==null)
+ val interruptPreparation=VoicePanelPreparation({emptyList()},File(root,"interrupt-source"),{_,_->})
+ val interruptResult=java.util.concurrent.atomic.AtomicReference<Throwable?>()
+ val interruptThread=Thread{Thread.currentThread().interrupt();interruptResult.set(runCatching{interruptPreparation.prepare()}.exceptionOrNull())}
+ interruptThread.start();interruptThread.join(1_000);check(!interruptThread.isAlive&&interruptResult.get() is java.io.InterruptedIOException);interruptPreparation.close()
+ val staleFile=File(root,"stale.amr").apply{writeText("bad stale header")}
+ val fallbackFile=File(root,"fallback.amr").apply{writeText("good actual received voice")}
+ val tried=mutableListOf<File>();val fallbackWork=File(root,"fallback-work")
+ val fallbackPreparation=VoicePanelPreparation({listOf(staleFile,fallbackFile)},fallbackWork,{_,_->},700L){input,dir,_->
+  tried+=input;dir.mkdirs();File(dir,"partial").writeText("decoder output")
+  if(input==staleFile)throw java.io.IOException("语音文件解码失败或格式暂不支持")
+  check(!File(fallbackWork,"candidate_0").exists());audio
+ }
+ check(fallbackPreparation.prepare()!=null&&tried==listOf(staleFile,fallbackFile))
+ check(staleFile.exists()&&fallbackFile.exists());fallbackPreparation.close();check(!fallbackWork.exists())
+ val cancellationTries=mutableListOf<File>();val cancelFallbackWork=File(root,"cancel-fallback")
+ val cancelFallback=VoicePanelPreparation({listOf(staleFile,fallbackFile)},cancelFallbackWork,{_,_->},700L){input,dir,_->
+  cancellationTries+=input;dir.mkdirs();File(dir,"partial").writeText("owned")
+  throw java.util.concurrent.CancellationException("cancelled")
+ }
+ check(runCatching{cancelFallback.prepare()}.exceptionOrNull() is java.util.concurrent.CancellationException)
+ check(cancellationTries==listOf(staleFile)&&!File(cancelFallbackWork,"candidate_0").exists());cancelFallback.close()
+ println("PASS production source preparation: delayed and growing input, bad-stable-first/valid-second candidate, isolated attempt cleanup, no candidate fallback on cancel, sanitized failures, close/interrupt and retained leases")
 
  val activity=android.app.Activity()
  val chat=gk5.d(com.tencent.mm.ui.chatting.BaseChattingUIFragment(activity))
@@ -598,7 +652,7 @@ fun main(args:Array<String>){
  val leased=VoicePanelPreparation(silk,leasedWork,{_,_->}){_,dir,_->dir.mkdirs();File(dir,"audio").writeText("retained");audio}
  val leaseAudio=leased.prepare()!!;val first=leaseAudio.retain();val second=leaseAudio.retain()
  leased.close();check(leasedWork.exists());first.close();first.close();check(leasedWork.exists())
- val exporter=Thread{check(File(leasedWork,"audio").readText()=="retained");second.close()};exporter.start();exporter.join(3000)
+ val exporter=Thread{check(File(leasedWork,"candidate_0/audio").readText()=="retained");second.close()};exporter.start();exporter.join(3000)
  check(!exporter.isAlive&&!leasedWork.exists());check(runCatching{leaseAudio.retain()}.isFailure)
  println("PASS export/save leases, repeated close and final release")
 
@@ -696,10 +750,30 @@ fun main(args:Array<String>){
  message.fixturePath(File(root,"missing.amr").absolutePath)
  for(method in entries){
   val shows=Panel.shows;val native=nativePlays();entry(method)
-  check(Panel.shows==shows+1&&nativePlays()==native);check(Panel.prepare!!.invoke()==null)
+  check(Panel.shows==shows+1&&nativePlays()==native)
+  val failure=runCatching{Panel.prepare!!.invoke()}.exceptionOrNull()
+  check(failure is java.io.IOException && failure.message=="语音文件尚未下载完成，请稍后重试")
  }
  message.fixturePath(silk.absolutePath)
- println("PASS production runtime: seven synchronous hooks with scheduler queue unrun; OFF/null-info menu; binding Activity with global tracker null; cleanup before animation-frame single panel; bidirectional ON/OFF/ON; forward/audio and all five playback entries")
+ // Missing stored path must still use this message's native imgPath, then body filename.
+ val hints=WeChatMessage(3,0,34,0,0,0,"wxid_friend","file_token:1800:0:","","","",0)
+ check(VoicePanelSourceNames.candidates(hints,"native_token","")==listOf("native_token","file_token"))
+ check(VoicePanelSourceNames.candidates(hints,"","filename:2000:0:")==listOf("file_token","filename"))
+ val xmlHint=WeChatMessage(3,0,34,0,0,0,"wxid_friend","<msg><voicemsg filename='xml_token' /></msg>","","","",0)
+ check(VoicePanelSourceNames.candidates(xmlHint,"","")==listOf("xml_token"))
+ val groupHint=WeChatMessage(3,0,34,0,0,0,"room@chatroom","wxid_member:\\nvoice_token:1800:0:","","","",0)
+ check(VoicePanelSourceNames.candidates(groupHint,"","")==listOf("voice_token"))
+ val senderOnly=WeChatMessage(3,0,34,0,0,0,"room@chatroom","wxid_member:1800:0:","","","",0)
+ check(VoicePanelSourceNames.candidates(senderOnly,"","").isEmpty())
+ WeChatApis.store.messages[3]=hints
+ check(Panel.prepare!=null)
+ entry(receiveEntry);check(Panel.prepare!!.invoke()!!.sourcePath==silk.absolutePath)
+ message.fixturePath("")
+ t.mma.hooks.api.core.Voice.paths["file_token"]=silk.absolutePath
+ entry(receiveEntry);check(Panel.prepare!!.invoke()!!.sourcePath==silk.absolutePath)
+ check("1800" !in t.mma.hooks.api.core.Voice.calls)
+ t.mma.hooks.api.core.Voice.paths.clear();WeChatApis.store.messages.clear();message.fixturePath(silk.absolutePath)
+ println("PASS production runtime: all seven synchronous hooks; same-message stored/native/body filename hints, trailing colon never duration; native path survives empty stored path; explicit missing stages and no native playback")
 
  fun model(talker:String,content:String,outgoing:Boolean=false,self:String="")=WeChatMessage(3L,0L,34,0,if(outgoing)1 else 0,0L,talker,content,silk.absolutePath,"","",0,"",self)
  val group=model("room@chatroom","wxid_member:1800:0:")
@@ -829,5 +903,5 @@ with tempfile.TemporaryDirectory(prefix='.voice-panel-test-', dir=ROOT) as temp:
                     'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-nowarn', '-no-stdlib', '-no-reflect', '-jvm-target', '17',
                     '-classpath', classpath, '-d', str(target / 'classes'), *map(str, sources)], check=True, timeout=90)
     subprocess.run([JAVA, '-Djava.io.tmpdir=' + str(target / 'files'), '-cp', classpath,
-                    't.mma.hooks.items.voicepreview.TestKt', str(target / 'files')], check=True, timeout=20)
+                    't.mma.hooks.items.voicepreview.TestKt', str(target / 'files')], check=True, timeout=60)
 print('PASS complete production runtime/inspector/message/sender with real KavaReflector, XC_MethodHook and modern bridge')

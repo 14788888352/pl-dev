@@ -290,7 +290,9 @@ public final class WeChatVoiceApi implements AutoCloseable {
             return "";
         }
         try {
-            return fullPath(fileName, false);
+            String path = fullPath(fileName, false);
+            String readable = readableVoicePath(path, dexFinder.voiceFullPathMethod.getDeclaringClass().getClassLoader());
+            return !TextUtils.isEmpty(readable) ? readable : path;
         } catch (Throwable e) {
             log("解析语音路径异常: " + e.getMessage());
             return "";
@@ -306,9 +308,9 @@ public final class WeChatVoiceApi implements AutoCloseable {
                 Object target = voicePathTarget(method);
                 if (target != null) {
                     Object value = KavaReflector.invokeOrThrow(method, target, nativeMessage, fileName, false);
-                    if (value instanceof String && !TextUtils.isEmpty((String) value)
-                            && new File((String) value).isFile()) {
-                        return (String) value;
+                    if (value instanceof String) {
+                        String readable = readableVoicePath((String) value, method.getDeclaringClass().getClassLoader());
+                        if (!TextUtils.isEmpty(readable)) return readable;
                     }
                 }
             } catch (Throwable error) {
@@ -316,6 +318,24 @@ public final class WeChatVoiceApi implements AutoCloseable {
             }
         }
         return resolvePath(fileName);
+    }
+
+    /** 8.0.78 nq performs z6.i(path, false) after the message-specific service lookup. */
+    private String readableVoicePath(String path, ClassLoader loader) {
+        if (TextUtils.isEmpty(path)) return "";
+        if (new File(path).isFile()) return path;
+        try {
+            Class<?> vfs = KavaReflector.loadClass("com.tencent.mm.vfs.z6", loader);
+            Method local = KavaReflector.findMethod(vfs, "i", String.class, Boolean.TYPE);
+            if (local == null || !KavaReflector.isStatic(local) || local.getReturnType() != String.class) return "";
+            Object value = KavaReflector.invokeOrThrow(local, null, path, false);
+            if (value instanceof String && !TextUtils.isEmpty((String) value) && new File((String) value).isFile()) {
+                return (String) value;
+            }
+        } catch (Throwable error) {
+            log("转换语音VFS路径失败: " + error.getClass().getSimpleName());
+        }
+        return "";
     }
 
     public int storedDurationMillis(String fileName) {
