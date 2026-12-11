@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -123,7 +124,7 @@ object MentionSelectionDialogs {
             if (choosing) {
                 MemberPage(members, pending, loading, failed, error, "选择", confirmEnabled = !loading && !failed,
                     onToggle = { pending = toggle(pending, it) { message -> error = message } },
-                    onAll = { pending = all(members, pending) { error = it } },
+                    onAll = { visible -> pending = all(visible, pending) { error = it } },
                     onConfirm = { selected = pending.toList(); choosing = false; error = "" }, onBack = { back() })
             } else {
                 val height = (LocalConfiguration.current.screenHeightDp * 0.68f).coerceAtLeast(96f).dp
@@ -204,7 +205,7 @@ object MentionSelectionDialogs {
             MemberPage(members, selected, loading, failed, error, confirmText,
                 confirmEnabled = !loading && !failed && !dispatched && selected.isNotEmpty(),
                 onToggle = { if (!dispatched) selected = toggle(selected, it) { message -> error = message } },
-                onAll = { if (!dispatched) selected = all(members, selected) { error = it } },
+                onAll = { visible -> if (!dispatched) selected = all(visible, selected) { error = it } },
                 onConfirm = {
                     if (!loading && !failed && !dispatched && selected.isNotEmpty()) {
                         if (!runCatching { valid() }.getOrDefault(false)) error = "当前群聊或账号已变化"
@@ -220,22 +221,42 @@ object MentionSelectionDialogs {
     }
 
     @Composable private fun MemberPage(members: List<Member>, selected: List<Member>, loading: Boolean, failed: Boolean,
-        error: String, confirmText: String, confirmEnabled: Boolean, onToggle: (Member) -> Unit, onAll: () -> Unit,
+        error: String, confirmText: String, confirmEnabled: Boolean, onToggle: (Member) -> Unit, onAll: (List<Member>) -> Unit,
         onConfirm: () -> Unit, onBack: () -> Unit) {
+        var query by remember { mutableStateOf("") }
         val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.68f).coerceAtLeast(96f).dp
         val selectedIds = remember(selected) { selected.mapTo(HashSet()) { it.id } }
-        val allSelected = members.isNotEmpty() && members.all { it.id in selectedIds }
-        Column(Modifier.fillMaxWidth().heightIn(max = maxHeight), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val visibleMembers = remember(members, query) { filterMembers(members, query) }
+        val allSelected = canClearAll(visibleMembers, selected)
+        val listState = rememberLazyListState()
+        LaunchedEffect(query) { listState.scrollToItem(0) }
+        Column(Modifier.fillMaxWidth().heightIn(max = maxHeight).imePadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Pill(if (allSelected || (members.size > MAX_SELECTED && selected.size == MAX_SELECTED)) "取消全选" else "全选", onAll,
-                    enabled = !loading && !failed && members.isNotEmpty())
+                Pill(if (allSelected) "取消全选" else "全选", { onAll(visibleMembers) },
+                    enabled = !loading && !failed && visibleMembers.isNotEmpty())
                 Pill(confirmText, onConfirm, primary = true, enabled = confirmEnabled)
             }
-            Text("已选择 ${selected.size} / $MAX_SELECTED", fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                BasicTextField(value = query, onValueChange = { query = it }, singleLine = true,
+                    textStyle = TextStyle(color = MiuixTheme.colorScheme.onSurface, fontSize = 15.sp),
+                    cursorBrush = SolidColor(MiuixTheme.colorScheme.primary),
+                    modifier = Modifier.weight(1f).clip(RoundedCornerShape(50))
+                        .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.06f)).padding(horizontal = 14.dp, vertical = 12.dp),
+                    decorationBox = { inner ->
+                        Box {
+                            if (query.isEmpty()) Text("搜索群昵称或成员 ID", color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 15.sp)
+                            inner()
+                        }
+                    })
+                if (query.isNotEmpty()) Pill("清空", { query = "" })
+            }
+            Text("已选择 ${selected.size} / $MAX_SELECTED · 当前 ${visibleMembers.size} / ${members.size}",
+                fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
             if (loading) Text("正在加载成员…", fontSize = 14.sp)
             else if (members.isEmpty() && !failed) Text("暂无可选群成员", fontSize = 14.sp)
-            else LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)) {
-                items(members, key = { it.id }) { member ->
+            else if (visibleMembers.isEmpty() && !failed) Text("未找到匹配成员", fontSize = 14.sp)
+            else LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), state = listState) {
+                items(visibleMembers, key = { it.id }) { member ->
                     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { onToggle(member) }.padding(8.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         Avatar(member)
@@ -297,15 +318,26 @@ object MentionSelectionDialogs {
         else if (current.size >= MAX_SELECTED) { report("最多选择${MAX_SELECTED}位成员"); current }
         else current + member
     }
+    /** Filtering changes visibility only; the session-wide selection and roster order stay intact. */
+    internal fun filterMembers(members: List<Member>, query: String): List<Member> {
+        val term = query.trim()
+        if (term.isEmpty()) return members
+        return members.filter { it.nickname.contains(term, ignoreCase = true) || it.id.contains(term, ignoreCase = true) }
+    }
+    internal fun canClearAll(members: List<Member>, current: List<Member>): Boolean {
+        val ids = current.mapTo(HashSet()) { it.id }
+        return members.isNotEmpty() && (members.all { it.id in ids } ||
+            current.size == MAX_SELECTED && members.any { it.id in ids })
+    }
     internal fun all(members: List<Member>, current: List<Member>, report: (String) -> Unit): List<Member> {
         report("")
-        val ids = current.mapTo(HashSet()) { it.id }
-        if (members.isNotEmpty() && members.all { it.id in ids }) return emptyList()
-        if (members.size > MAX_SELECTED) {
-            if (current.size == MAX_SELECTED) return emptyList()
-            report("最多选择${MAX_SELECTED}位成员，可取消后按需勾选")
-            return (current + members).distinctBy { it.id }.take(MAX_SELECTED)
+        if (members.isEmpty()) return current
+        if (canClearAll(members, current)) {
+            val visibleIds = members.mapTo(HashSet()) { it.id }
+            return current.filterNot { it.id in visibleIds }
         }
-        return members.toList()
+        val combined = (current + members).distinctBy { it.id }
+        if (combined.size > MAX_SELECTED) report("最多选择${MAX_SELECTED}位成员，可取消后按需勾选")
+        return combined.take(MAX_SELECTED)
     }
 }
