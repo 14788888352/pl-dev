@@ -6,7 +6,25 @@ import tempfile
 
 root = Path(__file__).resolve().parents[1]
 # Reuse the lifecycle harness's host contract, not its test body or production implementation.
-tree = ast.parse((root / 'scripts/test_hidden_at_owner.py').read_text())
+tree = ast.parse((root / 'scripts/test_hidden_at_owner.py').read_text(encoding='utf-8'))
+import os, shutil
+
+def kotlin_tools(root):
+    tool = next((p / '.toolchain' for p in (root, *root.parents) if (p / '.toolchain').is_dir()), None)
+    configured = os.environ.get('KOTLIN_LIB_DIR')
+    if configured:
+        lib = Path(configured)
+    elif Path('/tmp/pl-kotlin-libs').is_dir():
+        lib = Path('/tmp/pl-kotlin-libs')
+    elif tool:
+        lib = next((tool / 'gradle-home/wrapper/dists/gradle').glob('*/gradle-*/lib'))
+    else:
+        raise FileNotFoundError('Set KOTLIN_LIB_DIR to cached Kotlin compiler dependencies')
+    java = (str(Path(os.environ['JAVA_HOME']) / 'bin' / ('java.exe' if os.name == 'nt' else 'java'))
+            if os.environ.get('JAVA_HOME') else None)
+    java = java or (str(tool / 'jdk-21.0.13+9/bin' / ('java.exe' if os.name == 'nt' else 'java')) if tool else shutil.which('java'))
+    return java, lib, next(lib.glob('kotlin-stdlib-[0-9]*.jar'))
+
 fixtures = next(ast.literal_eval(node.value) for node in tree.body
                 if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'fixtures' for t in node.targets))
 fixtures['Utils.kt'] = '''package t.mma.utils
@@ -42,8 +60,10 @@ import t.mma.utils.Message
 import t.mma.hooks.api.message.OutgoingAtMessageHook as Out
 import de.robv.android.xposed.XC_MethodHook.MethodHookParam
 object WeChatApis {fun contact()=Contact();fun messages():Messages?=Messages()}
-class Contact {fun account():Account?=Account();fun contacts():Contacts?=Contacts()}
+class Contact {fun account():Account?=Account();fun contacts():Contacts?=Contacts();fun chatrooms()=Chatrooms()}
 class Account {fun selfWxId()=State.self}
+class ContactProfile(val wxId:String,val nickname:String="",val avatarUrl:String="",val avatarBackupUrl:String="")
+class Chatrooms {fun getMemberIds(t:String):List<String>?=null}
 object State {
  var self="self";var members=listOf("self","alice","bob","bob");var queries=0;var nameQueries=0
  var failNames=false;var canSend=true;var result=42L;var sends=0;var xml="";var replacement:Message?=null
@@ -52,6 +72,8 @@ class Contacts {
  fun getGroupMemberIds(t:String):List<String>{State.queries++;return State.members}
  fun getGroupMemberDisplayName(t:String,i:String):String{State.nameQueries++;if(State.failNames)error("name lookup");return i}
  fun getDisplayName(i:String):String{State.nameQueries++;if(State.failNames)error("name lookup");return i}
+ fun getGroupMemberRoomDisplayNames(t:String)=emptyMap<String,String>()
+ fun getContactsByIds(ids:List<String>)=ids.map{ContactProfile(it)}
 }
 class Messages {
  fun canSendXml()=State.canSend
@@ -102,21 +124,48 @@ fun main() {
  val hidden=Message(content="@alice\u2005hello").also{it.G="<msgsource><atuserlist>alice</atuserlist></msgsource>"}
  State.result=42L;check(send(hidden).result==42L)
  check(send(Message(content="#notify")).result==null)
- runtime.destroy();check(Out.observer==null)
+ // Explicit member sends must use the same production Type57 observer/pending source path.
+  Store.prefs.toggle(false);Store.allPrefs.toggle(true)
+  check(DexInstallScheduler.tickets.last().run()==true)
+   val beforeDisabled=State.sends
+  check(!runtime.sendSelected("room@chatroom","manual",listOf("alice"))&&State.sends==beforeDisabled)
+  Store.prefs.toggle(true);Store.allPrefs.toggle(false);State.result=42L
+  val selected=listOf("bob","alice")
+  check(runtime.sendSelected("room@chatroom","selected text",selected))
+  check(State.xml.contains("<title>selected text</title>")&&!State.xml.contains("#aa"))
+  check(HiddenAtText.users(State.replacement!!.G.toByteArray(),"")==selected)
+  val selectedSource=MethodHookParam();selectedSource.args=arrayOf(State.replacement);selectedSource.result="<msgsource><bizflag>1</bizflag><atuserlist>old</atuserlist></msgsource>"
+  HookRegistry.callbacks.last().afterHookedMethod(selectedSource)
+  check((selectedSource.result as String).contains("<bizflag>1</bizflag>"))
+  check(HiddenAtText.users((selectedSource.result as String).toByteArray(),"")==selected)
+  val attempts=State.sends
+  for(invalid in listOf(emptyList(),listOf("self"),listOf("alice","alice"),listOf("notify@all"),listOf("bad,id"),listOf("room@chatroom"),(1..500).map{"u$it"})) check(!runtime.sendSelected("room@chatroom","manual",invalid))
+  check(!runtime.sendSelected("friend","manual",selected));check(!runtime.sendSelected("room@chatroom"," ",selected))
+  State.self="";check(!runtime.sendSelected("room@chatroom","manual",selected));State.self="self"
+  State.canSend=false;check(!runtime.sendSelected("room@chatroom","manual",selected));State.canSend=true
+  State.result=-1L;check(!runtime.sendSelected("room@chatroom","manual",selected));State.result=42L
+  check(State.sends==attempts+1)
+  Store.prefs.toggle(false);Store.allPrefs.toggle(true);val noHiddenSends=State.sends
+  check(!runtime.sendSelected("room@chatroom","manual",selected)&&State.sends==noHiddenSends)
+  runtime.destroy();check(Out.observer==null)
  println("PASS production observer: independent switches, command refresh, group/type/direction scope, 499 recipients, XML escaping, local/source propagation, unrelated-source isolation, fallback, original hidden mention")
 }
 '''
-libs = Path('/tmp/pl-kotlin-libs')
-stdlib = next(libs.glob('kotlin-stdlib-[0-9]*.jar'))
+import os
 with tempfile.TemporaryDirectory() as td:
     tmp = Path(td)
     for name, text in fixtures.items():
-        (tmp / name).write_text(text)
+        (tmp / name).write_text(text,encoding='utf-8')
+    java, lib, stdlib = kotlin_tools(root)
     production = root / 'app/src/main/java/t/mma/hooks/items'
-    sources = list((production / 'hiddenat').glob('*.kt')) + list((production / 'mentionall').glob('*.kt'))
+    hidden = production / 'hiddenat'
+    sources = [hidden / 'HiddenAtFeature.kt', hidden / 'HiddenAtState.kt', hidden / 'HiddenAtText.kt',
+               production / 'mentionall/MentionAllSettings.kt', production / 'mentionall/MentionAllCommand.kt',
+               root / 'app/src/main/java/t/mma/hooks/items/mentionextension/MentionMemberDirectory.kt']
     jar = tmp / 'test.jar'
-    subprocess.run(['java', '-Xmx256m', '-cp', ':'.join(map(str, libs.glob('*.jar'))),
+    subprocess.run([str(java), '-Xmx512m', '-cp', str(lib / '*'),
                     'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-nowarn', '-no-stdlib', '-no-reflect',
                     '-classpath', str(stdlib), '-d', str(jar), *map(str, sources), *map(str, tmp.glob('*.kt'))],
-                   check=True, timeout=60)
-    subprocess.run(['java', '-cp', f'{jar}:{stdlib}', 't.mma.hooks.items.hiddenat.TestKt'], check=True, timeout=20)
+                   check=True, timeout=120)
+    subprocess.run([str(java), '-cp', os.pathsep.join((str(jar), str(stdlib))),
+                    't.mma.hooks.items.hiddenat.TestKt'], check=True, timeout=30)

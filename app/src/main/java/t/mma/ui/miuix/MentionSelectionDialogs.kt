@@ -1,0 +1,311 @@
+package t.mma.ui.miuix
+
+import android.app.Activity
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.navigationevent.NavigationEventInfo
+import androidx.navigationevent.compose.NavigationBackHandler
+import androidx.navigationevent.compose.rememberNavigationEventState
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import t.mma.utils.HLog
+import top.yukonga.miuix.kmp.basic.Checkbox
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.extra.WindowDialog
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+
+/** Dedicated surfaces: no styling or behavior changes to shared dialog call sites. */
+object MentionSelectionDialogs {
+    private const val MAX_SELECTED = 499
+    data class Member(val id: String, val nickname: String, val avatarUrl: String = "", val avatarBackupUrl: String = "")
+
+    fun showComposer(activity: Activity, initialMembers: List<Member>, loadMembers: () -> List<Member>,
+        isValid: () -> Boolean, onSend: (String, List<Member>) -> Boolean, onDismiss: () -> Unit = {}
+    ): VoiceForwardMiuixDialog.DialogHandle = VoiceForwardMiuixDialog.show(activity, onDismiss) { close ->
+        Composer(activity, initialMembers, loadMembers, isValid, onSend, close)
+    }
+
+    fun showMembers(activity: Activity, initialMembers: List<Member> = emptyList(), loadMembers: () -> List<Member>,
+        isValid: () -> Boolean, confirmText: String = "发送", onSelected: (List<Member>) -> Unit, onDismiss: () -> Unit = {}
+    ): VoiceForwardMiuixDialog.DialogHandle = VoiceForwardMiuixDialog.show(activity, onDismiss) { close ->
+        MemberDialog(activity, initialMembers, loadMembers, isValid, confirmText, onSelected, close)
+    }
+
+    fun showEmojiChoices(activity: Activity, onSelected: (Int) -> Unit, onDismiss: () -> Unit = {}
+    ): VoiceForwardMiuixDialog.DialogHandle = VoiceForwardMiuixDialog.show(activity, onDismiss) { close ->
+        var dispatched by remember { mutableStateOf(false) }
+        fun choose(index: Int) {
+            if (dispatched) return
+            dispatched = true
+            close()
+            onSelected(index)
+        }
+        WindowDialog(show = true, title = "发送表情", onDismissRequest = close) {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("艾特发送为表情附带所选成员名单，不额外发送文字。", fontSize = 14.sp,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                Pill("普通发送", { choose(0) }, primary = true, modifier = Modifier.fillMaxWidth(), enabled = !dispatched)
+                Pill("艾特发送", { choose(1) }, modifier = Modifier.fillMaxWidth(), enabled = !dispatched)
+                Pill("取消", close, modifier = Modifier.fillMaxWidth(), enabled = !dispatched)
+            }
+        }
+    }
+
+    @Composable private fun Composer(activity: Activity, initial: List<Member>, load: () -> List<Member>,
+        valid: () -> Boolean, send: (String, List<Member>) -> Boolean, close: () -> Unit) {
+        var members by remember { mutableStateOf(emptyList<Member>()) }
+        var selected by remember { mutableStateOf(emptyList<Member>()) }
+        var pending by remember { mutableStateOf(emptyList<Member>()) }
+        var loading by remember { mutableStateOf(true) }
+        var failed by remember { mutableStateOf(false) }
+        var error by remember { mutableStateOf("") }
+        var draft by remember { mutableStateOf("") }
+        var choosing by remember { mutableStateOf(false) }
+        var sending by remember { mutableStateOf(false) }
+        LaunchedEffect(Unit) {
+            try {
+                val snapshot = withContext(Dispatchers.IO) { load() }
+                ensureActive()
+                if (activity.isFinishing || activity.isDestroyed) return@LaunchedEffect
+                members = orderedMembers(initial, snapshot)
+                selected = resolveSelection(initial, members)
+                loading = false
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (cause: Throwable) {
+                HLog.e("[Hchat:匿名艾特] 成员加载失败", cause)
+                loading = false; failed = true; error = "成员加载失败，请关闭后重试"
+            }
+        }
+        fun back() {
+            if (choosing) { choosing = false; pending = emptyList(); error = "" } else close()
+        }
+        NavigationBackHandler(state = rememberNavigationEventState(currentInfo = NavigationEventInfo.None),
+            isBackEnabled = true, onBackCompleted = { back() })
+        WindowDialog(show = true, title = if (choosing) "选择群成员" else "匿名艾特", onDismissRequest = { back() }) {
+            if (choosing) {
+                MemberPage(members, pending, loading, failed, error, "选择", confirmEnabled = !loading && !failed,
+                    onToggle = { pending = toggle(pending, it) { message -> error = message } },
+                    onAll = { pending = all(members, pending) { error = it } },
+                    onConfirm = { selected = pending.toList(); choosing = false; error = "" }, onBack = { back() })
+            } else {
+                val height = (LocalConfiguration.current.screenHeightDp * 0.68f).coerceAtLeast(96f).dp
+                Column(Modifier.fillMaxWidth().heightIn(max = height).imePadding(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Pill("取消", close, enabled = !sending)
+                        Pill("发送", {
+                            if (!sending && !loading && !failed) {
+                                when {
+                                    draft.isBlank() -> error = "请输入内容"
+                                    selected.isEmpty() -> error = "至少选择1位成员"
+                                    !runCatching { valid() }.getOrDefault(false) -> error = "当前群聊或账号已变化"
+                                    else -> {
+                                        sending = true
+                                        val sent = try { send(draft, selected.toList()) } catch (cause: Throwable) {
+                                            HLog.e("[Hchat:匿名艾特] 发送回调失败", cause); false
+                                        }
+                                        if (sent) close() else { sending = false; error = "发送失败，请确认当前聊天后重试" }
+                                    }
+                                }
+                            }
+                        }, primary = true, enabled = !loading && !failed && !sending)
+                    }
+                    Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        BasicTextField(value = draft, onValueChange = { draft = it; if (!failed) error = "" },
+                            textStyle = TextStyle(color = MiuixTheme.colorScheme.onSurface, fontSize = 16.sp),
+                            cursorBrush = SolidColor(MiuixTheme.colorScheme.primary),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 76.dp, max = 180.dp)
+                                .clip(RoundedCornerShape(18.dp)).background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.06f)).padding(14.dp),
+                            decorationBox = { inner ->
+                                Box {
+                                    if (draft.isEmpty()) Text("请输入要发送的内容", color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 15.sp)
+                                    inner()
+                                }
+                            })
+                        Pill("选择其他群成员", {
+                            if (!loading && !failed) { pending = selected.toList(); members = orderedMembers(selected, members); choosing = true; error = "" }
+                        }, enabled = !loading && !failed && !sending)
+                        if (loading) Text("正在加载成员…", fontSize = 13.sp)
+                        else if (selected.isEmpty()) Text("未选择群成员", fontSize = 13.sp)
+                        else Column(Modifier.fillMaxWidth().heightIn(max = 96.dp).verticalScroll(rememberScrollState())) {
+                            Text(selected.joinToString("、") { it.nickname.ifBlank { it.id } },
+                                fontSize = 13.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                        }
+                        Error(error)
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable private fun MemberDialog(activity: Activity, initial: List<Member>, load: () -> List<Member>,
+        valid: () -> Boolean, confirmText: String, selectedCallback: (List<Member>) -> Unit, close: () -> Unit) {
+        var members by remember { mutableStateOf(emptyList<Member>()) }
+        var selected by remember { mutableStateOf(emptyList<Member>()) }
+        var loading by remember { mutableStateOf(true) }
+        var failed by remember { mutableStateOf(false) }
+        var dispatched by remember { mutableStateOf(false) }
+        var error by remember { mutableStateOf("") }
+        LaunchedEffect(Unit) {
+            try {
+                val snapshot = withContext(Dispatchers.IO) { load() }
+                ensureActive()
+                if (activity.isFinishing || activity.isDestroyed) return@LaunchedEffect
+                members = orderedMembers(initial, snapshot)
+                selected = resolveSelection(initial, members)
+                loading = false
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (cause: Throwable) {
+                HLog.e("[Hchat:表情艾特] 成员加载失败", cause)
+                loading = false; failed = true; error = "成员加载失败，请关闭后重试"
+            }
+        }
+        NavigationBackHandler(state = rememberNavigationEventState(currentInfo = NavigationEventInfo.None),
+            isBackEnabled = true, onBackCompleted = close)
+        WindowDialog(show = true, title = "选择群成员", onDismissRequest = close) {
+            MemberPage(members, selected, loading, failed, error, confirmText,
+                confirmEnabled = !loading && !failed && !dispatched && selected.isNotEmpty(),
+                onToggle = { if (!dispatched) selected = toggle(selected, it) { message -> error = message } },
+                onAll = { if (!dispatched) selected = all(members, selected) { error = it } },
+                onConfirm = {
+                    if (!loading && !failed && !dispatched && selected.isNotEmpty()) {
+                        if (!runCatching { valid() }.getOrDefault(false)) error = "当前群聊或账号已变化"
+                        else {
+                            dispatched = true
+                            val result = selected.toList()
+                            close()
+                            selectedCallback(result)
+                        }
+                    }
+                }, onBack = close)
+        }
+    }
+
+    @Composable private fun MemberPage(members: List<Member>, selected: List<Member>, loading: Boolean, failed: Boolean,
+        error: String, confirmText: String, confirmEnabled: Boolean, onToggle: (Member) -> Unit, onAll: () -> Unit,
+        onConfirm: () -> Unit, onBack: () -> Unit) {
+        val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.68f).coerceAtLeast(96f).dp
+        val selectedIds = remember(selected) { selected.mapTo(HashSet()) { it.id } }
+        val allSelected = members.isNotEmpty() && members.all { it.id in selectedIds }
+        Column(Modifier.fillMaxWidth().heightIn(max = maxHeight), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Pill(if (allSelected || (members.size > MAX_SELECTED && selected.size == MAX_SELECTED)) "取消全选" else "全选", onAll,
+                    enabled = !loading && !failed && members.isNotEmpty())
+                Pill(confirmText, onConfirm, primary = true, enabled = confirmEnabled)
+            }
+            Text("已选择 ${selected.size} / $MAX_SELECTED", fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            if (loading) Text("正在加载成员…", fontSize = 14.sp)
+            else if (members.isEmpty() && !failed) Text("暂无可选群成员", fontSize = 14.sp)
+            else LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)) {
+                items(members, key = { it.id }) { member ->
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { onToggle(member) }.padding(8.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Avatar(member)
+                        Text(member.nickname.ifBlank { member.id }, fontSize = 15.sp, fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f).padding(horizontal = 10.dp))
+                        Checkbox(state = if (member.id in selectedIds) androidx.compose.ui.state.ToggleableState.On else androidx.compose.ui.state.ToggleableState.Off,
+                            onClick = null, modifier = Modifier.size(24.dp))
+                    }
+                }
+            }
+            Error(error)
+            Pill("返回", onBack)
+        }
+    }
+
+    @Composable private fun Avatar(member: Member) {
+        val context = LocalContext.current
+        var bitmap by remember(member.id, member.avatarUrl, member.avatarBackupUrl) { mutableStateOf<ImageBitmap?>(null) }
+        LaunchedEffect(member.id, member.avatarUrl, member.avatarBackupUrl) {
+            try { bitmap = loadAvatarBitmap(member.id, member.avatarUrl, member.avatarBackupUrl) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (cause: Throwable) { HLog.e("[Hchat:艾特] 头像加载失败", cause) }
+        }
+        val radius = if (t.mma.hooks.items.roundavatar.RoundAvatarSettings.enabled(context))
+            (42f * t.mma.hooks.items.roundavatar.RoundAvatarSettings.radiusFactor(context)).dp else 12.dp
+        Box(Modifier.size(42.dp).clip(RoundedCornerShape(radius)).background(MiuixTheme.colorScheme.secondaryVariant), contentAlignment = Alignment.Center) {
+            val image = bitmap
+            if (image != null) Image(image, contentDescription = null, modifier = Modifier.fillMaxSize())
+            else Text(member.nickname.take(1).ifBlank { "群" }, color = MiuixTheme.colorScheme.onSecondaryVariant)
+        }
+    }
+
+    @Composable private fun Pill(text: String, click: () -> Unit, primary: Boolean = false,
+        modifier: Modifier = Modifier, enabled: Boolean = true) {
+        val background = if (primary) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+        Box(modifier.clip(RoundedCornerShape(50)).background(if (enabled) background else background.copy(alpha = 0.2f))
+            .clickable(enabled = enabled, onClick = click).padding(horizontal = 17.dp, vertical = 10.dp), contentAlignment = Alignment.Center) {
+            Text(text, color = (if (primary) Color.White else MiuixTheme.colorScheme.onSurface).copy(alpha = if (enabled) 1f else 0.45f),
+                fontSize = 14.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
+        }
+    }
+    @Composable private fun Error(error: String) {
+        if (error.isNotBlank()) Text(error, fontSize = 12.sp, color = MiuixTheme.colorScheme.primary)
+    }
+
+    /** Fresh roster is authoritative: no stale seed IDs or seed placeholder names. */
+    internal fun orderedMembers(initial: List<Member>, loaded: List<Member>): List<Member> {
+        val initialIds = initial.mapTo(HashSet()) { it.id }
+        val unique = loaded.filter { it.id.isNotBlank() }.distinctBy { it.id }
+        return unique.filter { it.id in initialIds } + unique.filterNot { it.id in initialIds }
+    }
+    internal fun resolveSelection(initial: List<Member>, loaded: List<Member>): List<Member> {
+        val byId = loaded.associateBy { it.id }
+        return initial.mapNotNull { byId[it.id] }.distinctBy { it.id }.take(MAX_SELECTED)
+    }
+    internal fun toggle(current: List<Member>, member: Member, report: (String) -> Unit): List<Member> {
+        report("")
+        return if (current.any { it.id == member.id }) current.filterNot { it.id == member.id }
+        else if (current.size >= MAX_SELECTED) { report("最多选择${MAX_SELECTED}位成员"); current }
+        else current + member
+    }
+    internal fun all(members: List<Member>, current: List<Member>, report: (String) -> Unit): List<Member> {
+        report("")
+        val ids = current.mapTo(HashSet()) { it.id }
+        if (members.isNotEmpty() && members.all { it.id in ids }) return emptyList()
+        if (members.size > MAX_SELECTED) {
+            if (current.size == MAX_SELECTED) return emptyList()
+            report("最多选择${MAX_SELECTED}位成员，可取消后按需勾选")
+            return (current + members).distinctBy { it.id }.take(MAX_SELECTED)
+        }
+        return members.toList()
+    }
+}

@@ -21,6 +21,7 @@ object HiddenAtSettings {
 
 class HiddenAtFeature : BaseFeature() {
     private var runtime: HiddenAtRuntime? = null
+    private var composer: HiddenAtComposerRuntime? = null
     override fun featureId() = HiddenAtSettings.ID
     override fun name() = "隐藏艾特"
     override fun isEnabled(context: FeatureContext) = true
@@ -29,9 +30,18 @@ class HiddenAtFeature : BaseFeature() {
         val installed = HiddenAtRuntime(context)
         runtime = installed
         installed.install()
+        try {
+            HiddenAtComposerRuntime(context, installed).also { composer = it }.install()
+        } catch (error: Throwable) {
+            composer = null
+            HLog.e("[Hchat:匿名艾特] 头像入口安装失败，保留原发送能力", error)
+        }
     }
     override fun onFeatureDestroy(context: FeatureContext) {
-        try { runtime?.destroy() } finally { runtime = null }
+        try { composer?.destroy() } finally {
+            composer = null
+            try { runtime?.destroy() } finally { runtime = null }
+        }
     }
 }
 
@@ -244,6 +254,30 @@ internal class HiddenAtRuntime(private val context: FeatureContext) {
                     if (!alive || !enabled || epoch != generation) releaseHooks()
                 }
             }
+        }
+    }
+    /** Explicit picker send reuses the exact Type57/local-id/source route above. */
+    @Synchronized internal fun sendSelected(talker: String, content: String, users: List<String>): Boolean {
+        if (!alive || !hiddenEnabled || handle == null || !talker.endsWith("@chatroom") ||
+            content.isBlank() || users.isEmpty() || users.size > MentionAllCommand.MAX_MEMBERS || replacing.get() == true) return false
+        val self = WeChatApis.contact().account()?.selfWxId().orEmpty()
+        if (self.isBlank() || users.any { !t.mma.hooks.items.mentionextension.MentionMemberDirectory.validId(it, self) } ||
+            users.distinct().size != users.size) return false
+        val api = WeChatApis.messages() ?: return false
+        if (!api.canSendXml()) return false
+        val oldReplacement = replacement.get()
+        val oldReplacing = replacing.get()
+        return try {
+            val source = HiddenAtSource.merge(null, users)
+            replacement.set(Replacement(talker, users))
+            replacing.set(true)
+            api.sendAppMsgXmlWithLocalId(talker, HiddenAtText.xml(content, source)) > 0
+        } catch (error: Throwable) {
+            HLog.e("[Hchat:隐藏艾特] 自选成员发送失败", error)
+            false
+        } finally {
+            if (oldReplacement == null) replacement.remove() else replacement.set(oldReplacement)
+            if (oldReplacing == null) replacing.remove() else replacing.set(oldReplacing)
         }
     }
     private fun reportCleanupFailure(error: Throwable) {

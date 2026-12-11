@@ -1,0 +1,204 @@
+package t.mma.hooks.items.hiddenat
+
+import android.app.Activity
+import android.app.Application
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.View
+import android.widget.Toast
+import t.mma.hooks.api.core.WeChatApis
+import t.mma.hooks.core.DexInstallScheduler
+import t.mma.hooks.core.FeatureContext
+import t.mma.hooks.items.hideavatar.ChatAvatarBinding
+import t.mma.hooks.items.mentionextension.MentionMemberDirectory
+import t.mma.ui.miuix.MentionSelectionDialogs
+import t.mma.ui.miuix.VoiceForwardMiuixDialog
+import t.mma.utils.HLog
+import t.mma.utils.KavaReflector
+import java.lang.ref.WeakReference
+import java.util.WeakHashMap
+
+/** Only owns group-avatar long presses while the existing hidden-mention switch is on. */
+internal class HiddenAtComposerRuntime(private val context: FeatureContext, private val sender: HiddenAtRuntime) {
+    private val prefs = HiddenAtSettings.preferences(context.hostContext())
+    private val main = Handler(Looper.getMainLooper())
+    private data class Binding(var talker: String, var member: String, var epoch: Int,
+        val original: View.OnLongClickListener?, val originallyLongClickable: Boolean,
+        val installed: View.OnLongClickListener)
+    private val bindings = WeakHashMap<View, Binding>()
+    @Volatile private var alive = true
+    @Volatile private var enabled = prefs.getBoolean(HiddenAtSettings.ENABLE, false)
+    @Volatile private var generation = 0
+    private var listening = false
+    private var lifecycleRegistered = false
+    private var installation: DexInstallScheduler.Installation? = null
+    private var dialog: VoiceForwardMiuixDialog.DialogHandle? = null
+    private var dialogEpoch = -1
+    private var session: Any? = null
+    private var host = WeakReference<Activity>(null)
+    private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (alive && (key == null || key == HiddenAtSettings.ENABLE)) {
+            enabled = prefs.getBoolean(HiddenAtSettings.ENABLE, false)
+            if (enabled) schedule() else stop()
+        }
+    }
+    private val lifecycle = object : Application.ActivityLifecycleCallbacks {
+        override fun onActivityPaused(activity: Activity) { if (host.get() === activity) closeDialog() }
+        override fun onActivityDestroyed(activity: Activity) { if (host.get() === activity) closeDialog() }
+        override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
+        override fun onActivityStarted(activity: Activity) = Unit
+        override fun onActivityResumed(activity: Activity) = Unit
+        override fun onActivityStopped(activity: Activity) = Unit
+        override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
+    }
+    @Synchronized fun install() {
+        if (!alive || listening) return
+        listening = true
+        try {
+            prefs.registerOnSharedPreferenceChangeListener(listener)
+            (context.hostContext().applicationContext as? Application)?.let {
+                lifecycleRegistered = true
+                it.registerActivityLifecycleCallbacks(lifecycle)
+            }
+            if (enabled) schedule()
+        } catch (error: Throwable) { destroy(); throw error }
+    }
+    @Synchronized private fun schedule() {
+        if (!alive || !enabled) return
+        val epoch = generation
+        val ticket = installation ?: DexInstallScheduler.installation("hidden_at_avatar", "匿名艾特头像入口")
+            .also { installation = it }
+        ticket.schedule {
+            synchronized(this) {
+                if (!alive || !enabled || epoch != generation) true
+                else ChatAvatarBinding.subscribe(context, this, ::bind)
+            }
+        }
+    }
+    private fun longClick(view: View): View.OnLongClickListener? =
+        KavaReflector.readField(view, "mListenerInfo")?.let {
+            KavaReflector.readField(it, "mOnLongClickListener") as? View.OnLongClickListener
+        }
+    private fun restore(view: View) {
+        val state = bindings.remove(view) ?: return
+        if (longClick(view) === state.installed) {
+            view.setOnLongClickListener(state.original)
+            view.isLongClickable = state.originallyLongClickable
+        }
+    }
+    private fun bind(binding: ChatAvatarBinding.Binding) {
+        if (!alive || !enabled || Looper.myLooper() != Looper.getMainLooper()) return
+        // Reuse the exact native row object; never query a roster or profile during row binding.
+        val talker = (KavaReflector.invokeMethod(binding.message, "getTalker") as? String)
+            ?.takeIf { it.isNotEmpty() } ?: (KavaReflector.invokeMethod(binding.message, "N0") as? String).orEmpty()
+        val member = binding.username.orEmpty()
+        listOfNotNull(binding.avatar, binding.mask).distinct().forEach { view ->
+            if (!talker.endsWith("@chatroom") || member.isBlank()) { restore(view); return@forEach }
+            val old = bindings[view]
+            if (old != null && longClick(view) === old.installed) {
+                old.talker = talker; old.member = member; old.epoch = generation
+                return@forEach
+            }
+            bindings.remove(view)
+            val original = longClick(view)
+            val installed = View.OnLongClickListener { pressed ->
+                val state = bindings[pressed] ?: return@OnLongClickListener false
+                if (!alive || !enabled || state.epoch != generation || WeChatApis.chatPage()?.currentTalker() != state.talker)
+                    return@OnLongClickListener state.original?.onLongClick(pressed) == true
+                val activity = activity(pressed.context)
+                    ?: return@OnLongClickListener state.original?.onLongClick(pressed) == true
+                if (activity.isFinishing || activity.isDestroyed) return@OnLongClickListener false
+                if (open(activity, state.talker, state.member)) true
+                else state.original?.onLongClick(pressed) == true
+            }
+            bindings[view] = Binding(talker, member, generation, original, view.isLongClickable, installed)
+            view.setOnLongClickListener(installed)
+        }
+    }
+    private fun open(activity: Activity, talker: String, member: String): Boolean {
+        if (dialog?.isShowing() == true) {
+            if (dialogEpoch == generation) return true
+            closeDialog()
+        }
+        val self = WeChatApis.contact().account()?.selfWxId().orEmpty()
+        if (self.isBlank()) return false
+        val epoch = generation
+        val token = Any()
+        var submitted = false
+        fun valid() = session === token && !submitted && alive && enabled && epoch == generation && !activity.isFinishing && !activity.isDestroyed &&
+            WeChatApis.chatPage()?.currentTalker() == talker && WeChatApis.contact().account()?.selfWxId() == self
+        val initial = if (MentionMemberDirectory.validId(member, self))
+            listOf(MentionSelectionDialogs.Member(member, member)) else emptyList()
+        return try {
+            host = WeakReference(activity)
+            dialogEpoch = epoch
+            session = token
+            dialog = MentionSelectionDialogs.showComposer(activity, initial,
+                loadMembers = { MentionMemberDirectory.load(talker) }, isValid = { valid() },
+                onSend = { text, members ->
+                    val sent = valid() && sender.sendSelected(talker, text, members.map { it.id })
+                    if (sent) submitted = true
+                    Toast.makeText(activity, if (sent) "已提交发送" else "发送条件已变化，请确认当前群聊和功能开关", Toast.LENGTH_SHORT).show()
+                    sent
+                }, onDismiss = {
+                    if (session === token) { session = null; dialog = null; dialogEpoch = -1; host.clear() }
+                })
+            dialog?.isShowing() == true
+        } catch (error: Throwable) {
+            if (session === token) { session = null; dialog = null; dialogEpoch = -1; host.clear() }
+            report("显示输入界面失败", error)
+            false
+        }
+    }
+    private fun report(stage: String, error: Throwable) {
+        try { HLog.e("[Hchat:匿名艾特] $stage", error) } catch (_: Throwable) { }
+    }
+    private fun closeDialog() {
+        val old = dialog; session = null; dialog = null; dialogEpoch = -1; host.clear()
+        runCatching { old?.close() }.onFailure { report("关闭输入界面失败", it) }
+    }
+    @Synchronized private fun stop() {
+        generation++
+        val ticket = installation; installation = null
+        runCatching { ticket?.close() }.onFailure { report("取消头像安装失败", it) }
+        runCatching { ChatAvatarBinding.unsubscribe(this) }.onFailure { report("取消头像订阅失败", it) }
+        val stoppedEpoch = generation
+        val cleanup = Runnable {
+            // Only release the old generation; a rapid re-enable may already own new views.
+            if (!alive || dialogEpoch < stoppedEpoch) closeDialog()
+            bindings.entries.toList().filter { !alive || it.value.epoch < stoppedEpoch }.forEach { (view, _) ->
+                runCatching { restore(view) }.onFailure { report("恢复头像长按失败", it) }
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) cleanup.run() else main.post(cleanup)
+    }
+    @Synchronized fun destroy() {
+        if (!alive) return
+        alive = false; enabled = false
+        if (listening) {
+            listening = false
+            runCatching { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+                .onFailure { report("注销设置监听失败", it) }
+        }
+        if (lifecycleRegistered) {
+            lifecycleRegistered = false
+            runCatching { (context.hostContext().applicationContext as? Application)?.unregisterActivityLifecycleCallbacks(lifecycle) }
+                .onFailure { report("注销页面监听失败", it) }
+        }
+        stop()
+    }
+    private fun activity(context: Context): Activity? {
+        var current = context
+        while (current is ContextWrapper) {
+            if (current is Activity) return current
+            val base = current.baseContext
+            if (base === current) break
+            current = base
+        }
+        return current as? Activity
+    }
+}

@@ -2,8 +2,24 @@
 from pathlib import Path
 import subprocess, tempfile
 r = Path(__file__).resolve().parents[1]
-libs = Path('/tmp/pl-kotlin-libs')
-std = next(libs.glob('kotlin-stdlib-[0-9]*.jar'))
+import os, shutil
+
+def kotlin_tools(root):
+    tool = next((p / '.toolchain' for p in (root, *root.parents) if (p / '.toolchain').is_dir()), None)
+    configured = os.environ.get('KOTLIN_LIB_DIR')
+    if configured:
+        lib = Path(configured)
+    elif Path('/tmp/pl-kotlin-libs').is_dir():
+        lib = Path('/tmp/pl-kotlin-libs')
+    elif tool:
+        lib = next((tool / 'gradle-home/wrapper/dists/gradle').glob('*/gradle-*/lib'))
+    else:
+        raise FileNotFoundError('Set KOTLIN_LIB_DIR to cached Kotlin compiler dependencies')
+    java = (str(Path(os.environ['JAVA_HOME']) / 'bin' / ('java.exe' if os.name == 'nt' else 'java'))
+            if os.environ.get('JAVA_HOME') else None)
+    java = java or (str(tool / 'jdk-21.0.13+9/bin' / ('java.exe' if os.name == 'nt' else 'java')) if tool else shutil.which('java'))
+    return java, lib, next(lib.glob('kotlin-stdlib-[0-9]*.jar'))
+
 fixtures = {
 'Android.kt': '''package android.content
 open class Context
@@ -77,10 +93,18 @@ object KavaReflector {
 ''',
 'Apis.kt': '''package t.mma.hooks.api.core
 object WeChatApis {fun contact()=Contact();fun messages():Messages?=Messages()}
-class Contact {fun account():Account?=Account();fun contacts():Contacts?=Contacts()}
+class Contact {fun account():Account?=Account();fun contacts():Contacts?=Contacts();fun chatrooms()=Chatrooms()}
 class Account {fun selfWxId()="self"}
-class Contacts {fun getGroupMemberIds(t:String)=listOf("alice","self");fun getGroupMemberDisplayName(t:String,i:String)=i;fun getDisplayName(i:String)=i}
+class ContactProfile(val wxId:String,val nickname:String="",val avatarUrl:String="",val avatarBackupUrl:String="")
+class Chatrooms {fun getMemberIds(t:String):List<String>?=null}
+class Contacts {fun getGroupMemberIds(t:String)=listOf("alice","self");fun getGroupMemberDisplayName(t:String,i:String)=i;fun getDisplayName(i:String)=i;fun getGroupMemberRoomDisplayNames(t:String)=emptyMap<String,String>();fun getContactsByIds(ids:List<String>)=ids.map{ContactProfile(it)}}
 class Messages {fun canSendXml()=true;fun sendAppMsgXmlWithLocalId(t:String,x:String)=1L}
+''',
+ 'MemberUi.kt': '''package t.mma.ui.miuix
+class MentionSelectionDialogs {data class Member(val id:String,val nickname:String,val avatarUrl:String="",val avatarBackupUrl:String="")}
+''',
+ 'Composer.kt': '''package t.mma.hooks.items.hiddenat
+internal class HiddenAtComposerRuntime(c:t.mma.hooks.core.FeatureContext,s:HiddenAtRuntime){fun install(){};fun destroy(){}}
 ''',
 'Outgoing.kt': '''package t.mma.hooks.api.message
 object OutgoingAtMessageHook {
@@ -129,8 +153,14 @@ HchatStorage.allPrefs.toggle(true);val allReenabled=DexInstallScheduler.tickets.
 }
 with tempfile.TemporaryDirectory() as td:
  p=Path(td)
- for name, text in fixtures.items(): (p/name).write_text(text)
+ for name, text in fixtures.items(): (p/name).write_text(text,encoding='utf-8')
  src=r/'app/src/main/java/t/mma/hooks/items/hiddenat/HiddenAtFeature.kt'
+ prod=src.parent
+ sources=[src,prod/'HiddenAtState.kt',prod/'HiddenAtText.kt',
+          r/'app/src/main/java/t/mma/hooks/items/mentionall/MentionAllSettings.kt',
+          r/'app/src/main/java/t/mma/hooks/items/mentionall/MentionAllCommand.kt',
+          r/'app/src/main/java/t/mma/hooks/items/mentionextension/MentionMemberDirectory.kt']
+ java,lib,std=kotlin_tools(r)
  jar=p/'test.jar'
- subprocess.run(['java','-Xmx256m','-cp',':'.join(map(str,libs.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-nowarn','-no-stdlib','-no-reflect','-classpath',str(std),'-d',str(jar),str(src),str(src.with_name('HiddenAtState.kt')),str(src.with_name('HiddenAtText.kt')),str(src.parents[1]/'mentionall'/'MentionAllSettings.kt'),str(src.parents[1]/'mentionall'/'MentionAllCommand.kt'),*map(str,p.glob('*.kt'))],check=True,timeout=60)
- subprocess.run(['java','-cp',f'{jar}:{std}','t.mma.hooks.items.hiddenat.TestKt'],check=True,timeout=20)
+ subprocess.run([str(java),'-Xmx512m','-cp',str(lib/'*'),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-nowarn','-no-stdlib','-no-reflect','-classpath',str(std),'-d',str(jar),*map(str,sources),*map(str,p.glob('*.kt'))],check=True,timeout=120)
+ subprocess.run([str(java),'-cp',os.pathsep.join((str(jar),str(std))),'t.mma.hooks.items.hiddenat.TestKt'],check=True,timeout=30)

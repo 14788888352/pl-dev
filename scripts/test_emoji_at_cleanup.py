@@ -37,7 +37,11 @@ import android.app.Application
 import android.content.SharedPreferences
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.lang.ref.WeakReference
 object EmojiAtSettings {const val ENABLE="enable"}
+class Activity {val isFinishing=false;val isDestroyed=false;fun hasWindowFocus()=false}
+class Current {fun currentActivity():Activity?=null}
+object WeChatApis {fun currentActivity():Current?=Current()}
 class Preferences: SharedPreferences {
  var fail=false;var removes=0;var adds=0;var reads=0
  override fun getBoolean(key:String,default:Boolean):Boolean {reads++;return true}
@@ -61,7 +65,7 @@ object HookRegistry {fun get()=this;fun unhook(h:Hook){h.calls++;if(h.fail)error
 class Choice(val epoch:Int,val handle:Handle?)
 internal class Owner {
  val context=Context();val prefs=Preferences();val main=Main()
- val lifecycle=Any();val cleanup=Any()
+ val lifecycle=Any();val cleanup=Any();var resumed=WeakReference<Activity>(null)
  val worker=Executors.newSingleThreadExecutor() as java.util.concurrent.ThreadPoolExecutor
  val scope=ThreadLocal<Any>();val pending=mutableListOf<Any>();val requests=mutableListOf<Any>()
  val handles=mutableListOf<Hook>();var storageHandle:java.io.Closeable?=null

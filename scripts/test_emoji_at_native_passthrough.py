@@ -4,10 +4,16 @@ r=Path(__file__).resolve().parents[1]
 s=(r/'app/src/main/java/t/mma/hooks/items/emojiat/EmojiAtRuntime.kt').read_text()
 assert 'val args = param.args.clone()' in s
 assert 'R.readField(foreground, "d2")' not in s
-assert 'choices.offer(Choice(t, receiver, args, talker, epoch))' in s
+assert 'choices.offer(Choice(t, receiver, args, talker, epoch, account))' in s
+assert 'val activity = resumed.get() ?: return' in s
+assert 'selfWxId() != request.account' in s
 assert 'choices.retry(request)' in s
-assert 'dispatchAfterClose = false' in s
-assert 'resume(request.targets, request.receiver, request.args, request.talker, emptyList(), request.epoch)' in s
+assert 'MentionSelectionDialogs.showEmojiChoices(activity' in s
+assert 'activity.window.decorView.postOnAnimation' in s
+assert 'MentionSelectionDialogs.showMembers(activity' in s
+assert 'if (index == 0) finishChoice(request, emptyList())' in s
+assert 'request.choosingMembers = true' in s and 'val next = ++request.presentation' in s
+assert 'members.map { it.id }' in s and 'else finishChoice(request, users)' in s
 assert 'resume(request.targets, request.receiver, request.args, request.talker, users, request.epoch)' in s
 assert 'registerActivityLifecycleCallbacks(lifecycle)' in s and 'unregisterActivityLifecycleCallbacks(lifecycle)' in s
 assert 'if (activity.isFinishing || activity.isDestroyed) return' in s

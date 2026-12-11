@@ -16,6 +16,8 @@ import t.mma.hooks.core.DexInstallScheduler
 import t.mma.hooks.core.FeatureContext
 import t.mma.hooks.core.HookRegistry
 import t.mma.ui.miuix.VoiceForwardMiuixDialog
+import t.mma.ui.miuix.MentionSelectionDialogs
+import t.mma.hooks.items.mentionextension.MentionMemberDirectory
 import t.mma.utils.HLog
 import t.mma.utils.KavaReflector as R
 import java.util.Collections
@@ -57,6 +59,12 @@ internal class EmojiAtRuntime(private val context: FeatureContext) {
         installed = true
         prefs.registerOnSharedPreferenceChangeListener(listener)
         (context.hostContext().applicationContext as? Application)?.registerActivityLifecycleCallbacks(lifecycle)
+        main.post {
+            val activity = WeChatApis.currentActivity()?.currentActivity()
+            if (alive && resumed.get() == null && activity != null && activity.hasWindowFocus() &&
+                !activity.isFinishing && !activity.isDestroyed) resumed = WeakReference(activity)
+            drainChoices()
+        }
         if (enabled) schedule()
     }
     @Synchronized private fun schedule() {
@@ -148,24 +156,26 @@ internal class EmojiAtRuntime(private val context: FeatureContext) {
                 val receiver = param.thisObject
                 val args = param.args.clone()
                 val epoch = generation
+                val account = WeChatApis.contact().account()?.selfWxId().orEmpty()
+                if (account.isBlank()) return
                 // Keep the request before suppressing the native call. Downloads
                 // may finish while the search Activity is paused or being destroyed.
-                val foreground = WeChatApis.currentActivity()?.currentActivity()
                 param.result = null
                 main.post {
                     if (!alive || !enabled || epoch != generation) return@post
-                    choices.offer(Choice(t, receiver, args, talker, epoch))
-                    drainChoices(foreground)
+                    choices.offer(Choice(t, receiver, args, talker, epoch, account))
+                    drainChoices()
                 }
             }
         })
     }
     private class Choice(val targets: EmojiAtLocator.Targets, val receiver: Any,
-        val args: Array<Any?>, val talker: String, val epoch: Int) {
+        val args: Array<Any?>, val talker: String, val epoch: Int, val account: String) {
         var host = WeakReference<Activity>(null)
         var handle: VoiceForwardMiuixDialog.DialogHandle? = null
         var selected = false
         var presentation = 0
+        var choosingMembers = false
     }
     private val choices = EmojiAtChoiceQueue<Choice>()
     private var shown: Choice? = null
@@ -174,7 +184,13 @@ internal class EmojiAtRuntime(private val context: FeatureContext) {
         override fun onActivityResumed(activity: Activity) {
             if (!alive) return
             resumed = WeakReference(activity)
-            main.post { drainChoices(activity) }
+            val prior = shown
+            if (prior != null && prior.host.get() !== activity && !prior.selected) {
+                shown = null; prior.presentation++
+                choices.retry(prior)
+                prior.handle?.close(); prior.handle = null
+            }
+            main.post { drainChoices() }
         }
         override fun onActivityDestroyed(activity: Activity) {
             if (!alive) return
@@ -203,55 +219,92 @@ internal class EmojiAtRuntime(private val context: FeatureContext) {
         override fun onActivityStopped(activity: Activity) = Unit
         override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
     }
-    private fun drainChoices(candidate: Activity? = null) {
+    private fun drainChoices() {
         if (!alive || !enabled || shown != null) return
         // Use only a resumed window. d2 can be a paused page hidden beneath search.
-        val activity = resumed.get() ?: candidate ?: WeChatApis.currentActivity()?.currentActivity() ?: return
+        val activity = resumed.get() ?: return
         if (activity.isFinishing || activity.isDestroyed) return
         val request = choices.acquire() ?: return
-        if (request.epoch != generation) { choices.complete(request); drainChoices(activity); return }
+        if (request.epoch != generation || WeChatApis.contact().account()?.selfWxId() != request.account) {
+            choices.complete(request); main.post { drainChoices() }; return
+        }
         shown = request
         request.host = WeakReference(activity)
         val presentation = ++request.presentation
         try {
-            request.handle = VoiceForwardMiuixDialog.showChoices(activity, "发送表情",
-                "艾特发送为表情附带隐藏成员名单，不额外发送文字。", listOf(
-                    "普通发送" to "保持微信原有发送方式", "艾特发送" to "最多附带499位其他成员的艾特名单"
-                ), onSelected = { index ->
-                    if (request.presentation != presentation || request.selected || shown !== request || !alive || !enabled || request.epoch != generation) return@showChoices
-                    request.selected = true
-                    shown = null
-                    choices.complete(request)
-                    if (index == 0) resume(request.targets, request.receiver, request.args, request.talker, emptyList(), request.epoch)
-                    else worker.execute {
-                        if (!alive || !enabled || request.epoch != generation) return@execute
-                        try {
-                            val self = WeChatApis.contact().account()?.selfWxId().orEmpty()
-                            val ids = WeChatApis.contact().chatrooms()?.getMemberIds(request.talker).orEmpty().ifEmpty {
-                                WeChatApis.contact().contacts()?.getGroupMemberIds(request.talker).orEmpty()
+            if (request.choosingMembers) showMemberChoice(activity, request, presentation)
+            else request.handle = MentionSelectionDialogs.showEmojiChoices(activity, onSelected = { index ->
+                if (!validChoice(request, presentation)) return@showEmojiChoices
+                if (WeChatApis.contact().account()?.selfWxId() != request.account) {
+                    cancelChoice(request); notice("当前账号已变化，请重试")
+                } else if (index == 0) finishChoice(request, emptyList())
+                else {
+                    request.choosingMembers = true
+                    request.handle = null
+                    // Invalidate first-page dismissal before creating the next window.
+                    val next = ++request.presentation
+                    activity.window.decorView.postOnAnimation {
+                        if (validChoice(request, next) && resumed.get() === activity && !activity.isFinishing && !activity.isDestroyed) {
+                            try { showMemberChoice(activity, request, next) }
+                            catch (error: Throwable) {
+                                cancelChoice(request)
+                                report("显示成员选择失败", error); notice("成员选择未能显示，请重试")
                             }
-                            val users = EmojiAtText.users(ids, self)
-                            main.post {
-                                if (!alive || !enabled || request.epoch != generation) return@post
-                                if (users.isEmpty()) notice("未取得当前账号或群成员，未发送，请重试或选择普通发送")
-                                else resume(request.targets, request.receiver, request.args, request.talker, users, request.epoch)
-                            }
-                        } catch (e: Throwable) { report("读取成员失败，未发送", e); notice("读取群成员失败，未发送") }
-                    }
-                    main.post { drainChoices() }
-                }, onDismiss = {
-                    // showChoices dismisses before it dispatches onSelected.
-                    // Defer cancellation until the synchronous selection callback completes.
-                    main.post {
-                        if (request.presentation == presentation && shown === request && !request.selected && !activity.isDestroyed) {
-                            shown = null; choices.complete(request); drainChoices()
                         }
                     }
-                }, dispatchAfterClose = false)
+                }
+            }, onDismiss = { dismissChoice(request, presentation, activity) })
         } catch (e: Throwable) {
-            shown = null; choices.complete(request)
+            cancelChoice(request)
             report("显示选择失败，未发送", e); notice("发送选择未能显示，请重试")
         }
+    }
+    private fun validChoice(request: Choice, presentation: Int): Boolean =
+        request.presentation == presentation && !request.selected && shown === request &&
+            alive && enabled && request.epoch == generation
+
+    private fun dismissChoice(request: Choice, presentation: Int, activity: Activity) {
+        // Closing a page dispatches its selection synchronously; defer cancellation.
+        main.post {
+            if (request.presentation == presentation && shown === request && !request.selected && !activity.isDestroyed)
+                cancelChoice(request)
+        }
+    }
+    private fun cancelChoice(request: Choice) {
+        if (shown !== request) return
+        shown = null; request.handle = null; choices.complete(request)
+        main.post { drainChoices() }
+    }
+    private fun showMemberChoice(activity: Activity, request: Choice, presentation: Int) {
+        request.handle = MentionSelectionDialogs.showMembers(activity,
+            loadMembers = {
+                check(request.account.isNotBlank() && WeChatApis.contact().account()?.selfWxId() == request.account) { "当前账号已变化" }
+                MentionMemberDirectory.load(request.talker)
+            }, isValid = {
+                val current = WeChatApis.chatPage()?.currentTalker().orEmpty()
+                validChoice(request, presentation) && request.account.isNotBlank() &&
+                    WeChatApis.contact().account()?.selfWxId() == request.account &&
+                    (current.isBlank() || current == request.talker) && !activity.isFinishing && !activity.isDestroyed
+            }, confirmText = "发送", onSelected = { members ->
+                if (!validChoice(request, presentation)) return@showMembers
+                val self = WeChatApis.contact().account()?.selfWxId().orEmpty()
+                val current = WeChatApis.chatPage()?.currentTalker().orEmpty()
+                val users = members.map { it.id }
+                if (self != request.account || (current.isNotBlank() && current != request.talker) ||
+                    users.isEmpty() || users.size > 499 || users.distinct().size != users.size ||
+                    users.any { !MentionMemberDirectory.validId(it, self) }) {
+                    cancelChoice(request); notice("群聊或成员选择已变化，请重试")
+                } else finishChoice(request, users)
+            }, onDismiss = { dismissChoice(request, presentation, activity) })
+    }
+    private fun finishChoice(request: Choice, users: List<String>) {
+        if (shown !== request || request.selected || request.host.get() !== resumed.get() ||
+            WeChatApis.contact().account()?.selfWxId() != request.account) { cancelChoice(request); return }
+        request.selected = true
+        shown = null; request.handle = null
+        choices.complete(request)
+        resume(request.targets, request.receiver, request.args, request.talker, users, request.epoch)
+        main.post { drainChoices() }
     }
     private fun resume(t: EmojiAtLocator.Targets, receiver: Any, args: Array<Any?>, talker: String, users: List<String>, epoch: Int) {
         if (!alive || !enabled || epoch != generation) return
