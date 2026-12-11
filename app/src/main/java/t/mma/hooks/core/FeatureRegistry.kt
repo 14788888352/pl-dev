@@ -115,6 +115,7 @@ object FeatureRegistry {
         return FeatureManager()
             .register(SettingsFeature())
             .register(WechatApiFeature())
+            .register(t.mma.hooks.items.foldedheader.FoldedHeaderFeature())
             // Visual hooks must precede optional toolbar/sidebar installation.
             // Keep the public API first so the chat-page subscription is available.
             .register(BackgroundBeautyFeature())

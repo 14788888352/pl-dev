@@ -119,6 +119,8 @@ jobs:
             scripts/test_mention_binding_lookup.py
             scripts/test_mention_lazy_readers.py
             scripts/test_native_conversation_window_scope.py
+            scripts/test_folded_header_margin.py
+            scripts/check_folded_header_sdk.py
             scripts/test_floating_header_shadow.py
             scripts/test_header_presentation_watch.py
             scripts/test_header_capsule_recovery.py

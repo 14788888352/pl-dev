@@ -101,6 +101,8 @@ jobs:
           python3 scripts/test_chat_toolbar_new_message_chip.py --negative-controls
           python3 scripts/test_native_new_message_chip_position.py
           python3 scripts/check_chat_new_message_position_static.py
+          python3 scripts/test_folded_header_margin.py
+          python3 scripts/check_folded_header_sdk.py
           python3 scripts/tests/config_backup/archive.py
 
       - name: 安装 Android NDK
