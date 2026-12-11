@@ -146,7 +146,7 @@ internal class HiddenAtComposerRuntime(private val context: FeatureContext, priv
                     sent
                 }, onDismiss = {
                     if (session === token) { session = null; dialog = null; dialogEpoch = -1; host.clear() }
-                })
+                }, memoryAccount = self, memoryTalker = talker)
             dialog?.isShowing() == true
         } catch (error: Throwable) {
             if (session === token) { session = null; dialog = null; dialogEpoch = -1; host.clear() }

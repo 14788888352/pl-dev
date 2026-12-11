@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -26,6 +25,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -33,7 +33,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -46,8 +45,11 @@ import androidx.navigationevent.compose.rememberNavigationEventState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import t.mma.utils.HLog
+import t.mma.hooks.items.mentionextension.MentionSelectionMemory
+import android.widget.Toast
 import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.extra.WindowDialog
@@ -59,15 +61,23 @@ object MentionSelectionDialogs {
     data class Member(val id: String, val nickname: String, val avatarUrl: String = "", val avatarBackupUrl: String = "")
 
     fun showComposer(activity: Activity, initialMembers: List<Member>, loadMembers: () -> List<Member>,
-        isValid: () -> Boolean, onSend: (String, List<Member>) -> Boolean, onDismiss: () -> Unit = {}
-    ): VoiceForwardMiuixDialog.DialogHandle = VoiceForwardMiuixDialog.show(activity, onDismiss) { close ->
-        Composer(activity, initialMembers, loadMembers, isValid, onSend, close)
+        isValid: () -> Boolean, onSend: (String, List<Member>) -> Boolean, onDismiss: () -> Unit = {},
+        memoryAccount: String = "", memoryTalker: String = ""
+    ): VoiceForwardMiuixDialog.DialogHandle {
+        val anchor = MentionDialogAnchor(activity)
+        return VoiceForwardMiuixDialog.show(activity, onDismiss) { close ->
+            Composer(activity, initialMembers, loadMembers, isValid, onSend, close, memoryAccount, memoryTalker, anchor)
+        }
     }
 
     fun showMembers(activity: Activity, initialMembers: List<Member> = emptyList(), loadMembers: () -> List<Member>,
-        isValid: () -> Boolean, confirmText: String = "发送", onSelected: (List<Member>) -> Unit, onDismiss: () -> Unit = {}
-    ): VoiceForwardMiuixDialog.DialogHandle = VoiceForwardMiuixDialog.show(activity, onDismiss) { close ->
-        MemberDialog(activity, initialMembers, loadMembers, isValid, confirmText, onSelected, close)
+        isValid: () -> Boolean, confirmText: String = "发送", onSelected: (List<Member>) -> Unit, onDismiss: () -> Unit = {},
+        memoryAccount: String = "", memoryTalker: String = ""
+    ): VoiceForwardMiuixDialog.DialogHandle {
+        val anchor = MentionDialogAnchor(activity)
+        return VoiceForwardMiuixDialog.show(activity, onDismiss) { close ->
+            MemberDialog(activity, initialMembers, loadMembers, isValid, confirmText, onSelected, close, memoryAccount, memoryTalker, anchor)
+        }
     }
 
     fun showEmojiChoices(activity: Activity, onSelected: (Int) -> Unit, onDismiss: () -> Unit = {}
@@ -91,7 +101,8 @@ object MentionSelectionDialogs {
     }
 
     @Composable private fun Composer(activity: Activity, initial: List<Member>, load: () -> List<Member>,
-        valid: () -> Boolean, send: (String, List<Member>) -> Boolean, close: () -> Unit) {
+        valid: () -> Boolean, send: (String, List<Member>) -> Boolean, close: () -> Unit,
+        memoryAccount: String, memoryTalker: String, anchor: MentionDialogAnchor) {
         var members by remember { mutableStateOf(emptyList<Member>()) }
         var selected by remember { mutableStateOf(emptyList<Member>()) }
         var pending by remember { mutableStateOf(emptyList<Member>()) }
@@ -101,13 +112,18 @@ object MentionSelectionDialogs {
         var draft by remember { mutableStateOf("") }
         var choosing by remember { mutableStateOf(false) }
         var sending by remember { mutableStateOf(false) }
+        var saving by remember { mutableStateOf(false) }
+        val scope = rememberCoroutineScope()
         LaunchedEffect(Unit) {
             try {
-                val snapshot = withContext(Dispatchers.IO) { load() }
+                val (snapshot, remembered) = withContext(Dispatchers.IO) {
+                    load() to MentionSelectionMemory.load(activity, "anonymous", memoryAccount, memoryTalker)
+                }
                 ensureActive()
-                if (activity.isFinishing || activity.isDestroyed) return@LaunchedEffect
-                members = orderedMembers(initial, snapshot)
-                selected = resolveSelection(initial, members)
+                if (activity.isFinishing || activity.isDestroyed || !runCatching { valid() }.getOrDefault(false)) return@LaunchedEffect
+                val restored = restoreSelection(initial, snapshot, remembered)
+                members = orderedMembers(restored, snapshot)
+                selected = restored
                 loading = false
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (cause: Throwable) {
@@ -116,33 +132,58 @@ object MentionSelectionDialogs {
             }
         }
         fun back() {
+            if (saving || sending) return
             if (choosing) { choosing = false; pending = emptyList(); error = "" } else close()
         }
         NavigationBackHandler(state = rememberNavigationEventState(currentInfo = NavigationEventInfo.None),
             isBackEnabled = true, onBackCompleted = { back() })
-        WindowDialog(show = true, title = if (choosing) "选择群成员" else "匿名艾特", onDismissRequest = { back() }) {
+        AnchoredMentionDialog(activity, anchor, title = if (choosing) "选择群成员" else "匿名艾特", onDismissRequest = { back() }) {
             if (choosing) {
-                MemberPage(members, pending, loading, failed, error, "选择", confirmEnabled = !loading && !failed,
-                    onToggle = { pending = toggle(pending, it) { message -> error = message } },
-                    onAll = { visible -> pending = all(visible, pending) { error = it } },
-                    onConfirm = { selected = pending.toList(); choosing = false; error = "" }, onBack = { back() })
+                MemberPage(members, pending, loading, failed, error, "选择", confirmEnabled = !loading && !failed && !saving,
+                    onToggle = { if (!saving) pending = toggle(pending, it) { message -> error = message } },
+                    onAll = { visible -> if (!saving) pending = all(visible, pending) { error = it } },
+                    onConfirm = {
+                        if (!saving && !loading && !failed && runCatching { valid() }.getOrDefault(false)) {
+                            val confirmed = pending.toList()
+                            saving = true
+                            scope.launch {
+                                try {
+                                    persistSelection(activity, "anonymous", memoryAccount, memoryTalker, confirmed)
+                                    ensureActive()
+                                    if (!activity.isFinishing && !activity.isDestroyed && runCatching { valid() }.getOrDefault(false)) {
+                                        selected = confirmed; choosing = false; error = ""
+                                    }
+                                } finally { saving = false }
+                            }
+                        }
+                    }, onBack = { back() })
             } else {
-                val height = (LocalConfiguration.current.screenHeightDp * 0.68f).coerceAtLeast(96f).dp
-                Column(Modifier.fillMaxWidth().heightIn(max = height).imePadding(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val height = LocalMentionDialogMaxHeight.current
+                Column(Modifier.fillMaxWidth().heightIn(max = height), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Pill("取消", close, enabled = !sending)
                         Pill("发送", {
                             if (!sending && !loading && !failed) {
                                 when {
-                                    draft.isBlank() -> error = "请输入内容"
                                     selected.isEmpty() -> error = "至少选择1位成员"
                                     !runCatching { valid() }.getOrDefault(false) -> error = "当前群聊或账号已变化"
                                     else -> {
+                                        val confirmed = selected.toList()
+                                        val content = draft
                                         sending = true
-                                        val sent = try { send(draft, selected.toList()) } catch (cause: Throwable) {
-                                            HLog.e("[Hchat:匿名艾特] 发送回调失败", cause); false
+                                        scope.launch {
+                                            var submitted = false
+                                            try {
+                                                persistSelection(activity, "anonymous", memoryAccount, memoryTalker, confirmed)
+                                                ensureActive()
+                                                if (activity.isFinishing || activity.isDestroyed || !runCatching { valid() }.getOrDefault(false)) return@launch
+                                                val sent = try { send(content, confirmed) } catch (cause: Throwable) {
+                                                    HLog.e("[Hchat:匿名艾特] 发送回调失败", cause); false
+                                                }
+                                                if (sent) { submitted = true; close() }
+                                                else error = "发送失败，请确认当前聊天后重试"
+                                            } finally { if (!submitted) sending = false }
                                         }
-                                        if (sent) close() else { sending = false; error = "发送失败，请确认当前聊天后重试" }
                                     }
                                 }
                             }
@@ -157,7 +198,7 @@ object MentionSelectionDialogs {
                                 .clip(RoundedCornerShape(18.dp)).background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.06f)).padding(14.dp),
                             decorationBox = { inner ->
                                 Box {
-                                    if (draft.isEmpty()) Text("请输入要发送的内容", color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 15.sp)
+                                    if (draft.isEmpty()) Text("可留空，仅匿名艾特已选成员", color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 15.sp)
                                     inner()
                                 }
                             })
@@ -178,20 +219,25 @@ object MentionSelectionDialogs {
     }
 
     @Composable private fun MemberDialog(activity: Activity, initial: List<Member>, load: () -> List<Member>,
-        valid: () -> Boolean, confirmText: String, selectedCallback: (List<Member>) -> Unit, close: () -> Unit) {
+        valid: () -> Boolean, confirmText: String, selectedCallback: (List<Member>) -> Unit, close: () -> Unit,
+        memoryAccount: String, memoryTalker: String, anchor: MentionDialogAnchor) {
         var members by remember { mutableStateOf(emptyList<Member>()) }
         var selected by remember { mutableStateOf(emptyList<Member>()) }
         var loading by remember { mutableStateOf(true) }
         var failed by remember { mutableStateOf(false) }
         var dispatched by remember { mutableStateOf(false) }
         var error by remember { mutableStateOf("") }
+        val scope = rememberCoroutineScope()
         LaunchedEffect(Unit) {
             try {
-                val snapshot = withContext(Dispatchers.IO) { load() }
+                val (snapshot, remembered) = withContext(Dispatchers.IO) {
+                    load() to MentionSelectionMemory.load(activity, "emoji", memoryAccount, memoryTalker)
+                }
                 ensureActive()
-                if (activity.isFinishing || activity.isDestroyed) return@LaunchedEffect
-                members = orderedMembers(initial, snapshot)
-                selected = resolveSelection(initial, members)
+                if (activity.isFinishing || activity.isDestroyed || !runCatching { valid() }.getOrDefault(false)) return@LaunchedEffect
+                val restored = restoreSelection(initial, snapshot, remembered)
+                members = orderedMembers(restored, snapshot)
+                selected = restored
                 loading = false
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (cause: Throwable) {
@@ -201,7 +247,7 @@ object MentionSelectionDialogs {
         }
         NavigationBackHandler(state = rememberNavigationEventState(currentInfo = NavigationEventInfo.None),
             isBackEnabled = true, onBackCompleted = close)
-        WindowDialog(show = true, title = "选择群成员", onDismissRequest = close) {
+        AnchoredMentionDialog(activity, anchor, title = "选择群成员", onDismissRequest = close) {
             MemberPage(members, selected, loading, failed, error, confirmText,
                 confirmEnabled = !loading && !failed && !dispatched && selected.isNotEmpty(),
                 onToggle = { if (!dispatched) selected = toggle(selected, it) { message -> error = message } },
@@ -210,10 +256,20 @@ object MentionSelectionDialogs {
                     if (!loading && !failed && !dispatched && selected.isNotEmpty()) {
                         if (!runCatching { valid() }.getOrDefault(false)) error = "当前群聊或账号已变化"
                         else {
-                            dispatched = true
                             val result = selected.toList()
-                            close()
-                            selectedCallback(result)
+                            dispatched = true
+                            scope.launch {
+                                var submitted = false
+                                try {
+                                    persistSelection(activity, "emoji", memoryAccount, memoryTalker, result)
+                                    ensureActive()
+                                    if (!activity.isFinishing && !activity.isDestroyed && runCatching { valid() }.getOrDefault(false)) {
+                                        submitted = true
+                                        close()
+                                        selectedCallback(result)
+                                    }
+                                } finally { if (!submitted) dispatched = false }
+                            }
                         }
                     }
                 }, onBack = close)
@@ -224,13 +280,13 @@ object MentionSelectionDialogs {
         error: String, confirmText: String, confirmEnabled: Boolean, onToggle: (Member) -> Unit, onAll: (List<Member>) -> Unit,
         onConfirm: () -> Unit, onBack: () -> Unit) {
         var query by remember { mutableStateOf("") }
-        val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.68f).coerceAtLeast(96f).dp
+        val maxHeight = LocalMentionDialogMaxHeight.current
         val selectedIds = remember(selected) { selected.mapTo(HashSet()) { it.id } }
         val visibleMembers = remember(members, query) { filterMembers(members, query) }
         val allSelected = canClearAll(visibleMembers, selected)
         val listState = rememberLazyListState()
         LaunchedEffect(query) { listState.scrollToItem(0) }
-        Column(Modifier.fillMaxWidth().heightIn(max = maxHeight).imePadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.fillMaxWidth().heightIn(max = maxHeight), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Pill(if (allSelected) "取消全选" else "全选", { onAll(visibleMembers) },
                     enabled = !loading && !failed && visibleMembers.isNotEmpty())
@@ -300,6 +356,24 @@ object MentionSelectionDialogs {
     }
     @Composable private fun Error(error: String) {
         if (error.isNotBlank()) Text(error, fontSize = 12.sp, color = MiuixTheme.colorScheme.primary)
+    }
+
+    private suspend fun persistSelection(activity: Activity, kind: String, account: String, talker: String, members: List<Member>) {
+        // Legacy callers may omit scope. Runtime callers always capture account + room before opening.
+        if (account.isBlank() || talker.isBlank()) return
+        val saved = withContext(Dispatchers.IO) {
+            MentionSelectionMemory.save(activity.applicationContext, kind, account, talker, members.map { it.id })
+        }
+        if (!saved && !activity.isFinishing && !activity.isDestroyed) {
+            runCatching { Toast.makeText(activity, "选人记忆保存失败，本次选择仍可使用", Toast.LENGTH_SHORT).show() }
+                .onFailure { HLog.e("[Hchat:艾特] 选人记忆反馈失败", it) }
+        }
+    }
+
+    /** Null means first use; an explicit empty memory must not reselect the avatar seed. */
+    internal fun restoreSelection(initial: List<Member>, loaded: List<Member>, remembered: List<String>?): List<Member> {
+        val seed = remembered?.map { Member(it, "") } ?: initial
+        return resolveSelection(seed, loaded)
     }
 
     /** Fresh roster is authoritative: no stale seed IDs or seed placeholder names. */

@@ -128,15 +128,22 @@ object VoiceForwardMiuixDialog {interface DialogHandle {fun close();fun isShowin
 object MentionSelectionDialogs {
  data class Member(val id:String,val nickname:String,val avatarUrl:String="",val avatarBackupUrl:String="")
  class Session(val activity:Activity,val initial:List<Member>,val load:()->List<Member>,val valid:()->Boolean,
-   val send:(String,List<Member>)->Boolean,val dismiss:()->Unit):VoiceForwardMiuixDialog.DialogHandle {
+   val send:(String,List<Member>)->Boolean,val dismiss:()->Unit,
+   val memoryAccount:String,val memoryTalker:String):VoiceForwardMiuixDialog.DialogHandle {
   var showing=true
   override fun isShowing()=showing
   override fun close(){if(showing){showing=false;dismiss()}}
  }
  val sessions=mutableListOf<Session>()
  fun showComposer(activity:Activity,initialMembers:List<Member>,loadMembers:()->List<Member>,isValid:()->Boolean,
-  onSend:(String,List<Member>)->Boolean,onDismiss:()->Unit):VoiceForwardMiuixDialog.DialogHandle=
-  Session(activity,initialMembers,loadMembers,isValid,onSend,onDismiss).also{sessions+=it}
+  onSend:(String,List<Member>)->Boolean,onDismiss:()->Unit,memoryAccount:String="",memoryTalker:String=""):VoiceForwardMiuixDialog.DialogHandle=
+  Session(activity,initialMembers,loadMembers,isValid,onSend,onDismiss,memoryAccount,memoryTalker).also{sessions+=it}
+}
+''',
+    'Memory.kt': '''package t.mma.hooks.items.mentionextension
+internal object MentionSelectionMemory {
+ @JvmStatic fun load(c:android.content.Context,k:String,a:String,t:String):List<String>?=error("Memory belongs to the real UI, not runtime")
+ @JvmStatic fun save(c:android.content.Context,k:String,a:String,t:String,u:List<String>):Boolean=error("Memory belongs to the real UI, not runtime")
 }
 ''',
     'Test.kt': '''package t.mma.hooks.items.hiddenat
@@ -172,13 +179,16 @@ fun main(){
  val queries=State.roomQueries
  Avatar.emit(avatar,"room@chatroom","alice");check(State.roomQueries==queries)
  check(avatar.performLongClick());val first=Ui.sessions.last();check(first.initial.single().id=="alice"&&first.valid())
+  check(first.memoryAccount=="self"&&first.memoryTalker=="room@chatroom")
  check(sender.sent.isEmpty());check(first.send("正文",listOf(Ui.Member("bob","鲍勃"))))
  check(sender.sent.single().users==listOf("bob")&&sender.sent.single().talker=="room@chatroom")
  State.talker="other@chatroom";check(!first.valid()&&!first.send("旧群",listOf(Ui.Member("alice","Alice"))))
  State.talker="room@chatroom";first.close()
  check(!first.valid()&&!first.send("已取消",listOf(Ui.Member("alice","Alice"))))
  check(sender.sent.size==1)
- check(avatar.performLongClick());val paused=Ui.sessions.last();app.callbacks.single().onActivityPaused(activity)
+ check(avatar.performLongClick());val paused=Ui.sessions.last();State.self="other"
+  check(paused.memoryAccount=="self"&&paused.memoryTalker=="room@chatroom"&&!paused.valid())
+  State.self="self";app.callbacks.single().onActivityPaused(activity)
  check(!paused.showing&&!paused.valid()&&!paused.send("旧页面",listOf(Ui.Member("alice","Alice"))))
  // A private-chat row reusing this same view restores the native listener and flag.
  Avatar.emit(avatar,"friend","alice");check(avatar.mListenerInfo.mOnLongClickListener===native&&!avatar.isLongClickable)
@@ -194,7 +204,7 @@ fun main(){
  owner.destroy();owner.destroy();Tasks.drain()
  check(!fresh.showing&&!fresh.valid()&&Avatar.subscribers.isEmpty()&&app.callbacks.isEmpty()&&Store.prefs.listeners.isEmpty())
  check(avatar.mListenerInfo.mOnLongClickListener===native&&!avatar.isLongClickable)
- println("PASS complete Composer: private passthrough, no roster work on bind, selected-only send, group change/cancel/pause/disable stale callbacks, old-generation cleanup preserves fresh session, native listener/flag restore, idempotent cleanup")
+ println("PASS complete Composer: captured memory account/room, private passthrough, no roster work on bind, selected-only send, account/group change/cancel/pause/disable stale callbacks, old-generation cleanup preserves fresh session, native listener/flag restore, idempotent cleanup")
 }
 ''',
 }

@@ -152,9 +152,11 @@ def main() -> None:
     require(re.search(r"visibleMembers\.isEmpty\(\).*?Text\(\"未找到匹配成员\"", page)
             and "${visibleMembers.size}" in page and "${selected.size}" in page,
             "empty search results and visible/total selection counts have dedicated source wiring")
-    require(".imePadding()" in page and "rememberLazyListState()" in page
+    require("LocalMentionDialogMaxHeight.current" in page and ".imePadding()" not in page
+            and "AnchoredMentionDialog(activity, anchor" in composer and "AnchoredMentionDialog(activity, anchor" in member_dialog
+            and "rememberLazyListState()" in page
             and re.search(r"LaunchedEffect\(\s*query\s*\)\s*\{\s*\w+\.scrollToItem\(0\)\s*\}", page),
-            "search respects keyboard insets and query changes reset list position")
+            "search uses the anchored shell single keyboard budget and query changes reset list position")
 
     after = {name: path.read_bytes() for name, path in SOURCES.items()}
     require(snapshots == after, "production sources remain unchanged during UI source checks")

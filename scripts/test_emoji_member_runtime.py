@@ -66,13 +66,19 @@ object MentionMemberDirectory {fun load(t:String)=listOf(t.mma.ui.miuix.MentionS
 object VoiceForwardMiuixDialog {interface DialogHandle{fun close();fun isShowing():Boolean}}
 object MentionSelectionDialogs {
  data class Member(val id:String,val nickname:String,val avatarUrl:String="",val avatarBackupUrl:String="")
- class Page(val choice:((Int)->Unit)?=null,val members:((List<Member>)->Unit)?=null,val valid:()->Boolean={true},val dismiss:()->Unit):VoiceForwardMiuixDialog.DialogHandle {var closed=false;override fun close(){if(!closed){closed=true;dismiss()}};override fun isShowing()=!closed;fun pick(i:Int){close();choice!!(i)};fun confirm(v:List<Member>){if(valid()){close();members!!(v)}}}
+ class Page(val choice:((Int)->Unit)?=null,val members:((List<Member>)->Unit)?=null,val valid:()->Boolean={true},val dismiss:()->Unit,val memoryAccount:String="",val memoryTalker:String=""):VoiceForwardMiuixDialog.DialogHandle {var closed=false;override fun close(){if(!closed){closed=true;dismiss()}};override fun isShowing()=!closed;fun pick(i:Int){close();choice!!(i)};fun confirm(v:List<Member>){if(valid()){close();members!!(v)}}}
  val pages=mutableListOf<Page>()
  fun showEmojiChoices(a:android.app.Activity,onSelected:(Int)->Unit,onDismiss:()->Unit={}):VoiceForwardMiuixDialog.DialogHandle=Page(choice=onSelected,dismiss=onDismiss).also{pages+=it}
- fun showMembers(a:android.app.Activity,initialMembers:List<Member> = emptyList(),loadMembers:()->List<Member>,isValid:()->Boolean,confirmText:String="发送",onSelected:(List<Member>)->Unit,onDismiss:()->Unit={}):VoiceForwardMiuixDialog.DialogHandle=Page(members=onSelected,valid=isValid,dismiss=onDismiss).also{pages+=it}
+ fun showMembers(a:android.app.Activity,initialMembers:List<Member> = emptyList(),loadMembers:()->List<Member>,isValid:()->Boolean,confirmText:String="发送",onSelected:(List<Member>)->Unit,onDismiss:()->Unit={},memoryAccount:String="",memoryTalker:String=""):VoiceForwardMiuixDialog.DialogHandle=Page(members=onSelected,valid=isValid,dismiss=onDismiss,memoryAccount=memoryAccount,memoryTalker=memoryTalker).also{pages+=it}
 }
 ''',
-'Locator.kt':'''package t.mma.hooks.items.emojiat
+'Memory.kt':'''package t.mma.hooks.items.mentionextension
+internal object MentionSelectionMemory {
+ @JvmStatic fun load(c:android.content.Context,k:String,a:String,t:String):List<String>?=error("Memory belongs to the real UI, not runtime")
+ @JvmStatic fun save(c:android.content.Context,k:String,a:String,t:String,u:List<String>):Boolean=error("Memory belongs to the real UI, not runtime")
+}
+''',
+ 'Locator.kt':'''package t.mma.hooks.items.emojiat
 object EmojiAtSettings {const val ENABLE="enable";val prefs=android.content.Prefs();fun preferences(c:android.content.Context)=prefs}
 internal class EmojiAtLocator(c:t.mma.hooks.core.FeatureContext){data class Targets(val send:java.lang.reflect.Method,val storage:java.lang.reflect.Method,val scene:java.lang.reflect.Constructor<*>,val serialize:java.lang.reflect.Method);fun locate()=TARGET;companion object{val TARGET=Targets(Host::class.java.getDeclaredMethod("send",String::class.java,Any::class.java,Any::class.java,Any::class.java,Any::class.java,Integer.TYPE),Host::class.java.getDeclaredMethod("storage",Any::class.java),Host::class.java.getDeclaredConstructor(),Host::class.java.getDeclaredMethod("serialize"))}}
 class Host {var sends=0;var arguments:List<Any?> = emptyList();fun send(t:String,e:Any?,m:Any?,id:Any?,x:Any?,i:Int){sends++;arguments=listOf(t,e,m,id,x,i)};fun storage(m:Any)=1L;fun serialize()=0}
@@ -92,11 +98,16 @@ fun main(){
  // A paused but alive API candidate is not enough to acquire/show a request.
  offer();check(Ui.pages.isEmpty()&&host.sends==0)
  app.resume(a);Tasks.drain();val first=Ui.pages.last();first.pick(1);Tasks.drain();check(host.sends==0);Frames.drain()
- val members=Ui.pages.last();check(members!==first&&members.valid());members.confirm(listOf(Ui.Member("bob","群B")));Tasks.drain()
+ val members=Ui.pages.last();check(members!==first&&members.valid());check(members.memoryAccount=="self"&&members.memoryTalker=="room@chatroom");members.confirm(listOf(Ui.Member("bob","群B")));Tasks.drain()
  check(host.sends==1&&host.arguments[1]===emoji&&host.arguments[2]===msg&&host.arguments[4]===ext&&host.arguments[5]==7)
  members.members!!(listOf(Ui.Member("alice","群A")));check(host.sends==1)
  offer();Ui.pages.last().close();Tasks.drain();check(host.sends==1)
  offer();Ui.pages.last().pick(1);Tasks.drain();Frames.drain();Ui.pages.last().close();Tasks.drain();check(host.sends==1)
+ // The picker scope remains captured if the account changes while it is open.
+ offer();Ui.pages.last().pick(1);Tasks.drain();Frames.drain();val captured=Ui.pages.last()
+ Api.self="new-account";check(captured.memoryAccount=="self"&&captured.memoryTalker=="room@chatroom"&&!captured.valid())
+ captured.confirm(listOf(Ui.Member("bob","群B")));captured.members!!(listOf(Ui.Member("bob","群B")));Tasks.drain();check(host.sends==1)
+ Api.self="self"
  // Account belongs to interception, not the later choice.
  offer();val oldAccount=Ui.pages.last();Api.self="new-account";oldAccount.pick(0);Tasks.drain();check(host.sends==1);Api.self="self"
  offer();val stale=Ui.pages.last();app.pause(a);Tasks.drain();val count=Ui.pages.size;offer();check(Ui.pages.size==count)
@@ -105,7 +116,7 @@ fun main(){
  Ui.pages.last().close();Tasks.drain() // cancel the second queued request
  offer();val disabled=Ui.pages.last();EmojiAtSettings.prefs.toggle(false);Tasks.drain();disabled.choice!!(0);Frames.drain();check(host.sends==2)
  runtime.destroy();Tasks.drain();check(app.callbacks.isEmpty())
- println("PASS full EmojiAtRuntime: two-stage confirm only, selected callbacks, retained native objects, cancel both layers, duplicate suppression, paused-gap queue, host migration, account change, disable and destroy")
+ println("PASS full EmojiAtRuntime: captured memory account/room, two-stage confirm only, selected callbacks, retained native objects, cancel both layers, duplicate suppression, paused-gap queue, host migration, account change, disable and destroy")
 }
 '''
 }

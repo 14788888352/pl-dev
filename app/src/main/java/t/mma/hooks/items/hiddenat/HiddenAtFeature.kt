@@ -259,7 +259,7 @@ internal class HiddenAtRuntime(private val context: FeatureContext) {
     /** Explicit picker send reuses the exact Type57/local-id/source route above. */
     @Synchronized internal fun sendSelected(talker: String, content: String, users: List<String>): Boolean {
         if (!alive || !hiddenEnabled || handle == null || !talker.endsWith("@chatroom") ||
-            content.isBlank() || users.isEmpty() || users.size > MentionAllCommand.MAX_MEMBERS || replacing.get() == true) return false
+            users.isEmpty() || users.size > MentionAllCommand.MAX_MEMBERS || replacing.get() == true) return false
         val self = WeChatApis.contact().account()?.selfWxId().orEmpty()
         if (self.isBlank() || users.any { !t.mma.hooks.items.mentionextension.MentionMemberDirectory.validId(it, self) } ||
             users.distinct().size != users.size) return false
@@ -271,7 +271,10 @@ internal class HiddenAtRuntime(private val context: FeatureContext) {
             val source = HiddenAtSource.merge(null, users)
             replacement.set(Replacement(talker, users))
             replacing.set(true)
-            api.sendAppMsgXmlWithLocalId(talker, HiddenAtText.xml(content, source)) > 0
+            // A pure reminder still needs a nonempty Type57 title on the native transport.
+            // Leave every byte of meaningful text unchanged, including surrounding whitespace.
+            val transport = if (content.isBlank()) "\u200B" else content
+            api.sendAppMsgXmlWithLocalId(talker, HiddenAtText.xml(transport, source)) > 0
         } catch (error: Throwable) {
             HLog.e("[Hchat:隐藏艾特] 自选成员发送失败", error)
             false

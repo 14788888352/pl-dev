@@ -295,7 +295,8 @@ internal class EmojiAtRuntime(private val context: FeatureContext) {
                     users.any { !MentionMemberDirectory.validId(it, self) }) {
                     cancelChoice(request); notice("群聊或成员选择已变化，请重试")
                 } else finishChoice(request, users)
-            }, onDismiss = { dismissChoice(request, presentation, activity) })
+            }, onDismiss = { dismissChoice(request, presentation, activity) },
+            memoryAccount = request.account, memoryTalker = request.talker)
     }
     private fun finishChoice(request: Choice, users: List<String>) {
         if (shown !== request || request.selected || request.host.get() !== resumed.get() ||

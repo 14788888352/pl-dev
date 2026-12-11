@@ -17,7 +17,7 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "app/src/main/java/t/mma/ui/miuix/MentionSelectionDialogs.kt"
 METHODS = (
-    "orderedMembers", "resolveSelection", "filterMembers", "canClearAll", "toggle", "all",
+    "orderedMembers", "resolveSelection", "restoreSelection", "filterMembers", "canClearAll", "toggle", "all",
 )
 
 
@@ -254,7 +254,24 @@ fun main() {
             check(canClearAll(selectedOnly, current))
             check(all(selectedOnly, current, report) == current.drop(1))
         }
-        println("PASS actual picker policy: $cases scenarios; production bodies; 700/10000 candidates; 499 cap; search and visible-range selection")
+        scenario("absent memory preserves the initial avatar but explicit empty stays empty") {
+            check(restoreSelection(old, ordered, null) == chosen)
+            check(restoreSelection(old, actual, emptyList()).isEmpty())
+        }
+        scenario("remembered IDs replace the avatar seed with current roster payloads") {
+            val restored = restoreSelection(listOf(actual[0]), actual, listOf("c", "b", "gone", "c"))
+            check(ids(restored) == listOf("c", "b"))
+            check(restored[1].nickname == "duplicate")
+            check(orderedMembers(restored, actual).map { it.id } == listOf("b", "c", "a"))
+        }
+        scenario("remembered members outside current roster never reselect the avatar") {
+            check(restoreSelection(listOf(actual[0]), actual, listOf("gone", "self")).isEmpty())
+        }
+        scenario("restored selection keeps memory order uniqueness and global cap") {
+            val restored = restoreSelection(emptyList(), huge, (huge.reversed() + huge).map { it.id })
+            check(restored == huge.reversed().take(499))
+        }
+        println("PASS actual picker policy: $cases scenarios; production bodies; 700/10000 candidates; 499 cap; search, memory restore and visible-range selection")
     }
 }
 '''

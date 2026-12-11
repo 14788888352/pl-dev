@@ -24,11 +24,13 @@ ROOT = Path(__file__).resolve().parents[1]
 MAIN = ROOT / "app/src/main/java/t/mma"
 PRODUCTION_SOURCES = [MAIN / relative for relative in (
     "ui/miuix/MentionSelectionDialogs.kt",
+    "ui/miuix/MentionDialogPlacement.kt",
     "hooks/items/hiddenat/HiddenAtComposerRuntime.kt",
     "hooks/items/hiddenat/HiddenAtFeature.kt",
     "hooks/items/hiddenat/HiddenAtState.kt",
     "hooks/items/hiddenat/HiddenAtText.kt",
     "hooks/items/mentionextension/MentionMemberDirectory.kt",
+    "hooks/items/mentionextension/MentionSelectionMemory.kt",
     "hooks/items/emojiat/EmojiAtRuntime.kt",
     "hooks/items/emojiat/EmojiAtFeature.kt",
     "hooks/items/emojiat/EmojiAtState.kt",
@@ -173,19 +175,28 @@ import t.mma.hooks.core.FeatureContext
 import t.mma.hooks.items.hiddenat.HiddenAtComposerRuntime
 import t.mma.hooks.items.hiddenat.HiddenAtRuntime
 import t.mma.hooks.items.mentionextension.MentionMemberDirectory
+import t.mma.hooks.items.mentionextension.MentionSelectionMemory
 import t.mma.ui.miuix.MentionSelectionDialogs
 import t.mma.ui.miuix.VoiceForwardMiuixDialog
 fun composer(activity: Activity): VoiceForwardMiuixDialog.DialogHandle =
     MentionSelectionDialogs.showComposer(activity,
         initialMembers = listOf(MentionSelectionDialogs.Member("id", "name", "primary", "backup")),
         loadMembers = { MentionMemberDirectory.load("room@chatroom") },
-        isValid = { true }, onSend = { content, members -> content.isNotBlank() && members.isNotEmpty() })
+        isValid = { true }, onSend = { _, members -> members.isNotEmpty() },
+        memoryAccount = "self", memoryTalker = "room@chatroom")
+fun composerLegacy(activity: Activity): VoiceForwardMiuixDialog.DialogHandle =
+    MentionSelectionDialogs.showComposer(activity, emptyList(), { emptyList() }, { true }, { _, _ -> true }, {})
 fun memberDefaults(activity: Activity): VoiceForwardMiuixDialog.DialogHandle =
     MentionSelectionDialogs.showMembers(activity, loadMembers = { emptyList() },
         isValid = { true }, onSelected = {})
 fun memberExplicit(activity: Activity): VoiceForwardMiuixDialog.DialogHandle =
     MentionSelectionDialogs.showMembers(activity, initialMembers = emptyList(),
-        loadMembers = { emptyList() }, isValid = { true }, confirmText = "发送", onSelected = {}, onDismiss = {})
+        loadMembers = { emptyList() }, isValid = { true }, confirmText = "发送", onSelected = {}, onDismiss = {},
+        memoryAccount = "self", memoryTalker = "room@chatroom")
+internal fun memory(context: android.content.Context): Boolean {
+    val previous: List<String>? = MentionSelectionMemory.load(context, "anonymous", "self", "room@chatroom")
+    return MentionSelectionMemory.save(context, "emoji", "self", "room@chatroom", previous.orEmpty())
+}
 fun firstLayer(activity: Activity): VoiceForwardMiuixDialog.DialogHandle =
     MentionSelectionDialogs.showEmojiChoices(activity, onSelected = {}, onDismiss = {})
 internal fun directSend(context: FeatureContext, sender: HiddenAtRuntime): Boolean {

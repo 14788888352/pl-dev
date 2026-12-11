@@ -138,21 +138,39 @@ fun main() {
   HookRegistry.callbacks.last().afterHookedMethod(selectedSource)
   check((selectedSource.result as String).contains("<bizflag>1</bizflag>"))
   check(HiddenAtText.users((selectedSource.result as String).toByteArray(),"")==selected)
+  // Empty and whitespace-only bodies are real sends, with a single invisible transport title.
+  for(blank in listOf("", " ", "\\t\\r\\n\\u2003")) {
+   check(runtime.sendSelected("room@chatroom",blank,selected))
+   check(State.xml.contains("<title>\\u200B</title>")&&State.xml.contains("<type>57</type>"))
+   check(HiddenAtText.users(State.xml.toByteArray(),"")==selected)
+   check(HiddenAtText.users(State.replacement!!.G.toByteArray(),"")==selected)
+   val reminder=MethodHookParam();reminder.args=arrayOf(State.replacement);reminder.result="<msgsource><bizflag>1</bizflag></msgsource>"
+   HookRegistry.callbacks.last().afterHookedMethod(reminder)
+   check(HiddenAtText.users((reminder.result as String).toByteArray(),"")==selected)
+   check((reminder.result as String).contains("<bizflag>1</bizflag>"))
+  }
+  val meaningful=" \\t正文<&>\\r\\n尾巴 "
+  check(runtime.sendSelected("room@chatroom",meaningful,selected))
+  check(State.xml.contains("<title> \\t正文&lt;&amp;&gt;\\r\\n尾巴 </title>"))
   val attempts=State.sends
   for(invalid in listOf(emptyList(),listOf("self"),listOf("alice","alice"),listOf("notify@all"),listOf("bad,id"),listOf("room@chatroom"),(1..500).map{"u$it"})) check(!runtime.sendSelected("room@chatroom","manual",invalid))
-  check(!runtime.sendSelected("friend","manual",selected));check(!runtime.sendSelected("room@chatroom"," ",selected))
-  State.self="";check(!runtime.sendSelected("room@chatroom","manual",selected));State.self="self"
+  check(!runtime.sendSelected("friend","manual",selected));check(!runtime.sendSelected("friend","",selected))
+   check(!runtime.sendSelected("room@chatroom","",listOf("alice","alice")))
+   check(!runtime.sendSelected("room@chatroom"," ",listOf("bad,id")))
+  State.self="";check(!runtime.sendSelected("room@chatroom","manual",selected));check(!runtime.sendSelected("room@chatroom","",selected));State.self="self"
   State.canSend=false;check(!runtime.sendSelected("room@chatroom","manual",selected));State.canSend=true
   State.result=-1L;check(!runtime.sendSelected("room@chatroom","manual",selected));State.result=42L
   check(State.sends==attempts+1)
   Store.prefs.toggle(false);Store.allPrefs.toggle(true);val noHiddenSends=State.sends
   check(!runtime.sendSelected("room@chatroom","manual",selected)&&State.sends==noHiddenSends)
   runtime.destroy();check(Out.observer==null)
- println("PASS production observer: independent switches, command refresh, group/type/direction scope, 499 recipients, XML escaping, local/source propagation, unrelated-source isolation, fallback, original hidden mention")
+ println("PASS production observer: independent switches, command refresh, group/type/direction scope, 499 recipients, XML escaping, local/source propagation, unrelated-source isolation, fallback, original hidden mention, real sendSelected empty/whitespace Type57 XML + local/uplink selected users + meaningful whitespace bytes")
 }
 '''
 import os
-with tempfile.TemporaryDirectory() as td:
+report = root / 'build/reports/mention-all-pipeline'
+report.mkdir(parents=True, exist_ok=True)
+with tempfile.TemporaryDirectory(dir=report) as td:
     tmp = Path(td)
     for name, text in fixtures.items():
         (tmp / name).write_text(text,encoding='utf-8')
