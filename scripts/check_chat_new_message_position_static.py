@@ -69,6 +69,11 @@ def source_checks():
     assert 'if (active) updateRuntime(context, preferences)' in feature
     assert 'if (isNewMessageChip(view)) return false' in header
     assert 'Gravity.TOP' in body(header, 'private fun isTopNewMessageChip(')
+    jump = body(header, 'private fun isNativeJumpBar(')
+    assert 'resourceId(view, "bm4")' in jump and 'id != 0 && view.id == id' in jump
+    content = body(header, 'private fun applyContentZoneCards(')
+    assert content.count('if (isNativeJumpBar(child)) continue') == 2
+    assert 'if (isNativeJumpBar(view)) return false' in body(header, 'private fun isFloatingContentCard(')
     print('PASS source contracts: quote-only target, no history resource dependency, footer-off quote ownership, scheduler renewal, native click preservation, bounded lookups and cleanup')
 
 

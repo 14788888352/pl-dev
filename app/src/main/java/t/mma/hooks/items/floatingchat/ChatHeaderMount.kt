@@ -838,6 +838,7 @@ internal class HeaderRuntime(private val context: FeatureContext) {
         var nextTop = targetTop
         for (index in 0 until content.childCount) {
             val child = content.getChildAt(index)
+            if (isNativeJumpBar(child)) continue
             if (child.visibility != View.VISIBLE || child.height <= 0 || !isFloatingContentCard(child, content)) continue
             val baseTranslation = contentCardTranslations.getOrPut(child) { child.translationY }
             val currentTop = child.top + baseTranslation.roundToInt()
@@ -853,6 +854,9 @@ internal class HeaderRuntime(private val context: FeatureContext) {
             ?.let { it + layoutLocation[1] - contentLocation[1] + gap }
         for (index in 0 until content.childCount) {
             val child = content.getChildAt(index)
+            // HistoryMsgTongueComponent owns every bm4 state: @me, unread, hidden and bottom.
+            // Do not add a Y offset or count it as a card in this header's stack.
+            if (isNativeJumpBar(child)) continue
             if (!isNewMessageChip(child)) continue
             if (!isTopNewMessageChip(child)) {
                 // WeChat reuses this native View for bottom/new-message state; never
@@ -884,7 +888,15 @@ internal class HeaderRuntime(private val context: FeatureContext) {
         return hasText && hasIcon
     }
 
+    /** The native @me/history/unread tongue is one View in ss.xml, not a floating card. */
+    private fun isNativeJumpBar(view: View): Boolean {
+        val id = resourceId(view, "bm4")
+        return id != 0 && view.id == id
+    }
+
     private fun isFloatingContentCard(view: View, content: ViewGroup): Boolean {
+        // Keep this exclusion here too: alternate native child shapes must not hit the generic fallback.
+        if (isNativeJumpBar(view)) return false
         if (view.javaClass.name == CHATTING_SCROLL_LAYOUT_CLASS) return false
         if (view.javaClass.name == TIPS_BAR_GROUP_CLASS && tipsGroups.containsValue(view)) return false
         if (view.javaClass.name == "android.view.ViewStub") return false

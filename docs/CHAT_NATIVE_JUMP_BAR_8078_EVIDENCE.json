@@ -1,0 +1,185 @@
+{
+  "baseline_commit": "75252fab3d1454f3ae57dcc754816b91ba880b03",
+  "apk": {
+    "sha256": "41f7dc1f720767fa78fa20dd13ea034b817bbf6ebd23dfd1324c647499c9c1ba",
+    "package": "com.tencent.mm",
+    "versionName": "8.0.78",
+    "versionCode": 3180
+  },
+  "native_objects": {
+    "jump_bar": {
+      "id_name": "bm4",
+      "id": "0x7f0a0fc0",
+      "class": "android.widget.LinearLayout",
+      "parent_class": "com.tencent.mm.pluginsdk.ui.chat.ChattingContent",
+      "parent_id": "bki=0x7f0a0f73",
+      "direct_children": [
+        "com.tencent.mm.ui.widget.imageview.WeImageView: ssw=0x7f0a0fbf",
+        "android.widget.TextView: bm5=0x7f0a0fc1"
+      ],
+      "owner": "com.tencent.mm.ui.chatting.component.hh",
+      "owner_name_evidence": "HistoryMsgTongueComponent",
+      "view_field": "e:Landroid/view/View;",
+      "text_field": "f:Landroid/widget/TextView;",
+      "initial_xml_gravity": "RIGHT=0x5",
+      "runtime_top_gravity": "END|TOP=0x800035",
+      "runtime_bottom_gravity": "END|BOTTOM=0x800055",
+      "xml_visibility": "GONE",
+      "evidence": [
+        "ss-8078-tree.txt:38-122",
+        "smali/classes11/com/tencent/mm/ui/chatting/component/hh.smali:5939-5950",
+        "smali/classes11/com/tencent/mm/ui/chatting/component/hh.smali:5362-5678"
+      ]
+    },
+    "quote_bar": {
+      "id_name": "bm2",
+      "id": "0x7f0a0fbd",
+      "owner": "com.tencent.mm.ui.chatting.component.sk",
+      "owner_name_evidence": "QuoteMsgTongueComponent",
+      "direct_children": [
+        "android.widget.ImageView",
+        "android.widget.TextView: bm3=0x7f0a0fbe"
+      ],
+      "evidence": [
+        "ss-8078-tree.txt:139-165",
+        "smali/classes8/com/tencent/mm/ui/chatting/component/sk.smali:60-98"
+      ]
+    },
+    "announcement_group": {
+      "class": "com.tencent.mm.ui.tipsbar.ChatTipsBarGroup",
+      "superclass": "android.widget.FrameLayout",
+      "layout": "s3=0x7f0e02f4",
+      "body": "android.widget.RelativeLayout: hyi=0x7f0a3ee3",
+      "list": "com.tencent.mm.view.recyclerview.MaxHeightWxRecyclerView: m98=0x7f0a5c00",
+      "is_bm4": false,
+      "evidence": [
+        "smali/classes3/com/tencent/mm/ui/tipsbar/ChatTipsBarGroup.smali:1-2",
+        "smali/classes3/com/tencent/mm/ui/tipsbar/ChatTipsBarGroup.smali:133-171",
+        "s3-8078-tree.txt:16-63"
+      ]
+    }
+  },
+  "at_me_branches": [
+    {
+      "branch": "ConvRedHint top hint",
+      "text": "有人@我",
+      "resource": "p1x=0x7f10670a",
+      "hint_type": 1,
+      "chain": "hh.Q0 -> hh.H0 -> qo5.n.a -> hh.f/bm5; hh.e/bm4 click sh; hh.L0 -> lh -> kh",
+      "evidence": [
+        "resources-8078.txt:157727-157728",
+        "smali/classes11/qo5/n.smali:183-211",
+        "smali/classes11/com/tencent/mm/ui/chatting/component/hh.smali:5301-5329"
+      ]
+    },
+    {
+      "branch": "AtSomeone legacy branch",
+      "text": "有人@我",
+      "resource": "n7n=0x7f100d25",
+      "chain": "hh.N0 -> jh.run -> ih.onAnimationEnd -> jh.f/hh.f/bm5; same hh.e/bm4",
+      "evidence": [
+        "resources-8078.txt:105400-105402",
+        "smali/classes11/com/tencent/mm/ui/chatting/component/hh.smali:3962-4023",
+        "smali/classes11/com/tencent/mm/ui/chatting/component/ih.smali:59-75"
+      ]
+    }
+  ],
+  "unread_branch": {
+    "resource": "b2_=0x7f100d26",
+    "text": "%d条新消息",
+    "new_hint_type": 15,
+    "shared_view": "hh.e/bm4",
+    "evidence": [
+      "resources-8078.txt:105403-105405",
+      "smali/classes11/com/tencent/mm/ui/chatting/component/hh.smali:2173-2271",
+      "smali/classes11/com/tencent/mm/ui/chatting/component/hh.smali:5681-5936"
+    ]
+  },
+  "native_animation": {
+    "confirmed": "horizontal android.view.animation.TranslateAnimation",
+    "entry": "width -> 0 X, 0 -> 0 Y, duration 300ms",
+    "exit": "0 -> width X, 0 -> 0 Y, duration 300ms and GONE",
+    "confirmed_translationY_property_animation": false,
+    "scope": "已导出hh及关联Runnable/listener内未发现setTranslationY/ObjectAnimator/ViewPropertyAnimator/setY",
+    "evidence": [
+      "smali/classes11/com/tencent/mm/ui/chatting/component/lh.smali:54-166",
+      "smali/classes11/com/tencent/mm/ui/chatting/component/jh.smali:43-159",
+      "smali/classes11/com/tencent/mm/ui/chatting/component/hh.smali:1970-2168"
+    ]
+  },
+  "dex_scan": {
+    "tool_source": "FindJumpBarResourceCalls.java",
+    "result": "jump-bar-resource-callers.txt",
+    "dex_count": 17,
+    "classes": 249909,
+    "methods": 926367,
+    "literal_hits": 15,
+    "scope": "精确字面量bm4,bm5,bm2,s3,n7n,p1x,b2_；不覆盖动态计算ID或APK外热补丁"
+  },
+  "apk_entry_sha256": {
+    "r/p/ss.xml": "b61142fa5bdcd89cb550347695d628ff9a149411dd98ac242a46f38d79b3c0f1",
+    "r/p/s3.xml": "0aa08c24d2d800ceff0be3ef36a8ef90b436a10e8efdbb6a040f1615f69c820d",
+    "resources.arsc": "77df5a62c87714aa3b24d41270208fa5cddee91215c018dce8bd538709901ad6",
+    "classes11.dex": "25e427d13ba8917bf1a523f1289fbc9f6f0ecf77b470306eace2c36926ebd7e8",
+    "classes8.dex": "3cac020aa6023c113acc6c0b8d6b916e1b2773534696228d7b9a9a9a657d74f4",
+    "classes3.dex": "92889d755d8ec75da27657ade50bf0a7bd9dc75e10e5786c6b9f799de7aeb7ea"
+  },
+  "evidence_sha256": {
+    "badging-8078.txt": "10e67afda3ee9738bd267256d520beda0aa37468220d7b5e486f1141fe01b96a",
+    "badging-aapt-stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "FindJumpBarResourceCalls.java": "612fae603c500cdcd52e5653a6790e349bf4af500a2f8fed48eb5adbb1bbadf1",
+    "jump-bar-resource-callers.txt": "7ce5387e219f33e089e5c22fcbd2d8dd21df6c4573e54ecdd18953afb59fbd48",
+    "NATIVE_JUMP_BARS_8078_FINDINGS.md": "b1e8a7f05a97d688dc83495198a3e64c2c7bb58fe6ea213d8b9de09b508fa659",
+    "resources-8078.txt": "ee9ed544b4f6a6002c8c237bc6b112efc60e1c49264b30ed103799be4a1a541a",
+    "resources-aapt-stderr.txt": "4ae185cbc7d2dcdf9ab9e2beb7a5dc8033e073ed5679856da3222554cd7b371a",
+    "s3-8078-tree.txt": "54637a9285cfd2e25ee596a5437d8ba4b674b888c84824a4b6bb31b37b9808ea",
+    "s3-aapt-stderr.txt": "3d4b0d1611f919939726738378684ec107a2e0a0bd9d02c9950caa2bc1d82d55",
+    "smali/classes11/com/tencent/mm/ui/chatting/component/hh.smali": "1ea47ce35b4a46f85a2793b1f785ccba0dbd519dd95524cde8530308729d2ced",
+    "smali/classes11/com/tencent/mm/ui/chatting/component/ih.smali": "782ab3948a1158c973c9a020c04c181b6923ed8b3d0cf0308292f33b62517390",
+    "smali/classes11/com/tencent/mm/ui/chatting/component/jh.smali": "219c508a1d335d35fa501e7277a17644a3895d298692ab3c1ef59e795b3e6302",
+    "smali/classes11/com/tencent/mm/ui/chatting/component/kh.smali": "de61112272c98b307171d29c31de6796160dd35547911c81f19a8e490797be4e",
+    "smali/classes11/com/tencent/mm/ui/chatting/component/lh.smali": "5918b569cc379bf20c4855b3c6d9a3e985e7b421411db9f17369750f651c5476",
+    "smali/classes11/com/tencent/mm/ui/chatting/component/mh.smali": "4cda10e3ed57bb77d4c0a7c5043defe17ae00c321302ecc088558e609829bee0",
+    "smali/classes11/com/tencent/mm/ui/chatting/component/nh.smali": "bbca35bfda8196fc4e708fc444d1e97002f24e2b9c534044984a4f109ff503af",
+    "smali/classes11/com/tencent/mm/ui/chatting/component/oh.smali": "b699a11398d572acd0a0a49a386b53f1952e13ad520025a5e8e636c7fbd1205c",
+    "smali/classes11/com/tencent/mm/ui/chatting/component/ph.smali": "5fc6ae9e89c863fdae979fc017063592c27f6e3be3be0a08617bf3a6fcb4f65e",
+    "smali/classes11/com/tencent/mm/ui/chatting/component/qh.smali": "eace1d314a05517278e2414c77a5449267c038432e0e0a8328b075f977594a77",
+    "smali/classes11/com/tencent/mm/ui/chatting/component/rh.smali": "51c9933748ab27980fa6d218c8e7e95d60ff9f6c0668478e443bc51cf0999387",
+    "smali/classes11/com/tencent/mm/ui/chatting/component/sh.smali": "944689a9841c4ce6239e464f3cc2ab2f8226f7375de91742f6c883a5e007c294",
+    "smali/classes11/com/tencent/mm/ui/chatting/component/th.smali": "f805d161e48549894432812c75e48d0c9e74798f4d079fb449e1a1ef7d125a0b",
+    "smali/classes11/com/tencent/mm/ui/chatting/component/uh.smali": "23e6d1d749a3c6f2b91ac8ccdb3049d5e947ca11e52437d28af9aa7b574bd744",
+    "smali/classes11/qo5/d.smali": "c422aac65cdb921f09f9be0dc3454b2ed86e8694540af53178ecf60868cc97c3",
+    "smali/classes11/qo5/n.smali": "5e0dab41fdd5728cc40ec9addca6c421ea6ee9e43aeb357f152b01199235e52d",
+    "smali/classes2/com/tencent/mm/pluginsdk/ui/chat/ChattingContent.smali": "3b58953f34b1994f4135aeb6e3d6627629a65b40c4489854d73647680df5c8f6",
+    "smali/classes3/com/tencent/mm/ui/tipsbar/ChatTipsBarGroup.smali": "59905c9cc502f87b715f64f2d676db1e4e89a50600800cc1934c91f4b5eb0720",
+    "smali/classes8/com/tencent/mm/ui/chatting/component/sk.smali": "81756a581d6c2bf9416f44f1a6a1423044bbe0882b8f8e40ce57ebdf6873674d",
+    "ss-8078-aapt-tree.txt": "4aca21d28152917bbff4a2929a69bf9e9208c2621dae234f02b0f6ab578b5235",
+    "ss-8078-tree.txt": "09cbdbb6fb3da53739279c38d4b8d24c69af61f61d02238a02f30f6c3abfe60a",
+    "ss-aapt-legacy-stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "ss-aapt-stderr.txt": "d9e969a89615720565a0f7c6ffe62e6e50bb4d6a0bd2f7caafab9276274f8b00",
+    "t2-8078-tree.txt": "54a387c856b24612b221cc42ef02a94345ae57f9716dd703f497e50c9ba26897",
+    "t2-aapt-stderr.txt": "ab31844bbcbde1fe8dae307e7fc16294bb928463c4a2257c88f41a8c44d52d7d",
+    "verify_jump_bar_evidence.py": "6c946b09c3851f67e3bfed381b050598be6f5fe512312b32cfb4c1bc6c6cbb21"
+  },
+  "repair_scope": {
+    "production_file": "app/src/main/java/t/mma/hooks/items/floatingchat/ChatHeaderMount.kt",
+    "target": "resolved nonzero bm4 View ID only",
+    "change": "两轮入口跳过bm4，通用卡片判定额外排除bm4，保留原生新旧@我与未读全状态",
+    "other_same_shape_views": "保留基线处理",
+    "bm2": "仅记录取证观察，本轮不修改其既有行为",
+    "new_hooks": false,
+    "shared_api_changes": false
+  },
+  "validation_boundary": {
+    "production_edits": true,
+    "remote_writes": false,
+    "gradle_run": false,
+    "device_acceptance_count": 0,
+    "sole_runtime_cause_proven": false,
+    "aapt_xmltree_exit": 0,
+    "aapt_badging_exit": 0,
+    "other_wechat_apks_available": false,
+    "other_version_matrix": "8.0.49/58/66/68/72/74/76/77 缺少本地对应APK，本轮不扩展兼容映射",
+    "scope": "原始APK/Smali/资源表对象与分支证据；非设备端因果验收记录"
+  }
+}
