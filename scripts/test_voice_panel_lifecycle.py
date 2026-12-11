@@ -227,6 +227,7 @@ class AudioTransformBridge {
     'Headers.kt': r'''package t.mma.hooks.items.voicepreview
 object VoicePanelAudioHeaders {
     fun detect(file: java.io.File) = "MP3"
+    fun silkInputForCodec(source: java.io.File, work: java.io.File, cancelled: () -> Boolean = { false }): java.io.File? = source
     fun writeWav(pcm: java.io.File, target: java.io.File, rate: Int) { error("unused codec") }
 }
 ''',

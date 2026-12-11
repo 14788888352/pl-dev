@@ -60,11 +60,16 @@ internal class VoicePanelAudioInspector {
         if (format == "SILK") {
             val decoded = File(work, "decoded.pcm")
             if (cancelled()) return null
+            var codecInput: File? = null
             val result = try {
-                synchronized(codec) { codec.silkToPcm(source.absolutePath, decoded.absolutePath, PCM_RATE) }
+                val input = VoicePanelAudioHeaders.silkInputForCodec(source, work, cancelled) ?: return null
+                codecInput = input
+                synchronized(codec) { codec.silkToPcm(input.absolutePath, decoded.absolutePath, PCM_RATE) }
             } catch (error: Throwable) {
                 rethrowInspectionInterruption(error)
                 throw IOException("语音文件解码失败或格式暂不支持", error)
+            } finally {
+                codecInput?.takeIf { it != source }?.let { runCatching { it.delete() } }
             }
             if (cancelled()) return null
             if (result != 0 || !decoded.isFile || decoded.length() <= 0L || decoded.length() % 2L != 0L) {
@@ -230,7 +235,7 @@ internal object VoicePanelAudioHeaders {
             return count >= offset + bytes.size && bytes.indices.all { header[offset + it] == bytes[it] }
         }
         return when {
-            matches(0, "#!SILK_V3") || (count > 0 && header[0] == 2.toByte() && matches(1, "#!SILK_V3")) -> "SILK"
+            matches(0, "#!SILK_V3") || (count > 0 && (header[0] == 2.toByte() || header[0] == 3.toByte()) && matches(1, "#!SILK_V3")) -> "SILK"
             matches(0, "#!AMR-WB\n") -> "AMR-WB"
             matches(0, "#!AMR\n") -> "AMR"
             matches(0, "RIFF") && matches(8, "WAVE") -> "WAV"
@@ -246,8 +251,50 @@ internal object VoicePanelAudioHeaders {
         }
     }
 
+    /** Keep the original voice intact; only a 0x03 envelope receives a codec-compatible copy. */
+    fun silkInputForCodec(source: File, work: File, cancelled: () -> Boolean = { false }): File? {
+        if (cancelled()) return null
+        return FileInputStream(source).use { input ->
+            if (input.read() != 3) return source
+            val magic = "#!SILK_V3".toByteArray(Charsets.US_ASCII)
+            val header = ByteArray(magic.size)
+            var offset = 0
+            while (offset < header.size) {
+                val count = input.read(header, offset, header.size - offset)
+                if (count < 0) return source
+                offset += count
+            }
+            if (!header.contentEquals(magic)) return source
+            val target = File.createTempFile("silk03_codec_", ".silk", work)
+            var complete = false
+            try {
+                FileOutputStream(target).use { output ->
+                    // The established Tencent SILK decoder input uses 0x02. Preserve
+                    // every byte after the envelope marker, including line endings/frames.
+                    output.write(2)
+                    output.write(header)
+                    val buffer = ByteArray(8192)
+                    var copied = 1L + header.size
+                    while (true) {
+                        if (cancelled()) return null
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        copied += count
+                        if (copied > 64L * 1024L * 1024L) throw IOException("语音文件解码失败或格式暂不支持")
+                        output.write(buffer, 0, count)
+                    }
+                }
+                if (cancelled()) return null
+                complete = true
+                target
+            } finally {
+                if (!complete) runCatching { target.delete() }
+            }
+        }
+    }
+
     fun hasPayload(source: File, format: String): Boolean = source.length() > when (format) {
-        // Both native SILK prefixes need at least a frame length beyond their header.
+        // Keep the existing raw/Tencent payload gate; the codec validates actual frame lengths.
         "SILK" -> 10L
         "AMR" -> 6L
         "AMR-WB" -> 9L

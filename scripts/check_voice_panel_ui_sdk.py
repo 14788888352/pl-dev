@@ -93,6 +93,7 @@ open class AudioTransformBridge {
 import java.io.File
 internal object VoicePanelAudioHeaders {
     fun detect(source: File): String = TODO()
+    fun silkInputForCodec(source: File, work: File, cancelled: () -> Boolean = { false }): File? = TODO()
     fun writeWav(pcm: File, target: File, sampleRate: Int) {}
 }
 ''',

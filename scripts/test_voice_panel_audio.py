@@ -95,6 +95,75 @@ fun main(args: Array<String>) {
     check(VoicePanelAudioHeaders.wavInfo(File(audio.playablePath))==(2000 to 24000) && C.silkCalls==1 && C.autoCalls==0)
     println("PASS SILK decode, real PCM duration/WAV and original source bytes")
 
+    val magic = "#!SILK_V3".toByteArray(Charsets.US_ASCII)
+    for (payload in listOf(byteArrayOf(2,0,1,2), byteArrayOf(10,2,0,1,2), byteArrayOf(13,10,2,0,1,2))) {
+        reset()
+        val input03 = source(byteArrayOf(3) + magic + payload)
+        val bytes03 = input03.readBytes()
+        val modified03 = input03.lastModified()
+        val directory03 = work()
+        C.decode = { input, out, hz ->
+            val canonical = File(input)
+            check(canonical != input03 && canonical.parentFile == directory03)
+            check(canonical.readBytes().contentEquals(byteArrayOf(2) + bytes03.copyOfRange(1, bytes03.size)))
+            File(out).writeBytes(ByteArray(96000)); C.PcmDecodeResult(0,hz)
+        }
+        check(VoicePanelAudioHeaders.detect(input03) == "SILK")
+        val prepared03 = prepare(input03, directory03)
+        check(prepared03.format == "SILK" && prepared03.sourcePath == input03.absolutePath)
+        check(prepared03.sourceBytes == bytes03.size.toLong() && prepared03.realDurationMillis == 2000)
+        check(prepared03.sampleRate == 24000 && C.silkCalls == 1 && C.autoCalls == 0)
+        check(input03.readBytes().contentEquals(bytes03) && input03.lastModified() == modified03)
+        check(directory03.listFiles().orEmpty().none { it.name.startsWith("silk03_codec_") })
+        check(VoicePanelAudioHeaders.wavInfo(File(prepared03.playablePath)) == (2000 to 24000))
+    }
+    for (prefix in listOf(byteArrayOf(), byteArrayOf(2))) {
+        reset()
+        val legacy = source(prefix + magic + byteArrayOf(2,0,1,2))
+        C.decode = { input,out,hz ->
+            check(File(input) == legacy)
+            File(out).writeBytes(ByteArray(96000)); C.PcmDecodeResult(0,hz)
+        }
+        check(prepare(legacy).format == "SILK" && C.silkCalls == 1 && C.autoCalls == 0)
+    }
+    for (marker in listOf(0,1,4,127,255)) {
+        val foreign = source(byteArrayOf(marker.toByte()) + magic + byteArrayOf(2,0,1,2))
+        val bytes = foreign.readBytes()
+        check(VoicePanelAudioHeaders.detect(foreign) == "未知格式")
+        check(VoicePanelAudioHeaders.silkInputForCodec(foreign, work()) == foreign)
+        check(foreign.readBytes().contentEquals(bytes))
+    }
+    reset()
+    expectIo(decodeError) { prepare(source(byteArrayOf(3) + magic)) }
+    check(C.silkCalls + C.autoCalls == 0)
+    for (tail in listOf(byteArrayOf(10), byteArrayOf(10,2))) {
+        reset()
+        C.decode = { _,_,hz -> C.PcmDecodeResult(-2,hz) }
+        expectIo(decodeError) { prepare(source(byteArrayOf(3) + magic + tail)) }
+        check(C.silkCalls == 1 && C.autoCalls == 0)
+    }
+    reset()
+    val cancelled03 = source(byteArrayOf(3) + magic + ByteArray(32768) { 7 })
+    val cancelledBytes = cancelled03.readBytes()
+    val cancelledWork = work().apply { mkdirs() }
+    var copyChecks = 0
+    check(VoicePanelAudioHeaders.silkInputForCodec(cancelled03, cancelledWork) { ++copyChecks >= 3 } == null)
+    check(cancelledWork.listFiles().orEmpty().isEmpty() && cancelled03.readBytes().contentEquals(cancelledBytes))
+    for (failure in listOf("code", "exception")) {
+        reset()
+        val failed03 = source(byteArrayOf(3) + magic + byteArrayOf(2,0,1,2))
+        val failedBytes = failed03.readBytes()
+        val failedWork = work()
+        C.decode = { _,_,hz ->
+            if (failure == "exception") throw IOException("raw/private/path")
+            C.PcmDecodeResult(-2,hz)
+        }
+        expectIo(decodeError) { prepare(failed03, failedWork) }
+        check(failed03.readBytes().contentEquals(failedBytes))
+        check(failedWork.listFiles().orEmpty().none { it.name.startsWith("silk03_codec_") })
+    }
+    println("PASS 0x03 + SILK_V3: recognition, exact 0x02 codec copy, LF/CRLF payload preservation, original path/bytes/mtime, temp cleanup/cancellation; raw/0x02 retained; foreign/header-only/decode failures")
+
     reset();val compressed=source();val kept=prepare(compressed)
     check(kept.playablePath==compressed.absolutePath && kept.pcmPath.isEmpty() && kept.realDurationMillis==2500 && kept.sampleRate==16000)
     check(C.autoCalls==0)

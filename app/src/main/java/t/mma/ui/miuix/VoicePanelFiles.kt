@@ -82,14 +82,17 @@ internal object VoicePanelFiles {
                     File(audio.playablePath).copyTo(target)
                 } else {
                     val pcm = File(work, "audio.pcm")
-                    val decoded = codec.autoToMonoPcmWithInfo(source.absolutePath, pcm.absolutePath)
+                    val input = VoicePanelAudioHeaders.silkInputForCodec(source, work) ?: error("WAV 导出已取消")
+                    val decoded = codec.autoToMonoPcmWithInfo(input.absolutePath, pcm.absolutePath)
                     check(decoded.code == 0 && pcm.isFile && pcm.length() in 1L..LIMIT) { "WAV 解码失败" }
                     VoicePanelAudioHeaders.writeWav(pcm, target, decoded.sampleRate)
                 }
             } else if (VoicePanelAudioHeaders.detect(source) == "MP3") {
                 source.copyTo(target)
             } else {
-                val silk = if (VoicePanelAudioHeaders.detect(source) == "SILK") source else File(work, "audio.silk").also {
+                val silk = if (VoicePanelAudioHeaders.detect(source) == "SILK") {
+                    VoicePanelAudioHeaders.silkInputForCodec(source, work) ?: error("MP3 导出已取消")
+                } else File(work, "audio.silk").also {
                     check(codec.autoToSilk(source.absolutePath, it.absolutePath, 24000) == 0) { "MP3 转换准备失败" }
                 }
                 check(codec.silkToMp3(silk.absolutePath, target.absolutePath, 24000) == 0) { "MP3 转换失败" }
