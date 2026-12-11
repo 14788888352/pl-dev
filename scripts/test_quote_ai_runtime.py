@@ -126,7 +126,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import t.mma.hooks.api.model.WeChatMessage
 class QuoteAiException(message:String):java.io.IOException(message)
 data class QuoteAiConfig(val apiKey:String="secret-key",val imageApiKey:String="image-secret")
-data class QuoteAiInput(val question:String,val quotedText:String,val imageFile:File?=null,val editImage:Boolean=false,val generateImage:Boolean=false)
+data class QuoteAiInput(val question:String,val quotedText:String,val imageFile:File?=null,val editImage:Boolean=false,val generateImage:Boolean=false,val emojiSource:Boolean=false)
 data class QuoteAiResult(val text:String="",val images:List<File> = emptyList())
 object QuoteAiSettings {
  const val DEFAULT_KEYWORD="#豆包"
@@ -172,6 +172,14 @@ class QuoteAiClient {
  companion object {
   val plans=ConcurrentLinkedQueue<Plan>();val calls=CopyOnWriteArrayList<Plan>()
   fun failureReason(error:Throwable,config:QuoteAiConfig)=error.message.orEmpty()
+ }
+}
+object QuoteAiEmojiSource {
+ val prepared=CopyOnWriteArrayList<WeChatMessage>()
+ @Volatile var failure:Exception?=null
+ fun prepare(message:WeChatMessage,dir:File,onProgress:(String)->Unit={}):File {
+  prepared+=message;failure?.let{throw it};onProgress("源图：原表情 · 123KB")
+  return File(dir,"quoted-emoji").also{it.writeText("original emoji bytes")}
  }
 }
 object QuoteAiImageSource {
@@ -270,6 +278,7 @@ private fun withRuntime(name:String,action:(QuoteAiRuntime,Context)->Unit){
  QuoteAiSettings.chatValue=QuoteAiSettings.DEFAULT_KEYWORD;QuoteAiSettings.imageValue=QuoteAiSettings.DEFAULT_IMAGE_KEYWORD
  QuoteAiTaskPanel.shown.clear();QuoteAiTaskPanel.reject=false;QuoteAiClient.plans.clear();QuoteAiClient.calls.clear();QuoteAiImageSource.prepared.clear();QuoteAiImageSource.quotedContents.clear()
  QuoteAiImageSource.sourceInfo="源图：高清原图 · 2048×1536 · 1234KB"
+ QuoteAiEmojiSource.prepared.clear();QuoteAiEmojiSource.failure=null
  val context=Context(File(root,name).also{it.mkdirs()});val runtime=QuoteAiRuntime(context)
  try{action(runtime,context)}finally{
   sender.hook=null;QuoteAiClient.calls.forEach{it.release.countDown()};QuoteAiClient.plans.forEach{it.release.countDown()}
@@ -316,6 +325,11 @@ fun testTrigger(){
  for(type in listOf(0,1,34,43,49))for(question in listOf("蓝色城市","改图","/edit please","为什么生成图片","/generate blue sky"))
   route("#豆饱 $question",type,question=question,generate=true,label="non-image quote selects generation type=$type/$question")
  route("#豆饱 蓝色背景",0x10003,question="蓝色背景",edit=true,label="image quote subtype lower bits")
+ for(type in listOf(47,0x1002f)) {
+  route("#豆饱 戴上红鼻子",type,question="戴上红鼻子",edit=true,label="emoji quote edits source")
+  route("#豆饱 /generate cat",type,question="/generate cat",generate=true,label="emoji explicit generate remains source-free")
+  route("#豆包 改图",type,question="改图",label="emoji chat remains chat")
+ }
  for((chat,image) in listOf("@聊天" to "@画图","chat" to "image","#豆" to "#豆饱","#豆饱" to "#豆","#豆饱" to "#豆包")){
   route("$chat 改图",3,chat,image,"改图",label="custom chat exact $chat/$image")
   route("$image 蓝色背景",3,chat,image,"蓝色背景",edit=true,label="custom image exact $chat/$image")
@@ -452,6 +466,60 @@ fun testImages(){withRuntime("images") {runtime,_ ->
  expect(images.sent.toList()==listOf("source-chat" to selected.absolutePath),"only selected image manually sent once")
  expect(sender.sent.isEmpty(),"image caption is not auto sent")
  expect(selected.isFile&&p.input!!.imageFile!!.isFile&&p.directory!!.isDirectory,"async host-send paths retained after send")
+}}
+fun testEmojiEdits(){withRuntime("emoji-edits") {runtime,_ ->
+ val md5="a".repeat(32);val content="<msg><emoji md5=\"$md5\" /></msg>"
+ val stored=WeChatMessage(904,88,47,1,0,System.currentTimeMillis(),"source-chat",content,md5,"","",0,"","account-a")
+ WeChatApis.messages.storeApi.original=stored
+ val first=plan(Plan(gated=true,result={dir->QuoteAiResult(images=listOf(output(dir,"emoji-first.png")))}))
+ val ui=panel(runtime,quote(title="#豆饱 戴上红鼻子",type=47,quoteContent="<emoji md5=\"${"b".repeat(32)}\"/>",cover="<img imgpath=\"outer-cover\"/>"));entered(first)
+ expect(first.input?.editImage==true&&first.input?.emojiSource==true&&!first.input!!.generateImage,"emoji uses image edit connection and scoped compatibility")
+ expect(QuoteAiEmojiSource.prepared.single()===stored&&QuoteAiImageSource.prepared.isEmpty(),"verified native emoji owns source; never ImgInfo2 or cover")
+ expect(ui.latest().imageTask&&ui.latest().sourceInfo.contains("原表情")&&ui.latest().originalImage==first.input?.imageFile,"emoji uses image review and source quality")
+ first.release.countDown();ready(runtime,ui)
+ expect(sender.sent.isEmpty()&&images.sent.isEmpty(),"emoji edit result remains manual")
+ val source=first.input!!.imageFile;val next=plan(Plan(result={dir->QuoteAiResult(images=listOf(output(dir,"emoji-next.png")))}))
+ ui.actions.generate("换成蓝帽子");ready(runtime,ui)
+ expect(next.input?.emojiSource==true&&next.input?.imageFile==source&&next.input?.editImage==true,"new prompt retains original emoji and compatibility flag")
+ expect(QuoteAiEmojiSource.prepared.size==1,"emoji not fetched again on re-edit")
+ val selected=ui.latest().resultImages.single();ui.actions.send("",0);ui.actions.send("",0);idle(runtime)
+ expect(images.sent.toList()==listOf("source-chat" to selected.absolutePath),"existing image send path remains exactly once")
+}}
+fun testEmojiIsolation(){withRuntime("emoji-isolation") {runtime,_ ->
+ val content="<msg><emoji md5=\"${"c".repeat(32)}\" /></msg>"
+ for(bad in listOf<WeChatMessage?>(null,original(talker="foreign",type=47),original(account="account-b",type=47),original(svr=99,type=47))){
+  WeChatApis.messages.storeApi.original=bad
+  val p=plan(Plan(result={dir->QuoteAiResult(images=listOf(output(dir,"transient.png")))}))
+  val ui=panel(runtime,quote(title="#豆饱 修改表情",type=0x1002f,quoteContent=content,cover="<img imgpath=\"outer-cover\"/>"));ready(runtime,ui)
+  val transient=QuoteAiEmojiSource.prepared.last()
+  expect(transient.msgId==0L&&transient.msgSvrId==88L&&transient.isEmoji(),"missing/foreign emoji remains transient with original server identity")
+  expect(transient.content.contains("c".repeat(32))&&!transient.content.contains("outer-cover")&&p.input?.emojiSource==true,"only selected refermsg content reaches emoji resolver")
+  ui.actions.cancel();idle(runtime)
+ }
+ WeChatApis.messages.storeApi.original=null
+ for(poison in listOf("<refermsg><emoji md5=\"${"b".repeat(32)}\"/></refermsg>","<!-- <emoji md5=\"${"b".repeat(32)}\"/> -->")) {
+  plan(Plan(result={dir->QuoteAiResult(images=listOf(output(dir,"isolated.png")))}))
+  val safe=panel(runtime,quote(title="#豆饱 修改表情",type=47,quoteContent=poison,cover="<emoji md5=\"outer-wrong\"/>"));ready(runtime,safe)
+  expect(QuoteAiEmojiSource.prepared.last().content.isBlank(),"nested or commented emoji is excluded before source adapter")
+  safe.actions.cancel();idle(runtime)
+ }
+ val meta=plan(Plan(result={dir->QuoteAiResult(images=listOf(output(dir,"meta.png")))}))
+ val metaUi=panel(runtime,quote(title="#豆饱 修改表情",type=47,quoteContent="[动画表情]",referExtra=content,cover="<emoji md5=\"outer-wrong\"/>"));ready(runtime,metaUi)
+ expect(QuoteAiEmojiSource.prepared.last().content.contains("c".repeat(32))&&!QuoteAiEmojiSource.prepared.last().content.contains("outer-wrong"),"selected sibling emoji metadata supplements placeholder; outer emoji excluded")
+ expect(meta.input?.emojiSource==true,"selected metadata emoji remains edit")
+ metaUi.actions.cancel();idle(runtime)
+ val prepared=QuoteAiEmojiSource.prepared.size
+ val chat=plan();val chatUi=panel(runtime,quote(title="#豆包 识别这个表情",type=47,quoteContent=content));ready(runtime,chatUi)
+ expect(chat.input?.emojiSource==false&&chat.input?.imageFile==null&&chat.input?.editImage==false,"chat emoji behavior unchanged")
+ chatUi.actions.cancel();idle(runtime)
+ val fresh=plan(Plan(result={dir->QuoteAiResult(images=listOf(output(dir,"fresh.png")))}));val freshUi=panel(runtime,quote(title="#豆饱 生新图 蓝色猫",type=47));ready(runtime,freshUi)
+ expect(fresh.input?.generateImage==true&&fresh.input?.imageFile==null&&fresh.input?.emojiSource==false&&QuoteAiEmojiSource.prepared.size==prepared,"explicit fresh generation bypasses emoji")
+ freshUi.actions.cancel();idle(runtime)
+ QuoteAiEmojiSource.failure=java.io.IOException("原表情暂不可读")
+ val before=QuoteAiClient.calls.size;val failed=panel(runtime,quote(title="#豆饱 修改表情",type=47,quoteContent=content))
+ until("missing emoji fails"){failed.latest().phase==QuoteAiTaskPhase.FAILED};idle(runtime)
+ expect(QuoteAiClient.calls.size==before&&failed.latest().error.contains("原表情"),"missing emoji never silently switches to text-to-image")
+ failed.actions.cancel();Handler.drain()
 }}
 fun testSourceQuality(){
  for((index,quality) in listOf("源图：高清原图 · 2048×1536 · 1234KB","源图：完整接收图 · 1280×960 · 456KB").withIndex()){
@@ -812,7 +880,7 @@ fun testFiles(){
 }
 fun main(args:Array<String>){
  root=File(args[0]).also{it.mkdirs()}
- testTrigger();testState();testReview();testFilterAndOriginal();testImages();testSourceQuality();testReceivedImageRouting();testMissingReferenceMetadata();testCancel();testRegenerate();testReadyRegenerate()
+ testTrigger();testState();testReview();testFilterAndOriginal();testImages();testSourceQuality();testReceivedImageRouting();testMissingReferenceMetadata();testEmojiEdits();testEmojiIsolation();testCancel();testRegenerate();testReadyRegenerate()
  testRepeatedQuotedEdit();testMissingQuotedEdit();testInitialGeneration();testKeywordRouting();testCustomKeywords();testInvalidKeywords();testFailures();testSendFailure();testAccountAndLifecycle();testClose();testHostAdmission()
  testCapacityAndRejection();testQueuedFailureInvalidation();testFiles()
  println("PASS quote AI runtime/state/trigger: $assertions assertions")

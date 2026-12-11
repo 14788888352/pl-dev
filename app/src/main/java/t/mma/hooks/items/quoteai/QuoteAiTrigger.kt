@@ -17,7 +17,7 @@ internal object QuoteAiTrigger {
         val title = quote.title.trimStart()
         questionAfter(title, keyword.trim())?.let { return Command(it, editImage = false, generateImage = false) }
         val question = questionAfter(title, imageKeyword.trim()) ?: return null
-        val hasImage = quote.type and 0xffff == 3
+        val hasImage = (quote.type and 0xffff) in setOf(3, 47)
         val generate = !hasImage || wantsFreshImage(question)
         return Command(question, editImage = !generate, generateImage = generate)
     }

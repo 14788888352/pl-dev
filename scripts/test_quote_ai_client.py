@@ -10,7 +10,10 @@ folder. The only host substitutes are Android Context/Storage, Android Base64
 The production client, JSON library and OkHttp/okio execute without substitutes.
 Ark cases validate JSON generations, original-image data URLs, endpoint/catalog
 normalization, legacy official-host routing, and one inference on HTTP failure;
-OpenAI multipart edits remain separately covered.
+OpenAI multipart edits remain separately covered. Sticker cases cover complete
+GIF/WebP/PNG/JPEG bytes and one strictly gated, full-size first-frame PNG fallback.
+Animated WebP decoding uses an explicit Pillow-verified Android-codec fixture;
+JVM ImageIO decodes actual GIF/PNG/JPEG and performs actual PNG encoding.
 """
 from __future__ import annotations
 
@@ -79,24 +82,47 @@ object Base64 {
     "BitmapFactory.kt": r'''package android.graphics
 import java.io.ByteArrayInputStream
 import javax.imageio.ImageIO
-class Bitmap(val width:Int,val height:Int) {
+class Bitmap(val width:Int,val height:Int,private var pixels:java.awt.image.BufferedImage?=null) {
     var isRecycled=false; private set
-    fun recycle() { isRecycled=true }
+    val allocationByteCount:Int get()=BitmapFactory.allocationOverride ?: (width*height*4)
+    init { BitmapFactory.bitmaps+=this }
+    fun recycle() { isRecycled=true;pixels?.flush();pixels=null }
     enum class Config { ARGB_8888, RGB_565 }
+    enum class CompressFormat { PNG }
+    fun compress(format:CompressFormat,quality:Int,output:java.io.OutputStream):Boolean {
+        BitmapFactory.beforeCompress?.invoke(output)
+        val image=pixels ?: return false
+        return ImageIO.write(image,"png",output)
+    }
 }
 object BitmapFactory {
     data class Decode(val width:Int,val height:Int,val sample:Int,val boundsOnly:Boolean)
     val decodes=java.util.concurrent.CopyOnWriteArrayList<Decode>()
+    val bitmaps=java.util.concurrent.CopyOnWriteArrayList<Bitmap>()
     @Volatile var beforeDecodeFile:((String,Options?)->Unit)?=null
-    fun reset() { decodes.clear();beforeDecodeFile=null }
+    @Volatile var beforeDecodeByteArray:((Options?)->Unit)?=null
+    @Volatile var beforeCompress:((java.io.OutputStream)->Unit)?=null
+    @Volatile var allocationOverride:Int?=null
+    // JVM ImageIO has no WebP codec. One explicit, Pillow-verified animated fixture
+    // supplies its actual first frame; this substitutes Android decoding, not HTTP/client logic.
+    var webpFixture:Pair<ByteArray,ByteArray>?=null
+    fun reset() { decodes.clear();bitmaps.clear();beforeDecodeFile=null;beforeDecodeByteArray=null;beforeCompress=null;allocationOverride=null }
     class Options {
         var inJustDecodeBounds=false
         var outWidth=-1; var outHeight=-1; var outMimeType:String?=null
         var inSampleSize=1; var inPreferredConfig:Bitmap.Config?=null
     }
     @JvmStatic fun decodeByteArray(data:ByteArray,offset:Int,length:Int,options:Options?=null):Bitmap? {
+        beforeDecodeByteArray?.invoke(options)
         options?.apply { outWidth=-1;outHeight=-1;outMimeType=null }
         if(offset<0 || length<=0 || offset>data.size-length) return null
+        webpFixture?.let { (encoded,firstFrame) ->
+            if(data.copyOfRange(offset,offset+length).contentEquals(encoded)) {
+                val bitmap=decodeByteArray(firstFrame,0,firstFrame.size,options)
+                options?.outMimeType="image/webp"
+                return bitmap
+            }
+        }
         return try {
             val stream=ImageIO.createImageInputStream(ByteArrayInputStream(data,offset,length)) ?: return null
             stream.use { input ->
@@ -113,7 +139,7 @@ object BitmapFactory {
                         val param=reader.defaultReadParam
                         param.setSourceSubsampling(sample,sample,0,0)
                         val decoded=reader.read(0,param) ?: return null
-                        Bitmap(decoded.width,decoded.height).also { decoded.flush() }
+                        Bitmap(decoded.width,decoded.height,decoded)
                     }
                 } finally { reader.dispose() }
             }
@@ -546,6 +572,7 @@ fun main(args:Array<String>) {
     b64=Base64.getEncoder().encodeToString(png);sourceImage=File(root,"input.png").also { it.writeBytes(png) }
     runCases(filter)
     runV2Cases(filter)
+    runEmojiCases(filter)
     expect(cases>0,"case filter matched tests")
     println("RESULT quote AI production client: $cases cases, $checks assertions, ${FAILURES.size} failures")
     if(FAILURES.isNotEmpty()) throw AssertionError(FAILURES.joinToString("\n"))
@@ -603,6 +630,7 @@ def main() -> None:
             path.write_text(text, encoding="utf-8")
             fixtures.append(path)
         fixtures.append(ROOT / "scripts/quote_ai_client_v2_fixture.kt")
+        fixtures.append(ROOT / "scripts/quote_ai_emoji_client_fixture.kt")
         sources = [SOURCE / "QuoteAiClient.kt", SOURCE / "QuoteAiModels.kt"]
         before = {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
         print("Compiling production QuoteAiClient.kt and QuoteAiModels.kt with real OkHttp/okio/org.json", flush=True)

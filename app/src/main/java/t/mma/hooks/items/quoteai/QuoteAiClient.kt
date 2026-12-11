@@ -1,5 +1,6 @@
 package t.mma.hooks.items.quoteai
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
 import okhttp3.Call
@@ -88,11 +89,11 @@ class QuoteAiClient {
                     checkCancelled()
                 }
                 val client = newClient(config) { progress("模型处理中") }
-                val request = when (connection.protocol) {
+                fun request(image: ImageData?): Request = when (connection.protocol) {
                     QuoteAiProtocols.ARK_IMAGES -> {
                         require(imageTask) { "图像协议需要生成或编辑任务" }
                         // Ark uses one JSON generations endpoint for both text-to-image and editing.
-                        // Source bytes are sent as a data URL; no edits probe or inference retry is made.
+                        // Source bytes are sent as a data URL; there is no edits capability probe.
                         val body = JSONObject().put("model", connection.model).put("prompt", prompt(input))
                         if (editImage) body.put("image", requireNotNull(image) { "改图需要引用图片" }.dataUrl())
                         jsonRequest(connection, endpoint(connection.baseUrl, "/images/generations", "/api/v3"), body)
@@ -156,7 +157,19 @@ class QuoteAiClient {
                     else -> error("所选协议暂未支持")
                 }
                 progress("连接模型")
-                val json = call(client, request)
+                // Protocol names do not establish a model's animation capability. Preserve the
+                // complete sticker first; only an explicit input-format rejection admits one PNG try.
+                val fallback = input.emojiSource && editImage && image?.mime in setOf("image/gif", "image/webp", "image/jpeg")
+                val json = try {
+                    call(client, request(image), allowImageFormatFallback = fallback)
+                } catch (_: ImageFormatRejectedException) {
+                    checkCancelled()
+                    progress("服务不支持原表情格式，正在转换同一表情首帧PNG")
+                    val compatible = emojiFirstFramePng(requireNotNull(image))
+                    checkCancelled()
+                    progress("连接模型（表情首帧PNG）")
+                    call(client, request(compatible)) // Deliberately no further format fallback.
+                }
                 validateResult(json)
                 val rawText = resultText(json).trim()
                 val textImages = if (imageTask && connection.protocol in setOf("openai_chat", "openai_responses")) {
@@ -267,8 +280,13 @@ class QuoteAiClient {
         }
     }
 
-    private fun call(client: OkHttpClient, request: Request): JSONObject = http(client, request) { response ->
+    private fun call(client: OkHttpClient, request: Request, allowImageFormatFallback: Boolean = false): JSONObject = http(client, request) { response ->
         if (!response.isSuccessful) {
+            if (allowImageFormatFallback && response.code in setOf(400, 415, 422)) {
+                val bytes = response.body?.let { bounded(it, 64 * 1024L, "接口错误响应过大") }
+                checkCancelled()
+                if (bytes != null && isImageFormatRejection(bytes)) throw ImageFormatRejectedException()
+            }
             val detail = when (response.code) {
                 401, 403 -> "密钥或访问权限错误"
                 404 -> "接口或模型不存在"
@@ -284,6 +302,70 @@ class QuoteAiClient {
         if (bytes.isEmpty()) throw QuoteAiException("模型响应为空")
         try { JSONObject(String(bytes, Charsets.UTF_8)) }
         catch (_: Exception) { throw QuoteAiException("模型响应格式错误") }
+    }
+
+    /** Inspect only structured error fields, never a success body or arbitrary HTML/text. */
+    private fun isImageFormatRejection(bytes: ByteArray): Boolean {
+        val error = try { JSONObject(String(bytes, Charsets.UTF_8)).optJSONObject("error") } catch (_: Exception) { null }
+            ?: return false
+        val fields = listOf("message", "code", "type", "param").mapNotNull { error.opt(it) as? String }
+        val text = fields.joinToString(" ").lowercase()
+        if (text.isBlank() || text.length > 4096) return false
+        // Safety/business/model/output errors are never a license to replay an inference.
+        if (Regex("policy|safety|moderation|content.?filter|quota|rate.?limit|billing|permission|auth|response[_ .-]?format|output|prompt.{0,16}format|format.{0,16}prompt|unsupported[_ .-]?model|model.{0,20}(unsupported|not supported)").containsMatchIn(text)) return false
+        val param = error.optString("param").lowercase()
+        val imageParam = Regex("^(images?|input_image|image_url)([\\[._-]|$)|inline[_-]?data").containsMatchIn(param)
+        val imageFormat = Regex("image[_ .-]*(format|mime)|image.{0,16}media[_ .-]?type|(format|mime|media[_ .-]?type).{0,24}image|image/(gif|webp|jpeg)|animated[_ .-]+(image|gif|webp)|image.{0,16}animat(ed|ion)").containsMatchIn(text)
+        val format = Regex("format|mime|media[_ .-]?type|image/(gif|webp|jpeg)|animat(ed|ion)").containsMatchIn(text)
+        val rejected = Regex("unsupported|not[ _-]+supported|does[ _-]+not[ _-]+support|only.{0,64}(support|accept)|invalid[_ .-]+image[_ .-]+format|invalid[_ .-]+(mime|media[_ .-]?type)|unrecogni[sz]ed.{0,20}format").containsMatchIn(text)
+        return (imageParam || imageFormat) && format && rejected
+    }
+
+    private class ImageFormatRejectedException : IOException()
+
+    /** Full-size first frame only: no preview input, scaling, JPEG matte or host-file mutation. */
+    private fun emojiFirstFramePng(source: ImageData): ImageData {
+        checkCancelled()
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(source.bytes, 0, source.bytes.size, bounds)
+        checkCancelled()
+        // ARGB_8888 is bounded to 16 MiB, in addition to encoded input/output limits.
+        if (bounds.outWidth !in 1..8192 || bounds.outHeight !in 1..8192 ||
+            bounds.outWidth.toLong() * bounds.outHeight > 4_194_304L) {
+            throw QuoteAiException("表情首帧尺寸过大，格式兼容转换已停止")
+        }
+        var bitmap: Bitmap? = null
+        try {
+            bitmap = BitmapFactory.decodeByteArray(source.bytes, 0, source.bytes.size,
+                BitmapFactory.Options().apply { inSampleSize = 1; inPreferredConfig = Bitmap.Config.ARGB_8888 })
+                ?: throw QuoteAiException("表情首帧解码失败")
+            checkCancelled()
+            if (bitmap.width != bounds.outWidth || bitmap.height != bounds.outHeight || bitmap.allocationByteCount > 16 * 1024 * 1024) {
+                throw QuoteAiException("表情首帧内存超过转换上限")
+            }
+            val output = object : ByteArrayOutputStream() {
+                override fun write(value: Int) {
+                    checkCancelled()
+                    if (count.toLong() + 1 > MAX_IMAGE_BYTES) throw QuoteAiException("表情PNG超过20MB")
+                    super.write(value)
+                }
+                override fun write(buffer: ByteArray, offset: Int, length: Int) {
+                    checkCancelled()
+                    if (count.toLong() + length > MAX_IMAGE_BYTES) throw QuoteAiException("表情PNG超过20MB")
+                    super.write(buffer, offset, length)
+                }
+            }
+            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) throw QuoteAiException("表情首帧PNG转换失败")
+            checkCancelled()
+            val bytes = output.toByteArray()
+            if (imageMime(bytes) != "image/png") throw QuoteAiException("表情首帧PNG校验失败")
+            checkCancelled()
+            return ImageData(bytes, "image/png")
+        } catch (_: OutOfMemoryError) {
+            throw QuoteAiException("表情首帧转换内存不足")
+        } finally {
+            bitmap?.recycle()
+        }
     }
 
     private fun validateResult(json: JSONObject) {

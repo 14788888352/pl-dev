@@ -23,7 +23,8 @@ data class QuoteAiInput(
     val quotedText: String,
     val imageFile: File? = null,
     val editImage: Boolean = false,
-    val generateImage: Boolean = false
+    val generateImage: Boolean = false,
+    val emojiSource: Boolean = false
 )
 
 data class QuoteAiResult(

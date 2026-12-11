@@ -3,7 +3,8 @@
 Public WeChat services use Java signature fixtures checked against repository
 API declarations. Kotlin and Java callers verify readable-path/normal-download,
 storage-path resolution, and image-source snapshots using K2 and javac. Host-hooking
-internals, Client, and Panel use narrow stubs; the real Panel/CompareView has a
+internals and Panel use narrow stubs; the real Client compiles against Android
+Bitmap/BitmapFactory and real OkHttp/okio. The real Panel/CompareView has a
 separate suite. No Gradle or Android execution.
 """
 from __future__ import annotations
@@ -65,7 +66,13 @@ public final class WeChatAccountApi {
 }
 """,
     "WeChatMediaApi.java": """package t.mma.hooks.api.media;
-public final class WeChatMediaApi {public WeChatImageApi images(){return null;}}
+public final class WeChatMediaApi {public WeChatImageApi images(){return null;} public WeChatEmojiApi emojis(){return null;}}
+""",
+    "WeChatEmojiApi.java": """package t.mma.hooks.api.media;
+public final class WeChatEmojiApi {
+ public String resolvePath(String emojiPathOrMd5){return null;}
+ public byte[] decodeData(String emojiPathOrMd5){return null;}
+}
 """,
     "WeChatImageApi.java": """package t.mma.hooks.api.media;
 import java.io.File;
@@ -226,7 +233,8 @@ def check_public_signatures() -> int:
             "public static WeChatLifecycleApi lifecycle()", "public static WeChatCurrentActivityApi currentActivity()",
             "public static WeChatChatPageApi chatPage()", "public WeChatMessageChangeApi changes()", "public WeChatMessageStoreApi store()", "public WeChatMessageApi sender()"],
         "hooks/api/contact/WeChatAccountApi.java": ["public static final int FIELD_WXID = 2", "public String getSelfProfileField(int fieldCode)", "public String selfWxId()"],
-        "hooks/api/media/WeChatMediaApi.java": ["public WeChatImageApi images()"],
+        "hooks/api/media/WeChatMediaApi.java": ["public WeChatImageApi images()", "public WeChatEmojiApi emojis()"],
+        "hooks/api/media/WeChatEmojiApi.java": ["public String resolvePath(String emojiPathOrMd5)", "public byte[] decodeData(String emojiPathOrMd5)"],
         "hooks/api/media/WeChatImageApi.java": [
             "public interface DownloadCallback", "void onSuccess(File file)", "void onError(String message)",
             "public synchronized boolean installNativeDownload(FeatureContext context)",
@@ -297,15 +305,15 @@ def sdk_path() -> Path:
 def main() -> None:
     sources = [ROOT / path for path in (
         "hooks/items/quoteai/QuoteAiFeature.kt", "hooks/items/quoteai/QuoteAiRuntime.kt",
-        "hooks/items/quoteai/QuoteAiTrigger.kt", "hooks/items/quoteai/QuoteAiTaskState.kt",
-        "hooks/items/quoteai/QuoteAiImageSource.kt", "hooks/items/quoteai/QuoteAiModels.kt",
+        "hooks/items/quoteai/QuoteAiTrigger.kt", "hooks/items/quoteai/QuoteAiTaskState.kt", "hooks/items/quoteai/QuoteAiClient.kt",
+        "hooks/items/quoteai/QuoteAiImageSource.kt", "hooks/items/quoteai/QuoteAiEmojiSource.kt", "hooks/items/quoteai/QuoteAiModels.kt",
         "hooks/items/quoteai/QuoteAiSettingsProvider.kt", "hooks/api/model/WeChatMessage.kt",
         "hooks/api/model/WeChatMessageTypes.kt", "hooks/api/model/DatabaseChange.kt",
         "ui/FeatureSettingsProvider.kt", "ui/SimpleFeatureSettingsProvider.kt", "event/Events.kt", "event/EventHandler.kt",
     )]
     api_paths = [ROOT / "hooks/api" / section / name for section, name in (
         ("core", "WeChatApis.java"), ("contact", "WeChatAccountApi.java"), ("media", "WeChatMediaApi.java"),
-        ("media", "WeChatImageApi.java"), ("message", "WeChatMessageApi.java"), ("message", "WeChatMessageStoreApi.java"),
+        ("media", "WeChatImageApi.java"), ("media", "WeChatEmojiApi.java"), ("message", "WeChatMessageApi.java"), ("message", "WeChatMessageStoreApi.java"),
         ("message", "WeChatMessageChangeApi.java"), ("runtime", "WeChatDatabaseApi.java"),
         ("ui", "WeChatLifecycleApi.java"), ("ui", "WeChatCurrentActivityApi.java"), ("ui", "WeChatChatPageApi.java"),
     )] + [ROOT / "hooks/core" / name for name in ("DexInstallScheduler.kt", "BaseFeature.kt")]
@@ -316,6 +324,8 @@ def main() -> None:
     try:
         signatures = check_public_signatures()
         java, lib, std = compiler_tools()
+        client_helpers = runpy.run_path(str(Path(__file__).with_name("test_quote_ai_client.py")))
+        _, _, client_deps = client_helpers["toolchain"]()
         javac = Path(shutil.which(java) or java).with_name("javac.exe" if os.name == "nt" else "javac")
         assert javac.is_file(), f"A JDK with javac is required alongside {java}"
         android = sdk_path()
@@ -325,10 +335,11 @@ def main() -> None:
             output = temp / "out"
             output.mkdir()
             fixtures = JAVA_FIXTURES | KOTLIN_FIXTURES
+            fixtures.pop("Client.kt")  # The real client now typechecks Android PNG compatibility APIs.
             for name, content in fixtures.items():
                 (temp / name).write_text(content, encoding="utf-8")
             arguments = ["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-Werror", "-nowarn",
-                         "-classpath", os.pathsep.join(map(str, [std, android])), "-d", str(output),
+                         "-classpath", os.pathsep.join(map(str, [std, android, *client_deps])), "-d", str(output),
                          *map(str, sources + [temp / name for name in fixtures])]
             argfile = temp / "compile.args"
             argfile.write_text("\n".join('"' + arg.replace("\\", "/").replace('"', '\\"') + '"' for arg in arguments), encoding="utf-8")
@@ -346,12 +357,12 @@ def main() -> None:
                 assert (output / "t/mma/hooks/items/quoteai/sdkfixture" / f"{name}.class").is_file(), name
             assert (output / "t/mma/hooks/api/media/WeChatImageApi$ImageSourceInfo.class").is_file()
             classes = ("QuoteAiFeature", "QuoteAiRuntime", "QuoteAiTrigger", "QuoteAiImageSource", "QuoteAiSettings",
-                       "QuoteAiTaskState", "QuoteAiTaskSnapshot", "QuoteAiTaskPhase")
+                       "QuoteAiTaskState", "QuoteAiTaskSnapshot", "QuoteAiTaskPhase", "QuoteAiEmojiSource", "QuoteAiClient")
             for name in classes:
                 assert (output / "t/mma/hooks/items/quoteai" / f"{name}.class").is_file(), name
-        print(f"PASS quote-AI SDK typecheck: real android-36, Feature/Runtime/TaskState/Trigger/ImageSource/Models; {signatures} public signature checks, {len(classes)} production class outputs")
+        print(f"PASS quote-AI SDK typecheck: real android-36, Feature/Runtime/TaskState/Trigger/ImageSource/EmojiSource/Client/Models; {signatures} public signature checks, {len(classes)} production class outputs")
         print("PASS image API Java/Kotlin call fixtures: resolveReadableImagePath(String):String, resolveImageStoragePath(String):String, downloadNormalForMessage(WeChatMessage):boolean, imageSourceInfoForMessage(WeChatMessage):ImageSourceInfo + 6 public final String fields; K2 + javac --release 17")
-        print("Boundary: host-hooking/API/Client/Panel implementations use narrow signature fixtures; real Panel/CompareView has a separate suite; no Android/image/device execution, Gradle, or R8")
+        print("Boundary: host-hooking/API/Panel implementations use narrow signature fixtures; Client uses real Android/OkHttp/okio APIs; real Panel/CompareView has a separate suite; no Android/image/device execution, Gradle, or R8")
     finally:
         after = hashes()
         changed = [name for name in before if before[name] != after[name]]
