@@ -171,7 +171,7 @@ data class Page(val members:List<Member>,val selected:List<Member>,val loading:B
 class Composition {
  val slots=mutableListOf<Any?>();var cursor=0;var dirty=true;var disposed=false
  val jobs=mutableListOf<Job>();val buttons=mutableListOf<Button>();val texts=mutableListOf<String>()
- var page:Page?=null;var field:Field?=null;var dismiss:(()->Unit)?=null;var back:(()->Unit)?=null
+ var page:Page?=null;var field:Field?=null;var dismiss:(()->Unit)?=null;var back:(()->Unit)?=null;var title=""
  var failure=""
  fun newScope():CoroutineScope {val job=Job(!disposed);jobs+=job;Compositions.bind(job,this);return CoroutineScope(this,job)}
  fun draw(render:()->Unit){if(disposed)return;cursor=0;dirty=false;buttons.clear();texts.clear();page=null;field=null;failure="";Compositions.current=this;render()}
@@ -212,7 +212,7 @@ fun MemberPage(members:List<Member>,selected:List<Member>,loading:Boolean,failed
  Compositions.current.page=Page(members,selected,loading,failed,error,confirmText,confirmEnabled,onToggle,onAll,onConfirm,onBack)
 }
 class MentionDialogAnchor(val activity:android.app.Activity)
-fun AnchoredMentionDialog(activity:android.app.Activity,anchor:MentionDialogAnchor,title:String,onDismissRequest:()->Unit,content:()->Unit){Compositions.current.dismiss=onDismissRequest;content()}
+fun AnchoredMentionDialog(activity:android.app.Activity,anchor:MentionDialogAnchor,title:String,onDismissRequest:()->Unit,content:()->Unit){Compositions.current.title=title;Compositions.current.dismiss=onDismissRequest;content()}
 object NavigationEventInfo {object None}
 fun rememberNavigationEventState(currentInfo:Any)=Any()
 fun NavigationBackHandler(state:Any,isBackEnabled:Boolean,onBackCompleted:()->Unit){Compositions.current.back=onBackCompleted}
@@ -229,7 +229,8 @@ private fun ids(members:List<Member>)=members.map{it.id}
 private val alice=Member("alice","群内新Alice","new-avatar","new-backup")
 private val bob=Member("bob","群内新Bob","bob-avatar","bob-backup")
 private val seed=listOf(Member("bob","placeholder","stale-avatar"),Member("gone","left"))
-private class Screen(val emoji:Boolean=false,val initial:List<Member> = seed,val account:String="self",val room:String="room@chatroom") {
+private class Screen(val emoji:Boolean=false,val initial:List<Member> = seed,val account:String="self",val room:String="room@chatroom",
+ val memoryKind:String="anonymous",val composerTitle:String="匿名艾特") {
  val state=Composition();val activity=Activity();var valid=true;var loadFails=false;var roster=listOf(alice,bob);var rosterLoads=0
  val sent=mutableListOf<Pair<String,List<Member>>>();val selected=mutableListOf<List<Member>>();val events=mutableListOf<String>()
  var sendResult=true;var sendThrows=false;var closes=0;var disposeOnClose=true
@@ -237,7 +238,7 @@ private class Screen(val emoji:Boolean=false,val initial:List<Member> = seed,val
  fun close(){check(Tasks.lane=="MAIN");closes++;events+="close";if(disposeOnClose)state.dispose()}
  fun draw(){state.draw {
   if(emoji)Production.renderMembers(activity,initial,::load,{valid},{members->events+="callback";selected+=members.toList()},::close,account,room)
-  else Production.renderComposer(activity,initial,::load,{valid},{text,members->check(Tasks.lane=="MAIN");if(sendThrows)error("send");events+="send";sent+=text to members.toList();sendResult},::close,account,room)
+  else Production.renderComposer(activity,initial,::load,{valid},{text,members->check(Tasks.lane=="MAIN");if(sendThrows)error("send");events+="send";sent+=text to members.toList();sendResult},::close,account,room,memoryKind,composerTitle)
  }}
  fun open(){draw();check(rosterLoads==0);Tasks.settle();draw()}
  fun button(label:String)=state.buttons.single{it.text==label}
@@ -247,6 +248,25 @@ private class Screen(val emoji:Boolean=false,val initial:List<Member> = seed,val
  fun finishIo(){Tasks.settle();draw()}
 }
 fun main(){
+ scenario("text-hidden Composer reuses member selection and persists all three memory paths in its captured kind") {
+  Memory.remembered=listOf("alice");val s=Screen(memoryKind="text_hidden",composerTitle="文本隐藏艾特");s.open()
+  check(Memory.loads.single().kind=="text_hidden"&&Memory.loads.single().account=="self"&&Memory.loads.single().room=="room@chatroom")
+  check(s.state.title=="文本隐藏艾特"&&s.state.texts.contains("可留空，仅文本隐藏艾特已选成员"))
+  s.choose();check(s.state.title=="选择群成员"&&s.page().selected.single()===alice)
+  check(ids(s.page().members)==listOf("alice","bob"));s.page().toggle(bob);s.draw();s.page().confirm();s.finishIo()
+  check(Memory.saves.single().kind=="text_hidden"&&Memory.saves.single().ids==listOf("alice","bob"))
+  check(s.state.title=="文本隐藏艾特");s.edit("  文本正文<&>\r\n尾部  ");s.button("发送").click();s.finishIo()
+  check(Memory.saves.size==2&&Memory.saves.all{it.kind=="text_hidden"&&it.account=="self"&&it.room=="room@chatroom"&&it.application})
+  check(s.sent.single().first=="  文本正文<&>\r\n尾部  "&&ids(s.sent.single().second)==listOf("alice","bob")&&s.closes==1)
+ }
+ scenario("text-hidden empty selection, cancel and failed save retain shared Composer semantics") {
+  Memory.remembered=emptyList();val empty=Screen(memoryKind="text_hidden",composerTitle="文本隐藏艾特");empty.open()
+  empty.button("发送").click();empty.finishIo();check(empty.sent.isEmpty()&&Memory.saves.isEmpty())
+  empty.choose();empty.page().toggle(alice);empty.draw();empty.page().back();empty.draw();empty.close();check(Memory.saves.isEmpty())
+  Memory.reset();Memory.saveResult=false;val retry=Screen(memoryKind="text_hidden",composerTitle="文本隐藏艾特");retry.open()
+  retry.button("发送").click();retry.finishIo();check(Memory.saves.single().kind=="text_hidden")
+  check(retry.sent.single().first==""&&retry.sent.single().second.single()===bob&&Notices.texts.size==1&&retry.closes==1)
+ }
  scenario("real Composer null memory restores only current avatar seed and fresh roster profile") {
   val s=Screen();s.open();check(s.rosterLoads==1&&Memory.loads.single().kind=="anonymous")
   check(Memory.loads.single().account=="self"&&Memory.loads.single().room=="room@chatroom")
@@ -421,8 +441,9 @@ fun main(){
 
 WRAPPERS = '''
     fun renderComposer(activity:Activity,initial:List<Member>,load:()->List<Member>,valid:()->Boolean,
-        send:(String,List<Member>)->Boolean,close:()->Unit,account:String,room:String) =
-        Composer(activity,initial,load,valid,send,close,account,room,MentionDialogAnchor(activity))
+        send:(String,List<Member>)->Boolean,close:()->Unit,account:String,room:String,
+        memoryKind:String="anonymous",composerTitle:String="匿名艾特") =
+        Composer(activity,initial,load,valid,send,close,account,room,memoryKind,composerTitle,MentionDialogAnchor(activity))
     fun renderMembers(activity:Activity,initial:List<Member>,load:()->List<Member>,valid:()->Boolean,
         selected:(List<Member>)->Unit,close:()->Unit,account:String,room:String) =
         MemberDialog(activity,initial,load,valid,"发送",selected,close,account,room,MentionDialogAnchor(activity))

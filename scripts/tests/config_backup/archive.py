@@ -80,6 +80,7 @@ class FastKV(val name:String):SharedPreferences {
 import android.content.Context
 import android.net.Uri
 import t.mma.preferences.HchatStorage as Store
+import t.mma.hooks.items.mentionextension.MentionSelectionMemory as Memory
 import io.fastkv.FastKV
 import java.io.File
 import java.util.zip.*
@@ -120,19 +121,64 @@ fun main(args:Array<String>){
  val allConfig=Store.preferences(allContext,"Hchat_mention_all_config")
  val hiddenConfig=Store.preferences(allContext,"Hchat_hidden_at_config")
  Store.runtimePreferences(allContext,"Hchat_mention_all_runtime").edit().putString("members","not-user-config").commit()
- for (allOn in listOf(false,true)) for (hiddenOn in listOf(false,true)) {
+ for (allOn in listOf(false,true)) for (hiddenOn in listOf(false,true)) for (textOn in listOf(false,true)) {
   allConfig.edit().putBoolean("enable",allOn).putString("command",if(allOn) "#notify" else "#aa").commit()
-  hiddenConfig.edit().putBoolean("enable",hiddenOn).commit()
-  val allZip=File(base,"mention-all-$allOn-$hiddenOn.zip")
-  check(HchatConfigBackup.exportToUri(allContext,Uri(allZip)).items==3)
+  hiddenConfig.edit().putBoolean("enable",hiddenOn).putBoolean("text_enable",textOn).commit()
+  val allZip=File(base,"mention-all-$allOn-$hiddenOn-$textOn.zip")
+  check(HchatConfigBackup.exportToUri(allContext,Uri(allZip)).items==4)
   HchatConfigBackup.importFromUri(allRestored,Uri(allZip))
   val allResult=Store.preferences(allRestored,"Hchat_mention_all_config")
   check(allResult.getBoolean("enable",!allOn)==allOn)
   check(allResult.getString("command","")==if(allOn) "#notify" else "#aa")
   check(Store.preferences(allRestored,"Hchat_hidden_at_config").getBoolean("enable",!hiddenOn)==hiddenOn)
+  check(Store.preferences(allRestored,"Hchat_hidden_at_config").getBoolean("text_enable",!textOn)==textOn)
   check("Hchat_mention_all_runtime" !in Store.backupPreferenceNames(allContext))
  }
- println("PASS mention-all: all four independent switch combinations and custom/default command archive round trip; runtime excluded")
+ println("PASS mention settings: all eight all/hidden/text switch combinations and custom/default command archive round trip; runtime excluded")
+ // Both picker histories are ordinary user stores, discovered by production HchatStorage.
+ val memoryContext=Context(File(base,"mention-memory"),"com.mention.memory")
+ val memoryOut=Context(File(base,"mention-memory-out"),"com.mention.memory.out")
+ val legacyMemoryName="Hchat_mention_selection_memory"
+ val textMemoryName="Hchat_text_hidden_selection_memory"
+ val memoryKey="selections_v1"
+ check(Memory.save(memoryContext,"anonymous","self","room@chatroom",listOf("anonymous-person")))
+ check(Memory.save(memoryContext,"emoji","self","room@chatroom",emptyList()))
+ val legacyMemory=Store.preferences(memoryContext,legacyMemoryName).getString(memoryKey,null)!!
+ check(Memory.save(memoryContext,"text_hidden","self","room@chatroom",listOf("text-person","text-person@openim")))
+ val textMemory=Store.preferences(memoryContext,textMemoryName).getString(memoryKey,null)!!
+ check(Store.preferences(memoryContext,legacyMemoryName).getString(memoryKey,null)==legacyMemory)
+ check(Store.backupPreferenceNames(memoryContext)==setOf(legacyMemoryName,textMemoryName))
+ val memoryZip=File(base,"mention-memory.zip")
+ val memoryExport=HchatConfigBackup.exportToUri(memoryContext,Uri(memoryZip))
+ check(memoryExport.stores==2&&memoryExport.items==2&&memoryExport.resources==0)
+ ZipFile(memoryZip).use { zip ->
+  val manifest=JSONObject(zip.getInputStream(zip.getEntry("config.json")).bufferedReader().readText())
+  val archived=manifest.getJSONObject("prefs")
+  check(archived.length()==2)
+  for((name,raw)in listOf(legacyMemoryName to legacyMemory,textMemoryName to textMemory)) {
+   val entry=archived.getJSONObject(name).getJSONObject(memoryKey)
+   check(entry.getString("type")=="string"&&entry.getString("value")==raw)
+  }
+ }
+ val memoryImport=HchatConfigBackup.importFromUri(memoryOut,Uri(memoryZip))
+ check(memoryImport.stores==2&&memoryImport.items==2)
+ check(Store.preferences(memoryOut,legacyMemoryName).getString(memoryKey,null)==legacyMemory)
+ check(Store.preferences(memoryOut,textMemoryName).getString(memoryKey,null)==textMemory)
+ check(Memory.load(memoryOut,"anonymous","self","room@chatroom")==listOf("anonymous-person"))
+ check(Memory.load(memoryOut,"emoji","self","room@chatroom")==emptyList<String>())
+ check(Memory.load(memoryOut,"text_hidden","self","room@chatroom")==listOf("text-person","text-person@openim"))
+ check(Memory.load(memoryOut,"text_hidden","other","room@chatroom")==null)
+ check(Memory.load(memoryOut,"text_hidden","self","other@chatroom")==null)
+ val memoryReturnZip=File(base,"mention-memory-return.zip")
+ check(HchatConfigBackup.exportToUri(memoryOut,Uri(memoryReturnZip)).stores==2)
+ val memoryReturned=Context(File(base,"mention-memory-returned"),"com.mention.memory.returned")
+ HchatConfigBackup.importFromUri(memoryReturned,Uri(memoryReturnZip))
+ check(Store.preferences(memoryReturned,legacyMemoryName).getString(memoryKey,null)==legacyMemory)
+ check(Store.preferences(memoryReturned,textMemoryName).getString(memoryKey,null)==textMemory)
+ check(Memory.load(memoryReturned,"anonymous","self","room@chatroom")==listOf("anonymous-person"))
+ check(Memory.load(memoryReturned,"emoji","self","room@chatroom")==emptyList<String>())
+ check(Memory.load(memoryReturned,"text_hidden","self","room@chatroom")==listOf("text-person","text-person@openim"))
+ println("PASS mention selection memory: production Memory + HchatStorage auto-discovers both isolated stores; exact selections_v1 bytes, anonymous/emoji/text IDs and explicit empty survive two ZIP round trips")
  // Message menu layout values use the existing automatically discovered config store.
  val menu=Context(File(base,"menu"),"com.menu")
  val menuOut=Context(File(base,"menu-out"),"com.menu.out")
@@ -525,7 +571,7 @@ with tempfile.TemporaryDirectory() as td:
  p=Path(td)
  for n,s in sources.items():(p/n).write_text(s)
  jar=p/'test.jar'
- production=[repo/'app/src/main/java/t/mma/hooks/items/mentionextension/AvatarMentionSettings.kt',repo/'app/src/main/java/t/mma/hooks/items/automerge/AutoMergeSettings.kt',repo/'app/src/main/java/t/mma/preferences/HchatStorage.kt',repo/'app/src/main/java/t/mma/preferences/ConversationGroupingExclusion.kt',repo/'app/src/main/java/t/mma/ui/miuix/HchatConfigBackup.kt']
+ production=[repo/'app/src/main/java/t/mma/hooks/items/mentionextension/MentionSelectionMemory.kt',repo/'app/src/main/java/t/mma/hooks/items/mentionextension/AvatarMentionSettings.kt',repo/'app/src/main/java/t/mma/hooks/items/automerge/AutoMergeSettings.kt',repo/'app/src/main/java/t/mma/preferences/HchatStorage.kt',repo/'app/src/main/java/t/mma/preferences/ConversationGroupingExclusion.kt',repo/'app/src/main/java/t/mma/ui/miuix/HchatConfigBackup.kt']
  if os.name == 'nt':
   # Android production uses POSIX paths; adapt separators in a temporary JVM copy.
   # Archive validation and transaction code remain otherwise unchanged.

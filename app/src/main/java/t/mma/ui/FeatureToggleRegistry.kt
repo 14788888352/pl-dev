@@ -126,6 +126,7 @@ object FeatureToggleRegistry {
                 string(context, "Hchat_custom_bottom_bar_config", "custom_bottom_bar_style") == "floating"
             "mention_extension" -> boolean(context, t.mma.hooks.items.mentionall.MentionAllSettings.PREFS, t.mma.hooks.items.mentionall.MentionAllSettings.ENABLE) ||
                 boolean(context, "Hchat_hidden_at_config", "enable") ||
+                boolean(context, "Hchat_hidden_at_config", "text_enable") ||
                 boolean(context, "Hchat_emoji_at_config", "enable") ||
                 boolean(context, "Hchat_mention_highlight_config", "mention_highlight_enable") ||
                 t.mma.hooks.items.mentionextension.MentionNoticeSettings.enabled(context) ||

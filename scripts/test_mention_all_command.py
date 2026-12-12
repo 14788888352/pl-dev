@@ -1,9 +1,9 @@
 """Compile production mention-all policy and test command/member boundaries; no Gradle/device sends."""
 from pathlib import Path
-import subprocess, tempfile
+import os, subprocess, tempfile
 
 root = Path(__file__).resolve().parents[1]
-libs = Path('/tmp/pl-kotlin-libs')
+libs = Path(os.environ.get('KOTLIN_LIB_DIR', '/tmp/pl-kotlin-libs'))
 stdlib = next(libs.glob('kotlin-stdlib-[0-9]*.jar'))
 fixtures = {
     'Android.kt': 'package android.content\nopen class Context\n',
@@ -35,8 +35,8 @@ with tempfile.TemporaryDirectory() as td:
     jar = tmp / 'test.jar'
     command = root / 'app/src/main/java/t/mma/hooks/items/mentionall/MentionAllCommand.kt'
     settings = root / 'app/src/main/java/t/mma/hooks/items/mentionall/MentionAllSettings.kt'
-    subprocess.run(['java', '-Xmx256m', '-cp', ':'.join(map(str, libs.glob('*.jar'))),
+    subprocess.run(['java', '-Xmx256m', '-cp', os.pathsep.join(map(str, libs.glob('*.jar'))),
                     'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-nowarn', '-no-stdlib', '-no-reflect',
                     '-classpath', str(stdlib), '-d', str(jar), str(settings), str(command),
                     str(tmp/'Android.kt'), str(tmp/'Storage.kt'), str(tmp/'Test.kt')], check=True, timeout=60)
-    subprocess.run(['java', '-cp', f'{jar}:{stdlib}', 't.mma.hooks.items.mentionall.TestKt'], check=True, timeout=20)
+    subprocess.run(['java', '-cp', os.pathsep.join(map(str, (jar, stdlib))), 't.mma.hooks.items.mentionall.TestKt'], check=True, timeout=20)

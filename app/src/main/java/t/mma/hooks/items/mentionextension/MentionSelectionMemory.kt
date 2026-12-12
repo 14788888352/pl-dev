@@ -8,6 +8,11 @@ import java.security.MessageDigest
 /** Bounded, ID-only picker history. Current membership/self filtering belongs to the picker. */
 internal object MentionSelectionMemory {
     private const val PREFS = "Hchat_mention_selection_memory"
+    private const val TEXT_PREFS = "Hchat_text_hidden_selection_memory"
+
+    // Separate capacity and recovery: text mode must never evict or rebuild legacy picker history.
+    private fun preferences(context: Context, kind: String) =
+        HchatStorage.preferences(context, if (kind == "text_hidden") TEXT_PREFS else PREFS)
     private const val KEY = "selections_v1"
     private const val MAX_SCOPES = 64
     private const val MAX_USERS = 499
@@ -22,7 +27,7 @@ internal object MentionSelectionMemory {
         id !in excluded && userPattern.matches(id)
 
     private fun validScope(kind: String, account: String, talker: String): Boolean =
-        (kind == "anonymous" || kind == "emoji") && validUser(account) &&
+        (kind == "anonymous" || kind == "text_hidden" || kind == "emoji") && validUser(account) &&
             talker.length in 10..MAX_ID_LENGTH && roomPattern.matches(talker)
 
     /** Length-prefix every component before hashing; no ambiguous concatenation or raw scope keys. */
@@ -75,7 +80,7 @@ internal object MentionSelectionMemory {
     fun load(context: Context, kind: String, account: String, talker: String): List<String>? {
         if (!validScope(kind, account, talker)) return null
         return try {
-            val scopes = decode(HchatStorage.preferences(context, PREFS).getString(KEY, null))
+            val scopes = decode(preferences(context, kind).getString(KEY, null))
             scopes[scopeKey(kind, account, talker)]?.toList()
         } catch (_: Throwable) { report("读取失败"); null }
     }
@@ -87,7 +92,7 @@ internal object MentionSelectionMemory {
         return try {
             val selected = users.toList()
             if (selected.size > MAX_USERS || selected.any { !validUser(it) } || selected.distinct().size != selected.size) return false
-            val prefs = HchatStorage.preferences(context, PREFS)
+            val prefs = preferences(context, kind)
             val raw = prefs.getString(KEY, null)
             val scopes = try { decode(raw) }
                 catch (_: Throwable) { report("旧记录损坏，重建记忆"); linkedMapOf() }

@@ -31,7 +31,8 @@ internal class HiddenAtComposerRuntime(private val context: FeatureContext, priv
         val installed: View.OnLongClickListener)
     private val bindings = WeakHashMap<View, Binding>()
     @Volatile private var alive = true
-    @Volatile private var enabled = prefs.getBoolean(HiddenAtSettings.ENABLE, false)
+    @Volatile private var mode = HiddenAtSettings.mode(prefs)
+    private val enabled: Boolean get() = mode != 0
     @Volatile private var generation = 0
     private var listening = false
     private var lifecycleRegistered = false
@@ -41,9 +42,16 @@ internal class HiddenAtComposerRuntime(private val context: FeatureContext, priv
     private var session: Any? = null
     private var host = WeakReference<Activity>(null)
     private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (alive && (key == null || key == HiddenAtSettings.ENABLE)) {
-            enabled = prefs.getBoolean(HiddenAtSettings.ENABLE, false)
-            if (enabled) schedule() else stop()
+        synchronized(this) {
+            if (alive && (key == null || key == HiddenAtSettings.ENABLE || key == HiddenAtSettings.TEXT_ENABLE)) {
+                val next = HiddenAtSettings.mode(prefs)
+                if (mode != next) {
+                    mode = next
+                    // A carrier switch invalidates the previous dialog, callback and avatar binding generation.
+                    stop()
+                    if (enabled) schedule()
+                }
+            }
         }
     }
     private val lifecycle = object : Application.ActivityLifecycleCallbacks {
@@ -127,9 +135,11 @@ internal class HiddenAtComposerRuntime(private val context: FeatureContext, priv
         val self = WeChatApis.contact().account()?.selfWxId().orEmpty()
         if (self.isBlank()) return false
         val epoch = generation
+        val selectedMode = mode
         val token = Any()
         var submitted = false
-        fun valid() = session === token && !submitted && alive && enabled && epoch == generation && !activity.isFinishing && !activity.isDestroyed &&
+        fun valid() = session === token && !submitted && alive && enabled && mode == selectedMode &&
+            HiddenAtSettings.mode(prefs) == selectedMode && epoch == generation && !activity.isFinishing && !activity.isDestroyed &&
             WeChatApis.chatPage()?.currentTalker() == talker && WeChatApis.contact().account()?.selfWxId() == self
         val initial = if (MentionMemberDirectory.validId(member, self))
             listOf(MentionSelectionDialogs.Member(member, member)) else emptyList()
@@ -140,13 +150,15 @@ internal class HiddenAtComposerRuntime(private val context: FeatureContext, priv
             dialog = MentionSelectionDialogs.showComposer(activity, initial,
                 loadMembers = { MentionMemberDirectory.load(talker) }, isValid = { valid() },
                 onSend = { text, members ->
-                    val sent = valid() && sender.sendSelected(talker, text, members.map { it.id })
+                    val sent = valid() && sender.sendSelected(talker, text, members.map { it.id }, textCard = selectedMode == 1)
                     if (sent) submitted = true
                     Toast.makeText(activity, if (sent) "已提交发送" else "发送条件已变化，请确认当前群聊和功能开关", Toast.LENGTH_SHORT).show()
                     sent
                 }, onDismiss = {
                     if (session === token) { session = null; dialog = null; dialogEpoch = -1; host.clear() }
-                }, memoryAccount = self, memoryTalker = talker)
+                }, memoryAccount = self, memoryTalker = talker,
+                memoryKind = if (selectedMode == 1) "text_hidden" else "anonymous",
+                composerTitle = if (selectedMode == 1) "文本隐藏艾特" else "匿名艾特")
             dialog?.isShowing() == true
         } catch (error: Throwable) {
             if (session === token) { session = null; dialog = null; dialogEpoch = -1; host.clear() }
@@ -178,7 +190,7 @@ internal class HiddenAtComposerRuntime(private val context: FeatureContext, priv
     }
     @Synchronized fun destroy() {
         if (!alive) return
-        alive = false; enabled = false
+        alive = false; mode = 0
         if (listening) {
             listening = false
             runCatching { prefs.unregisterOnSharedPreferenceChangeListener(listener) }

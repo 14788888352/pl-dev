@@ -47,8 +47,15 @@ internal object HiddenAtText {
         if (removed < count) return null
         return Match(out.toString().ifBlank { "\u200B" }, removed, exact)
     }
-    fun xml(title: String, source: String): String =
-        "<msg><appmsg><title>${title.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")}</title><type>57</type></appmsg>$source</msg>"
+    fun xml(title: String, source: String, appType: Int = 57): String {
+        require(appType == 57 || appType == 1)
+        val text = title.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        return if (appType == 1) {
+            // AppMsg type 1 is a text card, NOT a database type-1 plain text message.
+            "<msg><appmsg appid=\"\" sdkver=\"0\"><title>$text</title><des>$text</des>" +
+                "<action>view</action><type>1</type><content>$text</content></appmsg>$source</msg>"
+        } else "<msg><appmsg><title>$text</title><type>57</type></appmsg>$source</msg>"
+    }
     fun clean(content: String, count: Int): String? = match(content, count)?.text
     private fun emailChar(c: Char) = c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c in "._%+-"
     private fun emailAt(content: String, at: Int, token: String): Boolean =

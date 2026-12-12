@@ -1,6 +1,7 @@
 package t.mma.ui.miuix
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -19,6 +21,7 @@ import t.mma.hooks.items.mentionhighlight.MentionHighlightSettings
 import t.mma.hooks.items.mentionall.MentionAllSettings
 import t.mma.hooks.items.mentionall.MentionAllCommand
 import t.mma.hooks.items.mentionextension.AvatarMentionSettings
+import t.mma.hooks.items.hiddenat.HiddenAtSettings
 import t.mma.preferences.HchatStorage
 import t.mma.ui.FeatureSettingsProvider
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
@@ -41,9 +44,29 @@ internal fun MentionExtensionMiuixPage(
     var allCommand by remember { mutableStateOf(allPrefs.getString(
         MentionAllSettings.COMMAND, MentionAllSettings.DEFAULT_COMMAND
     ) ?: MentionAllSettings.DEFAULT_COMMAND) }
-    val hiddenPrefs = remember { t.mma.hooks.items.hiddenat.HiddenAtSettings.preferences(context) }
+    val hiddenPrefs = remember(context) { HiddenAtSettings.preferences(context) }
     val emojiPrefs = remember { t.mma.hooks.items.emojiat.EmojiAtSettings.preferences(context) }
-    var hidden by remember { mutableStateOf(hiddenPrefs.getBoolean(t.mma.hooks.items.hiddenat.HiddenAtSettings.ENABLE, false)) }
+    var hidden by remember(hiddenPrefs) { mutableStateOf(HiddenAtSettings.mode(hiddenPrefs) == 57) }
+    var textHidden by remember(hiddenPrefs) { mutableStateOf(HiddenAtSettings.textEnabled(hiddenPrefs)) }
+    fun refreshHiddenModes() {
+        val mode = HiddenAtSettings.mode(hiddenPrefs)
+        hidden = mode == 57
+        textHidden = mode == 1
+    }
+    DisposableEffect(hiddenPrefs) {
+        var disposed = false
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (!disposed && (key == null || key == HiddenAtSettings.ENABLE || key == HiddenAtSettings.TEXT_ENABLE)) {
+                refreshHiddenModes()
+            }
+        }
+        hiddenPrefs.registerOnSharedPreferenceChangeListener(listener)
+        refreshHiddenModes()
+        onDispose {
+            disposed = true
+            hiddenPrefs.unregisterOnSharedPreferenceChangeListener(listener)
+        }
+    }
     var emoji by remember { mutableStateOf(emojiPrefs.getBoolean(t.mma.hooks.items.emojiat.EmojiAtSettings.ENABLE, false)) }
     var highlight by remember { mutableStateOf(sp.getBoolean(MentionHighlightSettings.KEY_ENABLE, false)) }
     val noticePrefs = remember { HchatStorage.preferences(context, t.mma.hooks.items.mentionextension.MentionNoticeSettings.PREFS) }
@@ -106,9 +129,15 @@ internal fun MentionExtensionMiuixPage(
                 } }
             }
             item { SettingsCard {
-                SwitchRow(hidden, "隐藏艾特", "") {
-                    hidden = it
-                    hiddenPrefs.edit().putBoolean(t.mma.hooks.items.hiddenat.HiddenAtSettings.ENABLE, it).apply()
+                SwitchRow(hidden, "隐藏艾特", "与“文本隐藏艾特”互斥，开启后自动关闭文本隐藏艾特") {
+                    HiddenAtSettings.setEnabled(context, textCard = false, enabled = it)
+                    refreshHiddenModes()
+                }
+            } }
+            item { SettingsCard {
+                SwitchRow(textHidden, "文本隐藏艾特", "与“隐藏艾特”互斥，开启后自动关闭隐藏艾特") {
+                    HiddenAtSettings.setEnabled(context, textCard = true, enabled = it)
+                    refreshHiddenModes()
                 }
             } }
             item { SettingsCard {

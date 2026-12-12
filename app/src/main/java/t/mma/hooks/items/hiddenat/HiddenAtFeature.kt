@@ -16,7 +16,26 @@ object HiddenAtSettings {
     const val ID = "hidden_at"
     const val PREFS = "Hchat_hidden_at_config"
     const val ENABLE = "enable"
+    const val TEXT_ENABLE = "text_enable"
     fun preferences(c: Context) = HchatStorage.preferences(c, PREFS)
+    /** FastKV puts take effect immediately: clear the other mode BEFORE enabling this one. */
+    fun setEnabled(c: Context, textCard: Boolean, enabled: Boolean) {
+        val prefs = preferences(c)
+        synchronized(prefs) {
+            val editor = prefs.edit()
+            if (enabled) editor.putBoolean(if (textCard) ENABLE else TEXT_ENABLE, false)
+            editor.putBoolean(if (textCard) TEXT_ENABLE else ENABLE, enabled).apply()
+        }
+    }
+    /** Read a consistent pair during our mode switches; restored conflicts prefer the original mode. */
+    fun mode(prefs: SharedPreferences): Int = synchronized(prefs) {
+        when {
+            prefs.getBoolean(ENABLE, false) -> 57
+            prefs.getBoolean(TEXT_ENABLE, false) -> 1
+            else -> 0
+        }
+    }
+    fun textEnabled(prefs: SharedPreferences): Boolean = mode(prefs) == 1
 }
 
 class HiddenAtFeature : BaseFeature() {
@@ -45,16 +64,16 @@ class HiddenAtFeature : BaseFeature() {
     }
 }
 
-/** Type57 replacement using a verified synchronous AppMsg insertion path. */
+/** Scoped hidden-mention carriers sharing the existing synchronous AppMsg insertion path. */
 internal class HiddenAtRuntime(private val context: FeatureContext) {
     private val prefs = HiddenAtSettings.preferences(context.hostContext())
     private val allPrefs = MentionAllSettings.preferences(context.hostContext())
-    @Volatile private var hiddenEnabled = prefs.getBoolean(HiddenAtSettings.ENABLE, false)
+    @Volatile private var hiddenMode = HiddenAtSettings.mode(prefs)
     @Volatile private var allEnabled = allPrefs.getBoolean(MentionAllSettings.ENABLE, false)
     @Volatile private var allCommand = MentionAllCommand.normalize(
         allPrefs.getString(MentionAllSettings.COMMAND, MentionAllSettings.DEFAULT_COMMAND).orEmpty()
     )
-    private val enabled: Boolean get() = hiddenEnabled || allEnabled
+    private val enabled: Boolean get() = hiddenMode != 0 || allEnabled
     @Volatile private var alive = true
     private var handle: java.io.Closeable? = null
     @Volatile private var generation = 0
@@ -63,15 +82,20 @@ internal class HiddenAtRuntime(private val context: FeatureContext) {
     private var allListenerRegistered = false
     private var installation: t.mma.hooks.core.DexInstallScheduler.Installation? = null
     private val replacing = ThreadLocal<Boolean>()
-    private data class Replacement(val talker: String, val users: List<String>)
+    private data class Replacement(val talker: String, val users: List<String>, val appType: Int = 57, val source: String = "") {
+        val messageType: Int get() = if (appType == 1) 0x01000031 else 0x31000031
+        // Only the text carrier adds an exact object association; legacy Type57 is unchanged.
+        var textMessage: Any? = null
+        var textSourceVerified = false
+    }
     private val replacement = ThreadLocal<Replacement>()
     private val pending = HiddenAtPending { android.os.SystemClock.elapsedRealtime() }
     private var sourceHook: de.robv.android.xposed.XC_MethodHook.Unhook? = null
     private var appRouteHook: de.robv.android.xposed.XC_MethodHook.Unhook? = null
     private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         synchronized(this) {
-            if (alive && (key == null || key == HiddenAtSettings.ENABLE)) {
-                hiddenEnabled = prefs.getBoolean(HiddenAtSettings.ENABLE, false)
+            if (alive && (key == null || key == HiddenAtSettings.ENABLE || key == HiddenAtSettings.TEXT_ENABLE)) {
+                hiddenMode = HiddenAtSettings.mode(prefs)
                 if (enabled) schedule() else stop()
             }
         }
@@ -157,9 +181,18 @@ internal class HiddenAtRuntime(private val context: FeatureContext) {
                                     val talker = call(message, "N0") as? String ?: return
                                     val type = (call(message, "getType") as? Number)?.toInt() ?: return
                                     val direction = (call(message, "z0") as? Number)?.toInt() ?: return
-                                    if (talker != scope.talker || type != 0x31000031 || direction != 1) return
+                                    if (talker != scope.talker || direction != 1) return
+                                    // Other hooks may insert a different message within this same call scope.
+                                    // Never cancel or mutate those messages, including when the text carrier is on.
+                                    if (type != scope.messageType) return
                                     val field = KavaReflector.findFieldRecursive(message.javaClass, "G") ?: error("MsgSource字段缺失")
                                     val before = KavaReflector.readField(field, message) as? String
+                                    if (scope.appType == 1) {
+                                        // Verified M.p12 writes this exact source before Bb; a different native card
+                                        // has no ownership just because its raw type/talker happen to match.
+                                        if (scope.textMessage != null || before != scope.source) return
+                                        scope.textMessage = message // Reserve before r3 can re-enter another observer.
+                                    }
                                     val merged = HiddenAtSource.merge(before, scope.users)
                                     val setter = KavaReflector.findMethodRecursive(message.javaClass, "r3", String::class.java)
                                         ?: error("MsgSource原生setter缺失")
@@ -168,6 +201,7 @@ internal class HiddenAtRuntime(private val context: FeatureContext) {
                                     val verified = HiddenAtText.users((KavaReflector.readField(field, message) as? String).orEmpty()
                                         .toByteArray(Charsets.UTF_8), "").toSet() == scope.users.toSet()
                                     check(verified) { "替代消息本地名单写入校验失败" }
+                                    if (scope.appType == 1) scope.textSourceVerified = true
                                 } catch (e: Throwable) {
                                     // Stop this replacement before insertion; outer text send retains its original message.
                                     param.result = -1L
@@ -183,7 +217,8 @@ internal class HiddenAtRuntime(private val context: FeatureContext) {
                                 if (!talker.endsWith("@chatroom") || type != 1 || direction != 1) return
                                 val content = call(message, "j") as? String ?: error("正文非字符串")
                                 val allBody = if (allEnabled) MentionAllCommand.body(content, allCommand) else null
-                                if (allBody == null && (!hiddenEnabled || '@' !in content)) return
+                                val mode = hiddenMode
+                                if (allBody == null && (mode == 0 || '@' !in content)) return
                                 val sourceField = KavaReflector.findFieldRecursive(message.javaClass, "G") ?: error("MsgSource字段缺失")
                                 val originalSource = KavaReflector.readField(sourceField, message) as? String
                                 val self = WeChatApis.contact().account()?.selfWxId().orEmpty()
@@ -220,13 +255,16 @@ internal class HiddenAtRuntime(private val context: FeatureContext) {
                                 }
                                 val api = WeChatApis.messages() ?: return
                                 if (!api.canSendXml()) return
-                                replacement.set(Replacement(talker, users))
+                                // Mention-all remains Type57; only the new mode uses text-card AppMsg type 1.
+                                val appType = if (allBody == null && mode == 1) 1 else 57
+                                replacement.set(Replacement(talker, users, appType, source))
                                 replacing.set(true)
-                                val id = try { api.sendAppMsgXmlWithLocalId(talker, HiddenAtText.xml(cleaned, source)) }
+                                val id = try { api.sendAppMsgXmlWithLocalId(talker, HiddenAtText.xml(cleaned, source, appType)) }
                                     finally { replacing.remove(); replacement.remove() }
                                 if (id > 0) {
-                                    // Bb returns the actual replacement row ID; original native text is never modified.
+                                    // A positive local ID has already queued AppMsg: never send the original again.
                                     param.result = id
+                                    if (appType == 1 && pending.get(talker, id) == null) reportTextAssociationMissing()
                                 } else HLog.e("[Hchat:隐藏艾特] Type57未返回有效ID，保留原消息", IllegalStateException("AppMsg localId=$id"))
                             } catch (e: Throwable) { HLog.e("[Hchat:隐藏艾特] 原生消息处理失败", e) }
                         }
@@ -236,7 +274,12 @@ internal class HiddenAtRuntime(private val context: FeatureContext) {
                             try {
                                 val message = param.args.firstOrNull() ?: return
                                 val talker = call(message, "N0") as? String ?: return
-                                if (talker != scope.talker || (call(message, "getType") as? Number)?.toInt()?.and(0xffff) != 49) return
+                                if (talker != scope.talker) return
+                                val type = (call(message, "getType") as? Number)?.toInt() ?: return
+                                if (scope.appType == 1) {
+                                    if (!scope.textSourceVerified || message !== scope.textMessage || type != scope.messageType ||
+                                        (call(message, "z0") as? Number)?.toInt() != 1) return
+                                } else if ((type and 0xffff) != 49) return // Preserve legacy Type57 association.
                                 val id = (param.result as? Number)?.toLong() ?: return
                                 if (id <= 0) return
                                 // Bb completes before k0.M queues d4, so bind before any network task starts.
@@ -256,9 +299,10 @@ internal class HiddenAtRuntime(private val context: FeatureContext) {
             }
         }
     }
-    /** Explicit picker send reuses the exact Type57/local-id/source route above. */
-    @Synchronized internal fun sendSelected(talker: String, content: String, users: List<String>): Boolean {
-        if (!alive || !hiddenEnabled || handle == null || !talker.endsWith("@chatroom") ||
+    /** Both pickers reuse one synchronous AppMsg/local-id/source route; a stale mode never sends. */
+    @Synchronized internal fun sendSelected(talker: String, content: String, users: List<String>, textCard: Boolean = false): Boolean {
+        val appType = if (textCard) 1 else 57
+        if (!alive || hiddenMode != appType || HiddenAtSettings.mode(prefs) != appType || handle == null || !talker.endsWith("@chatroom") ||
             users.isEmpty() || users.size > MentionAllCommand.MAX_MEMBERS || replacing.get() == true) return false
         val self = WeChatApis.contact().account()?.selfWxId().orEmpty()
         if (self.isBlank() || users.any { !t.mma.hooks.items.mentionextension.MentionMemberDirectory.validId(it, self) } ||
@@ -269,12 +313,14 @@ internal class HiddenAtRuntime(private val context: FeatureContext) {
         val oldReplacing = replacing.get()
         return try {
             val source = HiddenAtSource.merge(null, users)
-            replacement.set(Replacement(talker, users))
+            replacement.set(Replacement(talker, users, appType, source))
             replacing.set(true)
-            // A pure reminder still needs a nonempty Type57 title on the native transport.
+            // Both carriers need a nonempty title for a pure reminder.
             // Leave every byte of meaningful text unchanged, including surrounding whitespace.
             val transport = if (content.isBlank()) "\u200B" else content
-            api.sendAppMsgXmlWithLocalId(talker, HiddenAtText.xml(transport, source)) > 0
+            val id = api.sendAppMsgXmlWithLocalId(talker, HiddenAtText.xml(transport, source, appType))
+            if (appType == 1 && id > 0 && pending.get(talker, id) == null) reportTextAssociationMissing()
+            id > 0
         } catch (error: Throwable) {
             HLog.e("[Hchat:隐藏艾特] 自选成员发送失败", error)
             false
@@ -282,6 +328,10 @@ internal class HiddenAtRuntime(private val context: FeatureContext) {
             if (oldReplacement == null) replacement.remove() else replacement.set(oldReplacement)
             if (oldReplacing == null) replacing.remove() else replacing.set(oldReplacing)
         }
+    }
+    private fun reportTextAssociationMissing() {
+        try { HLog.e("[Hchat:文本隐藏艾特] 卡片已提交，提醒关联未确认", IllegalStateException("Text card local association missing")) }
+        catch (_: Throwable) { }
     }
     private fun reportCleanupFailure(error: Throwable) {
         try { HLog.e("[Hchat:隐藏艾特] 安装或资源释放失败", error) } catch (_: Throwable) { }
@@ -309,7 +359,7 @@ internal class HiddenAtRuntime(private val context: FeatureContext) {
     @Synchronized fun destroy() {
         if (!alive) return
         alive = false
-        hiddenEnabled = false
+        hiddenMode = 0
         allEnabled = false
         val unregister = listening; listening = false
         if (unregister || hiddenListenerRegistered || allListenerRegistered) {

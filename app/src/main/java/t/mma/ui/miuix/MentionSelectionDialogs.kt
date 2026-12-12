@@ -62,11 +62,13 @@ object MentionSelectionDialogs {
 
     fun showComposer(activity: Activity, initialMembers: List<Member>, loadMembers: () -> List<Member>,
         isValid: () -> Boolean, onSend: (String, List<Member>) -> Boolean, onDismiss: () -> Unit = {},
-        memoryAccount: String = "", memoryTalker: String = ""
+        memoryAccount: String = "", memoryTalker: String = "",
+        memoryKind: String = "anonymous", composerTitle: String = "匿名艾特"
     ): VoiceForwardMiuixDialog.DialogHandle {
         val anchor = MentionDialogAnchor(activity)
         return VoiceForwardMiuixDialog.show(activity, onDismiss) { close ->
-            Composer(activity, initialMembers, loadMembers, isValid, onSend, close, memoryAccount, memoryTalker, anchor)
+            Composer(activity, initialMembers, loadMembers, isValid, onSend, close,
+                memoryAccount, memoryTalker, memoryKind, composerTitle, anchor)
         }
     }
 
@@ -102,7 +104,8 @@ object MentionSelectionDialogs {
 
     @Composable private fun Composer(activity: Activity, initial: List<Member>, load: () -> List<Member>,
         valid: () -> Boolean, send: (String, List<Member>) -> Boolean, close: () -> Unit,
-        memoryAccount: String, memoryTalker: String, anchor: MentionDialogAnchor) {
+        memoryAccount: String, memoryTalker: String, memoryKind: String, composerTitle: String,
+        anchor: MentionDialogAnchor) {
         var members by remember { mutableStateOf(emptyList<Member>()) }
         var selected by remember { mutableStateOf(emptyList<Member>()) }
         var pending by remember { mutableStateOf(emptyList<Member>()) }
@@ -117,7 +120,7 @@ object MentionSelectionDialogs {
         LaunchedEffect(Unit) {
             try {
                 val (snapshot, remembered) = withContext(Dispatchers.IO) {
-                    load() to MentionSelectionMemory.load(activity, "anonymous", memoryAccount, memoryTalker)
+                    load() to MentionSelectionMemory.load(activity, memoryKind, memoryAccount, memoryTalker)
                 }
                 ensureActive()
                 if (activity.isFinishing || activity.isDestroyed || !runCatching { valid() }.getOrDefault(false)) return@LaunchedEffect
@@ -127,7 +130,7 @@ object MentionSelectionDialogs {
                 loading = false
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (cause: Throwable) {
-                HLog.e("[Hchat:匿名艾特] 成员加载失败", cause)
+                HLog.e("[Hchat:${composerTitle}] 成员加载失败", cause)
                 loading = false; failed = true; error = "成员加载失败，请关闭后重试"
             }
         }
@@ -137,7 +140,7 @@ object MentionSelectionDialogs {
         }
         NavigationBackHandler(state = rememberNavigationEventState(currentInfo = NavigationEventInfo.None),
             isBackEnabled = true, onBackCompleted = { back() })
-        AnchoredMentionDialog(activity, anchor, title = if (choosing) "选择群成员" else "匿名艾特", onDismissRequest = { back() }) {
+        AnchoredMentionDialog(activity, anchor, title = if (choosing) "选择群成员" else composerTitle, onDismissRequest = { back() }) {
             if (choosing) {
                 MemberPage(members, pending, loading, failed, error, "选择", confirmEnabled = !loading && !failed && !saving,
                     onToggle = { if (!saving) pending = toggle(pending, it) { message -> error = message } },
@@ -148,7 +151,7 @@ object MentionSelectionDialogs {
                             saving = true
                             scope.launch {
                                 try {
-                                    persistSelection(activity, "anonymous", memoryAccount, memoryTalker, confirmed)
+                                    persistSelection(activity, memoryKind, memoryAccount, memoryTalker, confirmed)
                                     ensureActive()
                                     if (!activity.isFinishing && !activity.isDestroyed && runCatching { valid() }.getOrDefault(false)) {
                                         selected = confirmed; choosing = false; error = ""
@@ -174,11 +177,11 @@ object MentionSelectionDialogs {
                                         scope.launch {
                                             var submitted = false
                                             try {
-                                                persistSelection(activity, "anonymous", memoryAccount, memoryTalker, confirmed)
+                                                persistSelection(activity, memoryKind, memoryAccount, memoryTalker, confirmed)
                                                 ensureActive()
                                                 if (activity.isFinishing || activity.isDestroyed || !runCatching { valid() }.getOrDefault(false)) return@launch
                                                 val sent = try { send(content, confirmed) } catch (cause: Throwable) {
-                                                    HLog.e("[Hchat:匿名艾特] 发送回调失败", cause); false
+                                                    HLog.e("[Hchat:${composerTitle}] 发送回调失败", cause); false
                                                 }
                                                 if (sent) { submitted = true; close() }
                                                 else error = "发送失败，请确认当前聊天后重试"
@@ -198,7 +201,7 @@ object MentionSelectionDialogs {
                                 .clip(RoundedCornerShape(18.dp)).background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.06f)).padding(14.dp),
                             decorationBox = { inner ->
                                 Box {
-                                    if (draft.isEmpty()) Text("可留空，仅匿名艾特已选成员", color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 15.sp)
+                                    if (draft.isEmpty()) Text(if (memoryKind == "text_hidden") "可留空，仅文本隐藏艾特已选成员" else "可留空，仅匿名艾特已选成员", color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 15.sp)
                                     inner()
                                 }
                             })

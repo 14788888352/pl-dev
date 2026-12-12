@@ -26,16 +26,23 @@ open class Context
 interface SharedPreferences {
  fun getString(k:String,d:String?):String?
  fun getBoolean(k:String,d:Boolean):Boolean
+ fun edit():Editor
+ interface Editor {fun putBoolean(k:String,v:Boolean):Editor;fun apply()}
  fun registerOnSharedPreferenceChangeListener(l:OnSharedPreferenceChangeListener)
  fun unregisterOnSharedPreferenceChangeListener(l:OnSharedPreferenceChangeListener)
  fun interface OnSharedPreferenceChangeListener {fun onSharedPreferenceChanged(p:SharedPreferences,k:String?)}
 }
 class Prefs:SharedPreferences {
- var enabled=true;var command="#aa";var failRegister=false;var failUnregister=false;var registrations=0;var removals=0
+ var enabled=true;var textEnabled=false;var command="#aa";var failRegister=false;var failUnregister=false;var registrations=0;var removals=0
  var changeKey:String?="enable"
  val listeners=mutableListOf<SharedPreferences.OnSharedPreferenceChangeListener>()
  override fun getString(k:String,d:String?)=command
- override fun getBoolean(k:String,d:Boolean)=enabled
+ override fun getBoolean(k:String,d:Boolean)=if(k=="text_enable")textEnabled else enabled
+ override fun edit():SharedPreferences.Editor=object:SharedPreferences.Editor {
+  val changes=linkedMapOf<String,Boolean>()
+  override fun putBoolean(k:String,v:Boolean)=apply{changes[k]=v}
+  override fun apply(){changes.forEach{(k,v)->if(k=="text_enable")textEnabled=v else enabled=v};changes.keys.forEach{k->listeners.toList().forEach{it.onSharedPreferenceChanged(this@Prefs,k)}}}
+ }
  override fun registerOnSharedPreferenceChangeListener(l:SharedPreferences.OnSharedPreferenceChangeListener){registrations++;listeners+=l;if(failRegister)error("register")}
  override fun unregisterOnSharedPreferenceChangeListener(l:SharedPreferences.OnSharedPreferenceChangeListener){removals++;listeners-=l;if(failUnregister)error("unregister")}
  fun toggle(v:Boolean,key:String?=changeKey){enabled=v;listeners.toList().forEach{it.onSharedPreferenceChanged(this,key)}}

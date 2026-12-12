@@ -22,11 +22,12 @@ interface SharedPreferences {
  fun interface OnSharedPreferenceChangeListener {fun onSharedPreferenceChanged(p:SharedPreferences,k:String?)}
 }
 class Prefs:SharedPreferences {
- var enabled=true;val listeners=mutableListOf<SharedPreferences.OnSharedPreferenceChangeListener>()
- override fun getBoolean(k:String,d:Boolean)=enabled
+ var enabled=true;var textEnabled=false;val listeners=mutableListOf<SharedPreferences.OnSharedPreferenceChangeListener>()
+ override fun getBoolean(k:String,d:Boolean)=if(k=="text_enable")textEnabled else enabled
  override fun registerOnSharedPreferenceChangeListener(l:SharedPreferences.OnSharedPreferenceChangeListener){listeners+=l}
  override fun unregisterOnSharedPreferenceChangeListener(l:SharedPreferences.OnSharedPreferenceChangeListener){listeners-=l}
  fun toggle(value:Boolean){enabled=value;listeners.toList().forEach{it.onSharedPreferenceChanged(this,"enable")}}
+ fun textMode(value:Boolean){textEnabled=value;if(value)enabled=false;listeners.toList().forEach{it.onSharedPreferenceChanged(this,"text_enable")}}
 }
 ''',
     'Activity.kt': '''package android.app
@@ -89,12 +90,12 @@ object ChatAvatarBinding {
 }
 ''',
     'Sender.kt': '''package t.mma.hooks.items.hiddenat
-object HiddenAtSettings {const val ENABLE="enable";fun preferences(c:android.content.Context)=Store.prefs}
+object HiddenAtSettings {const val ENABLE="enable";const val TEXT_ENABLE="text_enable";fun preferences(c:android.content.Context)=Store.prefs;fun mode(p:android.content.SharedPreferences)=if(p.getBoolean(ENABLE,false))57 else if(p.getBoolean(TEXT_ENABLE,false))1 else 0}
 object Store {val prefs=android.content.Prefs()}
 internal class HiddenAtRuntime {
- data class Sent(val talker:String,val text:String,val users:List<String>)
+ data class Sent(val talker:String,val text:String,val users:List<String>,val textCard:Boolean)
  val sent=mutableListOf<Sent>()
- fun sendSelected(t:String,c:String,u:List<String>):Boolean{sent+=Sent(t,c,u.toList());return true}
+ fun sendSelected(t:String,c:String,u:List<String>,textCard:Boolean=false):Boolean{sent+=Sent(t,c,u.toList(),textCard);return true}
 }
 ''',
     'Utils.kt': '''package t.mma.utils
@@ -129,15 +130,15 @@ object MentionSelectionDialogs {
  data class Member(val id:String,val nickname:String,val avatarUrl:String="",val avatarBackupUrl:String="")
  class Session(val activity:Activity,val initial:List<Member>,val load:()->List<Member>,val valid:()->Boolean,
    val send:(String,List<Member>)->Boolean,val dismiss:()->Unit,
-   val memoryAccount:String,val memoryTalker:String):VoiceForwardMiuixDialog.DialogHandle {
+   val memoryAccount:String,val memoryTalker:String,val memoryKind:String,val composerTitle:String):VoiceForwardMiuixDialog.DialogHandle {
   var showing=true
   override fun isShowing()=showing
   override fun close(){if(showing){showing=false;dismiss()}}
  }
  val sessions=mutableListOf<Session>()
  fun showComposer(activity:Activity,initialMembers:List<Member>,loadMembers:()->List<Member>,isValid:()->Boolean,
-  onSend:(String,List<Member>)->Boolean,onDismiss:()->Unit,memoryAccount:String="",memoryTalker:String=""):VoiceForwardMiuixDialog.DialogHandle=
-  Session(activity,initialMembers,loadMembers,isValid,onSend,onDismiss,memoryAccount,memoryTalker).also{sessions+=it}
+  onSend:(String,List<Member>)->Boolean,onDismiss:()->Unit,memoryAccount:String="",memoryTalker:String="",memoryKind:String="anonymous",composerTitle:String="匿名艾特"):VoiceForwardMiuixDialog.DialogHandle=
+  Session(activity,initialMembers,loadMembers,isValid,onSend,onDismiss,memoryAccount,memoryTalker,memoryKind,composerTitle).also{sessions+=it}
 }
 ''',
     'Memory.kt': '''package t.mma.hooks.items.mentionextension
@@ -201,8 +202,24 @@ fun main(){
  // Rebind into the new generation before draining the queued old cleanup.
  Avatar.emit(avatar,"room@chatroom","bob");check(avatar.performLongClick());val fresh=Ui.sessions.last()
  Tasks.drain();check(fresh.showing&&fresh.valid()&&fresh.initial.single().id=="bob")
+ check(fresh.memoryKind=="anonymous"&&fresh.composerTitle=="匿名艾特")
+ Store.prefs.textMode(true)
+ check(!fresh.showing&&!fresh.valid()&&!fresh.send("切换后旧回调",listOf(Ui.Member("alice","Alice"))))
+ check(DexInstallScheduler.tickets.last().run()==true)
+ Avatar.emit(avatar,"room@chatroom","alice");check(avatar.performLongClick());val textSession=Ui.sessions.last()
+ check(textSession.memoryKind=="text_hidden"&&textSession.composerTitle=="文本隐藏艾特")
+ check(textSession.memoryAccount=="self"&&textSession.memoryTalker=="room@chatroom"&&textSession.valid())
+ check(textSession.send("文本卡片",listOf(Ui.Member("bob","Bob"))))
+ check(sender.sent.last().textCard&&sender.sent.last().text=="文本卡片"&&sender.sent.last().users==listOf("bob"))
+ check(!sender.sent.first().textCard)
+ textSession.close();check(avatar.performLongClick());val textStale=Ui.sessions.last()
+ Store.prefs.toggle(true) // Conflicting restored flags prefer original mode.
+ check(!textStale.valid()&&!textStale.showing)
+ check(DexInstallScheduler.tickets.last().run()==true)
+ Avatar.emit(avatar,"room@chatroom","bob");check(avatar.performLongClick());val finalSession=Ui.sessions.last()
+ check(finalSession.memoryKind=="anonymous"&&finalSession.composerTitle=="匿名艾特")
  owner.destroy();owner.destroy();Tasks.drain()
- check(!fresh.showing&&!fresh.valid()&&Avatar.subscribers.isEmpty()&&app.callbacks.isEmpty()&&Store.prefs.listeners.isEmpty())
+ check(!finalSession.showing&&!finalSession.valid()&&Avatar.subscribers.isEmpty()&&app.callbacks.isEmpty()&&Store.prefs.listeners.isEmpty())
  check(avatar.mListenerInfo.mOnLongClickListener===native&&!avatar.isLongClickable)
  println("PASS complete Composer: captured memory account/room, private passthrough, no roster work on bind, selected-only send, account/group change/cancel/pause/disable stale callbacks, old-generation cleanup preserves fresh session, native listener/flag restore, idempotent cleanup")
 }
