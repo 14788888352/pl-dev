@@ -2461,6 +2461,8 @@ internal fun StatsCard(sp: SharedPreferences) {
 
 @Composable
 internal fun AboutCard() {
+    var showBranchAuthors by remember { mutableStateOf(false) }
+    if (showBranchAuthors) BranchAuthorsDialog(onDismiss = { showBranchAuthors = false })
     val hostVersion = WeChatApis.version()?.current()?.displayVersion()?.takeIf { it.isNotBlank() } ?: "未知"
     val moduleVersion = BuildConfig.VERSION_NAME.takeIf { it.isNotBlank() } ?: "未知"
     SettingsCard {
@@ -2470,6 +2472,6 @@ internal fun AboutCard() {
         InsetDivider()
         InfoRow(label = "Hchat作者", value = "句号总")
         InsetDivider()
-        InfoRow(label = "分支作者", value = "浪浪")
+        InfoRow(label = "分支作者", value = "点击查看详情", onClick = { showBranchAuthors = true })
     }
 }
