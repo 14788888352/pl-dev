@@ -23,11 +23,13 @@ internal object BranchAuthorCatalog {
     private val idPattern = Regex("[a-z0-9][a-z0-9-]{0,63}")
     private val imagePattern = Regex("[a-z0-9][a-z0-9-]{0,63}\\.webp")
 
-    fun load(context: Context): List<BranchAuthor> {
-        val module = context.createPackageContext(BuildConfig.APPLICATION_ID, Context.CONTEXT_IGNORE_SECURITY)
-        val bytes = module.assets.open(DIRECTORY + "members.json").use { stream ->
-            stream.readBytesBounded(MAX_CATALOG_BYTES)
-        }
+    fun load(context: Context): List<BranchAuthor> = load(context, BranchAuthorCatalog::class.java.classLoader)
+
+    // Resolve from the defining module loader first: the host PackageManager may hide t.mma.
+    // Keep one source for the complete load so a host asset can never be mixed into the catalog.
+    internal fun load(context: Context, moduleLoader: ClassLoader?): List<BranchAuthor> {
+        val source = resolveSource(context, moduleLoader)
+        val bytes = source.catalog.use { stream -> stream.readBytesBounded(MAX_CATALOG_BYTES) }
         val document = JSONObject(String(bytes, Charsets.UTF_8))
         require(document.get("schemaVersion") is Int && document.getInt("schemaVersion") == 1) { "作者清单版本异常" }
         val members = document.getJSONArray("members")
@@ -47,7 +49,7 @@ internal object BranchAuthorCatalog {
             require(imagePattern.matches(avatar) && avatars.add(avatar)) { "头像路径异常或重复" }
             require(name.isNotBlank() && name.codePointCount(0, name.length) <= 80 && name.none { it.code < 32 || it.code in 127..159 }) { "作者昵称异常" }
             val image = try {
-                val data = module.assets.open(DIRECTORY + avatar).use { it.readBytesBounded(MAX_IMAGE_BYTES) }
+                val data = source.open(avatar).use { it.readBytesBounded(MAX_IMAGE_BYTES) }
                 decodePortrait(data, side)
             } catch (interrupted: InterruptedException) { throw interrupted }
             catch (cause: Exception) {
@@ -55,6 +57,36 @@ internal object BranchAuthorCatalog {
                 null
             }
             BranchAuthor(id, name, avatar, image)
+        }
+    }
+
+    private class AssetSource(
+        val catalog: java.io.InputStream,
+        val open: (String) -> java.io.InputStream
+    )
+
+    private fun resolveSource(context: Context, moduleLoader: ClassLoader?): AssetSource {
+        if (Thread.currentThread().isInterrupted) throw InterruptedException("作者读取已结束")
+        if (moduleLoader != null) {
+            val catalog = try {
+                moduleLoader.getResourceAsStream("assets/" + DIRECTORY + "members.json")
+            } catch (interrupted: InterruptedException) { throw interrupted }
+            catch (cause: Exception) {
+                HLog.e("[Hchat:分支作者] 模块类加载器资产读取失败，尝试模块上下文", cause)
+                null
+            }
+            if (catalog != null) return AssetSource(catalog) { name ->
+                moduleLoader.getResourceAsStream("assets/" + DIRECTORY + name)
+                    ?: throw java.io.FileNotFoundException("模块头像资源缺失: $name")
+            }
+        }
+        if (Thread.currentThread().isInterrupted) throw InterruptedException("作者读取已结束")
+        // Only a verified module context may read AssetManager; never use the host's assets.
+        val module = if (context.packageName == BuildConfig.APPLICATION_ID) context else
+            context.createPackageContext(BuildConfig.APPLICATION_ID, Context.CONTEXT_IGNORE_SECURITY)
+        require(module.packageName == BuildConfig.APPLICATION_ID) { "作者资源上下文异常" }
+        return AssetSource(module.assets.open(DIRECTORY + "members.json")) { name ->
+            module.assets.open(DIRECTORY + name)
         }
     }
 

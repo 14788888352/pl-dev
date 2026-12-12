@@ -189,6 +189,7 @@ class Canvas(val bitmap:Bitmap) {
 "Context.kt": r'''package android.content
 import android.content.res.AssetManager
 open class Context(val assets:AssetManager=AssetManager()) {
+    var packageName="com.tencent.mm"
     var module:Context?=null
     var requestedPackage:String?=null; var requestedFlags:Int?=null
     fun createPackageContext(name:String,flags:Int):Context {
@@ -263,7 +264,7 @@ private fun catalog(rows:List<Map<String,Any?>>,schema:Any=1,images:Map<String,B
     Documents.values["catalog"] = mapOf("schemaVersion" to schema,"members" to rows)
     val assets=AssetManager(mutableMapOf("branch_authors/members.json" to "catalog".toByteArray()))
     images.forEach { (name,bytes)->assets.files["branch_authors/$name"]=bytes }
-    return Context().also { it.module=Context(assets) }
+    return Context().also { it.module=Context(assets).apply { packageName="t.mma" } }
 }
 private fun row(id:String="member",nickname:String="浪浪",avatar:String="$id.webp") =
     mapOf<String,Any?>("id" to id,"nickname" to nickname,"avatar" to avatar)
@@ -351,6 +352,17 @@ fun main() {
     root.release(); verify(root.profile==null && root.authors.isEmpty() && root.wall.empty() && ValueAnimator.active.isEmpty())
     root.onExit(); verify(exits==1,"release clears callback")
     root.release(); verify(ValueAnimator.active.isEmpty(),"release idempotence")
+    var retries=0; root.onRetry={retries++}
+    root.setMembers(authors); root.showError()
+    verify(root.authors.isEmpty() && root.wall.empty() && !root.memberPicker.isEnabled,"failed load clears stale portraits")
+    verify(root.status.text=="合影加载失败\n点击重试" && root.status.isClickable,"failure exposes retry action")
+    root.status.click()
+    verify(retries==1 && root.status.text=="正在加载合影…" && !root.status.isClickable,"retry enters loading once")
+    root.status.click(); verify(retries==1,"loading excludes duplicate retry taps")
+    root.setMembers(authors)
+    verify(root.memberPicker.isEnabled && root.status.visibility==View.GONE && !root.status.isClickable,"successful retry restores portraits")
+    root.showError(); root.release(); root.status.click(); root.onRetry()
+    verify(retries==1 && !root.status.isClickable,"release drops retry callback")
     crown.onDetachedFromWindow(); verify(ValueAnimator.active.isEmpty())
     actualDispose({ root }, { authors })
     verify(root.authors.isEmpty() && root.wall.empty())
@@ -444,7 +456,7 @@ def fixture_sources(evidence: list, overrides: dict[str, str] | None = None) -> 
                         view.split("private class HeartWall", 1)[1].split("private fun drawPortrait", 1)[0],
                         view.split("private class CrownPortrait", 1)[1])
     root_methods = [extract(root, marker, evidence, PRODUCTION[0].name, complete=view) for marker in (
-        "fun setMembers(", "fun handleBack(", "fun release(", "override fun onDetachedFromWindow(")]
+        "fun setMembers(", "fun showLoading(", "fun showError(", "fun handleBack(", "fun release(", "override fun onDetachedFromWindow(")]
     wall_methods = [extract(wall, marker, evidence, PRODUCTION[0].name, complete=view) for marker in (
         "fun setMembers(", "fun clear(", "fun reset(", "private fun arrange(",
         "override fun onSizeChanged(", "override fun onTouchEvent(",
@@ -456,9 +468,9 @@ def fixture_sources(evidence: list, overrides: dict[str, str] | None = None) -> 
         "override fun onWindowVisibilityChanged(", "override fun onWindowFocusChanged(",
         "override fun onVisibilityChanged(", "override fun onDetachedFromWindow(")]
     dialog = overrides.get(PRODUCTION[1].name, PRODUCTION[1].read_text(encoding="utf-8"))
-    back = extract(dialog, "onDismissRequest =", evidence, PRODUCTION[1].name, complete=dialog)
-    dispose = extract(dialog, "onDispose {", evidence, PRODUCTION[1].name, complete=dialog)
-    load = extract(dialog, "LaunchedEffect(application)", evidence, PRODUCTION[1].name, complete=dialog)
+    back = extract(dialog, "val dismissLayerOrDialog =", evidence, PRODUCTION[1].name, complete=dialog)
+    dispose = extract(dialog, "onDispose { surface?.release()", evidence, PRODUCTION[1].name, complete=dialog)
+    load = extract(dialog, "LaunchedEffect(application, loadAttempt)", evidence, PRODUCTION[1].name, complete=dialog)
     bound = re.search(r"^    private var membersLoaded = false$", root, re.MULTILINE)
     if bound is None:
         raise ValueError("Review actual root initial-binding state before fixture update")
@@ -474,10 +486,16 @@ import android.view.*
 import kotlin.math.*
 import kotlinx.coroutines.*
 import t.mma.utils.HLog
-internal class Label { var visibility=0; var text=""; var contentDescription="" }
+internal class Label {
+    var visibility=0; var text=""; var contentDescription=""; var isClickable=false;var isEnabled=true
+    private var listener:((Label)->Unit)?=null
+    fun setOnClickListener(value:((Label)->Unit)?) {listener=value;isClickable=value!=null}
+    fun click() {if(isClickable) listener?.invoke(this)}
+}
 internal class RootFixture(context:Context):View(context) {
     var authors=emptyList<BranchAuthor>(); var profile:View?=null; var crown:CrownFixture?=null
-    var onExit:()->Unit={}; val wall=WallFixture(context) {}; val status=Label(); val memberPicker=Label()
+    var onExit:()->Unit={}; var onRetry:()->Unit={}; private var loading=true
+    val wall=WallFixture(context) {}; val status=Label(); val memberPicker=Label()
 ''' + loaded_field + "\n" + "\n".join(root_methods) + '''
 }
 internal class WallFixture(context:Context,private val selected:(BranchAuthor)->Unit):View(context) {

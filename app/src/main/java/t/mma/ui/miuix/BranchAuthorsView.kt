@@ -9,8 +9,6 @@ import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewConfiguration
-import android.view.ViewGroup
-import android.view.accessibility.AccessibilityManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -24,49 +22,84 @@ internal class BranchAuthorsView(context: Context) : FrameLayout(context) {
     private fun dp(value: Float) = value * density
     private var authors: List<BranchAuthor> = emptyList()
     private var membersLoaded = false
+    private var loading = true
     private val wall = HeartWall(context) { showProfile(it) }
     private var profile: View? = null
     private var crown: CrownPortrait? = null
     var onExit: () -> Unit = {}
-    private val status = label("正在加载合影…", 14f, 0xFFABA5A9.toInt())
-    private val heading = label("合影留念", 19f, Color.WHITE).apply { typeface = Typeface.DEFAULT_BOLD }
-    private val footer = label("点击头像查看昵称 · 全屏可缩放", 11f, 0xFFD49EB7.toInt()).apply {
+    var onRetry: () -> Unit = {}
+    private val status = label("正在加载合影…", 13f, 0xFFABA5A9.toInt()).apply {
+        setPadding(dp(12f).toInt(), 0, dp(12f).toInt(), 0)
+    }
+    private val heading = label("合影留念", 18f, Color.WHITE).apply { typeface = Typeface.DEFAULT_BOLD }
+    private val footer = label("点击头像查看昵称 · 双指缩放", 10f, 0xFFD49EB7.toInt()).apply {
         background = rounded(0xFF100D10.toInt(), 0xFF603447.toInt(), 40f)
         setPadding(dp(12f).toInt(), 0, dp(12f).toInt(), 0)
         contentDescription = "双指缩放、拖动查看合影；双击或点击此处复位"
         setOnClickListener { wall.reset() }
     }
-    private val back = label("‹", 36f, 0xFFE8E4E5.toInt()).apply {
-        background = rounded(0xFF333033.toInt(), Color.TRANSPARENT, 50f)
+    private val back = label("‹", 30f, 0xFFE8E4E5.toInt()).apply {
+        background = rounded(0xFF242126.toInt(), Color.TRANSPARENT, 50f)
         contentDescription = "返回设置"
         setOnClickListener { onExit() }
     }
     private val memberPicker = label("成员", 13f, 0xFFB7AEB3.toInt()).apply {
         contentDescription = "按昵称选择分支作者"
-        setOnClickListener { showMemberList() }
+        setOnClickListener { if (membersLoaded) showMemberList() }
     }
 
     init {
-        setBackgroundColor(0xFF09090B.toInt())
+        // One rounded black card surrounds the heading, portraits and footer; no heart backdrop.
+        background = rounded(0xFF09090B.toInt(), 0xFF37333B.toInt(), 22f)
+        clipToOutline = true
+        isClickable = true
         addView(wall, LayoutParams(-1, -1))
-        addView(heading, LayoutParams(-1, dp(48f).toInt(), Gravity.TOP).apply { leftMargin = dp(62f).toInt(); rightMargin = dp(62f).toInt() })
-        addView(back, LayoutParams(dp(44f).toInt(), dp(44f).toInt(), Gravity.TOP or Gravity.LEFT).apply { leftMargin = dp(8f).toInt(); topMargin = dp(2f).toInt() })
-        addView(memberPicker, LayoutParams(dp(56f).toInt(), dp(44f).toInt(), Gravity.TOP or Gravity.RIGHT))
-        addView(status, LayoutParams(-1, dp(52f).toInt(), Gravity.CENTER))
-        addView(footer, LayoutParams(-2, dp(30f).toInt(), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(12f).toInt() })
+        addView(heading, LayoutParams(-1, dp(44f).toInt(), Gravity.TOP).apply { leftMargin = dp(52f).toInt(); rightMargin = dp(52f).toInt() })
+        addView(back, LayoutParams(dp(34f).toInt(), dp(34f).toInt(), Gravity.TOP or Gravity.LEFT).apply { leftMargin = dp(8f).toInt(); topMargin = dp(5f).toInt() })
+        addView(memberPicker, LayoutParams(dp(48f).toInt(), dp(44f).toInt(), Gravity.TOP or Gravity.RIGHT).apply { rightMargin = dp(3f).toInt() })
+        addView(status, LayoutParams(-1, dp(64f).toInt(), Gravity.CENTER))
+        addView(footer, LayoutParams(-2, dp(26f).toInt(), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(10f).toInt() })
+        memberPicker.isEnabled = false
     }
 
     fun setMembers(members: List<BranchAuthor>) {
         if (membersLoaded && authors === members) return
+        loading = false
         membersLoaded = true
         authors = members
         wall.setMembers(members)
+        status.setOnClickListener(null)
+        status.isClickable = false
         status.visibility = if (members.isEmpty()) View.VISIBLE else View.GONE
         status.text = if (members.isEmpty()) "暂无分支作者" else ""
+        memberPicker.isEnabled = true
         memberPicker.contentDescription = "按昵称选择分支作者，共${members.size}人"
     }
 
-    fun showError() { status.visibility = View.VISIBLE; status.text = "合影加载失败，请返回后重试" }
+    fun showLoading() {
+        if (loading) return
+        loading = true
+        membersLoaded = false
+        handleBack()
+        wall.clear()
+        authors = emptyList()
+        memberPicker.isEnabled = false
+        status.setOnClickListener(null)
+        status.isClickable = false
+        status.visibility = View.VISIBLE
+        status.text = "正在加载合影…"
+    }
+
+    fun showError() {
+        loading = false
+        membersLoaded = false
+        wall.clear()
+        authors = emptyList()
+        memberPicker.isEnabled = false
+        status.visibility = View.VISIBLE
+        status.text = "合影加载失败\n点击重试"
+        status.setOnClickListener { showLoading(); onRetry() }
+    }
 
     /** Native Dialog back delegates here; preserve wall transform while dismissing a profile. */
     fun handleBack(): Boolean {
@@ -82,6 +115,9 @@ internal class BranchAuthorsView(context: Context) : FrameLayout(context) {
         wall.clear()
         authors = emptyList()
         onExit = {}
+        onRetry = {}
+        status.setOnClickListener(null)
+        status.isClickable = false
     }
 
     override fun onDetachedFromWindow() { crown?.stop(); super.onDetachedFromWindow() }
@@ -89,17 +125,19 @@ internal class BranchAuthorsView(context: Context) : FrameLayout(context) {
     private fun showProfile(author: BranchAuthor) {
         handleBack()
         val overlay = overlay()
+        val cardWidth = min(dp(340f).toInt(), (width - dp(24f)).toInt()).coerceAtLeast(1)
+        val portraitEdge = min(dp(148f), min(cardWidth * .48f, height * .38f)).coerceAtLeast(1f)
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(22f).toInt(), dp(20f).toInt(), dp(22f).toInt(), dp(22f).toInt())
+            setPadding(dp(16f).toInt(), dp(12f).toInt(), dp(16f).toInt(), dp(12f).toInt())
             background = rounded(0xFF171419.toInt(), 0xFF6F5260.toInt(), 26f)
             isClickable = true
         }
         val portrait = CrownPortrait(context, author)
         crown = portrait
-        card.addView(portrait, LinearLayout.LayoutParams(dp(190f).toInt(), dp(208f).toInt()))
-        card.addView(label(author.nickname, 23f, Color.WHITE).apply {
-            typeface = Typeface.DEFAULT_BOLD; setPadding(0, dp(8f).toInt(), 0, dp(12f).toInt())
+        card.addView(portrait, LinearLayout.LayoutParams(portraitEdge.toInt(), (portraitEdge * 208f / 190f).toInt()))
+        card.addView(label(author.nickname, 20f, Color.WHITE).apply {
+            typeface = Typeface.DEFAULT_BOLD; setPadding(0, dp(4f).toInt(), 0, dp(8f).toInt())
             if (android.os.Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
         }, LinearLayout.LayoutParams(-1, -2))
         card.addView(label("分支作者", 12f, 0xFFE8C582.toInt()).apply {
@@ -107,16 +145,15 @@ internal class BranchAuthorsView(context: Context) : FrameLayout(context) {
             setPadding(dp(16f).toInt(), dp(5f).toInt(), dp(16f).toInt(), dp(5f).toInt())
         }, LinearLayout.LayoutParams(-2, -2))
         card.addView(label("感谢相遇，一起留下这份合影", 12f, 0xFFAFA1AA.toInt()).apply {
-            setPadding(0, dp(18f).toInt(), 0, dp(20f).toInt())
+            setPadding(0, dp(10f).toInt(), 0, dp(12f).toInt())
         }, LinearLayout.LayoutParams(-1, -2))
         card.addView(label("返回合影", 15f, 0xFFF2CCDA.toInt()).apply {
             background = rounded(0xFF38252F.toInt(), 0xFF704256.toInt(), 16f)
-            setPadding(0, dp(12f).toInt(), 0, dp(12f).toInt())
+            setPadding(0, dp(10f).toInt(), 0, dp(10f).toInt())
             setOnClickListener { handleBack() }
         }, LinearLayout.LayoutParams(-1, -2))
-        val scroll = ScrollView(context).apply { isFillViewport = false; addView(card); isClickable = true }
-        overlay.addView(scroll, LayoutParams(min(dp(340f).toInt(), (width - dp(36f)).toInt()).coerceAtLeast(1),
-            min(dp(500f).toInt(), (height - dp(32f)).toInt()).coerceAtLeast(1), Gravity.CENTER))
+        val scroll = boundedScroll(card, (height - dp(24f)).toInt())
+        overlay.addView(scroll, LayoutParams(cardWidth, -2, Gravity.CENTER))
         addView(overlay, LayoutParams(-1, -1)); profile = overlay
         wall.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         portrait.announceForAccessibility("${author.nickname}，分支作者资料卡")
@@ -137,11 +174,19 @@ internal class BranchAuthorsView(context: Context) : FrameLayout(context) {
             minHeight = dp(52f).toInt(); setOnClickListener { showProfile(author) }
         }, LinearLayout.LayoutParams(-1, -2))
         list.addView(label("返回合影", 14f, 0xFFC9A6B6.toInt()).apply { minHeight = dp(48f).toInt(); setOnClickListener { handleBack() } })
-        overlay.addView(ScrollView(context).apply { addView(list) }, LayoutParams(
-            min(dp(340f).toInt(), (width - dp(36f)).toInt()).coerceAtLeast(1),
-            min(dp(500f).toInt(), (height - dp(40f)).toInt()).coerceAtLeast(1), Gravity.CENTER))
+        val cardWidth = min(dp(340f).toInt(), (width - dp(24f)).toInt()).coerceAtLeast(1)
+        overlay.addView(boundedScroll(list, (height - dp(24f)).toInt()), LayoutParams(cardWidth, -2, Gravity.CENTER))
         addView(overlay, LayoutParams(-1, -1)); profile = overlay
+        wall.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
     }
+
+    /** Wrap short cards naturally; cap long content so the entire sheet remains scrollable. */
+    private fun boundedScroll(content: View, maximumHeight: Int) = object : ScrollView(context) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            super.onMeasure(widthMeasureSpec, View.MeasureSpec.makeMeasureSpec(
+                maximumHeight.coerceAtLeast(1), View.MeasureSpec.AT_MOST))
+        }
+    }.apply { isFillViewport = false; addView(content); isClickable = true }
 
     private fun overlay() = FrameLayout(context).apply {
         setBackgroundColor(0xC9000000.toInt()); isClickable = true; isFocusable = true
@@ -158,10 +203,8 @@ internal class BranchAuthorsView(context: Context) : FrameLayout(context) {
 private class HeartWall(context: Context, private val selected: (BranchAuthor) -> Unit) : View(context) {
     private val density = resources.displayMetrics.density
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    private val heart = Path()
     private val circle = Path()
     private val stage = RectF()
-    private val frame = RectF()
     private val dst = RectF()
     private val viewport = BranchAuthorViewport()
     private val seed = java.security.SecureRandom().nextLong()
@@ -200,31 +243,20 @@ private class HeartWall(context: Context, private val selected: (BranchAuthor) -
     fun clear() { members = emptyList(); slots = emptyList(); invalidate() }
     fun reset() { viewport.reset(); invalidate(); announceForAccessibility("合影已复位") }
     private fun arrange() {
-        val availableWidth = (width - 16f * density).coerceAtLeast(0f)
-        val availableHeight = (height - 112f * density).coerceAtLeast(0f)
+        val availableWidth = (width - 20f * density).coerceAtLeast(0f)
+        val availableHeight = (height - 88f * density).coerceAtLeast(0f)
         val edge = min(availableWidth, availableHeight)
-        stage.set((width - edge) / 2f, 56f * density + (availableHeight - edge) / 2f,
-            (width + edge) / 2f, 56f * density + (availableHeight + edge) / 2f)
-        frame.set(6f * density, 50f * density, width - 6f * density, height - 6f * density)
+        stage.set((width - edge) / 2f, 46f * density + (availableHeight - edge) / 2f,
+            (width + edge) / 2f, 46f * density + (availableHeight + edge) / 2f)
         viewport.resize(edge, edge)
         slots = BranchAuthorLayout.arrange(members.size, edge, edge, seed)
-        heart.rewind()
-        BranchAuthorLayout.outlinePoints(edge, edge).forEachIndexed { index, point ->
-            if (index == 0) heart.moveTo(point.x, point.y) else heart.lineTo(point.x, point.y)
-        }
-        heart.close()
     }
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) { super.onSizeChanged(w, h, oldw, oldh); arrange() }
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        paint.shader = null; paint.style = Paint.Style.STROKE; paint.strokeWidth = density
-        paint.color = 0xFF303035.toInt(); canvas.drawRoundRect(frame, 20f * density, 20f * density, paint)
+        // Heart geometry positions portraits only; the empty wall is just the card's black surface.
         canvas.save(); canvas.clipRect(stage); canvas.translate(stage.left, stage.top)
         canvas.translate(viewport.offsetX, viewport.offsetY); canvas.scale(viewport.scale, viewport.scale)
-        // With two people the portrait disks occupy both lobes; the subtle full contour retains the heart.
-        paint.color = 0xFF181115.toInt(); paint.style = Paint.Style.FILL; canvas.drawPath(heart, paint)
-        paint.color = 0xFF694153.toInt(); paint.style = Paint.Style.STROKE; paint.strokeWidth = density / viewport.scale
-        canvas.drawPath(heart, paint)
         for (slot in slots) {
             val member = members.getOrNull(slot.memberIndex) ?: continue
             drawPortrait(canvas, paint, circle, dst, member, slot.x, slot.y, slot.radius)
