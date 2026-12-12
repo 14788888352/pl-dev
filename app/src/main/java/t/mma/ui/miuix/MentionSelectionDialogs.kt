@@ -124,7 +124,11 @@ object MentionSelectionDialogs {
                 }
                 ensureActive()
                 if (activity.isFinishing || activity.isDestroyed || !runCatching { valid() }.getOrDefault(false)) return@LaunchedEffect
-                val restored = restoreSelection(initial, snapshot, remembered)
+                // A text-mode avatar press is an explicit current target, even after an empty saved selection.
+                // Resolve against the fresh roster; seed first so it survives the 499-member cap.
+                val restored = if (memoryKind == "text_hidden")
+                    resolveSelection(initial + remembered.orEmpty().map { Member(it, "") }, snapshot)
+                else restoreSelection(initial, snapshot, remembered)
                 members = orderedMembers(restored, snapshot)
                 selected = restored
                 loading = false
