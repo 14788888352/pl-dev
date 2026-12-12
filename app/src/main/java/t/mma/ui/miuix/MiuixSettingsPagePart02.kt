@@ -2035,6 +2035,11 @@ internal fun featureSubSearchTerms(featureId: String): List<String> {
             "API站点", "API密钥", "聊天协议", "聊天模型", "图片协议", "图片模型", "系统提示词", "请求超时",
             "OpenAI", "Responses", "Anthropic", "Gemini"
         )
+        t.mma.hooks.items.mentionretaliation.MentionRetaliationFeature.ID -> listOf(
+            "恶意艾特反击", "艾特反击", "@反击", "艾特我", "@我", "群聊自动回复", "固定回复内容",
+            "AI 回复", "AI API 地址", "API密钥", "AI 模型", "AI 提示词", "OpenAI 兼容",
+            "隐藏艾特", "排除群聊", "排除好友"
+        )
         QuoteDeleteClearFeature.ID -> listOf("删除键清引用", "清除引用", "引用消息", "删除引用")
         EmojiSaveFeature.ID -> listOf("保存表情", "表情保存", "动画表情", "长按菜单", "本地文件")
         SwipeQuoteFeature.ID -> listOf("滑动手势", "左滑引用", "右滑复读", "长按复读", "菜单复读", "+1", "复读语音", "语音时长", "滑动距离")
