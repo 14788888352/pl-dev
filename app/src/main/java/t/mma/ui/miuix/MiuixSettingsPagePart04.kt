@@ -400,6 +400,7 @@ import t.mma.hooks.items.realtail.RealNameTailSettings
 import t.mma.hooks.items.realtail.RealNameTailStore
 import t.mma.hooks.items.roundavatar.RoundAvatarFeature
 import t.mma.hooks.items.roundavatar.RoundAvatarSettings
+import t.mma.hooks.items.screenshotforward.ScreenshotForwardSettings
 import t.mma.hooks.items.script.ScriptPluginFeature
 import t.mma.hooks.items.script.ScriptPluginManager
 import t.mma.hooks.items.script.ScriptPluginRuntime
@@ -744,6 +745,46 @@ internal fun RemoveForwardLimitMiuixPage(
                         "移除转发限制",
                         "允许微信原生转发选择超过 9 个会话；大量目标仍受微信发送能力限制",
                         RemoveForwardLimitSettings.DEFAULT_ENABLE
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ScreenshotForwardMiuixPage(
+    context: Context,
+    provider: FeatureSettingsProvider,
+    onBack: () -> Unit
+) {
+    val sp = remember { HchatStorage.preferences(context, ScreenshotForwardSettings.PREFS_NAME) }
+    val listState = rememberLazyListState()
+    val scrollBehavior = MiuixScrollBehavior()
+
+    PageScaffold(
+        title = provider.title(),
+        largeTitle = provider.title(),
+        scrollBehavior = scrollBehavior,
+        bottomBar = { BottomActionBar("返回", onBack) }
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
+            state = listState,
+            contentPadding = PaddingValues(
+                top = padding.calculateTopPadding() + 8.dp,
+                bottom = padding.calculateBottomPadding() + 12.dp
+            )
+        ) {
+            item { SmallTitle(text = "功能开关") }
+            item {
+                SettingsCard {
+                    SwitchRow(
+                        sp,
+                        ScreenshotForwardSettings.KEY_ENABLE,
+                        provider.title(),
+                        provider.subtitle(),
+                        ScreenshotForwardSettings.DEFAULT_ENABLE
                     )
                 }
             }

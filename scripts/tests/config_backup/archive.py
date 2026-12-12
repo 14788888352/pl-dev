@@ -447,6 +447,31 @@ fun main(args:Array<String>){
   check(result.getString("position","")==position && result.getString("color","")==color)
  }
  println("PASS avatar mention: default off, independent on/off, above/below, alpha three-color ZIP round trip; method cache excluded")
+ // Screenshot shortcut owns one independent user toggle; locator descriptors are runtime-only.
+ val screenshot=Context(File(base,"screenshot"),"com.screenshot")
+ val screenshotOut=Context(File(base,"screenshot-out"),"com.screenshot.out")
+ val screenshotName=t.mma.hooks.items.screenshotforward.ScreenshotForwardSettings.PREFS_NAME
+ val screenshotPrefs=Store.preferences(screenshot,screenshotName)
+ check(!t.mma.hooks.items.screenshotforward.ScreenshotForwardSettings.isEnabled(screenshot))
+ val unrelatedScreenshot=Store.preferences(screenshotOut,"Hchat_other_feature_config")
+ unrelatedScreenshot.edit().putBoolean("enable",true).putString("text","unchanged").commit()
+ Store.runtimePreferences(screenshot,"Hchat_hide_screenshot_forward_method_cache").edit().putString("show_screenshot_shortcut","host method").commit()
+ val screenshotZip=File(base,"screenshot.zip")
+ for(enabled in listOf(true,false,true)) {
+  screenshotPrefs.edit().putBoolean("enable",enabled).commit()
+  HchatConfigBackup.exportToUri(screenshot,Uri(screenshotZip))
+  java.util.zip.ZipFile(screenshotZip).use { archive ->
+   val manifest=JSONObject(archive.getInputStream(archive.getEntry("config.json")).bufferedReader().readText())
+   check(manifest.getJSONObject("prefs").has(screenshotName))
+   check(!manifest.getJSONObject("prefs").has("Hchat_hide_screenshot_forward_method_cache"))
+  }
+  HchatConfigBackup.importFromUri(screenshotOut,Uri(screenshotZip))
+  check(t.mma.hooks.items.screenshotforward.ScreenshotForwardSettings.isEnabled(screenshotOut)==enabled)
+  check(unrelatedScreenshot.getBoolean("enable",false)&&unrelatedScreenshot.getString("text","")=="unchanged")
+ }
+ HchatConfigBackup.importFromUri(screenshotOut,Uri(backup))
+ check(t.mma.hooks.items.screenshotforward.ScreenshotForwardSettings.isEnabled(screenshotOut))
+ println("PASS screenshot forward: default off, true/false ZIP round trips, old backup retains toggle, unrelated settings unchanged; method cache excluded")
  // Empty stores also round trip.
  val c=Context(File(base,"c"),"com.test.c");HchatConfigBackup.importFromUri(c,Uri(backup))
  fun legacy(value:JSONObject):File {
@@ -571,7 +596,7 @@ with tempfile.TemporaryDirectory() as td:
  p=Path(td)
  for n,s in sources.items():(p/n).write_text(s)
  jar=p/'test.jar'
- production=[repo/'app/src/main/java/t/mma/hooks/items/mentionextension/MentionSelectionMemory.kt',repo/'app/src/main/java/t/mma/hooks/items/mentionextension/AvatarMentionSettings.kt',repo/'app/src/main/java/t/mma/hooks/items/automerge/AutoMergeSettings.kt',repo/'app/src/main/java/t/mma/preferences/HchatStorage.kt',repo/'app/src/main/java/t/mma/preferences/ConversationGroupingExclusion.kt',repo/'app/src/main/java/t/mma/ui/miuix/HchatConfigBackup.kt']
+ production=[repo/'app/src/main/java/t/mma/hooks/items/screenshotforward/ScreenshotForwardSettings.kt',repo/'app/src/main/java/t/mma/hooks/items/mentionextension/MentionSelectionMemory.kt',repo/'app/src/main/java/t/mma/hooks/items/mentionextension/AvatarMentionSettings.kt',repo/'app/src/main/java/t/mma/hooks/items/automerge/AutoMergeSettings.kt',repo/'app/src/main/java/t/mma/preferences/HchatStorage.kt',repo/'app/src/main/java/t/mma/preferences/ConversationGroupingExclusion.kt',repo/'app/src/main/java/t/mma/ui/miuix/HchatConfigBackup.kt']
  if os.name == 'nt':
   # Android production uses POSIX paths; adapt separators in a temporary JVM copy.
   # Archive validation and transaction code remain otherwise unchanged.

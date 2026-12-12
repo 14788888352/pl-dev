@@ -91,6 +91,7 @@ import t.mma.hooks.items.roundavatar.RoundAvatarFeature
 import t.mma.hooks.items.specialmessage.SpecialMessageFeature
 import t.mma.hooks.items.script.ScriptPluginFeature
 import t.mma.hooks.items.scheduledtask.ScheduledTaskFeature
+import t.mma.hooks.items.screenshotforward.ScreenshotForwardFeature
 import t.mma.hooks.items.selectedmessages.SelectedMessagesFeature
 import t.mma.hooks.items.settings.SettingsFeature
 import t.mma.hooks.items.shortvideo.FinderMediaDownloadFeature
@@ -170,6 +171,7 @@ object FeatureRegistry {
             .register(AutoMergeFeature())
             .register(AutoViewOriginalFeature())
             .register(RemoveForwardLimitFeature())
+            .register(ScreenshotForwardFeature())
             .register(AtAllNotificationBlockFeature())
             .register(CallMediaLimitFeature())
             .register(CallRingtoneBlockFeature())

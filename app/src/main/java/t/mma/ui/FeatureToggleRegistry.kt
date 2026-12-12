@@ -15,6 +15,8 @@ import t.mma.hooks.items.profileid.ProfileIdSettings
 import t.mma.hooks.items.profileid.ProfileAddTimeSettings
 import t.mma.hooks.items.quoteai.QuoteAiFeature
 import t.mma.hooks.items.quoteai.QuoteAiSettings
+import t.mma.hooks.items.screenshotforward.ScreenshotForwardFeature
+import t.mma.hooks.items.screenshotforward.ScreenshotForwardSettings
 import t.mma.preferences.HchatStorage
 
 /** Reads the same primary toggle used by each feature settings page. */
@@ -138,6 +140,7 @@ object FeatureToggleRegistry {
             "conversation_group" -> boolean(context, ConversationGroupStore.PREFS_NAME, ConversationGroupStore.KEY_ENABLE, ConversationGroupStore.DEFAULT_ENABLE)
             ConversationAnalysisFeature.ID -> ConversationAnalysisSettings.isEnabled(context)
             QuoteAiFeature.ID -> QuoteAiSettings.isEnabled(context)
+            ScreenshotForwardFeature.ID -> ScreenshotForwardSettings.isEnabled(context)
             "group_chat_label" -> boolean(context, "Hchat_group_chat_labels", "enabled")
             "group_rename_monitor" -> boolean(context, "Hchat_group_rename_monitor_config", "group_rename_notice_enable") ||
                 boolean(context, "Hchat_group_rename_monitor_config", "group_rename_send_enable")

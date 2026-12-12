@@ -410,6 +410,7 @@ import t.mma.hooks.items.realtail.RealNameTailSettings
 import t.mma.hooks.items.realtail.RealNameTailStore
 import t.mma.hooks.items.roundavatar.RoundAvatarFeature
 import t.mma.hooks.items.roundavatar.RoundAvatarSettings
+import t.mma.hooks.items.screenshotforward.ScreenshotForwardFeature
 import t.mma.hooks.items.script.ScriptPluginFeature
 import t.mma.hooks.items.script.ScriptPluginManager
 import t.mma.hooks.items.script.ScriptPluginRuntime
@@ -1115,6 +1116,7 @@ internal fun FeatureSettingsPage(
         AutoMergeFeature.ID -> AutoMergeMiuixPage(context, provider, onBack)
         AutoViewOriginalFeature.ID -> AutoViewOriginalMiuixPage(context, provider, onBack)
         RemoveForwardLimitFeature.ID -> RemoveForwardLimitMiuixPage(context, provider, onBack)
+        ScreenshotForwardFeature.ID -> ScreenshotForwardMiuixPage(context, provider, onBack)
         AtAllNotificationBlockFeature.ID -> AtAllNotificationBlockMiuixPage(context, provider, onBack)
         SettingsFeature.ID -> SettingsEntryMiuixPage(context, provider, onBack)
         PluginAgentEntryProvider.ID -> PluginAgentEntryMiuixPage(context, provider, onBack)
