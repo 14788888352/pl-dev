@@ -144,7 +144,10 @@ test -f "$WECHAT_APK" && ls -lh "$WECHAT_APK"
 
 ## 构建与发布
 
-- 默认 APK 走 GitHub Actions 构建。
+- 本仓库每次更新完成并通过回归后，默认提交、推送并通过 GitHub Actions 正式签名构建和发布新版，无需再次询问是否出包；只有用户当次明确要求仅源码或暂不发布时例外。
+- 发布必须保留 R8 和 ARM 双 ABI，打包上传正式 APK 及同一构建提交的压缩映射包，并核验 Release、tag、APK 版本、签名与产物 SHA-256；不能把只提交源码当作完成发布。
+- 默认 APK 走 GitHub Actions 构建，本地 Gradle 仍须用户明确要求本地编译或本地构建。
+- Telegram 等外部消息只在用户明确要求时发送；正式构建默认只发布仓库产物。
 - 主线与 `alt-entry` 产物文件名固定为 `Hchat-release-signed.apk` 和 `Hchat-alt-entry-release-signed.apk`。
 - GitHub Actions 使用 `gradle/actions/setup-gradle`、Gradle build cache 和并行任务；两个受信任分支均允许写缓存，setup action 不校验仓库现有 wrapper JAR；双频道工作流并行构建两个工作区后统一发布，不要恢复为串行构建或关闭缓存。
 - 日常安装验证可使用 `.github/workflows/android-test.yml` 构建当前频道的无 R8 测试包；该工作流临时关闭 minify 和资源压缩、跳过 release lint，只上传 Actions Artifact，不得创建 tag、Release 或 Telegram 消息。正式发布仍使用保留 R8 的单频道或双频道工作流。

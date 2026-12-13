@@ -23,6 +23,14 @@
 
 ## 协作与发布规则
 
+### 本仓库更新默认构建发布（2026-12-13）
+
+`14788888352/pl-dev` 每次更新完成并通过回归后，默认提交、推送并构建发布新版，无需再次确认是否出包；用户当次明确要求仅源码或暂不发布时才例外。当前正式入口为 `.github/workflows/android-single.yml`，推送实际存在的发布分支会触发，手动触发可用于补发此前仅同步的源码。版本由流水线根据现有 Release/tag 与运行号递增，不在业务源码中手填版本。
+
+每次发布保留正式签名、R8、资源压缩和 ARM 64/32 ABI，将 APK 与同一提交的 `Hchat-release-mapping-<SHA>.txt.gz` 同时上传 GitHub Release。只有构建、签名/版本校验、Release 资产和 tag/提交对应检查通过，才记为交付完成；失败先检查日志并修复后继续。构建结束后下载正式资产核验 SHA-256、压缩完整性和签名连续性。发布分支以远端实际存在的分支为准，不为出包凭空创建历史频道。
+
+推送默认只发布仓库产物；Telegram 通知须用户明确要求，并使用手动构建的 `notify_telegram=true`，默认值为 false。此次发布还将五套方案、缓存、水印 HTTP 与整页交互回归加入正式构建前置检查。长期约定入口见仓库根目录 `AGENTS.md` 与项目协作规则。
+
 ### 构建映射包压缩（2026-12-13）
 
 单频道正式构建使用 `gzip -n -9 -c` 将 R8 原始 `app/build/outputs/mapping/release/mapping.txt` 输出为 `dist/Hchat-release-mapping-<完整提交 SHA>.txt.gz`，原映射保持原样。
@@ -45,8 +53,8 @@ APK、正式签名、R8 与自动版本计算保持 6.0.2 规则；基线专项�
 - 插件 Agent 只能把接口文档、内置开发指南及当前运行时/工具结果明确确认的内容当作事实；能力、可用性或限制没有明确依据时，必须说明未知或需要运行时验证，不得猜测。
 - APK 默认交给 GitHub Actions 构建；明确允许“本地构建”时，才可以按本文档的本地 release 构建命令执行并生成 APK。
 - 本地项目保持 `compileSdk 34` / `targetSdk 34`；GitHub Actions 构建时临时覆盖为 `compileSdk 37` / `targetSdk 37`。
-- 工作流只允许手动触发。代码推送后不会自动构建，需要 APK 时再到 GitHub Actions 手动运行对应工作流。
-- 修改代码后先推送；确认需要出包时，再手动运行工作流并检查 Release。
+- 当前单频道工作流支持推送与手动触发；本仓库更新默认走正式构建发布，提交不能默认带 `[skip ci]`。用户当次明确只要源码时才跳过自动构建。
+- 修改完成并验证后提交推送，跟踪对应提交的构建、Release 与下载产物；补发此前源码时可手动触发，避免同一提交重复启动多次发布。
 - 工作流每次构建都会同时拉取 `main` 和 `alt-entry` 两个分支，使用同一个 `versionName/versionCode` 分别构建主线包和 `alt-entry` 包，然后按当前最高 `v*` tag 创建下一个 Release。版本名三段都按 0-9 进位，`patch` 超过 9 进到 `minor`，`minor` 超过 9 进到 `major`，避免生成 `1.10.x` 这类未归一化版本。Release 标题只显示模块版本号并标记为 GitHub Latest；资产里同时包含 `Hchat-release-signed.apk` 和 `Hchat-alt-entry-release-signed.apk`。APK `versionCode` 使用 GitHub Actions 构建编号。
 - 除了双频道工作流 `.github/workflows/android.yml` 外，还提供单频道工作流 `.github/workflows/android-single.yml`。单频道工作流只拉取当前触发分支并只构建当前频道 APK：`main` 产物是 `Hchat-release-signed.apk`，`alt-entry` 产物是 `Hchat-alt-entry-release-signed.apk`。单频道版本以本地已使用的 `5.5.6 (490)` 和该工作流运行号 `294` 为对齐锚点；计算 `versionName` 时会把 `5.5.6` 与现有 Release/tag 一并取最高版本后递增，`versionCode` 按锚点后的单频道运行次数递增，因此下一次单频道构建为 `5.5.7 (491)`。签名、Release notes 和 Telegram 推送规则保持不变；双频道与无 R8 测试工作流的版本计算不受此锚点影响。
 - 日常安装验证使用 `.github/workflows/android-test.yml` 的“安卓测试构建（无 R8）”。它只构建当前触发分支，临时关闭 release build type 的代码压缩混淆和资源压缩，并跳过 release lint，因此不会执行 R8；测试包仍使用正式证书签名，并使用 GitHub Actions 构建编号作为 `versionCode`。`main` 产物是 `Hchat-test-signed.apk`，`alt-entry` 产物是 `Hchat-alt-entry-test-signed.apk`。测试工作流只上传 Actions Artifact，不创建 tag、GitHub Release 或 Telegram 消息；正式发布仍必须使用保留 R8 的单频道或双频道构建工作流。

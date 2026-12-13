@@ -98,6 +98,11 @@ jobs:
           python3 scripts/test_wechat_image_download.py
           python3 scripts/test_quote_ai_panel.py
           python3 scripts/test_quote_ai_runtime.py
+          python3 scripts/test_quote_ai_presets.py
+          python3 scripts/test_quote_ai_cache.py
+          python3 scripts/test_quote_ai_watermark.py
+          python3 scripts/test_quote_ai_ui.py
+          python3 scripts/test_quote_ai_presets_ui.py
           python3 scripts/test_chat_toolbar_new_message_chip.py --negative-controls
           python3 scripts/test_native_new_message_chip_position.py
           python3 scripts/check_chat_new_message_position_static.py
@@ -299,7 +304,7 @@ jobs:
           path: dist/Hchat-release-mapping-${{ github.sha }}.txt.gz
           if-no-files-found: warn
       - name: 推送 Telegram 私聊安装包
-        if: ${{ success() && (github.event_name != 'workflow_dispatch' || inputs.notify_telegram) }}
+        if: ${{ success() && github.event_name == 'workflow_dispatch' && inputs.notify_telegram }}
         env:
           GH_TOKEN: ${{ github.token }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
