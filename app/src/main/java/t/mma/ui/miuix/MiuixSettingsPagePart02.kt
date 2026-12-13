@@ -1001,7 +1001,11 @@ internal fun MainSettingsPage(
         it.category() == FeatureSettingsProvider.CATEGORY_ENHANCE &&
             it.featureId() != ScriptPluginFeature.ID
     }
-    val practicalGroups = practicalFeatureGroups(practicalProviders, enhanceProviders)
+    val enabledProviders by rememberSettingsEnabledProviders(
+        refreshKey = configVersion to selectedTab,
+        enabled = selectedTab == MainTab.PRACTICAL
+    )
+    val practicalGroups = practicalFeatureGroups(practicalProviders, enhanceProviders, enabledProviders)
     val entertainmentGroups = entertainmentFeatureGroups(entertainmentProviders)
     val scrollBehavior = MiuixScrollBehavior()
     PageScaffold(
@@ -1167,18 +1171,19 @@ internal fun newFeatureProviders(
 ): List<FeatureSettingsProvider> = practicalProviders.filter { it.isNewFeature() }
 
 internal fun enabledFeatureProviders(
-    providers: List<FeatureSettingsProvider>
+    providers: List<FeatureSettingsProvider>,
+    enabledSnapshot: List<FeatureSettingsProvider>
 ): List<FeatureSettingsProvider> {
-    val enabledIds = UIRegistry.get().getEnabledProviders().mapTo(HashSet()) { it.featureId() }
+    val enabledIds = enabledSnapshot.mapTo(HashSet()) { it.featureId() }
     return providers.distinctBy { it.featureId() }.filter { it.featureId() in enabledIds }
 }
 
 internal fun practicalFeatureGroups(
     practicalProviders: List<FeatureSettingsProvider>,
-    enhanceProviders: List<FeatureSettingsProvider>
+    enhanceProviders: List<FeatureSettingsProvider>,
+    enabledProviders: List<FeatureSettingsProvider>? = null
 ): List<FeatureGroupEntry> {
     val newProviders = newFeatureProviders(practicalProviders + enhanceProviders)
-    val enabledProviders = enabledFeatureProviders(UIRegistry.get().getAllProviders())
     return listOf(
         FeatureGroupEntry(
             title = "新功能",
@@ -1186,7 +1191,8 @@ internal fun practicalFeatureGroups(
         ),
         FeatureGroupEntry(
             title = "已开启功能",
-            providers = enabledProviders
+            providers = enabledProviders.orEmpty(),
+            loading = enabledProviders == null
         ),
         FeatureGroupEntry(
             title = "聊天",
@@ -1387,7 +1393,8 @@ internal fun SettingsSearchPage(
         it.category() == FeatureSettingsProvider.CATEGORY_ENHANCE &&
             it.featureId() != ScriptPluginFeature.ID
     }
-    val groups = practicalFeatureGroups(practicalProviders, enhanceProviders) +
+    val enabledProviders by rememberSettingsEnabledProviders()
+    val groups = practicalFeatureGroups(practicalProviders, enhanceProviders, enabledProviders) +
         entertainmentFeatureGroups(entertainmentProviders)
     val featureResults = remember(query, groups, providers) {
         filterFeatureSearchResults(query, groups, providers)
@@ -1761,7 +1768,10 @@ internal fun FeatureGroupSettingsPage(
     onBack: () -> Unit,
     onOpenProvider: (FeatureSettingsProvider) -> Unit
 ) {
-    val currentGroup = refreshedFeatureGroup(group)
+    val enabledProviders by rememberSettingsEnabledProviders(group, group.title == "已开启功能")
+    val currentGroup = if (group.title == "已开启功能") {
+        group.copy(providers = enabledProviders.orEmpty(), loading = enabledProviders == null)
+    } else group
     val scrollBehavior = MiuixScrollBehavior()
     PageScaffold(
         title = currentGroup.title,
@@ -1771,7 +1781,19 @@ internal fun FeatureGroupSettingsPage(
             BottomActionBar("返回", onBack)
         }
     ) { padding ->
-        LazyColumn(
+        if (currentGroup.loading) {
+            // Do not measure the saved list state against an empty loading list: doing so
+            // would clamp a returning user's scroll position before the real rows arrive.
+            Column(
+                modifier = Modifier.fillMaxSize().padding(
+                    top = padding.calculateTopPadding() + 8.dp,
+                    bottom = padding.calculateBottomPadding() + 12.dp
+                )
+            ) {
+                SmallTitle(text = "功能")
+                FeatureListCard(emptyList(), "正在读取已开启功能，可随时返回", onOpenProvider)
+            }
+        } else LazyColumn(
             modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
             state = listState,
             contentPadding = PaddingValues(
@@ -1787,7 +1809,8 @@ internal fun FeatureGroupSettingsPage(
                 item { FeatureListCard(currentGroup.providers.filterNot { it.featureId() in chatGroupIds }, "暂无功能", onOpenProvider) }
             } else {
                 item { SmallTitle(text = "功能") }
-                item { FeatureListCard(currentGroup.providers, "暂无功能", onOpenProvider) }
+                item { FeatureListCard(currentGroup.providers,
+                    if (currentGroup.loading) "正在读取已开启功能，可随时返回" else "暂无功能", onOpenProvider) }
             }
         }
     }
@@ -1849,12 +1872,17 @@ internal data class MainNavItem(
 
 internal data class FeatureGroupEntry(
     val title: String,
-    val providers: List<FeatureSettingsProvider>
+    val providers: List<FeatureSettingsProvider>,
+    val loading: Boolean = false,
+    val refreshToken: Any = Unit
 )
 
-internal fun refreshedFeatureGroup(group: FeatureGroupEntry): FeatureGroupEntry =
+internal fun refreshedFeatureGroup(
+    group: FeatureGroupEntry,
+    enabledSnapshot: List<FeatureSettingsProvider>
+): FeatureGroupEntry =
     if (group.title == "已开启功能") {
-        group.copy(providers = enabledFeatureProviders(UIRegistry.get().getAllProviders()))
+        group.copy(providers = enabledFeatureProviders(enabledSnapshot, enabledSnapshot), loading = false)
     } else group
 
 internal data class FeatureSearchResult(
@@ -1900,7 +1928,10 @@ internal fun previousDetailPage(page: DetailPage?): DetailPage? = when (page) {
     is DetailPage.FeatureGroup -> null
     is DetailPage.Feature -> when {
         page.returnToSearch -> DetailPage.Search
-        page.sourceGroup != null -> DetailPage.FeatureGroup(refreshedFeatureGroup(page.sourceGroup))
+        // The destination composable refreshes enabled state off-main; Back never reads stores.
+        page.sourceGroup != null -> DetailPage.FeatureGroup(
+            page.sourceGroup.copy(refreshToken = Any())
+        )
         else -> null
     }
     is DetailPage.ScriptPluginAgent -> page.parentFeature

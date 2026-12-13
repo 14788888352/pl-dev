@@ -164,7 +164,7 @@ fun main(args:Array<String>)=runBlocking {
  check(t.mma.hooks.core.FeatureRegistry.createDefaultManager().features.count{it is MentionRetaliationFeature}==1)
  UIRegistry.get().registerProvider(provider){FeatureToggleRegistry.isEnabled(context,provider.featureId())}
  val enabledGroup=FeatureGroupEntry("已开启功能",emptyList())
- check(refreshedFeatureGroup(enabledGroup).providers.isEmpty())
+ check(refreshedFeatureGroup(enabledGroup,UIRegistry.get().getEnabledProviders()).providers.isEmpty())
  fun render(){Memory.begin();Ui.clear();MentionRetaliationMiuixPage(context,provider,{});Memory.end()}
  fun toggle(title:String,value:Boolean){Ui.switches.getValue(title)(value);render()}
  fun input(title:String,value:String){Ui.inputs.getValue(title)(value);render()}
@@ -179,7 +179,7 @@ fun main(args:Array<String>)=runBlocking {
  toggle("恶意艾特反击",true)
  check(MentionRetaliationSettings.load(context).enabled)
  check(FeatureToggleRegistry.isEnabled(context,provider.featureId()))
- check(refreshedFeatureGroup(enabledGroup).providers.single()===provider)
+ check(refreshedFeatureGroup(enabledGroup,UIRegistry.get().getEnabledProviders()).providers.single()===provider)
  check(Ui.inputs.keys==setOf("固定回复内容") && "AI API 密钥" !in Ui.masked)
  check(Ui.values.getValue("固定回复内容")==MentionRetaliationSettings.DEFAULT_REPLY_TEXT)
  input("固定回复内容","  测试固定回复。  ")
@@ -257,7 +257,7 @@ fun main(args:Array<String>)=runBlocking {
   val snapshot=MentionRetaliationSettings.load(context)
   if(!enabled) {
    check(Ui.inputs.isEmpty() && Ui.actions.isEmpty() && Ui.primary==null)
-   check(refreshedFeatureGroup(enabledGroup).providers.isEmpty())
+   check(refreshedFeatureGroup(enabledGroup,UIRegistry.get().getEnabledProviders()).providers.isEmpty())
   }
   val archive=File(base,"mention-$enabled.zip")
   val result=HchatConfigBackup.exportToUri(context,Uri(archive))

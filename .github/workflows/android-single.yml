@@ -101,6 +101,9 @@ jobs:
           python3 scripts/test_mention_retaliation_runtime.py
           python3 scripts/test_mention_retaliation_lifecycle.py
           python3 scripts/test_mention_retaliation_ui.py
+          python3 scripts/test_settings_enabled_loader.py
+          python3 scripts/test_settings_open_trace.py
+          python3 scripts/test_enabled_features.py
           python3 scripts/test_chat_toolbar_new_message_chip.py --negative-controls
           python3 scripts/test_native_new_message_chip_position.py
           python3 scripts/check_chat_new_message_position_static.py

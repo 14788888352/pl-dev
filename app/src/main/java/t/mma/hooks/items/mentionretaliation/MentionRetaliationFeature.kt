@@ -13,7 +13,8 @@ class MentionRetaliationFeature : BaseFeature() {
 
     override fun onFeatureInit(context: FeatureContext) {
         registerSettingsProvider(MentionRetaliationSettingsProvider()) {
-            MentionRetaliationSettings.load(context.hostContext()).enabled
+            HchatStorage.preferences(context.hostContext(), MentionRetaliationSettings.PREFS)
+                .getBoolean(MentionRetaliationSettings.ENABLE, false)
         }
     }
 
