@@ -17,7 +17,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 BASE = ROOT / "app/src/main/java/t/mma/hooks/items/quoteai"
 SOURCES = [BASE / name for name in (
-    "QuoteAiTrigger.kt", "QuoteAiRuntime.kt", "QuoteAiTaskState.kt",
+    "QuoteAiTrigger.kt", "QuoteAiRuntime.kt", "QuoteAiTaskState.kt", "QuoteAiCache.kt",
 )] + [ROOT / "app/src/main/java/t/mma/hooks/api/model" / name
      for name in ("WeChatMessage.kt", "WeChatMessageTypes.kt")]
 
@@ -863,20 +863,23 @@ fun testQueuedFailureInvalidation(){withRuntime("queued-failure") {runtime,_ ->
  }finally{release2.countDown();sender.hook=null}
 }}
 fun testFiles(){
- group="cache";val context=Context(File(root,"cache-policy").also{it.mkdirs()});val directory=QuoteAiFiles.create(context)
- val cache=directory.parentFile;val original=output(directory,"retained.png");directory.setLastModified(System.currentTimeMillis()-172_800_000)
- val expired=File(cache,"expired").also{it.mkdirs();output(it,"old");it.setLastModified(System.currentTimeMillis()-172_800_000)}
- val recent=File(cache,"recent").also{it.mkdirs();output(it,"new")}
- val second=QuoteAiFiles.create(context)
- expect(original.isFile&&directory.isDirectory,"active old preview retained during pruning")
- expect(!expired.exists()&&recent.isDirectory,"only expired inactive directories pruned")
- QuoteAiFiles.release(directory);directory.setLastModified(System.currentTimeMillis()-172_800_000)
- val third=QuoteAiFiles.create(context)
- expect(!directory.exists()&&second.isDirectory&&third.isDirectory,"released old preview eligible for later prune")
- QuoteAiFiles.release(second);QuoteAiFiles.release(third)
- val huge=File(cache,"quota");RandomAccessFile(huge,"rw").use{it.setLength(256L*1024*1024)}
- exception("256MiB cache cap enforced"){QuoteAiFiles.create(context)}
- expect(huge.delete(),"quota fixture released")
+  group="cache";val context=Context(File(root,"cache-policy").also{it.mkdirs()});val directory=QuoteAiFiles.create(context)
+  val cache=directory.parentFile;val old=System.currentTimeMillis()-172_800_000
+  val original=output(directory,"retained.png").also{it.setLastModified(old)};directory.setLastModified(old)
+  val expired=File(cache,"expired").also{it.mkdirs();output(it,"old").setLastModified(old);it.setLastModified(old)}
+  val recent=File(cache,"recent").also{it.mkdirs();output(it,"new")}
+  val second=QuoteAiFiles.create(context)
+  expect(original.isFile&&directory.isDirectory,"active old preview retained during pruning")
+  expect(!expired.exists()&&recent.isDirectory,"only expired inactive directories pruned")
+  QuoteAiFiles.release(directory)
+  val historical=File(cache,"historical-release").also{it.mkdirs();output(it,"old-sent.png").setLastModified(old);it.setLastModified(old)}
+  val third=QuoteAiFiles.create(context)
+  expect(directory.isDirectory&&original.isFile&&second.isDirectory&&third.isDirectory,"just-released old preview retained for async host send")
+  expect(!historical.exists(),"historical released cache eligible after its retention window")
+  QuoteAiFiles.release(second);QuoteAiFiles.release(third)
+  val huge=File(cache,"quota");RandomAccessFile(huge,"rw").use{it.setLength(256L*1024*1024)}
+  exception("256MiB cache cap enforced"){QuoteAiFiles.create(context)}
+  expect(huge.delete(),"quota fixture released")
 }
 fun main(args:Array<String>){
  root=File(args[0]).also{it.mkdirs()}

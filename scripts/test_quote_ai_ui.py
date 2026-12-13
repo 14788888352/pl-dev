@@ -47,6 +47,10 @@ def archive_stubs() -> dict[str, str]:
 
 def ui_stubs() -> dict[str, str]:
     return {
+        "Log.kt": '''package t.mma.utils
+object HLog { val events=java.util.concurrent.CopyOnWriteArrayList<Pair<String,Throwable?>>()
+ fun e(s:String,t:Throwable?=null){events.add(s to t)} }
+''',
         "Toast.kt": '''package android.widget
 class Toast { companion object { const val LENGTH_SHORT=0; val shown=mutableListOf<String>()
  fun makeText(c:android.content.Context,text:CharSequence?,duration:Int):Toast { shown.add(text.toString()); return Toast() } }
@@ -93,7 +97,7 @@ fun LaunchedEffect(vararg keys:Any?,block:suspend CoroutineScope.()->Unit){
 }
 ''',
         "Modifier.kt": '''package androidx.compose.ui
-open class Modifier { companion object:Modifier() }
+open class Modifier(val click:(()->Unit)?=null) { companion object:Modifier() }
 ''',
         "Units.kt": '''package androidx.compose.ui.unit
 data class Dp(val value:Int) {operator fun plus(other:Dp)=Dp(value+other.value)}
@@ -108,6 +112,9 @@ fun Modifier.fillMaxSize()=this
 fun Modifier.fillMaxWidth()=this
 fun Modifier.padding(horizontal:Dp=Dp(0),vertical:Dp=Dp(0),top:Dp=Dp(0),bottom:Dp=Dp(0),start:Dp=Dp(0),end:Dp=Dp(0))=this
 fun Column(modifier:Modifier=Modifier,content:()->Unit){content()}
+class RowScope {fun Modifier.weight(value:Float)=this}
+fun Row(modifier:Modifier=Modifier,verticalAlignment:Any?=null,content:RowScope.()->Unit){RowScope().content()}
+fun Modifier.size(size:Dp)=this
 ''',
         "Lazy.kt": '''package androidx.compose.foundation.lazy
 import androidx.compose.ui.Modifier
@@ -118,8 +125,17 @@ class LazyListScope {fun item(key:Any?=null,content:()->Unit){content()}}
 fun LazyColumn(modifier:Modifier,state:LazyListState,contentPadding:PaddingValues,content:LazyListScope.()->Unit){LazyListScope().content()}
 ''',
         "Surface.kt": '''package androidx.compose.foundation
-fun androidx.compose.ui.Modifier.background(color:Any)=this
+import androidx.compose.ui.Modifier
+fun Modifier.background(color:Any)=this
+fun Modifier.clickable(onClick:()->Unit)=Modifier(onClick)
+fun Image(imageVector:Any,contentDescription:String?,colorFilter:Any?,modifier:Modifier){
+ if(contentDescription!=null)t.mma.ui.miuix.Ui.icons[contentDescription]=modifier.click ?: error("missing image click")
+}
 ''',
+        "Alignment.kt": '''package androidx.compose.ui
+object Alignment {val CenterVertically=Any()}
+''',
+
         "Clip.kt": '''package androidx.compose.ui.draw
 fun androidx.compose.ui.Modifier.clip(shape:Any)=this
 ''',
@@ -138,6 +154,7 @@ object FontWeight {val Medium=1;val Bold=2}
         "Color.kt": '''package androidx.compose.ui.graphics
 import kotlin.math.pow
 data class Color(val argb:Long)
+object ColorFilter {fun tint(color:Color)=color}
 fun Color.luminance():Float {
  fun channel(shift:Int):Double {
   val c=((argb shr shift) and 255).toDouble()/255
@@ -182,15 +199,17 @@ class Colors {
 import androidx.compose.foundation.layout.PaddingValues
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 internal data class PopupChoice<T>(val label:String,val value:T)
+internal object NavIcons {val Delete=Any()}
 object Ui {
  data class TextStyle(val color:Any,val fontWeight:Any?,val fontSize:Any?)
  val textStyles=linkedMapOf<String,TextStyle>();val cards=mutableListOf<List<String>>();var cardInputs:MutableList<String>?=null
  val inputs=linkedMapOf<String,(String)->Unit>();val values=linkedMapOf<String,String>()
  val switches=linkedMapOf<String,(Boolean)->Unit>();val choices=linkedMapOf<String,List<String>>()
+ val icons=linkedMapOf<String,()->Unit>();val switchEnabled=linkedMapOf<String,Boolean>();val checked=linkedMapOf<String,Boolean>()
  val choiceActions=linkedMapOf<String,(String)->Unit>();val actions=linkedMapOf<String,()->Unit>();val summaries=linkedMapOf<String,String>()
  val masked=linkedMapOf<String,Boolean>();val texts=mutableListOf<String>();val titles=mutableListOf<String>()
  var primary:(()->Unit)?=null;var back:(()->Unit)?=null;var keyTitle="";var pageTitle=""
- fun clear(){inputs.clear();values.clear();switches.clear();choices.clear();choiceActions.clear();actions.clear();summaries.clear();masked.clear();texts.clear();titles.clear();textStyles.clear();cards.clear();cardInputs=null;primary=null;back=null}
+ fun clear(){inputs.clear();values.clear();switches.clear();choices.clear();icons.clear();switchEnabled.clear();checked.clear();choiceActions.clear();actions.clear();summaries.clear();masked.clear();texts.clear();titles.clear();textStyles.clear();cards.clear();cardInputs=null;primary=null;back=null}
 }
 fun PageScaffold(title:String,largeTitle:String,scrollBehavior:MiuixScrollBehavior,onBack:(()->Unit)?=null,bottomBar:()->Unit,content:(PaddingValues)->Unit){Ui.pageTitle=title;Ui.back=onBack;bottomBar();content(PaddingValues())}
 fun BottomActionBar(primaryText:String,onPrimaryClick:()->Unit,secondaryText:String?=null,onSecondaryClick:(()->Unit)?=null){
@@ -200,7 +219,7 @@ fun SettingsCard(content:()->Unit){
  val previous=Ui.cardInputs;val inputs=mutableListOf<String>();Ui.cardInputs=inputs
  content();Ui.cards.add(inputs.toList());Ui.cardInputs=previous
 }
-fun SwitchRow(checked:Boolean,title:String,summary:String,enabled:Boolean=true,onCheckedChange:(Boolean)->Unit){Ui.switches[title]=onCheckedChange;Ui.summaries[title]=summary}
+fun SwitchRow(checked:Boolean,title:String,summary:String,enabled:Boolean=true,onCheckedChange:(Boolean)->Unit){Ui.switches[title]=onCheckedChange;Ui.summaries[title]=summary;Ui.switchEnabled[title]=enabled;Ui.checked[title]=checked}
 fun InputRow(title:String,summary:String,value:String,minLines:Int=1,onValueChange:(String)->Unit){
  Ui.inputs[title]=onValueChange;Ui.values[title]=value;Ui.summaries[title]=summary;Ui.cardInputs?.add(title)
 }
@@ -314,6 +333,9 @@ def static_wiring_checks() -> None:
     assert "长按" not in ui and "消息菜单" not in ui
     assert "padding.calculateBottomPadding() + 12.dp" in ui
     assert "nestedScroll(scrollBehavior.nestedScrollConnection)" in ui
+    for message in ("读取方案失败", "切换方案失败", "删除方案失败", "保存设置失败"):
+        calls = re.findall(r'HLog\.e\(([^\n]*' + re.escape(message) + r'[^\n]*)\)', ui)
+        assert calls == ['"[Hchat:QuoteAi] ' + message + '"'], (message, calls)
 
 
 MAIN = r'''package t.mma.ui.miuix
@@ -365,7 +387,7 @@ fun main(args:Array<String>)=runBlocking {
  val explicitBlank=QuoteAiSettings.load(legacy).copy(imageBaseUrl="",imageApiKey="",imageModel="")
  QuoteAiSettings.save(legacy,explicitBlank);check(QuoteAiSettings.load(legacy)==explicitBlank)
  val migrationArchive=File(base,"legacy.zip")
- check(HchatConfigBackup.exportToUri(legacy,Uri(migrationArchive)).items==13)
+ check(HchatConfigBackup.exportToUri(legacy,Uri(migrationArchive)).items==14)
  val migratedRestore=Context(File(base,"legacy-restored"),"com.quote.legacy.restored")
  HchatConfigBackup.importFromUri(migratedRestore,Uri(migrationArchive))
  check(QuoteAiSettings.load(migratedRestore)==explicitBlank && QuoteAiSettings.keyword(migratedRestore)=="#旧助手" && QuoteAiSettings.imageKeyword(migratedRestore)=="#旧画师")
@@ -459,7 +481,7 @@ fun main(args:Array<String>)=runBlocking {
  val expected=QuoteAiConfig(baseUrl="https://quote.example/v1",apiKey="quote-test-secret",model="vision-test",timeoutSeconds=180,
   imageBaseUrl="https://images.example/v1",imageApiKey="image-test-secret",imageModel="image-custom")
  check(QuoteAiSettings.load(context)==expected && QuoteAiSettings.keyword(context)=="#测试" && QuoteAiSettings.imageKeyword(context)=="#画图" && QuoteAiSettings.isEnabled(context))
- check(prefs.all.size==13 && Toast.shown.last().contains("已保存"))
+ check(prefs.all.size==15 && Toast.shown.last().contains("已保存"))
  // A complete pair remains recoverable after a transient atomic keyword commit failure.
  io.fastkv.FastKV.failName=QuoteAiSettings.PREFS_NAME;io.fastkv.FastKV.failOnce=true
  input("聊天触发关键词","#画图");check(QuoteAiSettings.keyword(context)=="#测试")
@@ -568,7 +590,7 @@ fun main(args:Array<String>)=runBlocking {
  val runtimeName="Hchat_quote_ai_test_runtime"
  Store.runtimePreferences(context,runtimeName).edit().putString("pending","ignore").commit()
  val archive=File(base,"quote.zip");val exported=HchatConfigBackup.exportToUri(context,Uri(archive))
- check(exported.stores==1 && exported.items==13)
+ check(exported.stores==1 && exported.items==15)
  ZipFile(archive).use { zip ->
   val manifest=JSONObject(zip.getInputStream(zip.getEntry("config.json")).reader().readText())
   check(manifest.getJSONObject("prefs").has(QuoteAiSettings.PREFS_NAME) && !manifest.getJSONObject("prefs").has(runtimeName))
@@ -586,7 +608,7 @@ fun main(args:Array<String>)=runBlocking {
   imageBaseUrl="https://independent.example/v1beta",imageApiKey="independent-image-key",systemPrompt="简洁回答\n保留引用语义",timeoutSeconds=900)
  for(config in listOf(imageConfig,textOnly)){
   QuoteAiSettings.save(context,config)
-  check(HchatConfigBackup.exportToUri(context,Uri(archive)).items==13)
+  check(HchatConfigBackup.exportToUri(context,Uri(archive)).items==15)
   HchatConfigBackup.importFromUri(restored,Uri(archive))
   check(QuoteAiSettings.load(restored)==config && !QuoteAiSettings.isEnabled(restored) && QuoteAiSettings.keyword(restored)=="#测试" && QuoteAiSettings.imageKeyword(restored)=="#画图")
  }
@@ -609,15 +631,15 @@ fun main(args:Array<String>)=runBlocking {
  val arkExplicit=arkLegacy.copy(imageProtocol=QuoteAiProtocols.ARK_IMAGES)
  check(QuoteAiSettings.load(arkContext)==arkExplicit && Toast.shown.last().contains("已保存"))
  val arkArchive=File(base,"ark-ui.zip")
- check(HchatConfigBackup.exportToUri(arkContext,Uri(arkArchive)).items==13)
+ check(HchatConfigBackup.exportToUri(arkContext,Uri(arkArchive)).items==15)
  val arkRestored=Context(File(base,"ark-ui-restored"),"com.quote.ark.ui.restored")
  HchatConfigBackup.importFromUri(arkRestored,Uri(arkArchive))
  check(QuoteAiSettings.load(arkRestored)==arkExplicit)
  check(QuoteAiSettings.keyword(arkRestored)=="#问" && QuoteAiSettings.imageKeyword(arkRestored)=="#画")
  Memory.reset()
- println("PASS quote-AI Ark UI/storage: explicit protocol; effective official legacy selection; unchanged raw legacy settings; draft-only protocol changes; explicit save and all 13 backup fields restored")
+ println("PASS quote-AI Ark UI/storage: explicit protocol; effective official legacy selection; unchanged raw legacy settings; draft-only protocol changes; explicit save and all 15 backup fields restored")
  println("PASS quote-AI production page: separate first-item chat/image keywords; blank/conflict atomic preservation and swapped-pair recovery; independent routing text; 22sp bold blue/orange titles with light/dark contrast; credentials/protocols/models; both keys masked; live keyword/toggle; normalized draft save; searchable model subpages/manual IDs; debounce/manual reload; IO/cancel/stale response/disposal; separate non-generating tests; redacted errors")
- println("PASS quote-AI real Storage/Backup: one-time legacy migration; 13 fields; old custom chat preserved; default image keyword persisted; custom dual keywords and collision migration; independent image fields; enabled/disabled/custom image/explicit blanks round trips; runtime exclusion")
+ println("PASS quote-AI real Storage/Backup: 14 flat / 15 preset fields; old custom chat preserved; default image keyword persisted; custom dual keywords and collision migration; independent image fields; enabled/disabled/custom image/explicit blanks round trips; runtime exclusion")
 }
 '''
 
@@ -635,11 +657,13 @@ def main() -> None:
         jsonjar = Path(os.environ["JSON_JAR"]) if os.environ.get("JSON_JAR") else tmp / "json-20240303.jar"
         if not jsonjar.exists():
             urllib.request.urlretrieve("https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar", jsonjar)
-        sources = archive_stubs() | ui_stubs() | registry_stubs() | {"Main.kt": MAIN, "Aggregation.kt": aggregate_stubs()}
+        runtime = (ROOT / "hooks/items/quoteai/QuoteAiRuntime.kt").read_text(encoding="utf-8")
+        facade = "package t.mma.hooks.items.quoteai\nimport java.io.File\nimport android.content.Context\n" + runtime[runtime.index("internal object QuoteAiFiles {"):]
+        sources = archive_stubs() | ui_stubs() | registry_stubs() | {"Main.kt": MAIN, "Aggregation.kt": aggregate_stubs(), "ProductionFiles.kt": facade}
         for name, code in sources.items():
             (tmp / name).write_text(code, encoding="utf-8")
         production = [ROOT / path for path in (
-            "hooks/items/quoteai/QuoteAiModels.kt", "hooks/items/quoteai/QuoteAiSettingsProvider.kt",
+            "hooks/items/quoteai/QuoteAiModels.kt", "hooks/items/quoteai/QuoteAiSettingsProvider.kt", "hooks/items/quoteai/QuoteAiCache.kt",
             "preferences/HchatStorage.kt", "preferences/ConversationGroupingExclusion.kt",
             "ui/FeatureSettingsProvider.kt", "ui/SimpleFeatureSettingsProvider.kt", "ui/UIRegistry.kt", "ui/FeatureToggleRegistry.kt",
             "hooks/core/FeatureRegistry.kt", "hooks/items/backgroundbeauty/MeEntryVisibility.kt", "hooks/items/backgroundbeauty/ExtraEntryVisibility.kt",

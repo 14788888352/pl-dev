@@ -95,6 +95,10 @@ class QuoteAiClient {
                         // Ark uses one JSON generations endpoint for both text-to-image and editing.
                         // Source bytes are sent as a data URL; there is no edits capability probe.
                         val body = JSONObject().put("model", connection.model).put("prompt", prompt(input))
+                        // Ark's documented visible-watermark switch applies to generations/editing
+                        // and this same request builder's one permitted sticker PNG fallback.
+                        // Off preserves the original provider defaults; other protocols get no field.
+                        if (config.imageRemoveWatermark) body.put("watermark", false)
                         if (editImage) body.put("image", requireNotNull(image) { "改图需要引用图片" }.dataUrl())
                         jsonRequest(connection, endpoint(connection.baseUrl, "/images/generations", "/api/v3"), body)
                     }

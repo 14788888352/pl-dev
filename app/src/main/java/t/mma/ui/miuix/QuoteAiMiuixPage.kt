@@ -3,6 +3,12 @@ package t.mma.ui.miuix
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -43,6 +49,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import t.mma.hooks.items.quoteai.QuoteAiClient
 import t.mma.hooks.items.quoteai.QuoteAiConfig
+import t.mma.hooks.items.quoteai.QuoteAiFiles
+import t.mma.hooks.items.quoteai.QuoteAiPreset
+import t.mma.hooks.items.quoteai.QuoteAiPresetState
 import t.mma.hooks.items.quoteai.QuoteAiProtocols
 import t.mma.hooks.items.quoteai.QuoteAiSettings
 import t.mma.preferences.HchatStorage
@@ -70,6 +79,8 @@ private val quoteAiImageProtocols = listOf(
 
 /** Model IDs deliberately stay outside this identity: editing one must retain the model list. */
 internal data class QuoteAiConnectionKey(val baseUrl: String, val apiKey: String, val protocol: String)
+
+private data class QuoteAiModelRoute(val image: Boolean, val epoch: Long)
 
 internal fun quoteAiConnectionKey(config: QuoteAiConfig, image: Boolean) = if (image) {
     QuoteAiConnectionKey(config.imageBaseUrl.trim(), config.imageApiKey.trim(),
@@ -134,6 +145,15 @@ internal class QuoteAiConnectionUiState(initialKey: QuoteAiConnectionKey) {
 
     fun bind(next: QuoteAiConnectionKey) {
         if (key == next) return
+        cancelRequests()
+        key = next
+        models = emptyList()
+        modelMessage = ""
+        testMessage = ""
+        modelAttempted = false
+    }
+
+    fun reset(next: QuoteAiConnectionKey) {
         cancelRequests()
         key = next
         models = emptyList()
@@ -242,12 +262,22 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
     var enabled by remember(context) { mutableStateOf(QuoteAiSettings.isEnabled(context)) }
     var keyword by remember(context) { mutableStateOf(QuoteAiSettings.keyword(context)) }
     var imageKeyword by remember(context) { mutableStateOf(QuoteAiSettings.imageKeyword(context)) }
+    val initialPresets = remember(context) { runCatching { QuoteAiSettings.loadPresets(context) } }
     var config by remember(context) { mutableStateOf(QuoteAiSettings.load(context)) }
     var timeoutText by remember(context) { mutableStateOf(config.timeoutSeconds.toString()) }
     var chatKeyVisible by remember(context) { mutableStateOf(false) }
     var imageKeyVisible by remember(context) { mutableStateOf(false) }
-    var validationError by remember(context) { mutableStateOf<String?>(null) }
-    var pickerImage by remember(context) { mutableStateOf<Boolean?>(null) }
+    var validationError by remember(context) { mutableStateOf(if (initialPresets.isFailure) "方案读取失败，原配置已保留，请重试" else null) }
+    var pickerImage by remember(context) { mutableStateOf<QuoteAiModelRoute?>(null) }
+    var presetEpoch by remember(context) { mutableStateOf(0L) }
+    var presetState by remember(context) { mutableStateOf(initialPresets.getOrDefault(QuoteAiPresetState(emptyList(), null))) }
+    var presetsReady by remember(context) { mutableStateOf(initialPresets.isSuccess) }
+    var editingPresetId by remember(context) { mutableStateOf(presetState.activeId) }
+    var presetName by remember(context) { mutableStateOf(presetState.presets.firstOrNull { it.id == presetState.activeId }?.name ?: "方案 1") }
+    var deletePreset by remember(context) { mutableStateOf<QuoteAiPreset?>(null) }
+    var cacheBusy by remember(context) { mutableStateOf(false) }
+    var cacheMessage by remember(context) { mutableStateOf("正在读取缓存…") }
+    var clearCacheConfirm by remember(context) { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val scrollBehavior = MiuixScrollBehavior()
     val scope = rememberCoroutineScope()
@@ -267,18 +297,95 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
 
     fun requestConfig() = config.copy(timeoutSeconds = timeoutText.trim().toIntOrNull()?.takeIf { it in 1..900 } ?: config.timeoutSeconds)
 
+    fun applyPresetState(next: QuoteAiPresetState) {
+        presetEpoch++
+        presetState = next
+        editingPresetId = next.activeId
+        val active = next.presets.firstOrNull { it.id == next.activeId }
+        // Cancel even equal-connection requests: results from the retired plan stay retired.
+        val nextConfig = active?.config ?: QuoteAiSettings.load(context)
+        chat.reset(quoteAiConnectionKey(nextConfig, false)); image.reset(quoteAiConnectionKey(nextConfig, true))
+        chat.activate(enabled); image.activate(enabled)
+        updateConfig(nextConfig)
+        timeoutText = config.timeoutSeconds.toString()
+        presetName = active?.name ?: "方案 ${next.presets.size + 1}"
+        chatKeyVisible = false; imageKeyVisible = false; pickerImage = null
+    }
+
+    fun loadPresets() {
+        try {
+            applyPresetState(QuoteAiSettings.loadPresets(context))
+            presetsReady = true
+        } catch (error: Throwable) {
+            HLog.e("[Hchat:QuoteAi] 读取方案失败")
+            presetsReady = false
+            validationError = "方案读取失败，原配置已保留，请重试"
+        }
+    }
+
+    fun selectPreset(preset: QuoteAiPreset) {
+        try {
+            applyPresetState(QuoteAiSettings.selectPreset(context, preset.id))
+            Toast.makeText(context, "已切换方案：${preset.name}", Toast.LENGTH_SHORT).show()
+        } catch (error: Throwable) {
+            HLog.e("[Hchat:QuoteAi] 切换方案失败")
+            validationError = "切换失败，原方案保持，请重试"
+        }
+    }
+
+    fun removePreset(preset: QuoteAiPreset) {
+        try {
+            val next = QuoteAiSettings.deletePreset(context, preset.id)
+            if (presetState.activeId == preset.id) applyPresetState(next) else presetState = next
+            Toast.makeText(context, "方案已整套删除", Toast.LENGTH_SHORT).show()
+        } catch (error: Throwable) {
+            HLog.e("[Hchat:QuoteAi] 删除方案失败")
+            validationError = "删除失败，请重试"
+        }
+    }
+
+    fun refreshCache(clear: Boolean) {
+        if (cacheBusy) return
+        cacheBusy = true
+        scope.launch {
+            try {
+                cacheMessage = withContext(Dispatchers.IO) {
+                    if (clear) {
+                        val result = QuoteAiFiles.clearCache(context)
+                        "已清理 ${quoteAiCacheSize(result.deletedBytes)}；剩余 ${quoteAiCacheSize(result.remainingBytes)}" +
+                            "，保留 ${quoteAiCacheSize(result.protectedBytes)}" +
+                            if (result.failedFiles > 0 || result.skippedFiles > 0) "；失败 ${result.failedFiles} 项，跳过 ${result.skippedFiles} 项" else ""
+                    } else {
+                        val info = QuoteAiFiles.cacheInfo(context)
+                        "共 ${quoteAiCacheSize(info.totalBytes)}，可清理 ${quoteAiCacheSize(info.reclaimableBytes)}，保留 ${quoteAiCacheSize(info.protectedBytes)}" +
+                            if (info.failedFiles > 0 || info.skippedFiles > 0) "；读取失败 ${info.failedFiles} 项，跳过 ${info.skippedFiles} 项" else ""
+                    }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                HLog.e("[Hchat:QuoteAi] 缓存操作失败", error)
+                cacheMessage = "缓存操作失败，请重试"
+            } finally {
+                cacheBusy = false
+            }
+        }
+    }
+
+    LaunchedEffect(context) { refreshCache(clear = false) }
+
     DisposableEffect(context, enabled) {
         chat.activate(enabled)
         image.activate(enabled)
         onDispose { chat.dispose(); image.dispose() }
     }
-    LaunchedEffect(enabled, chatKey) {
+    LaunchedEffect(enabled, chatKey, presetEpoch) {
         if (enabled && quoteAiConnectionValidationError(config, false, requireModel = false) == null) {
             delay(700)
             chat.loadModels(scope, requestConfig(), image = false, automatic = true)
         }
     }
-    LaunchedEffect(enabled, imageKey) {
+    LaunchedEffect(enabled, imageKey, presetEpoch) {
         if (enabled && quoteAiConnectionValidationError(config, true, requireModel = false) == null) {
             delay(700)
             image.loadModels(scope, requestConfig(), image = true, automatic = true)
@@ -310,9 +417,23 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
             Toast.makeText(context, error, Toast.LENGTH_SHORT).show()
             return
         }
+        if (!presetsReady) {
+            validationError = "请先重试读取方案，原配置保持"
+            return
+        }
+        if (presetName.trim().isBlank() || presetName.trim().length > 40) {
+            validationError = "方案名称请填写 1–40 个字符"
+            return
+        }
+        if (editingPresetId == null && presetState.presets.size >= QuoteAiSettings.MAX_PRESETS) {
+            validationError = "最多保存五套方案，请先删除一套"
+            return
+        }
         try {
-            QuoteAiSettings.save(context, draft)
             QuoteAiSettings.saveKeywords(context, keyword, imageKeyword)
+            presetState = QuoteAiSettings.savePreset(context, editingPresetId, presetName.trim(), draft)
+            editingPresetId = presetState.activeId
+            presetName = presetState.presets.first { it.id == presetState.activeId }.name
             check(QuoteAiSettings.load(context) == draft && QuoteAiSettings.keyword(context) == keyword.trim() &&
                 QuoteAiSettings.imageKeyword(context) == imageKeyword.trim())
             updateConfig(draft)
@@ -321,7 +442,7 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
             timeoutText = draft.timeoutSeconds.toString()
             Toast.makeText(context, "设置已保存，下次引用提问生效", Toast.LENGTH_SHORT).show()
         } catch (error: Throwable) {
-            HLog.e("[Hchat:QuoteAi] 保存设置失败", error)
+            HLog.e("[Hchat:QuoteAi] 保存设置失败")
             validationError = "保存失败，请重试"
             Toast.makeText(context, validationError, Toast.LENGTH_SHORT).show()
         }
@@ -329,16 +450,20 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
 
     SettingsRouteTransition(targetState = pickerImage, label = "QuoteAiModelPicker", depthOf = { if (it == null) 0 else 1 }) { route ->
         if (route != null) {
-            val state = if (route) image else chat
+            val state = if (route.image) image else chat
             QuoteAiModelPickerPage(
-                image = route,
+                image = route.image,
                 models = state.models,
-                currentModel = if (route) config.imageModel else config.model,
+                currentModel = if (route.image) config.imageModel else config.model,
                 loading = state.modelLoading,
                 status = state.modelMessage,
-                onReload = { state.loadModels(scope, requestConfig(), route) },
-                onSelected = { model -> updateConfig(if (route) config.copy(imageModel = model) else config.copy(model = model)) },
-                onBack = { pickerImage = null }
+                onReload = { if (route.epoch == presetEpoch && pickerImage == route) state.loadModels(scope, requestConfig(), route.image) },
+                onSelected = { model ->
+                    if (route.epoch == presetEpoch && pickerImage == route) {
+                        updateConfig(if (route.image) config.copy(imageModel = model) else config.copy(model = model))
+                    }
+                },
+                onBack = { if (pickerImage == route) pickerImage = null }
             )
         } else {
             PageScaffold(
@@ -375,6 +500,45 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
                         }
                     }
                     if (enabled) {
+                        item { SmallTitle(text = "模型方案（${presetState.presets.size} / ${QuoteAiSettings.MAX_PRESETS}）") }
+                        item {
+                            SettingsCard {
+                                QuoteAiNote("每套保存聊天与图片连接、系统提示词、超时和去水印设置；开关与触发关键词全局共用。切换使用已保存内容，当前未保存的修改会被替换。")
+                                if (!presetsReady) {
+                                    ActionRow("重试读取方案", "读取失败时保留原始配置，点击重试", ::loadPresets)
+                                } else {
+                                    presetState.presets.forEach { preset ->
+                                        QuoteAiPresetRow(preset, preset.id == presetState.activeId,
+                                            onSelect = { selectPreset(preset) }, onDelete = { deletePreset = preset })
+                                        InsetDivider()
+                                    }
+                                    if (presetState.presets.isEmpty()) QuoteAiNote("暂无保存方案，填写连接并保存即可建立第一套。")
+                                    InputRow("方案名称", "当前编辑的方案；最多五套，名称 1–40 字", presetName) { presetName = it; validationError = null }
+                                    ActionRow("另存为新方案", if (presetState.presets.size < QuoteAiSettings.MAX_PRESETS) {
+                                        "复制当前草稿，修改名称后点底部保存；原方案保留"
+                                    } else "已满五套，先用删除图标删除一套") {
+                                        if (presetState.presets.size >= QuoteAiSettings.MAX_PRESETS) {
+                                            validationError = "最多保存五套方案，请先删除一套"
+                                        } else {
+                                            editingPresetId = null
+                                            presetName = "方案 ${presetState.presets.size + 1}"
+                                            chatKeyVisible = false; imageKeyVisible = false
+                                            validationError = null
+                                        }
+                                    }
+                                    QuoteAiNote(if (editingPresetId == null) "当前为新方案草稿，点击底部保存后生效。" else "底部保存会更新当前方案；另存为新方案可保留原方案。")
+                                }
+                            }
+                        }
+                        deletePreset?.let { target ->
+                            item {
+                                SettingsCard {
+                                    QuoteAiNote("删除“${target.name}”的整套连接与密钥；删除当前方案会切换下一套，全部删除后清空连接。")
+                                    ActionRow("确认删除整套方案", target.name) { deletePreset = null; removePreset(target) }
+                                    ActionRow("取消删除", "保留该方案") { deletePreset = null }
+                                }
+                            }
+                        }
                         item { QuoteAiModelTitle(image = false) }
                         item {
                             SettingsCard {
@@ -382,7 +546,7 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
                                     image = false, keyword = keyword, config = config, keyVisible = chatKeyVisible, state = chat,
                                     onKeywordChange = { saveKeywords(it, forImage = false) },
                                     onKeyVisible = { chatKeyVisible = it }, onConfigChange = ::updateConfig,
-                                    onSelectModel = { pickerImage = false },
+                                    onSelectModel = { pickerImage = QuoteAiModelRoute(false, presetEpoch) },
                                     onLoad = { chat.loadModels(scope, requestConfig(), false) },
                                     onTest = { chat.testConnection(scope, requestConfig(), false) }
                                 )
@@ -395,7 +559,7 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
                                     image = true, keyword = imageKeyword, config = config, keyVisible = imageKeyVisible, state = image,
                                     onKeywordChange = { saveKeywords(it, forImage = true) },
                                     onKeyVisible = { imageKeyVisible = it }, onConfigChange = ::updateConfig,
-                                    onSelectModel = { pickerImage = true },
+                                    onSelectModel = { pickerImage = QuoteAiModelRoute(true, presetEpoch) },
                                     onLoad = { image.loadModels(scope, requestConfig(), true) },
                                     onTest = { image.testConnection(scope, requestConfig(), true) }
                                 )
@@ -410,13 +574,55 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
                                 QuoteAiNote("站点、密钥、协议、模型及请求设置为草稿，点击底部“保存设置”后生效。")
                             }
                         }
-                        if (validationError != null) {
-                            item { Text(text = validationError.orEmpty(), color = MiuixTheme.colorScheme.primary, modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp)) }
+                    }
+                    item { SmallTitle(text = "本地缓存") }
+                    item {
+                        SettingsCard {
+                            QuoteAiNote("仅管理引用问 AI 的本地图片缓存；活动任务和释放后 24 小时内的文件保留，供预览、重绘及微信异步发送使用。相册、微信媒体和模型方案保持。")
+                            ActionRow("清理本地缓存", if (cacheBusy) "正在处理缓存…" else cacheMessage) {
+                                if (!cacheBusy) clearCacheConfirm = true
+                            }
+                            InsetDivider()
+                            ActionRow("刷新缓存用量", "后台读取当前引用问 AI 缓存", { refreshCache(clear = false) })
+                            if (clearCacheConfirm) {
+                                QuoteAiNote("将清理过期闲置文件，正在使用和近期发送的文件会跳过。")
+                                ActionRow("确认清理缓存", "清理后显示实际释放空间") {
+                                    clearCacheConfirm = false; refreshCache(clear = true)
+                                }
+                                ActionRow("取消清理", "保留本地缓存") { clearCacheConfirm = false }
+                            }
                         }
+                    }
+                    if (validationError != null) {
+                        item { Text(text = validationError.orEmpty(), color = MiuixTheme.colorScheme.primary, modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp)) }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun QuoteAiPresetRow(preset: QuoteAiPreset, active: Boolean, onSelect: () -> Unit, onDelete: () -> Unit) {
+    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(modifier = Modifier.weight(1f)) {
+            ActionRow(preset.name, if (active) "当前启用 · 点击重新载入已保存内容" else "点击切换到此方案", onSelect)
+        }
+        Image(
+            imageVector = NavIcons.Delete,
+            contentDescription = "删除方案：${preset.name}",
+            colorFilter = ColorFilter.tint(Color(0xFFD93025)),
+            modifier = Modifier.size(48.dp).clip(RoundedCornerShape(10.dp)).clickable(onClick = onDelete).padding(horizontal = 12.dp, vertical = 12.dp)
+        )
+    }
+}
+
+internal fun quoteAiCacheSize(bytes: Long): String {
+    val size = bytes.coerceAtLeast(0)
+    return when {
+        size >= 1024L * 1024 -> String.format(java.util.Locale.ROOT, "%.1f MiB", size / (1024.0 * 1024.0))
+        size >= 1024 -> String.format(java.util.Locale.ROOT, "%.1f KiB", size / 1024.0)
+        else -> "$size B"
     }
 }
 
@@ -481,6 +687,18 @@ private fun QuoteAiConnectionCard(
         } else {
             "方舟 / 豆包 Seedream 服务请选择“火山方舟 Images”；OpenAI 原生改图使用 multipart /images/edits，两种协议分别处理。"
         })
+        if (image) {
+            InsetDivider()
+            val watermarkSupported = key.protocol == QuoteAiProtocols.ARK_IMAGES
+            SwitchRow(
+                checked = config.imageRemoveWatermark,
+                title = "生成图片去水印",
+                summary = if (watermarkSupported) "生图、改图均请求关闭服务端可见水印；关闭时沿用服务默认设置，保存方案后生效"
+                    else "仅火山方舟 / Seedream 协议支持此参数；当前协议保持原请求，已保存开关值保留",
+                enabled = watermarkSupported,
+                onCheckedChange = { if (watermarkSupported) onConfigChange(config.copy(imageRemoveWatermark = it)) }
+            )
+        }
         InsetDivider()
         InputRow("${label}模型", if (image) "填写图片服务模型 ID，需支持所选协议的生图或改图能力" else "可手动填写模型 ID；询问图片时需支持图像输入", if (image) config.imageModel else config.model) {
             onConfigChange(if (image) config.copy(imageModel = it) else config.copy(model = it))

@@ -353,20 +353,20 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
     }
 }
 
-/** Session-owned previews stay retained for asynchronous host media sends. */
+/** Synchronous cache APIs belong on a worker; release itself performs no file I/O. */
 internal object QuoteAiFiles {
-    private val active = ConcurrentHashMap.newKeySet<String>()
-    @Synchronized fun create(context: Context): File {
-        val root = File(context.cacheDir, "Hchat_quote_ai")
-        check(root.isDirectory || root.mkdirs()) { "缓存目录创建失败" }
-        val now = System.currentTimeMillis()
-        root.listFiles()?.filter { it.isDirectory && it.canonicalPath !in active && now - it.lastModified() > 86_400_000L }
-            ?.forEach { it.deleteRecursively() }
-        require(root.walkTopDown().filter { it.isFile }.sumOf { it.length() } < 256L * 1024 * 1024) { "图片缓存已满，请清理微信缓存后重试" }
-        return File(root, UUID.randomUUID().toString()).also {
-            check(it.mkdir()) { "任务缓存创建失败" }
-            active += it.canonicalPath
-        }
-    }
-    fun release(directory: File) { active.remove(directory.canonicalPath) }
+    data class CacheInfo(
+        val totalBytes: Long = 0, val reclaimableBytes: Long = 0, val protectedBytes: Long = 0,
+        val activeDirectories: Int = 0, val retainedDirectories: Int = 0,
+        val failedFiles: Int = 0, val skippedFiles: Int = 0
+    )
+    data class CacheClearResult(
+        val deletedBytes: Long = 0, val remainingBytes: Long = 0, val protectedBytes: Long = 0,
+        val deletedFiles: Int = 0, val failedFiles: Int = 0, val skippedFiles: Int = 0
+    )
+    private val cache = QuoteAiCache()
+    fun create(context: Context): File = cache.create(context.cacheDir)
+    fun release(directory: File) = cache.release(directory)
+    fun cacheInfo(context: Context): CacheInfo = cache.cacheInfo(context.cacheDir)
+    fun clearCache(context: Context): CacheClearResult = cache.clearCache(context.cacheDir)
 }
