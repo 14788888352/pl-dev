@@ -1,36 +1,34 @@
 # 微信原生艾特／未读快捷跳转条恢复
 
-## 当前修复（2026-12-13）：仅补偿顶部条对悬浮标题的避让
+## 6.0.2 基线专项修复（2026-12-13）
 
-### 错位原因
+恢复正式 `v6.0.2`（`4d7892a6b26f2f6703b34d93a0ca5a6bf5a3b438`）完整源码树，撤下旧 `v6.0.3`、`v6.0.4`、`v6.0.5` 发行版，保留原标签以避免复用版本号。
+后续混入的反击功能与设置页修改退出本轮发布；除跳转条专用接线及新增几何 owner 外，其他生产源码按 6.0.2 的 Git blob 校验保持原值。
 
-上一轮把 `bm4` 从通用卡片堆叠中完整排除，避免公告较高时把条推到内容区外；但悬浮标题仍会移出原生纵向布局，并清除聊天宿主的顶部 padding。`bm4` 是 `ChattingContent` 的直接子项，消息列表 padding 只会调整它的兄弟列表。微信顶部状态仍按内容局部坐标和小 top margin 放置，因此截图中的未读条回到了状态栏／标题附近。
+### 位置与时序
 
-旧卡片测试只检查 `bm4` 不被通用卡片方法写入，没有联合检查标题移走、inset 清零后的最终屏幕位置。本次保留该排除测试，并另测专用位置补偿。
+6.0.2 已把 `bm4` 排除出卡片堆叠；悬浮标题移出原生纵向布局且 top inset 清零后，消息列表的 padding 无法调整其兄弟 `bm4`，顶部条仍按原生内容坐标放置，产生标题遮挡。
+本次保留 6.0.2 的全部卡片筛选、堆叠和 `NativeNewMessageChipPosition` 原文，只为精确 `bki/ChattingContent` 的直接 `bm4` 增加独立 `NativeJumpBarHeaderPosition`。
+仅在悬浮标题启用期间绑定当前聊天的局部 preDraw；bind 立即计算首帧，同一 observer/标题去重，后续回调只处理目标几何，不重跑标题、统计或其他样式。
+内容缓存失效时复用原有 `find` 剪枝查找，停止于 AbsListView/RecyclerView，排除消息行扫描。
 
-### 修改范围
+只补足可见 TOP 状态到标题实测底边加 8dp，原生位置已经更低则原样保留；以内容 padding 的可用范围为界，空间不足或布局仍 pending 时先释放旧位移，稳定后再计算。
+BOTTOM、GONE/INVISIBLE、标题或内容不可见、目标/内容替换、关闭悬浮、会话退出、运行时销毁均释放仍属于本 owner 的位移，宿主后续写入保持优先。
+解绑先移除 binding 身份，再卸原/当前 observer；旧派发快照因身份校验而失效，observer 替换迁移，弱引用失效自卸。
+不改 gravity、原生边距、X 坐标、文字/计数、监听、显隐、动画、数据和发送链路，不新增全局 Hook、计时器或后台线程。
 
-生产只修改 `ChatHeaderMount.kt` 与 `NativeNewMessageChipPosition.kt`：
+### 验证入口与范围
 
-1. 保留 `bm4` 在两处卡片循环和通用卡片判定中的排除，独立定位不受公告、文件卡片高度影响。
-2. 只通过现有资源缓存的非零 `bm4` ID 查找聊天内容的直接子项；只补偿可见 TOP 状态，不递归消息列表、不按文案／形状猜测。
-3. 在标题和群统计布局稳定后，把缺失的避让补到标题实测底边加 `8dp`；原生位置已经更低时保留原生位置，不向上拉。
-4. 新增 `placeBelow`，旧 `place` 行为不变；位移使用独立 owner，保留原生 baseline，仅在当前值仍归本 owner 时恢复。
-5. BOTTOM、隐藏、目标／内容容器替换、关闭悬浮但保留统计、退出会话和销毁均释放补偿。底部／隐藏释放先于待布局早退。
-6. 目标放不进内容可用高度时释放补偿，保留原生状态；不强行推到父级绘制／触摸范围外。空间不足时不保证标题避让。
-7. 不修改横向位置、gravity、边距、文字／未读计数、点击监听、显隐、动画或消息数据，不新增全局 Hook 或后台任务。标题、统计、背景、工具栏及发送逻辑保持既有实现。
+- `scripts/test_native_jump_bar_header_position.py --negative-controls`：执行完整专用 owner 与真实生产查找方法，覆盖首帧、持续状态更新、稳定帧、pending/短窗口交叉、宿主写入、替换、observer/解绑快照、两会话及消息列表剪枝，并运行临时负控。
+- `scripts/test_native_chat_jump_bar.py --negative-controls --require-android-sdk`：原样验证卡片入口继续排除 `bm4`，公告/文件/引用及同形非目标保持基线行为。
+- `scripts/check_native_jump_bar_sdk.py --offline`：真实 Android SDK/Kotlin/javac 编译完整 HeaderRuntime、新旧 owner 与展示/生命周期协作者，项目服务采用显式 ABI 桩。
+- 继续执行工具栏引用条、标题边距/inset/背景/overlay、统计恢复及扫描预算回归；生产文件运行前后指纹一致。
 
-### 验证入口
+原生对象证据仍限定微信 8.0.78/3180，其他版本缺少本地对应 APK；本次不新增反射入口或资源版本映射。
+验证包括 JVM 几何/生命周期及真实 SDK 类型检查、远端完整 R8/签名构建，设备未连接；这些结果与微信实机绘制/触摸验收分别记录。
+内容 padding 边界不等于所有祖先裁剪或 adjustPan；不把桩中动画对象保持宣称为实机动画验收。
 
-- `scripts/test_native_jump_bar_header_clearance.py --negative-controls`：执行逐字提取的生产顶部补偿、inset 方法与真实位移 owner，重现标题移走／inset 清零后的截图几何，验证标题底边避让、5000 稳定帧、统计高度变化、状态释放、原生后续写入、密度／窗口原点／祖先位移、短窗口边界、目标和内容替换、会话隔离及 teardown。移除补偿的临时负控必须在截图几何断言失败。
-- `scripts/test_native_chat_jump_bar.py --negative-controls --require-android-sdk`：继续验证通用卡片方法不接管 `bm4`，真实公告／文件／引用条等非目标行为保持。
-- `scripts/test_native_new_message_chip_position.py`：继续执行旧 `place` 的原生写入所有权和恢复行为；只给测试桩补充新方法所需的高度／padding 字段，并修复 Windows classpath 分隔符。
-- `scripts/check_native_jump_bar_sdk.py --offline`：真实 Android SDK 编译完整 HeaderRuntime、位移 owner、标题展示与生命周期协作者。
-- 工具栏引用条、标题父级边距／inset、背景所有权、群统计和扫描边界继续单独回归。
-
-验证层次：JVM 几何／行为夹具与真实 SDK 编译；当前无连接 Android 设备，未做微信实机绘制／触摸验收或 APK 构建。
-
-## 历史修复（2026-12-12）：退出通用卡片堆叠
+## 历史修复（2026-12-12）
 
 ### 原生对象与本轮原因
 

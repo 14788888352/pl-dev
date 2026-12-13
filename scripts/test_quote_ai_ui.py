@@ -295,7 +295,7 @@ def aggregate_stubs() -> str:
     refresh = page[page.index("internal fun refreshedFeatureGroup("):page.index("internal data class FeatureSearchResult(")]
     return """package t.mma.ui.miuix
 import t.mma.ui.*
-internal data class FeatureGroupEntry(val title:String,val providers:List<FeatureSettingsProvider>,val loading:Boolean=false)
+internal data class FeatureGroupEntry(val title:String,val providers:List<FeatureSettingsProvider>)
 """ + enabled + refresh
 
 
@@ -379,7 +379,7 @@ fun main(args:Array<String>)=runBlocking {
  check(t.mma.hooks.core.FeatureRegistry.createDefaultManager().features.count{it is QuoteAiFeature}==1)
  UIRegistry.get().registerProvider(provider){FeatureToggleRegistry.isEnabled(context,provider.featureId())}
  val enabledGroup=FeatureGroupEntry("已开启功能",emptyList())
- check(refreshedFeatureGroup(enabledGroup,UIRegistry.get().getEnabledProviders()).providers.isEmpty())
+ check(refreshedFeatureGroup(enabledGroup).providers.isEmpty())
  fun render(){Memory.begin();Ui.clear();QuoteAiMiuixPage(context,provider,{});Memory.end()}
  fun input(title:String,value:String){Ui.inputs.getValue(title)(value);render()}
  fun action(title:String){Ui.actions.getValue(title)()}
@@ -390,7 +390,7 @@ fun main(args:Array<String>)=runBlocking {
  render();check(Ui.inputs.isEmpty())
  Ui.switches.getValue("引用问 AI")(true)
  check(QuoteAiSettings.isEnabled(context) && FeatureToggleRegistry.isEnabled(context,QuoteAiFeature.ID))
- check(refreshedFeatureGroup(enabledGroup,UIRegistry.get().getEnabledProviders()).providers.single()===provider && enabledFeatureProviders(listOf(provider,provider),UIRegistry.get().getEnabledProviders()).size==1)
+ check(refreshedFeatureGroup(enabledGroup).providers.single()===provider && enabledFeatureProviders(listOf(provider,provider)).size==1)
  render();check(Ui.masked==mapOf("聊天 API 密钥" to true,"图片 API 密钥" to true))
  check(Ui.values.getValue("聊天触发关键词")=="#豆包" && Ui.values.getValue("图片触发关键词")=="#豆饱")
  check("触发关键词" !in Ui.inputs && "触发方式" !in Ui.titles)
@@ -579,7 +579,7 @@ fun main(args:Array<String>)=runBlocking {
  HchatConfigBackup.importFromUri(restored,Uri(archive))
  check(QuoteAiSettings.load(restored)==expected && QuoteAiSettings.keyword(restored)=="#测试" && QuoteAiSettings.imageKeyword(restored)=="#画图" && QuoteAiSettings.isEnabled(restored))
  Ui.switches.getValue("引用问 AI")(false);check(!QuoteAiSettings.isEnabled(context))
- check(!FeatureToggleRegistry.isEnabled(context,QuoteAiFeature.ID) && refreshedFeatureGroup(enabledGroup,UIRegistry.get().getEnabledProviders()).providers.isEmpty())
+ check(!FeatureToggleRegistry.isEnabled(context,QuoteAiFeature.ID) && refreshedFeatureGroup(enabledGroup).providers.isEmpty())
  render();check(Ui.inputs.isEmpty() && Ui.choices.isEmpty() && Ui.primary==null && QuoteAiSettings.load(context)==expected)
  // Disabled, independently configured image settings and explicit blanks survive round trips.
  val imageConfig=expected.copy(protocol="anthropic",imageProtocol="gemini",imageModel="gemini-image-test",

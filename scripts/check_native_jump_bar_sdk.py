@@ -34,7 +34,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MAIN = ROOT / "app/src/main/java/t/mma"
 FLOATING = MAIN / "hooks/items/floatingchat"
 PRODUCTION_SOURCES = [FLOATING / name for name in (
-    "ChatHeaderMount.kt", "NativeNewMessageChipPosition.kt",
+    "ChatHeaderMount.kt", "NativeNewMessageChipPosition.kt", "NativeJumpBarHeaderPosition.kt",
     "FloatingChatHeaderCapsule.kt", "FloatingChatActionBarBackgrounds.kt",
     "FloatingChatCardVisuals.kt", "FloatingChatHeaderShadow.kt",
     "FloatingChatOpacity.kt", "HeaderPresentationWatch.kt",
@@ -384,7 +384,7 @@ def main() -> int:
             summary["status"] = "kotlin"
             code = run_logged(command, run / "compiler.log", args.timeout)
             summary["kotlin_exit_code"] = code
-            expected_classes = ["ChatHeaderMount", "HeaderRuntime", "NativeNewMessageChipPosition",
+            expected_classes = ["ChatHeaderMount", "HeaderRuntime", "NativeNewMessageChipPosition", "NativeJumpBarHeaderPosition",
                                 "FloatingChatHeaderCapsule", "FloatingChatActionBarBackgrounds",
                                 "FloatingChatCardVisuals", "FloatingChatHeaderShadow",
                                 "FloatingChatOpacity", "HeaderPresentationWatch"]

@@ -486,7 +486,6 @@ import t.mma.media.AudioTransformBridge
 import t.mma.preferences.HchatStorage
 import t.mma.preferences.TermsGate
 import t.mma.ui.FeatureSettingsProvider
-import t.mma.ui.SettingsOpenTrace
 import t.mma.ui.UIRegistry
 import t.mma.utils.KavaReflector
 import t.mma.utils.KeywordReplacementRule
@@ -981,11 +980,7 @@ object MiuixSettingsPage {
     @OptIn(ExperimentalAnimationApi::class)
     @JvmStatic
     fun show(context: Context) {
-        showTraced(context, SettingsOpenTrace.begin())
-    }
-
-    internal fun showTraced(context: Context, trace: SettingsOpenTrace) {
-        show(context, null, floatingAgent = false, trace = trace)
+        show(context, null, floatingAgent = false)
     }
 
     @OptIn(ExperimentalAnimationApi::class)
@@ -1029,11 +1024,9 @@ object MiuixSettingsPage {
     }
 
     @OptIn(ExperimentalAnimationApi::class)
-    private fun show(context: Context, initialPage: DetailPage?, floatingAgent: Boolean,
-                     trace: SettingsOpenTrace = SettingsOpenTrace.begin()) {
-        val activity = context as? Activity ?: run { trace.close(); return }
-        val decor = activity.window?.decorView as? ViewGroup ?: run { trace.close(); return }
-        trace.mark("remove_previous_page")
+    private fun show(context: Context, initialPage: DetailPage?, floatingAgent: Boolean) {
+        val activity = context as? Activity ?: return
+        val decor = activity.window?.decorView as? ViewGroup ?: return
         removeExistingPage(decor)
 
         val hostTag = SettingsPageHostTag(floatingAgent)
@@ -1046,7 +1039,6 @@ object MiuixSettingsPage {
         val activityBackHooks = ArrayList<XC_MethodHook.Unhook>()
         var consumingBack = false
         var closed = false
-        var firstDrawListener: android.view.ViewTreeObserver.OnDrawListener? = null
         var agentExitHandler: (() -> Unit)? = null
         fun unhookActivityBack() {
             activityBackHooks.forEach {
@@ -1057,18 +1049,9 @@ object MiuixSettingsPage {
             }
             activityBackHooks.clear()
         }
-        fun closePage(removeFromDecor: Boolean = true) {
+        fun closePage() {
             if (closed) return
             closed = true
-            trace.close()
-            val drawListener = firstDrawListener
-            firstDrawListener = null
-            runCatching {
-                drawListener?.let { listener ->
-                    page.findViewById<ComposeView>(android.R.id.content)?.viewTreeObserver
-                        ?.takeIf { it.isAlive }?.removeOnDrawListener(listener)
-                }
-            }.onFailure { HLog.e("[Hchat:MiuixSettings] 移除首帧监听失败", it) }
             hostTag.close = null
             hostTag.collapseAgent = null
             agentExitHandler = null
@@ -1080,7 +1063,7 @@ object MiuixSettingsPage {
                 HLog.e("[Hchat:MiuixSettings] 销毁页面 Composition 失败: ${it.message}", it)
             }
             runCatching {
-                if (removeFromDecor && page.parent === decor) decor.removeView(page)
+                if (page.parent === decor) decor.removeView(page)
             }.onFailure {
                 HLog.e("[Hchat:MiuixSettings] 移除页面失败: ${it.message}", it)
             }
@@ -1190,22 +1173,17 @@ object MiuixSettingsPage {
             )
         }
 
+        owner.install(page)
+        owner.attach()
         val selectedTab = mutableStateOf(MainTab.PRACTICAL)
-        val termsAccepted = mutableStateOf(false)
+        val termsAccepted = mutableStateOf(TermsGate.isAccepted(activity))
         val composeView = try {
-            trace.mark("install_owner")
-            owner.install(page)
-            owner.attach()
-            trace.mark("read_terms")
-            termsAccepted.value = TermsGate.isAccepted(activity)
             ComposeView(activity).apply {
                 id = android.R.id.content
                 owner.install(this)
-                trace.mark("install_recomposer")
                 owner.installComposition(this)
                 setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
                 setContent {
-                trace.mark("compose_content")
                 val selected = detailPage.value
                 val mainListState = rememberLazyListState()
                 val featureGroupListStates = remember { mutableMapOf<String, LazyListState>() }
@@ -1358,35 +1336,8 @@ object MiuixSettingsPage {
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
             )
-            val firstDraw = object : android.view.ViewTreeObserver.OnDrawListener {
-                private var delivered = false
-                override fun onDraw() {
-                    if (delivered) return
-                    delivered = true
-                    trace.mark("first_draw_dispatch")
-                    // Wait until draw dispatch yields back to the main queue; this is not GPU presentation.
-                    // Attachment merges observers. Remove from the live one, outside draw dispatch.
-                    composeView.post {
-                        trace.close()
-                        composeView.viewTreeObserver.takeIf { it.isAlive }?.removeOnDrawListener(this)
-                        if (firstDrawListener === this) firstDrawListener = null
-                    }
-                }
-            }
-            firstDrawListener = firstDraw
-            composeView.viewTreeObserver.addOnDrawListener(firstDraw)
-            page.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-                override fun onViewAttachedToWindow(view: View) = Unit
-                override fun onViewDetachedFromWindow(view: View) {
-                    // The parent may still be traversing/removing its children during detach.
-                    closePage(removeFromDecor = false)
-                }
-            })
-            trace.mark("attach_decor")
             decor.addView(page)
-            trace.mark("create_composition")
             composeView.createComposition()
-            trace.mark("wait_first_draw")
         } catch (throwable: Throwable) {
             closePage()
             HLog.e(

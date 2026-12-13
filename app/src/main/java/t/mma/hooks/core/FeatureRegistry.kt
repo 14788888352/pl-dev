@@ -52,7 +52,6 @@ import t.mma.hooks.items.messageaffix.MessageAffixFeature
 import t.mma.hooks.items.messagebubble.MessageBubbleFeature
 import t.mma.hooks.items.messagetextcolor.MessageTextColorFeature
 import t.mma.hooks.items.mentionhighlight.MentionHighlightFeature
-import t.mma.hooks.items.mentionretaliation.MentionRetaliationFeature
 
 import t.mma.hooks.items.messageblock.MessageBlockFeature
 import t.mma.hooks.items.messageforward.MessageForwardFeature
@@ -183,7 +182,6 @@ object FeatureRegistry {
             .register(ZombieCheckFeature())
             .register(WeChatKeepAliveFeature())
             .register(QuoteAiFeature())
-            .register(MentionRetaliationFeature())
             .register(QuoteDeleteClearFeature())
             .register(SwipeQuoteFeature())
             .register(AudioTransformFeature())

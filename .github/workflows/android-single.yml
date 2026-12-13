@@ -52,7 +52,7 @@ jobs:
         with:
           packages: platform-tools
 
-      - name: 回归引用AI、语音面板、未读提示与艾特反击
+      - name: 回归引用AI、语音面板与未读提示
         run: |
           set -euo pipefail
           sdkmanager "platforms;android-36"
@@ -98,15 +98,12 @@ jobs:
           python3 scripts/test_wechat_image_download.py
           python3 scripts/test_quote_ai_panel.py
           python3 scripts/test_quote_ai_runtime.py
-          python3 scripts/test_mention_retaliation_runtime.py
-          python3 scripts/test_mention_retaliation_lifecycle.py
-          python3 scripts/test_mention_retaliation_ui.py
-          python3 scripts/test_settings_enabled_loader.py
-          python3 scripts/test_settings_open_trace.py
-          python3 scripts/test_enabled_features.py
           python3 scripts/test_chat_toolbar_new_message_chip.py --negative-controls
           python3 scripts/test_native_new_message_chip_position.py
           python3 scripts/check_chat_new_message_position_static.py
+          python3 scripts/test_native_jump_bar_header_position.py --negative-controls
+          python3 scripts/check_native_jump_bar_sdk.py --offline
+          python3 -B scripts/test_release_mapping_compression.py --require-bash
           python3 scripts/test_folded_header_margin.py
           python3 scripts/check_folded_header_sdk.py
           python3 scripts/tests/config_backup/archive.py
@@ -270,9 +267,12 @@ jobs:
           title="${HCAT_RELEASE_TITLE}"
           apk_path="dist/${HCAT_APK_NAME}"
 
-          mapping_path="dist/Hchat-release-mapping-${GITHUB_SHA}.txt"
+          mapping_path="dist/Hchat-release-mapping-${GITHUB_SHA}.txt.gz"
           test -s "$apk_path"
-          cp app/build/outputs/mapping/release/mapping.txt "$mapping_path"
+          test -s app/build/outputs/mapping/release/mapping.txt
+          gzip -n -9 -c app/build/outputs/mapping/release/mapping.txt > "$mapping_path"
+          test -s "$mapping_path"
+          gzip -t "$mapping_path"
           notes_file="$(mktemp)"
           printf '%s\n' "${HCAT_CHANGE_LOG}" > "$notes_file"
 
@@ -296,7 +296,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Hchat-release-mapping-${{ github.sha }}
-          path: app/build/outputs/mapping/release/mapping.txt
+          path: dist/Hchat-release-mapping-${{ github.sha }}.txt.gz
           if-no-files-found: warn
       - name: 推送 Telegram 私聊安装包
         if: ${{ success() && (github.event_name != 'workflow_dispatch' || inputs.notify_telegram) }}

@@ -24,8 +24,6 @@ WeChatApis.payment()
 
 模块设置入口通过 `hooks/api/ui/SettingsInjector` 注入到微信设置页。`main` 和 `alt-entry` 当前使用同一套入口：微信设置页入口，以及按入口设置开关启用的 LauncherUI 右上角加号菜单和长按右上角加号入口。点击任一入口后只调用 `ui/SettingsUI.show(context)`，再由 `ui/miuix/MiuixSettingsPage.kt` 把 Miuix Compose 页面嵌入当前微信 `Activity`。
 
-设置入口首帧不再同步逐项读取全部功能配置，首页、搜索与“已开启功能”共用可取消的后台启用快照；首帧超时通过一次性后台计时器记录阶段与主线程栈，正常绘制或关闭后释放。证据与验证边界见 [设置入口响应与诊断](SETTINGS_ENTRY_RESPONSIVENESS.md)。
-
 微信设置页入口必须在 `Hchat-Init` 功能安装阶段尽早安装，不等待普通 `DexInstallScheduler` 队列或 `DexReady` 补装，避免微信设置页 UI 已构建后入口才补 Hook 导致偶发不显示。入口定位和安装仍通过 `DexInstallScheduler.runDexKitTask(...)` 与其它共享 `DexKitBridge` 查询串行执行，不能再启动独立线程并发进入 DexKit。
 
 新版微信设置入口使用 `Context.getString(fakeResId)` 给动态 SettingItem 提供标题时，`fakeResId` 必须使用 Hchat 独有负值，不要复用 WeKit/WA 等同源模块常见的 `-1337`。多个模块同时启用时，伪资源 ID 撞车会导致标题和点击代理串台，例如显示 Hchat 但实际打开其它模块页面。

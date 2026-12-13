@@ -1167,7 +1167,6 @@ internal fun FeatureSettingsPage(
         QQMusicOrderFeature.ID -> QQMusicOrderMiuixPage(context, provider, onBack)
         WeChatKeepAliveFeature.ID -> WeChatKeepAliveMiuixPage(context, provider, onBack)
         QuoteAiFeature.ID -> QuoteAiMiuixPage(context, provider, onBack)
-        t.mma.hooks.items.mentionretaliation.MentionRetaliationFeature.ID -> MentionRetaliationMiuixPage(context, provider, onBack)
         QuoteDeleteClearFeature.ID -> QuoteDeleteClearMiuixPage(context, provider, onBack)
         EmojiSaveFeature.ID -> EmojiSaveMiuixPage(context, provider, onBack)
         SwipeQuoteFeature.ID -> SwipeQuoteMiuixPage(context, provider, onBack)

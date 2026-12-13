@@ -7,8 +7,6 @@ import t.mma.hooks.items.conversationanalysis.ConversationAnalysisSettings
 
 import t.mma.hooks.items.hchatextra.HchatExtraSettings
 import t.mma.hooks.items.momentsfake.MomentsFakeInteractionSettings
-import t.mma.hooks.items.mentionretaliation.MentionRetaliationFeature
-import t.mma.hooks.items.mentionretaliation.MentionRetaliationSettings
 import t.mma.hooks.items.specialmessage.SpecialMessageFeature
 import t.mma.hooks.items.profileid.ProfileGroupJoinTimeSettings
 import t.mma.hooks.items.profileid.ProfileGroupInviterSettings
@@ -142,7 +140,6 @@ object FeatureToggleRegistry {
             "conversation_group" -> boolean(context, ConversationGroupStore.PREFS_NAME, ConversationGroupStore.KEY_ENABLE, ConversationGroupStore.DEFAULT_ENABLE)
             ConversationAnalysisFeature.ID -> ConversationAnalysisSettings.isEnabled(context)
             QuoteAiFeature.ID -> QuoteAiSettings.isEnabled(context)
-            MentionRetaliationFeature.ID -> boolean(context, MentionRetaliationSettings.PREFS, MentionRetaliationSettings.ENABLE)
             ScreenshotForwardFeature.ID -> ScreenshotForwardSettings.isEnabled(context)
             "group_chat_label" -> boolean(context, "Hchat_group_chat_labels", "enabled")
             "group_rename_monitor" -> boolean(context, "Hchat_group_rename_monitor_config", "group_rename_notice_enable") ||
