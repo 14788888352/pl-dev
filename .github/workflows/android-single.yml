@@ -52,7 +52,7 @@ jobs:
         with:
           packages: platform-tools
 
-      - name: 回归引用AI、语音面板与未读提示
+      - name: 回归引用AI、语音面板、未读提示与艾特反击
         run: |
           set -euo pipefail
           sdkmanager "platforms;android-36"
@@ -98,6 +98,9 @@ jobs:
           python3 scripts/test_wechat_image_download.py
           python3 scripts/test_quote_ai_panel.py
           python3 scripts/test_quote_ai_runtime.py
+          python3 scripts/test_mention_retaliation_runtime.py
+          python3 scripts/test_mention_retaliation_lifecycle.py
+          python3 scripts/test_mention_retaliation_ui.py
           python3 scripts/test_chat_toolbar_new_message_chip.py --negative-controls
           python3 scripts/test_native_new_message_chip_position.py
           python3 scripts/check_chat_new_message_position_static.py

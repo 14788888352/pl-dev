@@ -46,6 +46,14 @@ Feature 在主进程通过 `PreferenceRuntimeOwner` 按开关创建独立资源�
 
 运行去重：`Hchat_mention_retaliation_seen`，通过 `runtimePreferences` 登记，显式排除备份。名单使用两个独立 StringSet，保留旧设置和其它功能原值。
 
+## 正式构建与发布
+
+单频道正式工作流沿用仓库现有签名、R8/minify、资源压缩及自动版本递增流程，不单独修改本功能的版本号。
+
+发布前在现有回归步骤中执行引擎、生命周期及设置/备份三组测试，复用该步骤已准备的 Kotlin 编译器和 JSON 依赖；任一失败均阻断后续正式 APK 构建与 Release 创建。
+
+该功能通过直接注册及现有公共 API 调用接入，不依赖按本功能类名反射，因此不增加整包 keep 规则；现有宿主接口、脚本 API 和模块入口的 keep 规则保持不变。
+
 ## 验证命令
 
 无需 Gradle：
