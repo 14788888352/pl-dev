@@ -28,12 +28,13 @@ stdlibs = sorted(lib.glob("kotlin-stdlib-*.jar"))
 if not stdlibs:
     raise SystemExit(f"Kotlin stdlib not found in {lib}")
 stdlib = stdlibs[-1]
-classpath = ":".join(str(path) for path in lib.glob("*.jar"))
+classpath = os.pathsep.join(str(path) for path in lib.glob("*.jar"))
 
 view_stub = r'''package android.view
 import kotlin.math.roundToInt
 open class View(var top: Int = 0, var parent: View? = null) {
     var writes = 0
+    var height = 1000; var paddingBottom = 0
     var translationY: Float = 0f
         set(value) { field = value; writes++ }
     fun getLocationOnScreen(out: IntArray) {
@@ -122,7 +123,7 @@ with tempfile.TemporaryDirectory(prefix="native-unread-chip-") as temp:
         "-no-stdlib", "-no-reflect", "-classpath", str(stdlib),
         "-d", str(output), str(stubs), str(SOURCE), str(test)
     ], check=True, timeout=90)
-    subprocess.run(["java", "-cp", f"{output}:{stdlib}",
+    subprocess.run(["java", "-cp", os.pathsep.join((str(output), str(stdlib))),
                     "t.mma.hooks.items.floatingchat.NativeUnreadChipTestKt"],
                    check=True, timeout=20)
 

@@ -98,6 +98,8 @@ internal class HeaderRuntime(private val context: FeatureContext) {
     private val statusWrappersByLayout = WeakHashMap<ViewGroup, View>()
     private val contentCardTranslations = WeakHashMap<View, Float>()
     private val newMessageChipPosition = NativeNewMessageChipPosition()
+    private val nativeJumpBarPosition = NativeNewMessageChipPosition()
+    private val nativeJumpBars = WeakHashMap<View, java.lang.ref.WeakReference<View>>()
 
     private val initializedStatusWrappers = WeakHashMap<View, Boolean>()
     private val chatTopPaddings = WeakHashMap<ViewGroup, Int>()
@@ -440,6 +442,7 @@ internal class HeaderRuntime(private val context: FeatureContext) {
             preferences.getInt(GroupMemberStatisticsRuntime.COLOR_KEY, GroupMemberStatisticsRuntime.DEFAULT_COLOR)
         } else null
         if (!floating) {
+            restoreNativeJumpBarPosition(layout)
             statisticsSurface.apply(group, title, statistics, statisticsColor)
             return
         }
@@ -475,6 +478,7 @@ internal class HeaderRuntime(private val context: FeatureContext) {
         tipsCardBottoms.remove(layout)
         applyTrackedTipsGroup(layout, header)
         applyContentZoneCards(layout, header)
+        applyNativeJumpBarPosition(layout, header)
         // Native menu/title readiness must not select a full-width grey fallback
         // on a verified capsule host. Keep native children until the capsule is ready.
         val legacyCard = capsule.usesLegacyPresentation() && !split
@@ -854,8 +858,8 @@ internal class HeaderRuntime(private val context: FeatureContext) {
             ?.let { it + layoutLocation[1] - contentLocation[1] + gap }
         for (index in 0 until content.childCount) {
             val child = content.getChildAt(index)
-            // HistoryMsgTongueComponent owns every bm4 state: @me, unread, hidden and bottom.
-            // Do not add a Y offset or count it as a card in this header's stack.
+            // Native bm4 is not part of this card stack. Its separate bounded
+            // header clearance must never depend on notice/file card heights.
             if (isNativeJumpBar(child)) continue
             if (!isNewMessageChip(child)) continue
             if (!isTopNewMessageChip(child)) {
@@ -868,6 +872,42 @@ internal class HeaderRuntime(private val context: FeatureContext) {
             newMessageChipPosition.place(child, content, chipTop)
             nextTop = chipTop + child.height + gap
         }
+    }
+
+    private fun applyNativeJumpBarPosition(layout: View, header: View) {
+        val content = findVisibleChatContent(layout, header)
+        val id = content?.let { resourceId(it, "bm4") } ?: 0
+        // Only direct native content children; never scan message rows for a lookalike.
+        val bar = if (content != null && id != 0) (0 until content.childCount)
+            .asSequence().map(content::getChildAt).firstOrNull { it.id == id } else null
+        val previous = nativeJumpBars[layout]?.get()
+        if (previous !== bar) {
+            previous?.let(nativeJumpBarPosition::restore)
+            nativeJumpBars.remove(layout)
+        }
+        if (content == null || bar == null) return
+        val params = bar.layoutParams as? FrameLayout.LayoutParams
+        if (bar.visibility != View.VISIBLE || params == null ||
+            params.gravity and android.view.Gravity.VERTICAL_GRAVITY_MASK != android.view.Gravity.TOP) {
+            nativeJumpBarPosition.restore(bar)
+            nativeJumpBars.remove(layout)
+            return
+        }
+        nativeJumpBars[layout] = java.lang.ref.WeakReference(bar)
+        // Statistics/capsule changes can request a second layout. Release bottom/hidden
+        // states above immediately, but wait for final bounds before measuring top ones.
+        if (layout.isLayoutRequested || header.isLayoutRequested || content.isLayoutRequested ||
+            bar.isLayoutRequested || header.height <= 0 || content.height <= 0 || bar.height <= 0) return
+        val contentLocation = IntArray(2).also(content::getLocationOnScreen)
+        val headerLocation = IntArray(2).also(header::getLocationOnScreen)
+        val gap = (CARD_GAP_DP * layout.resources.displayMetrics.density).roundToInt()
+        val minimumTop = maxOf(content.paddingTop,
+            headerLocation[1] + header.height + gap - contentLocation[1])
+        nativeJumpBarPosition.placeBelow(bar, content, minimumTop)
+    }
+
+    private fun restoreNativeJumpBarPosition(layout: View) {
+        nativeJumpBars.remove(layout)?.get()?.let(nativeJumpBarPosition::restore)
     }
 
     private fun isTopNewMessageChip(view: View): Boolean {
@@ -997,6 +1037,7 @@ internal class HeaderRuntime(private val context: FeatureContext) {
 
     private fun restore(layout: ViewGroup) {
         presentationWatch.remove(layout)
+        releaseSafely { restoreNativeJumpBarPosition(layout) }
         releaseSafely { restoreNewMessageChipPositions(layout) }
         releaseSafely { restoreChatListTopInset(layout) }
         releaseSafely { restoreChatTopInset(layout) }
@@ -1100,6 +1141,8 @@ internal class HeaderRuntime(private val context: FeatureContext) {
         statusWrappersByLayout.clear()
         headersByLayout.clear()
         releaseSafely { newMessageChipPosition.restoreAll() }
+        releaseSafely { nativeJumpBarPosition.restoreAll() }
+        nativeJumpBars.clear()
         releaseEntries(contentCardTranslations) { view, translation ->
             releaseSafely { view.translationY = translation }
             releaseSafely { FloatingChatCardVisuals.restore(view) }

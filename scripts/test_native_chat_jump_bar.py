@@ -274,6 +274,9 @@ open class View(val context: Context = Context()) {
     val resources get() = context.resources
     var parent: View? = null
     var id = NO_ID; var top = 0; var left = 0; var width = 180; var height = 40
+    var paddingTop = 0; var paddingBottom = 0; var paddingLeft = 0; var paddingRight = 0
+    var scrollY = 0; var isLayoutRequested = false
+    fun setPadding(l: Int, t: Int, r: Int, b: Int) { paddingLeft = l; paddingTop = t; paddingRight = r; paddingBottom = b }
     var visibility = VISIBLE; var attached = true
     val isShown: Boolean get() = visibility == VISIBLE && (parent?.isShown ?: true)
     var locations = 0; var writes = 0; var backgroundWrites = 0; var tintWrites = 0; var modeWrites = 0
@@ -720,7 +723,8 @@ def main():
     if card_guard.rstrip('\n') not in method(current, 'isFloatingContentCard'):
         raise AssertionError('Expected bm4 exclusion from production generic-card selector')
     # Selected methods are extracted verbatim; only their enclosing runtime is replaced.
-    with tempfile.TemporaryDirectory(prefix='.native-jump-bar-', dir=ROOT / 'scripts') as temp:
+    # System temp avoids Windows MAX_PATH in nested Kotlin negative-control classes.
+    with tempfile.TemporaryDirectory(prefix='native-jump-bar-') as temp:
         work = Path(temp)
         run_jvm(work / 'production', java, libs, stdlib, current, old)
         android = args.android_jar

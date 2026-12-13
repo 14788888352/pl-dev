@@ -34,6 +34,25 @@ internal class NativeNewMessageChipPosition {
         position.applied = next
     }
 
+    /** Add only the missing header clearance; keep native placement when it is already safe. */
+    fun placeBelow(view: View, content: View, minimumTop: Int) {
+        val current = view.translationY
+        val state = positions[view]
+        val baseline = if (state != null && current == state.applied) state.baseline else current
+        view.getLocationOnScreen(viewLocation)
+        content.getLocationOnScreen(contentLocation)
+        val nativeTop = viewLocation[1] - contentLocation[1] - current.roundToInt() + baseline.roundToInt()
+        val targetTop = maxOf(nativeTop, minimumTop)
+        val maximumTop = content.height - content.paddingBottom - view.height
+        // No safe slot in a short/IME-resized viewport: release rather than push it
+        // outside its native parent's drawing/touch area or pull it above its native Y.
+        if (nativeTop >= minimumTop || targetTop > maximumTop) {
+            restore(view)
+            return
+        }
+        place(view, content, targetTop)
+    }
+
     /** Release our offset when WeChat changes the chip to its native bottom/new-message state. */
     fun restore(view: View) {
         positions.remove(view)?.let { restore(view, it) }
