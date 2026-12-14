@@ -545,6 +545,7 @@ object ScriptPluginRuntime {
 
     fun refreshCallbacks(pluginId: String, interpreter: Interpreter) {
         val loaded = loadedPlugins[pluginId] ?: return
+        if (loaded.interpreter !== interpreter) return
         val callbackFlags = withInterpreterLock(interpreter) { detectCallbacks(interpreter) }
         loaded.hasSendButtonCallback = loaded.hasSendButtonCallback || callbackFlags.hasSendButton
         loaded.hasLongSendButtonCallback =
@@ -555,12 +556,9 @@ object ScriptPluginRuntime {
         loaded.hasNewFriendCallback = loaded.hasNewFriendCallback || callbackFlags.hasNewFriend
         loaded.hasProtobufPacketCallback =
             loaded.hasProtobufPacketCallback || callbackFlags.hasProtobufPacket
-        loaded.hasImageDownloadCallback =
-            loaded.hasImageDownloadCallback || callbackFlags.hasImageDownload
-        loaded.hasVideoDownloadCallback =
-            loaded.hasVideoDownloadCallback || callbackFlags.hasVideoDownload
-        loaded.hasFinderMediaDownloadCallback =
-            loaded.hasFinderMediaDownloadCallback || callbackFlags.hasFinderMediaDownload
+        loaded.hasImageDownloadCallback = callbackFlags.hasImageDownload
+        loaded.hasVideoDownloadCallback = callbackFlags.hasVideoDownload
+        loaded.hasFinderMediaDownloadCallback = callbackFlags.hasFinderMediaDownload
         updateProtobufPacketListener()
     }
 
@@ -886,41 +884,77 @@ object ScriptPluginRuntime {
         return loadedPlugins.values.any { it.hasImageDownloadCallback }
     }
 
+    // Capture before the database-stability queue: reloading a plugin while a
+    // message waits must not subscribe the new interpreter to that old message.
+    fun captureMediaDownloadDispatch(
+        image: Boolean,
+        video: Boolean,
+        finder: Boolean
+    ): ((ScriptMessageBean) -> Unit)? {
+        if (lifecycleClosed.get()) return null
+        val generation = runtimeGeneration
+        val targets = loadedPlugins.values.sortedBy { it.plugin.id.lowercase(Locale.US) }
+        val imageTargets = if (image) targets.filter { it.hasImageDownloadCallback } else emptyList()
+        val videoTargets = if (video) targets.filter { it.hasVideoDownloadCallback } else emptyList()
+        val finderTargets = if (finder) targets.filter { it.hasFinderMediaDownloadCallback } else emptyList()
+        if (imageTargets.isEmpty() && videoTargets.isEmpty() && finderTargets.isEmpty()) return null
+        return { message ->
+            if (isGenerationActive(generation)) {
+                if (imageTargets.isNotEmpty()) dispatchOnImageDownload(message, imageTargets, generation)
+                if (videoTargets.isNotEmpty()) dispatchOnVideoDownload(message, videoTargets, generation)
+                if (finderTargets.isNotEmpty()) dispatchOnFinderMediaDownload(message, finderTargets, generation)
+            }
+        }
+    }
+
     fun dispatchOnImageDownload(msgInfoBean: ScriptMessageBean) {
-        if (lifecycleClosed.get()) return
-        if (loadedPlugins.values.none { it.hasImageDownloadCallback }) return
+        captureMediaDownloadDispatch(image = true, video = false, finder = false)?.invoke(msgInfoBean)
+    }
+
+    private fun dispatchOnImageDownload(
+        msgInfoBean: ScriptMessageBean,
+        targets: List<LoadedPlugin>,
+        generation: Long
+    ) {
+        if (!isGenerationActive(generation)) return
         if (!msgInfoBean.isImage()) return
         val imageMsg = runCatching { msgInfoBean.getImageMsg() }.getOrNull() ?: return
         val currentBridge = bridge ?: return
-        val generation = runtimeGeneration
         val taskKey = imageDownloadTaskKey(msgInfoBean)
         if (!acquireImageDownloadTask(taskKey)) return
         try {
             imageDownloadCallbackExecutor.execute {
+                var downloadedPath: String? = null
+                var delivered = false
                 try {
                     if (!isGenerationActive(generation)) return@execute
-                    val path = downloadCallbackImage(currentBridge, msgInfoBean, imageMsg)
-                    if (!isGenerationActive(generation)) return@execute
-                    if (path == null) {
-                        imageDownloadTasks.remove(taskKey)
+                    if (targets.none {
+                            loadedPlugins[it.plugin.id] === it && it.hasImageDownloadCallback
+                        }) {
                         return@execute
                     }
-                    val targets = loadedPlugins.values
-                        .asSequence()
-                        .filter { it.hasImageDownloadCallback }
-                        .sortedBy { it.plugin.id.lowercase(Locale.US) }
-                        .toList()
+                    val path = downloadCallbackImage(currentBridge, msgInfoBean, imageMsg)
+                        ?: return@execute
+                    downloadedPath = path
+                    if (!isGenerationActive(generation)) return@execute
                     val talker = msgInfoBean.getTalker()
                     val senderWxid = msgInfoBean.getSendTalker()
                     for (loaded in targets) {
-                        if (loadedPlugins[loaded.plugin.id] !== loaded) continue
+                        if (!isGenerationActive(generation)) break
+                        if (loadedPlugins[loaded.plugin.id] !== loaded || !loaded.hasImageDownloadCallback) continue
                         try {
                             withInterpreterLock(loaded.interpreter) {
-                                if (loadedPlugins[loaded.plugin.id] !== loaded) return@withInterpreterLock
+                                if (!isGenerationActive(generation) ||
+                                    loadedPlugins[loaded.plugin.id] !== loaded ||
+                                    !loaded.hasImageDownloadCallback
+                                ) return@withInterpreterLock
                                 loaded.interpreter.set("__hchat_image_msg_info", msgInfoBean)
                                 loaded.interpreter.set("__hchat_image_path", path)
                                 loaded.interpreter.set("__hchat_image_talker", talker)
                                 loaded.interpreter.set("__hchat_image_sender", senderWxid)
+                                // A callback may hand the path to its own asynchronous work.
+                                // Preserve the existing shared-image lifetime once delivered.
+                                delivered = true
                                 loaded.interpreter.eval(
                                     "onImageDownload(__hchat_image_msg_info, " +
                                         "__hchat_image_path, " +
@@ -942,14 +976,23 @@ object ScriptPluginRuntime {
                             }
                         }
                     }
-                    imageDownloadTasks[taskKey] = System.currentTimeMillis()
+                    if (delivered && isGenerationActive(generation)) {
+                        imageDownloadTasks[taskKey] = System.currentTimeMillis()
+                    }
                 } catch (t: Throwable) {
-                    imageDownloadTasks.remove(taskKey)
                     HLog.e("$TAG 图片下载监听任务失败: ${t.message}", t)
+                } finally {
+                    // Only this task's unconsumed file is ours to remove.
+                    if (!delivered) downloadedPath?.let { runCatching { File(it).delete() } }
+                    if (isGenerationActive(generation)) {
+                        imageDownloadTasks.remove(taskKey, IMAGE_DOWNLOAD_TASK_RUNNING)
+                    }
                 }
             }
         } catch (_: RejectedExecutionException) {
-            imageDownloadTasks.remove(taskKey)
+            if (isGenerationActive(generation)) {
+                imageDownloadTasks.remove(taskKey, IMAGE_DOWNLOAD_TASK_RUNNING)
+            }
             logDroppedImageDownload()
         }
     }
@@ -990,27 +1033,30 @@ object ScriptPluginRuntime {
     }
 
     fun dispatchOnVideoDownload(msgInfoBean: ScriptMessageBean) {
-        if (lifecycleClosed.get()) return
+        captureMediaDownloadDispatch(image = false, video = true, finder = false)?.invoke(msgInfoBean)
+    }
+
+    private fun dispatchOnVideoDownload(
+        msgInfoBean: ScriptMessageBean,
+        targets: List<LoadedPlugin>,
+        generation: Long
+    ) {
+        if (!isGenerationActive(generation)) return
         if (!msgInfoBean.isVideo()) return
-        val targets = loadedPlugins.values
-            .asSequence()
-            .filter { it.hasVideoDownloadCallback }
-            .sortedBy { it.plugin.id.lowercase(Locale.US) }
-            .toList()
-        if (targets.isEmpty()) return
         val currentBridge = bridge ?: return
-        val generation = runtimeGeneration
         val taskKey = videoDownloadTaskKey(msgInfoBean)
         if (!acquireVideoDownloadTask(taskKey)) return
         try {
             videoDownloadCallbackExecutor.execute {
+                var downloadedPath: String? = null
                 try {
                     if (!isGenerationActive(generation)) return@execute
-                    if (targets.none { loadedPlugins[it.plugin.id] === it }) {
+                    if (targets.none { loadedPlugins[it.plugin.id] === it && it.hasVideoDownloadCallback }) {
                         videoDownloadTasks.remove(taskKey)
                         return@execute
                     }
                     val path = downloadCallbackVideo(currentBridge, msgInfoBean)
+                    downloadedPath = path
                     if (!isGenerationActive(generation)) return@execute
                     if (path == null) {
                         videoDownloadTasks.remove(taskKey)
@@ -1020,10 +1066,14 @@ object ScriptPluginRuntime {
                         val talker = msgInfoBean.getTalker()
                         val senderWxid = msgInfoBean.getSendTalker()
                         for (loaded in targets) {
-                            if (loadedPlugins[loaded.plugin.id] !== loaded) continue
+                            if (!isGenerationActive(generation)) break
+                            if (loadedPlugins[loaded.plugin.id] !== loaded || !loaded.hasVideoDownloadCallback) continue
                             try {
                                 withInterpreterLock(loaded.interpreter) {
-                                    if (loadedPlugins[loaded.plugin.id] !== loaded) return@withInterpreterLock
+                                    if (!isGenerationActive(generation) ||
+                                        loadedPlugins[loaded.plugin.id] !== loaded ||
+                                        !loaded.hasVideoDownloadCallback
+                                    ) return@withInterpreterLock
                                     loaded.interpreter.set("__hchat_video_msg_info", msgInfoBean)
                                     loaded.interpreter.set("__hchat_video_path", path)
                                     loaded.interpreter.set("__hchat_video_talker", talker)
@@ -1051,10 +1101,13 @@ object ScriptPluginRuntime {
                         }
                     } finally {
                         runCatching { File(path).delete() }
+                        downloadedPath = null
                     }
                 } catch (t: Throwable) {
-                    videoDownloadTasks.remove(taskKey)
+                    if (isGenerationActive(generation)) videoDownloadTasks.remove(taskKey)
                     HLog.e("$TAG 视频下载监听任务失败: ${t.message}", t)
+                } finally {
+                    downloadedPath?.let { runCatching { File(it).delete() } }
                 }
             }
         } catch (_: RejectedExecutionException) {
@@ -1091,13 +1144,15 @@ object ScriptPluginRuntime {
     }
 
     fun dispatchOnFinderMediaDownload(msgInfoBean: ScriptMessageBean) {
-        if (lifecycleClosed.get()) return
-        val targets = loadedPlugins.values
-            .asSequence()
-            .filter { it.hasFinderMediaDownloadCallback }
-            .sortedBy { it.plugin.id.lowercase(Locale.US) }
-            .toList()
-        if (targets.isEmpty()) return
+        captureMediaDownloadDispatch(image = false, video = false, finder = true)?.invoke(msgInfoBean)
+    }
+
+    private fun dispatchOnFinderMediaDownload(
+        msgInfoBean: ScriptMessageBean,
+        targets: List<LoadedPlugin>,
+        generation: Long
+    ) {
+        if (!isGenerationActive(generation)) return
         if (!msgInfoBean.isAppMsg() && !msgInfoBean.isVideoNumberVideo()) return
         val media = runCatching {
             FinderMediaDownloadSupport.extractMedia(msgInfoBean.getContent())
@@ -1109,18 +1164,19 @@ object ScriptPluginRuntime {
             return
         }
         val currentBridge = bridge ?: return
-        val generation = runtimeGeneration
         val taskKey = finderMediaDownloadTaskKey(msgInfoBean)
         if (!acquireFinderMediaDownloadTask(taskKey)) return
         try {
             finderMediaDownloadCallbackExecutor.execute {
+                var downloadedPaths = emptyList<String>()
                 try {
                     if (!isGenerationActive(generation)) return@execute
-                    if (targets.none { loadedPlugins[it.plugin.id] === it }) {
+                    if (targets.none { loadedPlugins[it.plugin.id] === it && it.hasFinderMediaDownloadCallback }) {
                         finderMediaDownloadTasks.remove(taskKey)
                         return@execute
                     }
                     val paths = downloadCallbackFinderMedia(currentBridge, msgInfoBean, media)
+                    downloadedPaths = paths
                     if (!isGenerationActive(generation)) return@execute
                     if (paths.isEmpty()) {
                         finderMediaDownloadTasks.remove(taskKey)
@@ -1131,10 +1187,14 @@ object ScriptPluginRuntime {
                     for (path in paths) {
                         try {
                             for (loaded in targets) {
-                                if (loadedPlugins[loaded.plugin.id] !== loaded) continue
+                                if (!isGenerationActive(generation)) break
+                                if (loadedPlugins[loaded.plugin.id] !== loaded || !loaded.hasFinderMediaDownloadCallback) continue
                                 try {
                                     withInterpreterLock(loaded.interpreter) {
-                                        if (loadedPlugins[loaded.plugin.id] !== loaded) return@withInterpreterLock
+                                        if (!isGenerationActive(generation) ||
+                                            loadedPlugins[loaded.plugin.id] !== loaded ||
+                                            !loaded.hasFinderMediaDownloadCallback
+                                        ) return@withInterpreterLock
                                         loaded.interpreter.set("__hchat_finder_msg_info", msgInfoBean)
                                         loaded.interpreter.set("__hchat_finder_media_path", path)
                                         loaded.interpreter.set("__hchat_finder_talker", talker)
@@ -1164,10 +1224,14 @@ object ScriptPluginRuntime {
                             runCatching { File(path).delete() }
                         }
                     }
-                    finderMediaDownloadTasks[taskKey] = System.currentTimeMillis()
+                    if (isGenerationActive(generation)) {
+                        finderMediaDownloadTasks[taskKey] = System.currentTimeMillis()
+                    }
                 } catch (t: Throwable) {
-                    finderMediaDownloadTasks.remove(taskKey)
+                    if (isGenerationActive(generation)) finderMediaDownloadTasks.remove(taskKey)
                     HLog.e("$TAG 视频号媒体下载监听任务失败: ${t.message}", t)
+                } finally {
+                    downloadedPaths.forEach { path -> runCatching { File(path).delete() } }
                 }
             }
         } catch (_: RejectedExecutionException) {
@@ -1229,8 +1293,15 @@ object ScriptPluginRuntime {
             cacheDir,
             "Hchat_ImageCallback_${sender}_${messageId}_${System.currentTimeMillis()}.jpg"
         )
-        ScriptWaBridge(currentBridge).downloadImg(imageMsg, file.absolutePath)
-        return file.takeIf { it.isFile && it.length() > 0L }?.absolutePath
+        var complete = false
+        return try {
+            ScriptWaBridge(currentBridge).downloadImg(imageMsg, file.absolutePath)
+            file.takeIf { it.isFile && it.length() > 0L }?.absolutePath.also {
+                complete = it != null
+            }
+        } finally {
+            if (!complete) runCatching { file.delete() }
+        }
     }
 
     private fun downloadCallbackVideo(
@@ -1580,10 +1651,11 @@ object ScriptPluginRuntime {
             val callbackFlags = sourceFlags
                 .merge(interpreterFlags)
                 .copy(
-                    hasVideoDownload = interpreterFlags.hasVideoDownload ||
-                        sourceFlags.hasVideoDownload,
-                    hasFinderMediaDownload = interpreterFlags.hasFinderMediaDownload ||
-                        sourceFlags.hasFinderMediaDownload
+                    // Source text is only a hint for UI callbacks. Media downloads
+                    // require an actual method, including wrappers installed by aliases.
+                    hasImageDownload = interpreterFlags.hasImageDownload,
+                    hasVideoDownload = interpreterFlags.hasVideoDownload,
+                    hasFinderMediaDownload = interpreterFlags.hasFinderMediaDownload
                 )
             loadedPlugins[plugin.id] = LoadedPlugin(
                 plugin,

@@ -153,19 +153,12 @@ object ScriptMessageHook {
         finder: Boolean
     ) {
         if (!image && !video && !finder) return
+        val dispatch = ScriptPluginRuntime.captureMediaDownloadDispatch(image, video, finder) ?: return
         try {
             mediaDispatchExecutor.execute {
                 try {
                     val stableMessage = resolveStableMediaMessage(message, finder)
-                    if (image && stableMessage.isImage()) {
-                        ScriptPluginRuntime.dispatchOnImageDownload(stableMessage)
-                    }
-                    if (video && stableMessage.isVideo()) {
-                        ScriptPluginRuntime.dispatchOnVideoDownload(stableMessage)
-                    }
-                    if (finder && stableMessage.isVideoNumberVideo()) {
-                        ScriptPluginRuntime.dispatchOnFinderMediaDownload(stableMessage)
-                    }
+                    dispatch(stableMessage)
                 } catch (t: Throwable) {
                     HLog.e("[Hchat:Script] 媒体消息异步分发失败: ${t.message}", t)
                 }

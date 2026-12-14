@@ -894,6 +894,17 @@ object ScriptPluginRuntime {
     fun hasVideoDownloadCallback(): Boolean = videoCallbacks
     fun hasFinderMediaDownloadCallback(): Boolean = finderCallbacks
     fun captureHandleMsgDispatch(msgInfoBean: ScriptMessageBean): Runnable? = null
+    fun captureMediaDownloadDispatch(image: Boolean, video: Boolean, finder: Boolean): ((ScriptMessageBean) -> Unit)? {
+        val capturedImage = image && imageCallbacks
+        val capturedVideo = video && videoCallbacks
+        val capturedFinder = finder && finderCallbacks
+        if (!capturedImage && !capturedVideo && !capturedFinder) return null
+        return { message ->
+            if (capturedImage) dispatchOnImageDownload(message)
+            if (capturedVideo) dispatchOnVideoDownload(message)
+            if (capturedFinder) dispatchOnFinderMediaDownload(message)
+        }
+    }
     fun dispatchOnImageDownload(message: ScriptMessageBean) {}
     fun dispatchOnVideoDownload(message: ScriptMessageBean) {}
     fun dispatchOnFinderMediaDownload(message: ScriptMessageBean) {}

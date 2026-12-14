@@ -205,7 +205,17 @@ internal class AutoCacheRuntime(
                     val now = android.os.SystemClock.elapsedRealtime()
                     val last = lastSubmitted[key]
                     if (last == null || now - last >= 60_000L) {
-                        if (stopped.get()) return@schedule
+                        // Store/native status checks can outlive a preference change.
+                        // Recheck at submission even if its listener is still queued.
+                        if (stopped.get() ||
+                            !HchatStorage.preferences(context.hostContext(), AutoCacheSettings.PREFS_NAME)
+                                .getBoolean(AutoCacheSettings.KEY_ENABLE, false) ||
+                            WeChatApis.account()?.selfWxId() != account
+                        ) {
+                            pending.remove(key)
+                            lastSubmitted.remove(key)
+                            return@schedule
+                        }
                         val submitted = native?.submit(message) == true
                         synchronized(this) {
                             if (submitted && !stopped.get()) lastSubmitted[key] = now
