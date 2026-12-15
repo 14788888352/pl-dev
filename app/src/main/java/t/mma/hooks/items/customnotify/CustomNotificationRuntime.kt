@@ -137,6 +137,12 @@ object CustomNotificationRuntime {
     @Volatile private var lastManualSoundAt: Long = 0L
     @Volatile private var methodCachePrefs: android.content.SharedPreferences? = null
 
+    /** Drops rebuildable bitmap ownership when Android reports process memory pressure. */
+    @JvmStatic
+    fun trimMemory() {
+        avatarCache.clear()
+    }
+
     fun notificationTalker(notification: Notification): String {
         return notification.extras?.getString(EXTRA_TALKER).orEmpty()
     }

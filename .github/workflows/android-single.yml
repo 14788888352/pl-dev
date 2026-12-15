@@ -123,6 +123,8 @@ jobs:
           export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar"
           python3 scripts/test_script_media_subscription.py
           python3 scripts/test_auto_cache_lifecycle.py
+          python3 scripts/test_keyword_notification_avatar_cache.py
+          python3 scripts/test_memory_pressure_callbacks.py
 
       - name: 安装 Android NDK
         run: sdkmanager "ndk;26.3.11579264"

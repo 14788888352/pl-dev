@@ -39,7 +39,6 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
@@ -53,7 +52,7 @@ object KeywordNotificationRuntime {
     private const val EXTRA_KEYWORD_NOTIFY = "hchat_keyword_notification"
     private val notifySeq = AtomicInteger(0)
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val avatarCache = ConcurrentHashMap<String, Bitmap?>()
+    private val avatarCache = AvatarBitmapCache()
     @Volatile private var executor: ExecutorService? = null
     @Volatile private var avatarRoot: String? = null
     @Volatile private var lastManualSoundAt: Long = 0L
@@ -87,6 +86,12 @@ object KeywordNotificationRuntime {
         avatarRoot = null
         lastManualSoundAt = 0L
         worker?.shutdownNow()
+    }
+
+    /** Drops rebuildable bitmap ownership when Android reports process memory pressure. */
+    @JvmStatic
+    fun trimMemory() {
+        avatarCache.clear()
     }
 
     private fun isCurrentGeneration(generation: Long): Boolean =
@@ -538,14 +543,14 @@ object KeywordNotificationRuntime {
         if (CustomFriendAvatarSettings.notificationsEnabled(context)) {
             CustomFriendAvatarStore.loadBitmap(context, wxId)?.let { return it }
         }
-        if (avatarCache.containsKey(wxId)) return avatarCache[wxId]
+        avatarCache.get(wxId)?.let { return it.bitmap }
         val contacts = WeChatApis.contact().contacts()
         val primary = contacts?.getAvatarUrl(wxId, true).orEmpty()
         val backup = contacts?.getAvatarUrl(wxId, false).orEmpty()
         val bitmap = avatarSources(context, wxId, primary, backup).firstNotNullOfOrNull { source ->
             loadBitmap(source)
         }
-        avatarCache[wxId] = bitmap
+        avatarCache.put(wxId, bitmap)
         return bitmap
     }
 
