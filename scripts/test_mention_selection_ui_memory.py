@@ -189,7 +189,7 @@ class Dp(val value:Float)
 val Int.dp get()=Dp(toFloat())
 val Float.dp get()=Dp(this)
 val Int.sp get()=this
-object Arrangement {val SpaceBetween=Any();fun spacedBy(value:Dp)=Any()}
+object Arrangement {val SpaceBetween=Any();val End=Any();fun spacedBy(value:Dp)=Any()}
 object Alignment {val CenterVertically=Any()}
 data class Color(val alpha:Float=1f)
 object MiuixTheme {val colorScheme=Scheme()}
@@ -205,7 +205,8 @@ fun Box(content:()->Unit){content()}
 fun Text(text:String,fontSize:Int=14,color:Color=Color()){Compositions.current.texts+=text}
 fun BasicTextField(value:String,onValueChange:(String)->Unit,textStyle:TextStyle,cursorBrush:SolidColor,modifier:Modifier,
  decorationBox:(()->Unit)->Unit){Compositions.current.field=Field(value,onValueChange);decorationBox{}}
-fun Pill(text:String,click:()->Unit,primary:Boolean=false,modifier:Modifier=Modifier,enabled:Boolean=true){Compositions.current.buttons+=Button(text,enabled,click)}
+fun Pill(text:String,click:()->Unit,primary:Boolean=false,modifier:Modifier=Modifier,enabled:Boolean=true,prominent:Boolean=false){Compositions.current.buttons+=Button(text,enabled,click)}
+fun SelectedMembers(selected:List<Member>){Text("已选择 ${selected.size} 位");selected.forEach{Text(it.nickname.ifBlank{it.id})}}
 fun Error(error:String){Compositions.current.failure=error}
 fun MemberPage(members:List<Member>,selected:List<Member>,loading:Boolean,failed:Boolean,error:String,confirmText:String,
  confirmEnabled:Boolean,onToggle:(Member)->Unit,onAll:(List<Member>)->Unit,onConfirm:()->Unit,onBack:()->Unit){
@@ -263,7 +264,7 @@ fun main(){
  }
  scenario("text-hidden empty memory keeps pressed avatar; manual deselection, cancel and failed save still work") {
   Memory.remembered=emptyList();val empty=Screen(memoryKind="text_hidden",composerTitle="文本隐藏艾特");empty.open()
-  check(!empty.state.texts.contains("未选择群成员")&&Memory.saves.isEmpty())
+   check(empty.state.texts.contains("已选择 1 位")&&Memory.saves.isEmpty())
    empty.choose();check(empty.page().selected.single()===bob);empty.page().toggle(bob);empty.draw()
    empty.page().confirm();empty.finishIo();check(Memory.saves.single().ids==emptyList<String>())
    empty.button("发送").click();empty.finishIo();check(empty.sent.isEmpty()&&Memory.saves.size==1)
@@ -279,7 +280,7 @@ fun main(){
   check(ids(s.page().members)==listOf("bob","alice"));s.close()
  }
  scenario("real Composer explicit empty memory beats avatar seed; blank send stays gated by recipients") {
-  Memory.remembered=emptyList();val s=Screen();s.open();check(s.state.texts.contains("未选择群成员"))
+   Memory.remembered=emptyList();val s=Screen();s.open();check(s.state.texts.contains("已选择 0 位"))
   check(s.state.texts.contains("可留空，仅匿名艾特已选成员"));s.button("发送").click();s.finishIo()
   check(s.sent.isEmpty()&&Memory.saves.isEmpty());s.choose();check(s.page().selected.isEmpty());s.close()
  }
@@ -318,7 +319,7 @@ fun main(){
   val confirm=s.page().confirm;confirm();confirm();s.page().back();Tasks.mainAll();check(Memory.saves.isEmpty()&&Tasks.io.size==1)
   Tasks.settle();s.draw();check(Memory.saves.single().ids==emptyList<String>()&&Memory.saves.single().application)
   check(Memory.saves.single().kind=="anonymous"&&s.sent.isEmpty()&&s.closes==0)
-  check(s.state.page==null&&s.state.texts.contains("未选择群成员"));s.button("发送").click();s.finishIo();check(s.sent.isEmpty());s.close()
+   check(s.state.page==null&&s.state.texts.contains("已选择 0 位"));s.button("发送").click();s.finishIo();check(s.sent.isEmpty());s.close()
  }
  scenario("real Composer empty and pure whitespace drafts send; captured bytes survive late editing") {
   for(text in listOf("", " \t\r\n\u2003", " \t正文<&>\r\n末尾 ")) {

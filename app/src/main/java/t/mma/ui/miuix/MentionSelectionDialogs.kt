@@ -7,12 +7,15 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -23,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -37,6 +41,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigationevent.NavigationEventInfo
@@ -167,8 +172,28 @@ object MentionSelectionDialogs {
             } else {
                 val height = LocalMentionDialogMaxHeight.current
                 Column(Modifier.fillMaxWidth().heightIn(max = height), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Pill("取消", close, enabled = !sending)
+                    Pill("取消", close, enabled = !sending)
+                    Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        BasicTextField(value = draft, onValueChange = { draft = it; if (!failed) error = "" },
+                            textStyle = TextStyle(color = MiuixTheme.colorScheme.onSurface, fontSize = 16.sp),
+                            cursorBrush = SolidColor(MiuixTheme.colorScheme.primary),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 76.dp, max = 180.dp)
+                                .clip(RoundedCornerShape(18.dp)).background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.06f)).padding(14.dp),
+                            decorationBox = { inner ->
+                                Box {
+                                    if (draft.isEmpty()) Text(if (memoryKind == "text_hidden") "可留空，仅文本隐藏艾特已选成员" else "可留空，仅匿名艾特已选成员", color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 15.sp)
+                                    inner()
+                                }
+                            })
+                        Pill("选择其他群成员", {
+                            if (!loading && !failed) { pending = selected.toList(); members = orderedMembers(selected, members); choosing = true; error = "" }
+                        }, enabled = !loading && !failed && !sending, prominent = true)
+                        if (loading) Text("正在加载成员…", fontSize = 13.sp)
+                        else SelectedMembers(selected)
+                        Error(error)
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
                         Pill("发送", {
                             if (!sending && !loading && !failed) {
                                 when {
@@ -195,30 +220,6 @@ object MentionSelectionDialogs {
                                 }
                             }
                         }, primary = true, enabled = !loading && !failed && !sending)
-                    }
-                    Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        BasicTextField(value = draft, onValueChange = { draft = it; if (!failed) error = "" },
-                            textStyle = TextStyle(color = MiuixTheme.colorScheme.onSurface, fontSize = 16.sp),
-                            cursorBrush = SolidColor(MiuixTheme.colorScheme.primary),
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 76.dp, max = 180.dp)
-                                .clip(RoundedCornerShape(18.dp)).background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.06f)).padding(14.dp),
-                            decorationBox = { inner ->
-                                Box {
-                                    if (draft.isEmpty()) Text(if (memoryKind == "text_hidden") "可留空，仅文本隐藏艾特已选成员" else "可留空，仅匿名艾特已选成员", color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 15.sp)
-                                    inner()
-                                }
-                            })
-                        Pill("选择其他群成员", {
-                            if (!loading && !failed) { pending = selected.toList(); members = orderedMembers(selected, members); choosing = true; error = "" }
-                        }, enabled = !loading && !failed && !sending)
-                        if (loading) Text("正在加载成员…", fontSize = 13.sp)
-                        else if (selected.isEmpty()) Text("未选择群成员", fontSize = 13.sp)
-                        else Column(Modifier.fillMaxWidth().heightIn(max = 96.dp).verticalScroll(rememberScrollState())) {
-                            Text(selected.joinToString("、") { it.nickname.ifBlank { it.id } },
-                                fontSize = 13.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                        }
-                        Error(error)
                     }
                 }
             }
@@ -294,11 +295,7 @@ object MentionSelectionDialogs {
         val listState = rememberLazyListState()
         LaunchedEffect(query) { listState.scrollToItem(0) }
         Column(Modifier.fillMaxWidth().heightIn(max = maxHeight), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Pill(if (allSelected) "取消全选" else "全选", { onAll(visibleMembers) },
-                    enabled = !loading && !failed && visibleMembers.isNotEmpty())
-                Pill(confirmText, onConfirm, primary = true, enabled = confirmEnabled)
-            }
+            Pill("返回", onBack)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 BasicTextField(value = query, onValueChange = { query = it }, singleLine = true,
                     textStyle = TextStyle(color = MiuixTheme.colorScheme.onSurface, fontSize = 15.sp),
@@ -324,14 +321,39 @@ object MentionSelectionDialogs {
                         verticalAlignment = Alignment.CenterVertically) {
                         Avatar(member)
                         Text(member.nickname.ifBlank { member.id }, fontSize = 15.sp, fontWeight = FontWeight.Medium,
-                            modifier = Modifier.weight(1f).padding(horizontal = 10.dp))
+                            modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Checkbox(state = if (member.id in selectedIds) androidx.compose.ui.state.ToggleableState.On else androidx.compose.ui.state.ToggleableState.Off,
                             onClick = null, modifier = Modifier.size(24.dp))
                     }
                 }
             }
             Error(error)
-            Pill("返回", onBack)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Pill(if (allSelected) "取消全选" else "全选", { onAll(visibleMembers) },
+                    enabled = !loading && !failed && visibleMembers.isNotEmpty())
+                Pill(confirmText, onConfirm, primary = true, enabled = confirmEnabled)
+            }
+        }
+    }
+
+    @OptIn(ExperimentalLayoutApi::class)
+    @Composable private fun SelectedMembers(selected: List<Member>) {
+        Text("已选择 ${selected.size} 位", fontSize = 13.sp,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+        if (selected.isEmpty()) return
+        FlowRow(Modifier.fillMaxWidth().heightIn(max = 120.dp).verticalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            selected.forEach { member ->
+                key(member.id) {
+                    Text(member.nickname.ifBlank { member.id }, fontSize = 13.sp,
+                        color = MiuixTheme.colorScheme.onSecondaryVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 180.dp).clip(RoundedCornerShape(50))
+                            .background(MiuixTheme.colorScheme.secondaryVariant)
+                            .padding(horizontal = 12.dp, vertical = 7.dp))
+                }
+            }
         }
     }
 
@@ -353,11 +375,20 @@ object MentionSelectionDialogs {
     }
 
     @Composable private fun Pill(text: String, click: () -> Unit, primary: Boolean = false,
-        modifier: Modifier = Modifier, enabled: Boolean = true) {
-        val background = if (primary) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+        modifier: Modifier = Modifier, enabled: Boolean = true, prominent: Boolean = false) {
+        val background = when {
+            primary -> MiuixTheme.colorScheme.primary
+            prominent -> MiuixTheme.colorScheme.secondaryVariant
+            else -> MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+        }
+        val foreground = when {
+            primary -> Color.White
+            prominent -> MiuixTheme.colorScheme.onSecondaryVariant
+            else -> MiuixTheme.colorScheme.onSurface
+        }
         Box(modifier.clip(RoundedCornerShape(50)).background(if (enabled) background else background.copy(alpha = 0.2f))
             .clickable(enabled = enabled, onClick = click).padding(horizontal = 17.dp, vertical = 10.dp), contentAlignment = Alignment.Center) {
-            Text(text, color = (if (primary) Color.White else MiuixTheme.colorScheme.onSurface).copy(alpha = if (enabled) 1f else 0.45f),
+            Text(text, color = foreground.copy(alpha = if (enabled) 1f else 0.45f),
                 fontSize = 14.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
         }
     }
