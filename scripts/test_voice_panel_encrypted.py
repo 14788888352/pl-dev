@@ -199,6 +199,29 @@ import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.*
 import t.mma.utils.HLog
 
+// Test-only dispatcher seam; the extracted production export body stays verbatim.
+// Exercise both legal withContext outcomes instead of assuming IO always suspends.
+object Dispatchers {
+    var IO: CoroutineDispatcher = kotlinx.coroutines.Dispatchers.IO
+}
+class GatedIoDispatcher : CoroutineDispatcher() {
+    private val lock = Any()
+    private var released = false
+    private val pending = mutableListOf<Pair<CoroutineContext,Runnable>>()
+    override fun dispatch(context: CoroutineContext, block: Runnable) {
+        synchronized(lock) {
+            if (!released) { pending.add(context to block); return }
+        }
+        kotlinx.coroutines.Dispatchers.IO.dispatch(context,block)
+    }
+    fun release() {
+        val work = synchronized(lock) {
+            released = true
+            pending.toList().also { pending.clear() }
+        }
+        for ((context,block) in work) kotlinx.coroutines.Dispatchers.IO.dispatch(context,block)
+    }
+}
 class ManualDispatcher : CoroutineDispatcher() {
     private val queue = java.util.concurrent.ConcurrentLinkedQueue<Runnable>()
     override fun dispatch(context: CoroutineContext, block: Runnable) { queue.add(block) }
@@ -223,20 +246,35 @@ fun testExportCapture(root: File, context: android.content.Context, cover: Voice
         while (System.nanoTime() < end) { dispatcher.drain(); if (check()) return; Thread.yield() }
         error("Timeout: $label")
     }
-    for ((selected,clickedTrack) in listOf(cover,real).withIndex()) for (kind in listOf("wav","mp3")) {
+    for (inline in listOf(false,true))
+        for ((selected,clickedTrack) in listOf(cover,real).withIndex()) for (kind in listOf("wav","mp3")) {
+        val gate = GatedIoDispatcher()
+        Dispatchers.IO = if (inline) kotlinx.coroutines.Dispatchers.Unconfined else gate
         val refs = AtomicInteger()
         val retained = clickedTrack.copy(retain = { refs.incrementAndGet(); AutoCloseable { refs.decrementAndGet() } })
         val dispatcher = ManualDispatcher(); val host = Activity()
         val fixture = ExportFixture(host,dispatcher,if (selected == 0) retained else cover,if (selected == 1) retained else real)
         fixture.selectedIndex = selected
         fixture.export(kind)
-        check(fixture.busy && fixture.pauses == 1 && refs.get() == 1 && fixture.closes == 0)
+        check(fixture.pauses == 1)
+        if (inline) {
+            check(!fixture.busy && refs.get() == 0 && fixture.closes == 1) {
+                "Immediate $kind completion must release the lease and clear busy before returning"
+            }
+        } else {
+            check(fixture.busy && refs.get() == 1 && fixture.closes == 0) {
+                "Gated $kind staging must keep its click-time lease and busy guard"
+            }
+        }
         fixture.selectedIndex = 1 - selected // Adversarial state change after the click was captured.
-        fixture.export(kind); check(fixture.pauses == 1)
+        if (!inline) {
+            fixture.export(kind); check(fixture.pauses == 1)
+            gate.release()
+        }
         waitFor("$kind stage",dispatcher) { !fixture.busy }
         check(fixture.closes == 1 && refs.get() == 0 && host.window.decorView.pending.size == 1)
         host.window.decorView.frame()
-        val target = File(root,"captured-$selected.$kind")
+        val target = File(root,"captured-$inline-$selected.$kind")
         t.mma.hooks.core.HookRegistry.result(host,0x4856,Activity.RESULT_OK,
             android.content.Intent().apply { data = android.net.Uri(target) })
         val io = VoicePanelFiles::class.java.getDeclaredField("io").apply { isAccessible = true }.get(VoicePanelFiles) as java.util.concurrent.ExecutorService
@@ -245,13 +283,14 @@ fun testExportCapture(root: File, context: android.content.Context, cover: Voice
         check(target.readBytes().contentEquals(expected)) { "$kind used a different selected track" }
         check(host.application.callbacks.isEmpty()); fixture.scope.cancel()
     }
+    Dispatchers.IO = kotlinx.coroutines.Dispatchers.IO
     // A retain failure must be contained and busy must recover, not escape launch.
     val dispatcher = ManualDispatcher(); val bad = real.copy(retain = { error("closed session") })
     val fixture = ExportFixture(Activity(),dispatcher,cover,bad).apply { selectedIndex = 1 }
     fixture.export("wav"); dispatcher.drain()
     check(!fixture.busy && fixture.closes == 0 && fixture.activity.window.decorView.pending.isEmpty())
     fixture.scope.cancel()
-    println("PASS verbatim export + real coroutines: both tracks' click-time WAV/MP3 capture, UNDISPATCHED lease, duplicate guard, close-before-picker, release and failed-retain recovery")
+    println("PASS verbatim export + real coroutines: deterministic gated IO and immediate completion, both tracks' click-time WAV/MP3 capture, UNDISPATCHED lease, duplicate guard, close-before-picker, release and failed-retain recovery")
 }
 '''
 
