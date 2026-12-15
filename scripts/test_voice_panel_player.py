@@ -22,6 +22,9 @@ class MediaPlayer {
     var releases = 0
     var failPreparedDetach = false
     var failRelease = false
+    var pauses = 0
+    var seekPosition = -1
+    var playbackParams = PlaybackParams()
     private var prepared: ((MediaPlayer) -> Unit)? = null
     private var completion: ((MediaPlayer) -> Unit)? = null
     private var error: ((MediaPlayer, Int, Int) -> Boolean)? = null
@@ -55,6 +58,8 @@ class MediaPlayer {
         prepareFailure?.let { throw it }
     }
     fun start() { starts++ }
+    fun pause() { pauses++ }
+    fun seekTo(position: Int) { seekPosition = position }
     fun prepared() { (prepared ?: error("prepared listener missing"))(this) }
     fun complete() { (completion ?: error("completion listener missing"))(this) }
     fun fail(what: Int, extra: Int): Boolean = (error ?: error("error listener missing"))(this, what, extra)
@@ -76,6 +81,12 @@ class MediaPlayer {
         }
     }
 }
+class PlaybackParams {
+    private var value = 1f
+    val speed get() = value
+    fun setSpeed(speed: Float) = apply { value = speed }
+    fun setPitch(value: Float) = this
+}
 '''
 
 LOG = r'''package t.mma.utils
@@ -86,34 +97,48 @@ object HLog {
 '''
 
 
-def fixture(effect: str, helper: str) -> str:
+def fixture(effect: str, helper: str, source: str) -> str:
+    blocks = '\n'.join(production_block(source, anchor) for anchor in (
+        'fun pause() {', 'fun selectTrack(index: Int) {', 'fun togglePlayback(index: Int) {',
+        'fun seek(fraction: Float) {', 'private fun clampedPosition('))
     return '''package t.mma.ui.miuix
 import android.media.MediaPlayer
+import android.media.PlaybackParams
 import t.mma.utils.HLog
 import java.util.concurrent.atomic.AtomicBoolean
 
-data class VoicePanelAudio(val playablePath: String, val realDurationMillis: Int = 2700)
+data class VoicePanelAudio(val playablePath: String, val realDurationMillis: Int = 2700,
+    val retain: () -> AutoCloseable = { AutoCloseable {} })
 
 class PlayerEffectFixture {
-    var audio: VoicePanelAudio? = VoicePanelAudio("/private/cache/voice.silk")
+    val tracks = listOf(VoicePanelAudio("/private/cache/cover.silk"),VoicePanelAudio("/private/cache/real.wav",1200))
+    var selectedIndex = 0
+    val audio get() = tracks.getOrNull(selectedIndex)
     var player: MediaPlayer? = null
+    var disposePlayer: (() -> Unit)? = null
     var ready = true
     var playing = true
     var failure = ""
     var position = 23
+    var desiredPlaying = true
+    var generation = 0L
+    var speed = 1f
+    var busy = false
+    val alive = AtomicBoolean(true)
     val foreground = AtomicBoolean(true)
     private var cleanup: (() -> Unit)? = null
     fun onDispose(action: () -> Unit) { cleanup = action }
-    fun DisposableEffect(key: String?, effect: () -> Unit) { effect() }
+    fun DisposableEffect(key: String?, token: Long, effect: () -> Unit) { effect() }
     init { mount() }
     fun mount() { EFFECT }
     fun dispose() { cleanup?.invoke() }
     fun fireError(what: Int, extra: Int): Boolean = player?.fail(what, extra) ?: false
+    BLOCKS
 }
 
 HELPER
 fun failureMessage(error: Throwable): String = preparationFailureMessage(error)
-'''.replace('EFFECT', effect).replace('HELPER', helper)
+'''.replace('EFFECT', effect).replace('HELPER', helper).replace('BLOCKS', blocks)
 
 
 TEST = r'''package t.mma.ui.miuix
@@ -175,6 +200,33 @@ fun main() {
         "captured callback mutated disposed fixture"
     }
 
+    // Execute the production selection/pause/toggle/seek functions, not a mirrored state machine.
+    MediaPlayer.reset()
+    val switched = PlayerEffectFixture(); val old = switched.player!!
+    old.prepared(); check(switched.playing && old.starts == 1 && switched.selectedIndex == 0)
+    switched.pause(); check(!switched.desiredPlaying && !switched.playing)
+    switched.selectTrack(1)
+    check(switched.selectedIndex == 1 && switched.position == 0 && !switched.ready && !switched.playing && old.releases == 1)
+    switched.seek(.75f); check(switched.position == 900)
+    old.latePrepared(); old.lateCompletion(); old.lateError(8,9)
+    check(!switched.ready && !switched.playing && switched.position == 900 && switched.failure.isEmpty())
+    switched.dispose(); switched.mount(); switched.speed = 1.5f
+    check(old.releases == 1) { "switch and effect disposal released the same player twice" }
+    val current = switched.player!!; current.prepared()
+    check(switched.ready && !switched.playing && current.starts == 0 && current.seekPosition == 900)
+    check(current.playbackParams.speed == 1.5f && current.pauses == 1)
+    switched.seek(Float.NaN); check(switched.position == 900)
+    switched.seek(2f); check(switched.position == 1200 && current.seekPosition == 1200)
+    switched.togglePlayback(1); check(switched.playing && switched.position == 0 && current.starts == 1)
+    current.complete(); check(!switched.playing && !switched.desiredPlaying && switched.position == 1200)
+    switched.togglePlayback(0); check(switched.selectedIndex == 0 && switched.desiredPlaying && !switched.playing)
+    switched.dispose(); switched.mount(); switched.player!!.prepared(); check(switched.playing)
+    val generation = switched.generation
+    switched.busy = true; switched.selectTrack(1); switched.togglePlayback(1); switched.seek(.2f)
+    check(switched.selectedIndex == 0 && switched.generation == generation && switched.playing)
+    switched.dispose()
+    println("PASS dual-track production callbacks: default cover; exclusive switch; paused intent; prepare-time seek; rate; stale generation callbacks; replay; busy guard")
+
     // Each known preparation message is whitelisted; unknown Throwable.message is never surfaced.
     check(failureMessage(FileNotFoundException("/secret/cache/missing.silk")) == "语音文件解码失败或格式暂不支持")
     check(failureMessage(EOFException("/secret/cache/partial.silk")) == "语音文件解码失败或格式暂不支持")
@@ -196,7 +248,7 @@ fun main() {
 
 def main():
     source = SOURCE.read_text(encoding='utf-8')
-    effect = production_block(source, 'DisposableEffect(audio?.playablePath)')
+    effect = production_block(source, 'DisposableEffect(audio?.playablePath, generation)')
     helper = production_block(source, 'private fun preparationFailureMessage(error: Throwable)')
     assert 'setOnPreparedListener {' in effect
     assert 'setOnCompletionListener {' in effect and 'setOnErrorListener {' in effect
@@ -210,7 +262,7 @@ def main():
         files = {
             'MediaPlayer.kt': FAKE_MEDIA,
             'HLog.kt': LOG,
-            'PlayerEffect.kt': fixture(effect, helper),
+            'PlayerEffect.kt': fixture(effect, helper, source),
             'Test.kt': TEST,
         }
         sources = []

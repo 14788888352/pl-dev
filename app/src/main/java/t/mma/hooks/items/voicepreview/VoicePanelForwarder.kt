@@ -10,6 +10,7 @@ import t.mma.hooks.api.core.WeChatApis
 import t.mma.hooks.items.selectedmessages.ForwardSendPolicy
 import t.mma.hooks.items.selectedmessages.SelectedMessageContactRepository
 import t.mma.ui.miuix.VoiceForwardMiuixDialog
+import t.mma.ui.miuix.VoicePanelAudio
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -27,12 +28,15 @@ internal class VoicePanelForwarder(private val logger: (String, Throwable?) -> U
 
     private enum class Phase { LOADING, PICKING, SENDING, FINISHED }
 
-    private inner class Operation(val activity: Activity, val sourcePath: String, val durationMillis: Int) {
+    private inner class Operation(val activity: Activity, val sourcePath: String, val durationMillis: Int,
+        val sourceLease: AutoCloseable) {
         val session = SelectedMessageContactRepository.openSession()
         val stop = CountDownLatch(1)
         var phase = Phase.LOADING // guarded by lock, together with active and closed
         var confirmRequested = false
         var allowedIds: Set<String> = emptySet()
+        var sourceUsers = 0 // A running native send may still consume the source after cancellation.
+        var sourceReleased = false
         var registered = false // main-thread resources
         var dialog: VoiceForwardMiuixDialog.DialogHandle? = null
         val lifecycle = object : Application.ActivityLifecycleCallbacks {
@@ -49,10 +53,24 @@ internal class VoicePanelForwarder(private val logger: (String, Throwable?) -> U
     }
 
     fun forward(activity: Activity, sourcePath: String, durationMillis: Int) {
-        val operation = synchronized(lock) {
-            if (closed || active != null || !usable(activity)) return
-            Operation(activity, sourcePath, durationMillis).also { active = it }
+        start(activity, sourcePath, durationMillis, AutoCloseable { })
+    }
+
+    fun forward(activity: Activity, audio: VoicePanelAudio) {
+        start(activity, audio.sourcePath, audio.realDurationMillis, audio.retain())
+    }
+
+    private fun start(activity: Activity, sourcePath: String, durationMillis: Int, lease: AutoCloseable) {
+        val operation = try {
+            synchronized(lock) {
+                if (closed || active != null || !usable(activity)) null
+                else Operation(activity, sourcePath, durationMillis, lease).also { active = it }
+            }
+        } catch (error: Throwable) {
+            lease.close()
+            throw error
         }
+        if (operation == null) { lease.close(); return }
         onMain {
             if (!current(operation)) { finish(operation); return@onMain }
             try {
@@ -136,6 +154,10 @@ internal class VoicePanelForwarder(private val logger: (String, Throwable?) -> U
     }
 
     private fun sendTargets(operation: Operation, targets: List<String>) {
+        synchronized(lock) {
+            if (!current(operation)) return
+            operation.sourceUsers++
+        }
         try {
             var success = 0
             targets.forEachIndexed { index, target ->
@@ -163,6 +185,8 @@ internal class VoicePanelForwarder(private val logger: (String, Throwable?) -> U
             finish(operation, "语音转发发送失败")
         } finally {
             finish(operation)
+            synchronized(lock) { operation.sourceUsers-- }
+            releaseSourceWhenIdle(operation)
         }
     }
 
@@ -191,12 +215,22 @@ internal class VoicePanelForwarder(private val logger: (String, Throwable?) -> U
             operation.stop.countDown()
         }
         operation.session.close()
+        releaseSourceWhenIdle(operation)
         onMain {
             releaseUi(operation)
             if (message != null && !synchronized(lock) { closed } && usable(operation.activity)) {
                 Toast.makeText(operation.activity, message, Toast.LENGTH_SHORT).show()
             }
         }
+    }
+
+    private fun releaseSourceWhenIdle(operation: Operation) {
+        val release = synchronized(lock) {
+            if (operation.phase != Phase.FINISHED || operation.sourceUsers != 0 || operation.sourceReleased) false
+            else { operation.sourceReleased = true; true }
+        }
+        if (release) runCatching { operation.sourceLease.close() }
+            .onFailure { logger("转发音轨缓存释放失败", it) }
     }
 
     private fun releaseUi(operation: Operation) {
@@ -227,7 +261,10 @@ internal class VoicePanelForwarder(private val logger: (String, Throwable?) -> U
             }
         }
         operation?.session?.close()
+        if (operation != null) releaseSourceWhenIdle(operation)
         if (operation != null) onMain { releaseUi(operation) }
-        executor.shutdownNow()
+        // Interrupting api.send can return its worker while an admitted main-thread copy is still
+        // consuming the source. The stop latch cancels remaining targets without that early return.
+        executor.shutdown()
     }
 }

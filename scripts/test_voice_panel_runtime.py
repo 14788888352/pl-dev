@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import tempfile
 import urllib.request
+from test_voice_panel_encrypted import audio_model, compile_envelope
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLCHAIN = ROOT.parents[1] / '.toolchain'
@@ -223,7 +224,7 @@ object HookRegistry {
 }
 ''',
 'Log.kt': '''package t.mma.utils
-object HLog {val messages=mutableListOf<String>();fun i(s:String){messages+=s}}
+object HLog {val messages=mutableListOf<String>();fun i(s:String){messages+=s};fun e(s:String,e:Throwable){messages+=s}}
 ''',
 
 'Events.kt': '''package t.mma.event
@@ -302,7 +303,8 @@ object VoicePreviewPanelDialog {
 ''',
 'Forwarder.kt': '''package t.mma.hooks.items.voicepreview
 class VoicePanelForwarder(logger:(String,Throwable?)->Unit):AutoCloseable {
- fun forward(activity:android.app.Activity,sourcePath:String,durationMillis:Int){check(!closed);calls+=Triple(activity,sourcePath,durationMillis)}
+  fun forward(activity:android.app.Activity,sourcePath:String,durationMillis:Int){check(!closed);calls+=Triple(activity,sourcePath,durationMillis)}
+  fun forward(activity:android.app.Activity,audio:t.mma.ui.miuix.VoicePanelAudio)=forward(activity,audio.sourcePath,audio.realDurationMillis)
  override fun close(){closed=true}
  companion object{val calls=mutableListOf<Triple<android.app.Activity,String,Int>>();var closed=false}
 }
@@ -886,6 +888,8 @@ with tempfile.TemporaryDirectory(prefix='.voice-panel-test-', dir=ROOT) as temp:
     target = Path(temp)
     (target / 'classes').mkdir()
     (target / 'files').mkdir()
+    compile_envelope(target / 'classes')
+    STUBS['Ui.kt'] = STUBS['Ui.kt'].replace('data class VoicePanelAudio(val playablePath:String,val sourcePath:String,val realDurationMillis:Int,val format:String,val sampleRate:Int,val sourceBytes:Long,val pcmPath:String="",val pcmSampleRate:Int=24000,val retain:()->AutoCloseable={AutoCloseable{}})', audio_model().split('\n', 1)[1])
     for name, text in STUBS.items():
         (target / name).write_text(text, encoding='utf-8')
     java_sources = list(target.glob('*.java')) + [MODERN / name for name in [

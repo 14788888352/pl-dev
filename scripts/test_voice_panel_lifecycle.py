@@ -259,13 +259,15 @@ class MemoryPreferences: SharedPreferences {
 import android.app.Activity
 fun android.content.Intent.preferSystemDocumentsUi(context: android.content.Context) = this
 class VoicePanelAudio(val playablePath: String, val sourcePath: String, val realDurationMillis: Int,
-    val format: String, val sampleRate: Int, val sourceBytes: Long)
+    val format: String, val sampleRate: Int, val sourceBytes: Long,
+    val retain: () -> AutoCloseable = { AutoCloseable {} })
 ''',
     'Media.kt': r'''package android.media
 class MediaPlayer {
     var starts = 0
     var pauses = 0
     var failStart = false
+    var playbackParams = PlaybackParams()
     private var prepared: ((MediaPlayer) -> Unit)? = null
     fun setOnPreparedListener(callback: ((MediaPlayer) -> Unit)?) { prepared = callback }
     fun prepared() { prepared!!(this) }
@@ -273,6 +275,12 @@ class MediaPlayer {
     fun pause() { pauses++ }
     var seekPosition = -1
     fun seekTo(position: Int) { seekPosition = position }
+}
+class PlaybackParams {
+    private var value = 1f
+    val speed get() = value
+    fun setSpeed(speed: Float) = apply { value = speed }
+    fun setPitch(pitch: Float) = this
 }
 ''',
 }
@@ -285,8 +293,7 @@ def player_fixture():
         raise AssertionError('Production foreground state is missing')
     prepared = production_block(source, 'media.setOnPreparedListener {')
     pause = production_block(source, 'fun pause() {')
-    playback = production_block(source, '.clickable(enabled = ready, role = Role.Button) {').replace(
-        '.clickable(enabled = ready, role = Role.Button) {', 'fun clickPlayback() {', 1)
+    playback = production_block(source, 'fun togglePlayback(index: Int) {')
     forward = production_block(source, 'fun forward() {')
     callbacks = production_block(source, 'val callbacks = object : android.app.Application.ActivityLifecycleCallbacks {')
     takeover = production_block(source, 'var takeover by remember(prefs) {')
@@ -309,12 +316,13 @@ def player_fixture():
     assert 'Action("关闭",' not in source
     assert 'onBackCompleted = close' in source and '.clickable(role = Role.Button, onClick = close)' in source
     assert '.clickable { close() }.statusBarsPadding()' in source
-    assert 'Modifier.size(46.dp).clip(CircleShape).background(ink.copy(alpha = .10f))' in source
+    assert 'Modifier.size(46.dp).clip(CircleShape)' in source
     assert 'contentAlignment = Alignment.Center' in source[source.index('Modifier.size(46.dp)'):source.index('Spacer(Modifier.width(12.dp))')]
     assert 'playablePath' not in forward and 'pcmPath' not in forward and 'VoicePanelFiles' not in forward
     return '''package t.mma.ui.miuix
 import android.app.Activity
 import android.media.MediaPlayer
+import android.media.PlaybackParams
 import android.content.SharedPreferences
 import android.widget.Toast
 import t.mma.hooks.items.voicepreview.VoicePreviewSettings
@@ -331,6 +339,9 @@ class PlayerLifecycleFixture(val activity: Activity, val prefs: MemoryPreference
     var disposed = false
     var ready = false
     var playing = false
+    var desiredPlaying = true
+    var speed = 1f
+    var selectedIndex = 0
     var failure = ""
     var closes = 0
     var changes = 0
@@ -340,11 +351,17 @@ class PlayerLifecycleFixture(val activity: Activity, val prefs: MemoryPreference
     var busy = false
     var position = 0
     var audio: VoicePanelAudio? = VoicePanelAudio("decoded-cache.wav", "original-message.silk", 2700, "SILK", 24000, 800)
+    val tracks get() = listOfNotNull(audio)
+    val track get() = audio!!
     val duration get() = audio?.realDurationMillis ?: 0
     var onForward: ((VoicePanelAudio) -> Unit)? = null
     var disposeOnClose: (() -> Unit)? = null
     val media = MediaPlayer()
     val player: MediaPlayer? = media
+    fun current() = !disposed
+    fun selectTrack(index: Int) { error("single-track lifecycle fixture unexpectedly selected another track") }
+    fun clampedPosition(position: Int, duration: Int) = position.coerceIn(0, duration.coerceAtLeast(0))
+    fun clickPlayback() = togglePlayback(selectedIndex)
     fun close() { closes++; disposeOnClose?.invoke() }
     fun onTakeoverChanged(value: Boolean) {
         changes++
@@ -496,9 +513,14 @@ fun main(args: Array<String>) {
     val host = Host(app)
     val foreign = Host(app)
     host.windowFocus = false
+    host.isDestroyed = true
     val initiallyHidden = PlayerLifecycleFixture(host)
     initiallyHidden.media.prepared()
     check(initiallyHidden.ready && !initiallyHidden.playing && initiallyHidden.media.starts == 0)
+    host.isDestroyed = false
+    val overlayFocus = PlayerLifecycleFixture(host)
+    overlayFocus.media.prepared()
+    check(overlayFocus.playing && overlayFocus.media.starts == 1) { "overlay window focus prevented explicit initial playback" }
     host.windowFocus = true
     val front = PlayerLifecycleFixture(host)
     front.media.prepared()
@@ -517,7 +539,9 @@ fun main(args: Array<String>) {
     late.callbacks.onActivityResumed(host)
     check(late.foreground.get() && late.media.starts == 0) { "resume alone must not start audio" }
     late.media.prepared()
-    check(late.ready && late.playing && late.media.starts == 1)
+    check(late.ready && !late.playing && late.media.starts == 0) { "resume/late prepared restarted explicitly paused audio" }
+    late.clickPlayback()
+    check(late.playing && late.media.starts == 1)
     late.callbacks.onActivityDestroyed(foreign); check(late.closes == 0)
     late.callbacks.onActivityDestroyed(host); check(late.closes == 1)
     val disposed = PlayerLifecycleFixture(host).apply { disposed = true }

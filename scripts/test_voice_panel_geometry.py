@@ -24,14 +24,26 @@ SOURCE = ROOT / 'app/src/main/java/t/mma/ui/miuix/VoicePreviewPanelDialog.kt'
 REPORT = ROOT / 'build/reports/voice-panel-geometry'
 
 
+def controls_block(source):
+    # The dual-track card has clickable/semantics lambdas before the Column body.
+    # Extract from the actual call's closing modifier, not its first lambda.
+    start = source.index('Column(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 10.dp)')
+    suffix = source[start:]
+    anchor = '.border(1.dp, outline, RoundedCornerShape(18.dp)).padding(12.dp)) {'
+    body = suffix.index(anchor)
+    return suffix[:body] + production_block(suffix, anchor)
+
+
 def verify_layout(source):
-    controls = production_block(source, 'Column(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 10.dp)')
+    controls = controls_block(source)
     assert '.border(1.dp, outline, RoundedCornerShape(18.dp))' in controls
     assert 'Modifier.size(46.dp).clip(CircleShape)' in controls
-    assert '.semantics { contentDescription = if (playing) "暂停" else "播放" }' in controls
-    assert '.clickable(enabled = ready, role = Role.Button)' in controls
-    assert 'Canvas(Modifier.size(24.dp)) { drawPlaybackGlyph(playing, ink) }' in controls
-    assert 'PlaybackTimeline(position, duration, ready, panelVisible, blue, secondary, Modifier.weight(1f)) { seek(it) }' in controls
+    assert '.semantics { contentDescription = if (trackPlaying) "暂停" else "播放" }' in controls
+    assert '.clickable(enabled = !busy && track != null && (!selected || ready), role = Role.Button)' in controls
+    assert 'Canvas(Modifier.size(24.dp)) { drawPlaybackGlyph(trackPlaying, ink) }' in controls
+    assert 'PlaybackTimeline(trackPosition, trackDuration, !busy && track != null && (!selected || ready),' in controls
+    assert 'panelVisible && selected, blue, secondary, Modifier.weight(1f))' in controls
+    assert 'if (!busy) { selectTrack(index); seek(it) }' in controls
     assert '"Ⅱ"' not in controls and '"▶"' not in controls
     timeline = production_block(source, '@Composable private fun PlaybackTimeline(')
     assert 'val seek by rememberUpdatedState(onSeek)' in timeline
@@ -101,7 +113,7 @@ def verify_layout(source):
                   '接管微信语音播放', '下载 WAV', '下载 MP3', '转发'):
         assert '"' + label + '"' in panel
     # Keep ownership and lifecycle guards even though these behaviors have their own suites.
-    for required in ('val lease = source.retain()', 'lease.close()', 'if (!handedOff) staged.get()?.delete()',
+    for required in ('source.retain()', 'lease.close()', 'lease?.close()', 'if (!handedOff) staged.get()?.delete()',
                      'prefs.registerOnSharedPreferenceChangeListener(listener)',
                      'prefs.unregisterOnSharedPreferenceChangeListener(listener)',
                      'foreground.set(false); pause()', 'media?.release()', 'media?.setOnPreparedListener(null)'):
@@ -512,7 +524,7 @@ def verify_vertical_centers(source):
     import math
     import re
     timeline = production_block(source, '@Composable private fun PlaybackTimeline(')
-    controls = production_block(source, 'Column(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 10.dp)')
+    controls = controls_block(source)
     track_dp = float(re.search(r'Canvas\(Modifier\.fillMaxWidth\(\)\.height\((\d+)\.dp\)', timeline).group(1))
     labels_sp = float(re.search(r'val timeStyle = TextStyle\(fontSize = \d+\.sp, lineHeight = (\d+)\.sp', timeline).group(1))
     button_dp = float(re.search(r'Modifier\.size\((\d+)\.dp\)\.clip\(CircleShape\)', controls).group(1))
@@ -567,7 +579,7 @@ def main():
         ('Text(label, color = secondary, fontSize = 11.sp,', 'Text(label, color = secondary, fontSize = 11.sp, modifier = Modifier.weight(.44f),'),
         ('view.isAttachedToWindow && view.isShown', 'view.isAttachedToWindow'),
         ('progressBarRangeInfo = ProgressBarRangeInfo', 'progressBarRangeInfo = OtherRange'),
-        ('val lease = source.retain()', 'val lease = AutoCloseable {}'),
+        ('source.retain()', 'AutoCloseable {}'),
         ('if (!handedOff) staged.get()?.delete()', 'if (false) staged.get()?.delete()'),
         ('Spacer(Modifier.height(timeLabelsHeight))', 'Spacer(Modifier.height(0.dp))'),
         ('Row(Modifier.fillMaxWidth().height(timeLabelsHeight),', 'Row(Modifier.fillMaxWidth().height(16.dp),'),

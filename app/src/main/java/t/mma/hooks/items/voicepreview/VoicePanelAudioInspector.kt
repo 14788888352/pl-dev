@@ -37,6 +37,43 @@ internal class VoicePanelAudioInspector {
         if (cancelled()) return null
         val before = sourceSnapshot(source)
         if (before.bytes > MAX_INPUT_BYTES) throw IOException("语音文件解码失败或格式暂不支持")
+        val probe = HchatVoiceEnvelope.probe(source)
+        if (probe.status == HchatVoiceEnvelope.Status.PLAIN) return preparePlain(source, work, cancelled)
+        if (!probe.isEncrypted) throw IOException("语音文件解码失败或格式暂不支持")
+        if (cancelled()) return null
+        var notice = ""
+        val decoded = try {
+            HchatVoiceEnvelope.decrypt(source, File(work, "envelope"))
+        } catch (error: Throwable) {
+            rethrowInspectionInterruption(error)
+            t.mma.utils.HLog.e("[Hchat:VoicePanel] 真实语音解密失败", error)
+            notice = if (error is HchatVoiceEnvelope.PasswordRequiredException)
+                "真实语音需要密码，当前可播放伪装语音" else "真实语音解密失败，当前可播放伪装语音"
+            null
+        }
+        if (cancelled()) return null
+        // Both returned handles live inside work; VoicePanelPreparation owns their lifetime and leases.
+        val coverFile = decoded?.coverFile ?: HchatVoiceEnvelope.extractCover(source, File(work, "envelope")).coverFile
+        val cover = preparePlain(coverFile, File(work, "cover"), cancelled) ?: return null
+        val real = decoded?.let {
+            try {
+                preparePlain(it.realFile, File(work, "real"), cancelled)
+            } catch (error: Throwable) {
+                rethrowInspectionInterruption(error)
+                t.mma.utils.HLog.e("[Hchat:VoicePanel] 真实语音解码失败", error)
+                notice = "真实语音解码失败，当前可播放伪装语音"
+                null
+            }
+        }
+        if (cancelled()) return null
+        if (before != sourceSnapshot(source)) throw IOException("语音文件仍在写入，请稍后重试")
+        return cover.copy(trackLabel = "伪装语音", alternative = real?.copy(trackLabel = "真实语音"), notice = notice)
+    }
+
+    private fun preparePlain(source: File, work: File, cancelled: () -> Boolean): VoicePanelAudio? {
+        if (cancelled()) return null
+        val before = sourceSnapshot(source)
+        if (before.bytes > MAX_INPUT_BYTES) throw IOException("语音文件解码失败或格式暂不支持")
         try {
             if (!work.isDirectory && !work.mkdirs() && !work.isDirectory) {
                 throw IOException("语音文件路径读取失败，请稍后重试")

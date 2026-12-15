@@ -71,8 +71,18 @@ def verify(settings, provider, groups, page, runtime, clicks, inspector, ui, fil
     assert 'syncTakeoverFromPreferences()' in ui
     assert 'onForward: ((VoicePanelAudio) -> Unit)? = null' in ui
     assert 'Modifier.size(46.dp).clip(CircleShape).background(' in ui
-    assert 'Canvas(Modifier.size(24.dp)) { drawPlaybackGlyph(playing, ink) }' in ui
-    assert 'PlaybackTimeline(position, duration, ready, panelVisible, blue, secondary, Modifier.weight(1f)) { seek(it) }' in ui
+    assert 'Canvas(Modifier.size(24.dp)) { drawPlaybackGlyph(trackPlaying, ink) }' in ui
+    assert 'PlaybackTimeline(trackPosition, trackDuration, !busy && track != null && (!selected || ready),' in ui
+    assert 'panelVisible && selected, blue, secondary, Modifier.weight(1f))' in ui
+    assert 'if (!busy) { selectTrack(index); seek(it) }' in ui
+    assert 'var selectedIndex by remember { mutableStateOf(0) }' in ui
+    assert 'val audio = tracks.getOrNull(selectedIndex)' in ui
+    assert 'val selected = index == selectedIndex' in ui
+    assert 'if (tracks.size > 1 && selected)' in ui
+    assert 'stateDescription = if (selected) "已选中" else "未选中"' in ui
+    for action in ('fun forward() {', 'fun export(kind: String) {'):
+        block = ui.split(action, 1)[1]
+        assert block.index('val source = tracks.getOrNull(selectedIndex) ?: return') < block.index('if (busy) return')
     timeline = ui.split('@Composable private fun PlaybackTimeline(', 1)[1].split('@Composable private fun Divider(', 1)[0]
     assert timeline.index('Canvas(Modifier.fillMaxWidth().height(40.dp)') < timeline.index('Text(positionText,') < timeline.index('Text(durationText,')
     assert timeline.count('modifier = Modifier.weight(1f)') == 2
@@ -106,9 +116,9 @@ def verify(settings, provider, groups, page, runtime, clicks, inspector, ui, fil
     assert 'onBackCompleted = close' in ui and '.clickable(role = Role.Button, onClick = close)' in ui
     forward = ui.split('fun forward() {', 1)[1].split('fun export(', 1)[0]
     assert forward.index('pause(); busy = true') < forward.index('close()') < forward.index('postOnAnimation') < forward.index('callback(source)')
-    assert 'forwarder.forward(activity, audio.sourcePath, audio.realDurationMillis)' in runtime
+    assert 'forwarder.forward(activity, audio)' in runtime
     assert 'forwarder.close()' in runtime
-    assert 'source.retain()' in ui and 'lease.close()' in ui
+    assert 'source.retain()' in ui and 'lease.close()' in ui and 'lease?.close()' in ui
     assert 'postOnAnimation' in ui and 'VoicePanelFiles.export' in ui
     assert 'RoundedCornerShape(percent = 50)' in ui and 'heightIn(min = 44.dp)' in ui
     assert '%d:%02d.%d' in ui
@@ -142,11 +152,15 @@ mutations = [(0, 'DEFAULT_TAKEOVER_ENABLE = false', 'DEFAULT_TAKEOVER_ENABLE = t
              (7, 'clampedPosition(position, duration) < duration', 'clampedPosition(position, duration) <= duration'),
              (4, 'display(roomName(id))', 'display(contactName(id))'),
              (7, 'RoundedCornerShape(percent = 50)', 'RoundedCornerShape(0.dp)'),
-             (10, '"voice_panel_takeover_enable"', '"voice_preview_enable"')]
+             (10, '"voice_panel_takeover_enable"', '"voice_preview_enable"'),
+             (7, 'mutableStateOf(0) }', 'mutableStateOf(1) }'),
+             (7, 'val audio = tracks.getOrNull(selectedIndex)', 'val audio = tracks.firstOrNull()'),
+             (7, 'val selected = index == selectedIndex', 'val selected = true'),
+             (7, 'if (tracks.size > 1 && selected)', 'if (tracks.size > 1)')]
 for index, before, after in mutations:
     assert before in args[index]
     changed = args.copy(); changed[index] = changed[index].replace(before, after)
     try: verify(*changed)
     except (AssertionError, ValueError): pass
     else: raise AssertionError(f'Contract failed to reject mutation {index}: {before}')
-print('PASS voice takeover wiring: reference-card layout, fixed-width track over two endpoint time labels, played straight/remaining animated wave, visibility/completion frame gating, group-first nickname, centered Canvas glyph, single preference and bidirectional toggle, verified native entries, forwarding/export leases; 15 negative mutations rejected')
+print(f'PASS voice takeover wiring: dual tracks, cover default/unique highlight, selected metadata/actions, reference-card layout, endpoint times/waves, visibility/completion, nickname, single preference, native entries and leases; {len(mutations)} negative mutations rejected')

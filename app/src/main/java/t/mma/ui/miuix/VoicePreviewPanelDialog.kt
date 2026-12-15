@@ -65,7 +65,7 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
-/** Metadata describes the original message file, never the transcoded playback cache. */
+/** Metadata describes this track's source bytes, never the transcoded playback cache or envelope. */
 data class VoicePanelAudio(
     val playablePath: String,
     val sourcePath: String,
@@ -75,7 +75,10 @@ data class VoicePanelAudio(
     val sourceBytes: Long,
     val pcmPath: String = "",
     val pcmSampleRate: Int = 24000,
-    val retain: () -> AutoCloseable = { AutoCloseable { } }
+    val retain: () -> AutoCloseable = { AutoCloseable { } },
+    val alternative: VoicePanelAudio? = null,
+    val trackLabel: String = "",
+    val notice: String = ""
 )
 
 object VoicePreviewPanelDialog {
@@ -122,7 +125,10 @@ object VoicePreviewPanelDialog {
         val outline = ink.copy(alpha = if (night) .22f else .16f)
         val blue = if (night) Color(0xFF8DB8FF) else Color(0xFF155CC5)
         val selectedBlue = if (night) Color(0xFF3D609C) else Color(0xFF2365CA)
-        var audio by remember { mutableStateOf<VoicePanelAudio?>(null) }
+        var preparedAudio by remember { mutableStateOf<VoicePanelAudio?>(null) }
+        val tracks = listOfNotNull(preparedAudio, preparedAudio?.alternative)
+        var selectedIndex by remember { mutableStateOf(0) }
+        val audio = tracks.getOrNull(selectedIndex)
         var loading by remember { mutableStateOf(true) }
         var failure by remember { mutableStateOf("") }
         val prefs = remember(activity) { HchatStorage.preferences(activity, VoicePreviewSettings.PREFS_NAME) }
@@ -130,20 +136,23 @@ object VoicePreviewPanelDialog {
             mutableStateOf(prefs.getBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE, VoicePreviewSettings.DEFAULT_TAKEOVER_ENABLE))
         }
         var player by remember { mutableStateOf<MediaPlayer?>(null) }
+        var disposePlayer by remember { mutableStateOf<(() -> Unit)?>(null) }
         var ready by remember { mutableStateOf(false) }
         var playing by remember { mutableStateOf(false) }
         var position by remember { mutableStateOf(0) }
         var speed by remember { mutableStateOf(1f) }
         var busy by remember { mutableStateOf(false) }
+        var desiredPlaying by remember { mutableStateOf(true) }
+        var generation by remember { mutableStateOf(0L) }
         val alive = remember { AtomicBoolean(true) }
-        val foreground = remember { AtomicBoolean(activity.hasWindowFocus()) }
+        val foreground = remember { AtomicBoolean(!activity.isFinishing && !activity.isDestroyed) }
         val panelVisible by rememberPanelVisible(activity)
         val scope = rememberCoroutineScope()
         DisposableEffect(Unit) { onDispose { alive.set(false) } }
         LaunchedEffect(Unit) {
             try {
-                audio = withContext(Dispatchers.IO) { prepareAudio() }
-                if (audio == null) failure = "语音文件尚未下载完成，请稍后重试"
+                preparedAudio = withContext(Dispatchers.IO) { prepareAudio() }
+                if (preparedAudio == null) failure = "语音文件尚未下载完成，请稍后重试"
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
@@ -151,10 +160,17 @@ object VoicePreviewPanelDialog {
                 failure = preparationFailureMessage(error)
             } finally { loading = false }
         }
-        DisposableEffect(audio?.playablePath) {
+        DisposableEffect(audio?.playablePath, generation) {
             var disposed = false
-            val media = audio?.let {
-                try { MediaPlayer() }
+            val track = audio
+            val token = generation
+            var playbackLease: AutoCloseable? = null
+            ready = false; playing = false
+            val media = track?.let {
+                try {
+                    playbackLease = it.retain()
+                    MediaPlayer()
+                }
                 catch (error: Throwable) {
                     HLog.e("[Hchat:VoicePanel] 创建播放器失败", error)
                     ready = false; playing = false
@@ -164,54 +180,102 @@ object VoicePreviewPanelDialog {
             }
             if (media != null) {
                 player = media
+                fun current() = !disposed && alive.get() && generation == token && player === media
                 try {
-                    media.setDataSource(audio!!.playablePath)
+                    media.setDataSource(track!!.playablePath)
                     media.setOnPreparedListener {
-                        if (!disposed) {
+                        if (current()) {
                             ready = true
                             try {
-                                if (foreground.get()) { it.start(); playing = true }
+                                val shouldPlay = desiredPlaying && foreground.get()
+                                if (speed != 1f) {
+                                    it.playbackParams = PlaybackParams().setSpeed(speed).setPitch(1f)
+                                    // MediaPlayer may start as a side effect of setPlaybackParams.
+                                    if (!shouldPlay) it.pause()
+                                }
+                                position = clampedPosition(position, track.realDurationMillis)
+                                if (position > 0) it.seekTo(position)
+                                if (shouldPlay) { it.start(); playing = true }
                             }
                             catch (error: Throwable) {
+                                desiredPlaying = false; playing = false
+                                runCatching { it.pause() }
                                 failure = "播放失败"; HLog.e("[Hchat:VoicePanel] 启动播放失败", error)
                             }
                         }
                     }
                     media.setOnCompletionListener {
-                        if (!disposed) { playing = false; position = audio?.realDurationMillis ?: 0 }
+                        if (current()) {
+                            desiredPlaying = false; playing = false; position = track.realDurationMillis
+                        }
                     }
                     media.setOnErrorListener { _, what, extra ->
-                        if (!disposed) { ready = false; playing = false; failure = "播放失败 ($what/$extra)" }
+                        if (current()) {
+                            desiredPlaying = false; ready = false; playing = false
+                            failure = "播放失败 ($what/$extra)"
+                        }
                         true
                     }
                     media.prepareAsync()
                 } catch (error: Throwable) {
                     HLog.e("[Hchat:VoicePanel] 初始化播放器失败", error)
-                    ready = false; playing = false
+                    desiredPlaying = false; ready = false; playing = false
                     failure = "播放器加载失败"
                 }
             }
-            onDispose {
+            val cleanup = {
                 if (!disposed) {
                     disposed = true
-                    ready = false; playing = false
                     runCatching { media?.setOnPreparedListener(null) }
                     runCatching { media?.setOnCompletionListener(null) }
                     runCatching { media?.setOnErrorListener(null) }
                     runCatching { media?.release() }
-                    player = null
+                    if (player === media) { ready = false; playing = false; player = null }
+                    playbackLease?.close()
                 }
+            }
+            disposePlayer = cleanup
+            onDispose {
+                cleanup()
+                if (disposePlayer === cleanup) disposePlayer = null
             }
         }
         LaunchedEffect(player, playing) {
+            val media = player
+            val token = generation
             while (isActive && playing) {
-                position = runCatching { player?.currentPosition ?: 0 }.getOrDefault(position)
+                if (generation != token || player !== media) break
+                position = clampedPosition(runCatching { media?.currentPosition ?: 0 }.getOrDefault(position),
+                    tracks.getOrNull(selectedIndex)?.realDurationMillis ?: 0)
                 delay(100)
             }
         }
         fun pause() {
+            desiredPlaying = false
             if (ready && playing) runCatching { player?.pause() }
             playing = false
+        }
+        fun selectTrack(index: Int) {
+            if (busy || index !in tracks.indices || index == selectedIndex) return
+            // Invalidate callbacks synchronously, before Compose disposes the previous effect.
+            generation++
+            disposePlayer?.invoke()
+            disposePlayer = null
+            player = null; ready = false; playing = false; position = 0; failure = ""
+            selectedIndex = index
+        }
+        fun togglePlayback(index: Int) {
+            if (busy) return
+            if (index != selectedIndex) {
+                selectTrack(index)
+                desiredPlaying = true // Pressing this track's play button is an explicit play request.
+            } else if (playing) pause()
+            else if (ready) runCatching {
+                val duration = tracks.getOrNull(selectedIndex)?.realDurationMillis ?: 0
+                if (position >= duration) { player?.seekTo(0); position = 0 }
+                desiredPlaying = true
+                player?.start(); playing = true
+            }.onFailure { desiredPlaying = false; failure = "播放失败" }
         }
         fun syncTakeoverFromPreferences() {
             // Takeover controls the next native click, never the lifetime of this panel.
@@ -249,40 +313,68 @@ object VoicePreviewPanelDialog {
             onDispose { activity.application.unregisterActivityLifecycleCallbacks(callbacks) }
         }
         fun seek(fraction: Float) {
-            val duration = audio?.realDurationMillis ?: return
-            if (ready && duration > 0) runCatching {
+            val duration = tracks.getOrNull(selectedIndex)?.realDurationMillis ?: return
+            if (!busy && fraction.isFinite() && duration > 0) runCatching {
                 position = (fraction.coerceIn(0f, 1f) * duration).toInt()
-                player?.seekTo(position)
+                if (ready) player?.seekTo(position) // A newly selected track applies this seek when prepared.
             }.onFailure { HLog.e("[Hchat:VoicePanel] 跳转失败", it) }
         }
         fun forward() {
-            val source = audio ?: return
+            val source = tracks.getOrNull(selectedIndex) ?: return
             val callback = onForward ?: return
             if (busy) return
+            val lease = try { source.retain() } catch (error: Throwable) {
+                HLog.e("[Hchat:VoicePanel] 保留转发音轨失败", error)
+                return
+            }
             pause(); busy = true
-            // Pass the original source metadata, not the disposable playback/PCM cache.
-            // Close first so the contact picker never overlaps this panel.
-            close()
-            activity.window.decorView.postOnAnimation {
-                if (!activity.isFinishing && !activity.isDestroyed) {
+            // Bridge the closed panel to the next frame; the forwarder acquires its own operation lease.
+            val released = AtomicBoolean(false)
+            lateinit var handoff: android.app.Application.ActivityLifecycleCallbacks
+            fun releaseHandoff() {
+                if (released.compareAndSet(false, true)) {
+                    try { activity.application.unregisterActivityLifecycleCallbacks(handoff) }
+                    finally { lease.close() }
+                }
+            }
+            handoff = object : android.app.Application.ActivityLifecycleCallbacks {
+                override fun onActivityCreated(owner: Activity, state: android.os.Bundle?) = Unit
+                override fun onActivityStarted(owner: Activity) = Unit
+                override fun onActivityResumed(owner: Activity) = Unit
+                override fun onActivityPaused(owner: Activity) = Unit
+                override fun onActivityStopped(owner: Activity) = Unit
+                override fun onActivitySaveInstanceState(owner: Activity, state: android.os.Bundle) = Unit
+                override fun onActivityDestroyed(owner: Activity) { if (owner === activity) releaseHandoff() }
+            }
+            try {
+                activity.application.registerActivityLifecycleCallbacks(handoff)
+                close()
+                activity.window.decorView.postOnAnimation {
                     try {
-                        callback(source)
+                        if (!released.get() && !activity.isFinishing && !activity.isDestroyed) callback(source)
                     } catch (error: Throwable) {
                         HLog.e("[Hchat:VoicePanel] 转发失败", error)
                         Toast.makeText(activity, "转发失败：${error.message.orEmpty()}", Toast.LENGTH_LONG).show()
+                    } finally {
+                        releaseHandoff()
                     }
                 }
+            } catch (error: Throwable) {
+                releaseHandoff()
+                HLog.e("[Hchat:VoicePanel] 转发交接失败", error)
+                busy = false
             }
         }
         fun export(kind: String) {
-            val source = audio ?: return
+            val source = tracks.getOrNull(selectedIndex) ?: return
             if (busy) return
             pause(); busy = true
             scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
                 val staged = java.util.concurrent.atomic.AtomicReference<java.io.File?>(null)
                 var handedOff = false
-                val lease = source.retain()
+                var lease: AutoCloseable? = null
                 try {
+                    lease = source.retain()
                     val file = withContext(Dispatchers.IO) {
                         VoicePanelFiles.stage(activity, source, kind).also { staged.set(it) }
                     }
@@ -299,7 +391,7 @@ object VoicePreviewPanelDialog {
                     HLog.e("[Hchat:VoicePanel] 导出准备失败", error)
                     if (alive.get()) Toast.makeText(activity, "导出失败：${error.message.orEmpty()}", Toast.LENGTH_LONG).show()
                 } finally {
-                    lease.close()
+                    lease?.close()
                     if (!handedOff) staged.get()?.delete()
                     busy = false
                 }
@@ -363,22 +455,48 @@ object VoicePreviewPanelDialog {
                     Text(if (loading) "正在解析真实语音时长…" else failure, color = secondary, fontSize = 13.sp,
                         modifier = Modifier.padding(vertical = 12.dp))
                 }
-                Column(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 10.dp)
-                    .clip(RoundedCornerShape(18.dp)).background(tile)
+                if (preparedAudio?.notice.orEmpty().isNotEmpty()) {
+                    Text(preparedAudio!!.notice, color = secondary, fontSize = 13.sp,
+                        modifier = Modifier.padding(top = 8.dp))
+                }
+                // An ordinary voice keeps exactly the original one-card layout and background.
+                val playerTracks = if (tracks.isEmpty()) listOf<VoicePanelAudio?>(null) else tracks
+                playerTracks.forEachIndexed { index, track ->
+                    val selected = index == selectedIndex
+                    val trackDuration = track?.realDurationMillis ?: 0
+                    val trackPosition = if (selected) position else 0
+                    val trackPlaying = selected && playing
+                    val cardTile = if (tracks.size > 1 && selected)
+                        if (night) Color.White.copy(alpha = .12f) else Color.Black.copy(alpha = .10f)
+                        else tile
+                    Column(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 10.dp)
+                    .clip(RoundedCornerShape(18.dp)).background(cardTile)
+                    .clickable(enabled = tracks.size > 1 && !busy, role = Role.Button) { selectTrack(index) }
+                    .semantics {
+                        if (tracks.size > 1) {
+                            contentDescription = track?.trackLabel.orEmpty()
+                            stateDescription = if (selected) "已选中" else "未选中"
+                        }
+                    }
                     .border(1.dp, outline, RoundedCornerShape(18.dp)).padding(12.dp)) {
+                    if (track?.trackLabel.orEmpty().isNotEmpty()) {
+                        Text(track!!.trackLabel, color = secondary, fontSize = 12.sp,
+                            modifier = Modifier.padding(bottom = 6.dp))
+                    }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(46.dp).clip(CircleShape).background(ink.copy(alpha = .10f))
-                            .semantics { contentDescription = if (playing) "暂停" else "播放" }
-                            .clickable(enabled = ready, role = Role.Button) {
-                                if (playing) pause() else runCatching {
-                                    if (position >= duration) { player?.seekTo(0); position = 0 }
-                                    player?.start(); playing = true
-                                }.onFailure { failure = "播放失败" }
+                            .semantics { contentDescription = if (trackPlaying) "暂停" else "播放" }
+                            .clickable(enabled = !busy && track != null && (!selected || ready), role = Role.Button) {
+                                togglePlayback(index)
                             }, contentAlignment = Alignment.Center) {
-                            Canvas(Modifier.size(24.dp)) { drawPlaybackGlyph(playing, ink) }
+                            Canvas(Modifier.size(24.dp)) { drawPlaybackGlyph(trackPlaying, ink) }
                         }
                         Spacer(Modifier.width(12.dp))
-                        PlaybackTimeline(position, duration, ready, panelVisible, blue, secondary, Modifier.weight(1f)) { seek(it) }
+                        PlaybackTimeline(trackPosition, trackDuration, !busy && track != null && (!selected || ready),
+                            panelVisible && selected, blue, secondary, Modifier.weight(1f)) {
+                            if (!busy) { selectTrack(index); seek(it) }
+                        }
+                    }
                     }
                 }
                 Row(Modifier.fillMaxWidth().padding(bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -386,7 +504,7 @@ object VoicePreviewPanelDialog {
                         Box(Modifier.weight(1f).clip(RoundedCornerShape(20.dp))
                             .background(if (speed == rate) selectedBlue else ink.copy(alpha = .08f))
                             .border(1.dp, if (speed == rate) blue.copy(alpha = .3f) else Color.Transparent, RoundedCornerShape(20.dp))
-                            .clickable(enabled = ready, role = Role.Button) {
+                            .clickable(enabled = ready && !busy, role = Role.Button) {
                                 val media = player ?: return@clickable
                                 try {
                                     val wasPlaying = playing

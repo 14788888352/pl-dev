@@ -5,6 +5,7 @@ rewriting or actual WeChat API is loaded. Override VOICE_TEST_JAVA and
 VOICE_TEST_KOTLIN_LIB (or KOTLIN_LIB_DIR) for another JDK/Kotlin installation.
 """
 from pathlib import Path
+from test_voice_panel_encrypted import audio_model
 import hashlib
 import os
 import shutil
@@ -208,6 +209,7 @@ import t.mma.hooks.api.media.WeChatVoiceApi
 import t.mma.hooks.items.selectedmessages.ForwardSendPolicy
 import t.mma.hooks.items.selectedmessages.SelectedMessageContactRepository
 import t.mma.ui.miuix.VoiceForwardMiuixDialog as Picker
+import t.mma.ui.miuix.VoicePanelAudio
 
 private fun await(label:String,predicate:()->Boolean) {
  val deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(4)
@@ -426,8 +428,42 @@ fun main(args:Array<String>) {
   val next=Picker.pickers.last();next.select(next.contacts.takeLast(1));Picker.confirmPending();f.toast("语音转发成功")
   check(f.voice.sends.last().path==other.path&&f.voice.sends.last().duration==9999)
  }
- check(source.exists()&&source.readBytes().toList()==original)
- println("PASS invalid activities, concurrent click source isolation, next-operation source exactness and original bytes unchanged")
+  check(source.exists()&&source.readBytes().toList()==original)
+  println("PASS invalid activities, concurrent click source isolation, next-operation source exactness and original bytes unchanged")
+
+  // Selected encrypted tracks are session-owned, unlike the historical host original.
+  // Operation lease must bridge picker and a synchronous native send after panel closure.
+  for(destroy in listOf(false,true)) {
+   val owned=File(root,"owned-$destroy.amr").apply { writeBytes(source.readBytes()) }
+   Fixture(owned).use { f ->
+    val leases=java.util.concurrent.atomic.AtomicInteger(0);val closed=java.util.concurrent.atomic.AtomicBoolean(false)
+    val released=CountDownLatch(1)
+    val selected=VoicePanelAudio(owned.path,owned.path,1234,"SILK",24000,owned.length(),retain={
+     check(!closed.get()||leases.get()>0);leases.incrementAndGet()
+     val once=java.util.concurrent.atomic.AtomicBoolean(false)
+     AutoCloseable { if(once.compareAndSet(false,true)&&leases.decrementAndGet()==0&&closed.get()){owned.delete();released.countDown()} }
+    })
+    val bridge=selected.retain();closed.set(true)
+    f.forwarder.forward(f.activity,selected);bridge.close()
+    val p=f.picker();check(owned.exists()&&leases.get()==1)
+    val entered=CountDownLatch(1);val resume=CountDownLatch(1);val consumed=CountDownLatch(1)
+    f.voice.sending={entered.countDown();while(resume.count>0){try{resume.await(3,TimeUnit.SECONDS)}catch(_:InterruptedException){}}
+     check(owned.readBytes().toList()==original);consumed.countDown()}
+    p.select(p.contacts);Picker.confirmPending();check(entered.await(3,TimeUnit.SECONDS))
+    if(destroy)f.activity.application.destroy(f.activity) else f.forwarder.close()
+    check(owned.exists()&&leases.get()==1) { "in-flight send lost session-owned selected track" }
+    resume.countDown();check(consumed.await(3,TimeUnit.SECONDS));check(released.await(3,TimeUnit.SECONDS))
+    Handler.drain();check(!owned.exists()&&leases.get()==0&&f.voice.sends.size==1)
+   }
+  }
+  val cancelledOwned=File(root,"owned-cancel.amr").apply { writeBytes(source.readBytes()) }
+  Fixture(cancelledOwned).use { f ->
+   val release=java.util.concurrent.atomic.AtomicInteger()
+   val selected=VoicePanelAudio(cancelledOwned.path,cancelledOwned.path,1234,"SILK",24000,cancelledOwned.length(),retain={AutoCloseable{release.incrementAndGet();cancelledOwned.delete()}})
+   f.forwarder.forward(f.activity,selected);val p=f.picker();check(cancelledOwned.exists())
+   p.close();Handler.drain();check(!cancelledOwned.exists()&&release.get()==1&&f.voice.sends.isEmpty())
+  }
+  println("PASS selected-track lease: panel-close bridge through picker, in-flight send close/destroy preserves source until consumer exits, cancel releases once")
 }
 ''',
 }
@@ -444,6 +480,7 @@ try:
         target = Path(temp)
         for name, text in STUBS.items():
             (target / name).write_text(text, encoding='utf-8')
+        (target / 'Audio.kt').write_text(audio_model(), encoding='utf-8')
         files = target / 'files'
         files.mkdir()
         jar = target / 'test.jar'

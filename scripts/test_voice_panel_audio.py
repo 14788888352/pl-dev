@@ -8,12 +8,16 @@ import os
 import subprocess
 import tempfile
 from test_voice_panel_lifecycle import JAVA, LIB, STDLIB
+from test_voice_panel_encrypted import audio_model, compile_envelope, ENVELOPE, UI
 
 ROOT = Path(__file__).resolve().parents[1]
 INSPECTOR = ROOT / 'app/src/main/java/t/mma/hooks/items/voicepreview/VoicePanelAudioInspector.kt'
-DEPENDENCIES = [INSPECTOR, Path(__file__).resolve(), ROOT / 'scripts/test_voice_panel_lifecycle.py']
+DEPENDENCIES = [INSPECTOR, ENVELOPE, UI, Path(__file__).resolve(), ROOT / 'scripts/test_voice_panel_lifecycle.py', ROOT / 'scripts/test_voice_panel_encrypted.py']
 
 STUBS = {
+    'Log.kt': '''package t.mma.utils
+object HLog { fun e(message: String, error: Throwable) {} }
+''',
     'Media.kt': r'''package android.media
 object MediaFixture {
     var duration: Long? = 2500000L; var rate: Int? = 16000; var retrieved: String? = null
@@ -250,11 +254,12 @@ def main():
     with tempfile.TemporaryDirectory(prefix='.voice-audio-test-', dir=ROOT) as temporary:
         target = Path(temporary)
         (target / 'classes').mkdir()
-        for name, content in {**STUBS, 'Test.kt': TEST}.items():
+        compile_envelope(target / 'classes')
+        for name, content in {**STUBS, 'Audio.kt': audio_model(), 'Test.kt': TEST}.items():
             (target / name).write_text(content, encoding='utf-8')
         subprocess.run([JAVA, '-Xmx384m', '-cp', str(LIB / '*'),
                         'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-nowarn', '-no-stdlib', '-no-reflect',
-                        '-classpath', str(STDLIB), '-d', str(target / 'classes'),
+                        '-classpath', os.pathsep.join([str(target / 'classes'), str(STDLIB)]), '-d', str(target / 'classes'),
                         *map(str, target.glob('*.kt')), str(INSPECTOR)], check=True, timeout=90)
         subprocess.run([JAVA, '-cp', os.pathsep.join([str(target / 'classes'), str(STDLIB)]),
                         't.mma.hooks.items.voicepreview.TestKt', str(target / 'files')], check=True, timeout=20)

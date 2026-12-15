@@ -93,6 +93,8 @@ jobs:
           python3 scripts/test_voice_panel_warning.py
           python3 scripts/test_voice_panel_audio.py
           python3 scripts/test_voice_panel_player.py
+          python3 scripts/test_voice_panel_encrypted.py
+          python3 scripts/test_voice_api_owner.py
           python3 scripts/test_voice_message_path.py
           python3 scripts/test_quote_ai_image_source.py
           python3 scripts/test_wechat_image_download.py

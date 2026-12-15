@@ -276,15 +276,33 @@ public final class WeChatVoiceApi implements AutoCloseable {
         try {
             if (!pending.done.await(90, TimeUnit.SECONDS)) {
                 pending.cancelPending();
+                awaitTaskCleanupUninterruptibly(pending, false);
                 return false;
             }
         } catch (InterruptedException error) {
             pending.cancelPending();
-            Thread.currentThread().interrupt();
+            awaitTaskCleanupUninterruptibly(pending, true);
             return false;
         }
         return pending.result;
     }
+
+    /** A cancelled queued task is already done; an admitted task must finish consuming its files. */
+    private void awaitTaskCleanupUninterruptibly(MainTask pending, boolean interrupted) {
+        try {
+            for (;;) {
+                try {
+                    pending.done.await();
+                    return;
+                } catch (InterruptedException error) {
+                    interrupted = true;
+                }
+            }
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
+        }
+    }
+
     public String resolvePath(String fileName) {
         if (TextUtils.isEmpty(fileName) || dexFinder == null || dexFinder.voiceFullPathMethod == null) {
             return "";

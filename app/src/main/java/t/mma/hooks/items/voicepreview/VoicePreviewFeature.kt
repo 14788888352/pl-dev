@@ -184,7 +184,7 @@ private class VoicePreviewRuntime(
                     if (previewDialog === handle) previewDialog = null
                 },
                 onForward = { audio ->
-                    if (alive(activity)) forwarder.forward(activity, audio.sourcePath, audio.realDurationMillis)
+                    if (alive(activity)) forwarder.forward(activity, audio)
                 }
             )
             if (handle.isShowing()) {
@@ -369,7 +369,10 @@ internal class VoicePanelPreparation(
         return try {
             val audio = awaitAudio() ?: return null
             synchronized(lock) {
-                if (closed) null else audio.copy(retain = { retain() })
+                if (closed) null else audio.copy(
+                    retain = { retain() },
+                    alternative = audio.alternative?.copy(retain = { retain() })
+                )
             }
         } catch (error: Throwable) {
             if (closed) return null
@@ -447,7 +450,9 @@ internal class VoicePanelPreparation(
     }
     private fun retain(): AutoCloseable {
         synchronized(lock) {
-            check(!closed) { "语音面板已关闭" }
+            // An existing bridge/export lease may hand ownership to another consumer after dismissal.
+            // Once the last lease is released a closed session can never be resurrected.
+            check(!closed || references > 0) { "语音面板已关闭" }
             references++
         }
         val released = java.util.concurrent.atomic.AtomicBoolean(false)
