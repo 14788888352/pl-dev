@@ -38,10 +38,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigationevent.NavigationEventInfo
@@ -339,7 +342,11 @@ object MentionSelectionDialogs {
 
     @OptIn(ExperimentalLayoutApi::class)
     @Composable private fun SelectedMembers(selected: List<Member>) {
-        Text("已选择 ${selected.size} 位", fontSize = 13.sp,
+        Text(buildAnnotatedString {
+            append("已选择 ")
+            withStyle(SpanStyle(color = Color(0xFFE53935))) { append(selected.size.toString()) }
+            append(" 位")
+        }, fontSize = 13.sp,
             color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
         if (selected.isEmpty()) return
         FlowRow(Modifier.fillMaxWidth().heightIn(max = 120.dp).verticalScroll(rememberScrollState()),
@@ -378,12 +385,12 @@ object MentionSelectionDialogs {
         modifier: Modifier = Modifier, enabled: Boolean = true, prominent: Boolean = false) {
         val background = when {
             primary -> MiuixTheme.colorScheme.primary
-            prominent -> MiuixTheme.colorScheme.secondaryVariant
+            prominent -> Color(0xFF2E7D32)
             else -> MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f)
         }
         val foreground = when {
             primary -> Color.White
-            prominent -> MiuixTheme.colorScheme.onSecondaryVariant
+            prominent -> Color.White
             else -> MiuixTheme.colorScheme.onSurface
         }
         Box(modifier.clip(RoundedCornerShape(50)).background(if (enabled) background else background.copy(alpha = 0.2f))
