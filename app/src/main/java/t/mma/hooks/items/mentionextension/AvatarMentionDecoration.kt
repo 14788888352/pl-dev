@@ -6,6 +6,7 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.drawable.Drawable
 import android.view.View
@@ -24,18 +25,23 @@ internal class AvatarMentionDecoration(
         textSize = 10f * row.resources.displayMetrics.scaledDensity
         textAlign = Paint.Align.CENTER
     }
+    private val backgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val avatarRect = Rect()
-    private val textBounds = Rect()
+    private val capsuleRect = RectF()
     private val intermediateViews = ArrayList<WeakReference<View>>()
     private val padding = AvatarMentionPadding()
     private val gap = 3f * row.resources.displayMetrics.density
+    private val horizontalPadding = 5f * row.resources.displayMetrics.density
+    private val verticalPadding = 2f * row.resources.displayMetrics.density
     private val font = paint.fontMetrics
     private val textHeight = font.descent - font.ascent
-    private val reserve = ceil(textHeight + gap).toInt()
+    private val reserve = ceil(textHeight + verticalPadding * 2 + gap).toInt()
     private var label = ""
     private var above = true
     private var colorSpec = ""
     private var colors = intArrayOf()
+    private var backgroundColorSpec = ""
+    private var backgroundColor = 0
     private var centerX = 0f
     private var baseline = 0f
     private var drawableVisible = false
@@ -77,9 +83,15 @@ internal class AvatarMentionDecoration(
         }
         if (changed) {
             gradientWidth = -1f
-            paint.getTextBounds(label, 0, label.length, textBounds)
         }
         place()
+    }
+
+    fun setBackgroundColor(spec: String, color: Int) {
+        if (closed || backgroundColorSpec == spec) return
+        backgroundColorSpec = spec
+        backgroundColor = color
+        invalidateSelf()
     }
 
     private fun place() {
@@ -107,12 +119,22 @@ internal class AvatarMentionDecoration(
         avatarRect.bottom -= avatar.paddingBottom
         row.offsetDescendantRectToMyCoords(avatar, avatarRect)
         centerX = avatarRect.exactCenterX()
-        baseline = if (above) avatarRect.top - gap - textBounds.bottom else avatarRect.bottom + gap - textBounds.top
-        val width = paint.measureText(label).coerceAtLeast(1f)
-        if (gradientWidth != width || gradientCenter != centerX) {
-            paint.shader = LinearGradient(centerX - width / 2, 0f, centerX + width / 2, 0f,
+        val labelWidth = paint.measureText(label).coerceAtLeast(1f)
+        baseline = if (above) {
+            avatarRect.top - gap - verticalPadding - font.descent
+        } else {
+            avatarRect.bottom + gap + verticalPadding - font.ascent
+        }
+        capsuleRect.set(
+            centerX - labelWidth / 2 - horizontalPadding,
+            baseline + font.ascent - verticalPadding,
+            centerX + labelWidth / 2 + horizontalPadding,
+            baseline + font.descent + verticalPadding
+        )
+        if (gradientWidth != labelWidth || gradientCenter != centerX) {
+            paint.shader = LinearGradient(centerX - labelWidth / 2, 0f, centerX + labelWidth / 2, 0f,
                 colors, null, Shader.TileMode.CLAMP)
-            gradientWidth = width
+            gradientWidth = labelWidth
             gradientCenter = centerX
         }
         setBounds(0, 0, row.width, row.height)
@@ -129,10 +151,23 @@ internal class AvatarMentionDecoration(
     }
 
     override fun draw(canvas: Canvas) {
-        if (drawableVisible && avatarRef.get()?.isShown == true) canvas.drawText(label, centerX, baseline, paint)
+        if (drawableVisible && avatarRef.get()?.isShown == true) {
+            val radius = capsuleRect.height() / 2f
+            backgroundPaint.color = backgroundColor
+            canvas.drawRoundRect(capsuleRect, radius, radius, backgroundPaint)
+            canvas.drawText(label, centerX, baseline, paint)
+        }
     }
-    override fun setAlpha(alpha: Int) { paint.alpha = alpha; invalidateSelf() }
-    override fun setColorFilter(colorFilter: ColorFilter?) { paint.colorFilter = colorFilter; invalidateSelf() }
+    override fun setAlpha(alpha: Int) {
+        paint.alpha = alpha
+        backgroundPaint.alpha = alpha
+        invalidateSelf()
+    }
+    override fun setColorFilter(colorFilter: ColorFilter?) {
+        paint.colorFilter = colorFilter
+        backgroundPaint.colorFilter = colorFilter
+        invalidateSelf()
+    }
     @Deprecated("Deprecated in Java")
     override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 
@@ -152,5 +187,6 @@ internal class AvatarMentionDecoration(
             }
         }
         paint.shader = null
+        backgroundPaint.shader = null
     }
 }

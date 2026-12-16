@@ -81,6 +81,8 @@ internal fun MentionExtensionMiuixPage(
         avatarPrefs.getString(AvatarMentionSettings.POSITION, AvatarMentionSettings.ABOVE))) }
     var avatarColor by remember { mutableStateOf(avatarPrefs.getString(
         AvatarMentionSettings.COLOR, AvatarMentionSettings.DEFAULT_COLOR).orEmpty()) }
+    var avatarBackgroundColor by remember { mutableStateOf(avatarPrefs.getString(
+        AvatarMentionSettings.BACKGROUND_COLOR, AvatarMentionSettings.DEFAULT_BACKGROUND_COLOR).orEmpty()) }
     val state = rememberLazyListState()
     val scrollBehavior = MiuixScrollBehavior()
     PageScaffold(
@@ -199,13 +201,23 @@ internal fun MentionExtensionMiuixPage(
                             avatarPrefs.edit().putString(AvatarMentionSettings.POSITION, avatarPosition).apply()
                         })
                     InsetDivider()
-                    ColorPickerRow("提醒渐变颜色", "", avatarColor, threeColorGradient = true, showSummary = false,
+                    ColorPickerRow("文字渐变颜色", "", avatarColor, threeColorGradient = true, showSummary = false,
                         onReset = {
                             avatarColor = AvatarMentionSettings.DEFAULT_COLOR
                             avatarPrefs.edit().remove(AvatarMentionSettings.COLOR).apply()
                         }) {
                         avatarColor = it
                         avatarPrefs.edit().putString(AvatarMentionSettings.COLOR, it).apply()
+                    }
+                    InsetDivider()
+                    ColorPickerRow("胶囊背景颜色", "单色填充", avatarBackgroundColor,
+                        allowGradient = false, showSummary = true,
+                        onReset = {
+                            avatarBackgroundColor = AvatarMentionSettings.DEFAULT_BACKGROUND_COLOR
+                            avatarPrefs.edit().remove(AvatarMentionSettings.BACKGROUND_COLOR).apply()
+                        }) {
+                        avatarBackgroundColor = it
+                        avatarPrefs.edit().putString(AvatarMentionSettings.BACKGROUND_COLOR, it).apply()
                     }
                 } }
             }

@@ -79,14 +79,20 @@ private class AvatarMentionRuntime(
     private var position = AvatarMentionSettings.ABOVE
     private var spec = ""
     private var colors = intArrayOf()
+    private var backgroundSpec = ""
+    private var backgroundColor = Color.TRANSPARENT
     private val refresh = Runnable {
         if (!closed) {
             readStyle()
-            rows.values.toList().forEach { it.decoration.update(it.label, position, spec, colors) }
+            rows.values.toList().forEach {
+                it.decoration.setBackgroundColor(backgroundSpec, backgroundColor)
+                it.decoration.update(it.label, position, spec, colors)
+            }
         }
     }
     private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (!closed && (key == null || key == AvatarMentionSettings.COLOR || key == AvatarMentionSettings.POSITION)) {
+        if (!closed && (key == null || key == AvatarMentionSettings.COLOR ||
+                key == AvatarMentionSettings.BACKGROUND_COLOR || key == AvatarMentionSettings.POSITION)) {
             main.removeCallbacks(refresh)
             main.post(refresh)
         }
@@ -102,6 +108,16 @@ private class AvatarMentionRuntime(
         if (spec != next || colors.isEmpty()) {
             colors = DynamicRecallGradient.parts(next).map(Color::parseColor).toIntArray()
             spec = next
+        }
+        val nextBackground = prefs.getString(
+            AvatarMentionSettings.BACKGROUND_COLOR,
+            AvatarMentionSettings.DEFAULT_BACKGROUND_COLOR
+        ).orEmpty().ifBlank { AvatarMentionSettings.DEFAULT_BACKGROUND_COLOR }
+        if (backgroundSpec != nextBackground) {
+            val clean = nextBackground.trim().let { if (it.startsWith("#")) it else "#$it" }
+            backgroundColor = runCatching { Color.parseColor(clean) }
+                .getOrDefault(Color.parseColor(AvatarMentionSettings.DEFAULT_BACKGROUND_COLOR))
+            backgroundSpec = nextBackground
         }
     }
 
@@ -125,6 +141,7 @@ private class AvatarMentionRuntime(
                 Row(AvatarMentionDecoration(row, binding.avatar), text).also { rows[row] = it }
             }
             state.label = text
+            state.decoration.setBackgroundColor(backgroundSpec, backgroundColor)
             state.decoration.update(text, position, spec, colors)
         } catch (error: Throwable) {
             rows.remove(row)?.decoration?.close()
