@@ -84,6 +84,7 @@ jobs:
           export VOICE_TEST_KOTLIN_LIB="$KOTLIN_LIB_DIR"
           export JSON_JAR=/tmp/hchat-voice-json.jar
           export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar"
+          python3 scripts/test_voice_panel_8080.py
           python3 scripts/test_voice_panel_runtime.py
           python3 scripts/test_voice_panel_forward.py
           python3 scripts/test_voice_panel_contracts.py

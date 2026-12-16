@@ -1,6 +1,6 @@
 package t.mma.hooks.items.backgroundbeauty
 
-/** Only the preference keys verified in the supplied WeChat 8.0.78 MoreTabUI/b5.xml. */
+/** Preference keys cross-checked in the 8.0.78 and 8.0.80 MoreTabUI implementations. */
 internal object MeEntryVisibility {
     enum class Entry(val key: String, val title: String, val nativeKeys: Set<String>) {
         FAVORITE("me_hide_favorite", "收藏", setOf("settings_mm_favorite")),

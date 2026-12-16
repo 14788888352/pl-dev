@@ -13,8 +13,7 @@ import t.mma.utils.KavaReflector
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 
-/** Exact 8.0.78/3180 menu callbacks, verified against the same APK as voice playback.
- * o0.a receives the original ps tag; ps.c is the host's own message accessor.
+/** Exact 8.0.78/3180 and 8.0.80/3220 menu profiles verified against their APKs.
  * Install immediately: a settings write must not wait on unrelated menu DexKit work.
  */
 internal class VoicePanelMenus(
@@ -23,23 +22,65 @@ internal class VoicePanelMenus(
     private val select: (MenuItem) -> Unit,
     private val logger: (String, Throwable?) -> Unit
 ) : AutoCloseable {
-    private class Bridge(private val loader: ClassLoader) {
+    private class Bridge(private val loader: ClassLoader, private val profile: VoicePanelHostProfile) {
         private fun cls(name: String) = requireNotNull(KavaReflector.loadClass(name, loader)) { name }
         private val owner = cls("com.tencent.mm.ui.chatting.viewitems.o0")
         private val clickOwner = cls("com.tencent.mm.ui.chatting.viewitems.r0")
-        private val menu = cls("kj5.i4")
-        val tag = cls("com.tencent.mm.ui.chatting.viewitems.ps")
-        private val chat = cls("gk5.d")
+        private val menu = cls(if (profile == VoicePanelHostProfile.WX_8078) "kj5.i4" else "ak5.h4")
+        val tag = cls("com.tencent.mm.ui.chatting.viewitems.${if (profile == VoicePanelHostProfile.WX_8078) "ps" else "ws"}")
+        private val chat = cls(if (profile == VoicePanelHostProfile.WX_8078) "gk5.d" else "wk5.d")
+        private val messageClass = cls(if (profile == VoicePanelHostProfile.WX_8078) "com.tencent.mm.storage.e9" else "com.tencent.mm.storage.f9")
         val create = requireNotNull(KavaReflector.findDeclaredMethod(owner, "a", menu, View::class.java, ContextMenu.ContextMenuInfo::class.java))
         val select = requireNotNull(KavaReflector.findDeclaredMethod(clickOwner, "onMMMenuItemSelected", MenuItem::class.java, Integer.TYPE))
         val message = requireNotNull(KavaReflector.findDeclaredMethod(tag, "c"))
         val chatField = requireNotNull(KavaReflector.findDeclaredField(owner, "a"))
         val activity = requireNotNull(KavaReflector.findDeclaredMethod(chat, "g"))
+        private val addMenuItem = if (profile == VoicePanelHostProfile.WX_8080) {
+            requireNotNull(KavaReflector.findDeclaredMethod(menu, "c", Integer.TYPE, Integer.TYPE,
+                Integer.TYPE, CharSequence::class.java, Integer.TYPE))
+        } else null
+        private val findItem = if (profile == VoicePanelHostProfile.WX_8080) {
+            requireNotNull(KavaReflector.findDeclaredMethod(menu, "findItem", Integer.TYPE))
+        } else null
+        private val removeItem = if (profile == VoicePanelHostProfile.WX_8080) {
+            requireNotNull(KavaReflector.findDeclaredMethod(menu, "removeItem", Integer.TYPE))
+        } else null
+        private val size = if (profile == VoicePanelHostProfile.WX_8080) {
+            requireNotNull(KavaReflector.findDeclaredMethod(menu, "size"))
+        } else null
+        private val getItem = if (profile == VoicePanelHostProfile.WX_8080) {
+            requireNotNull(KavaReflector.findDeclaredMethod(menu, "getItem", Integer.TYPE))
+        } else null
         init {
-            require(chatField.type == chat && message.returnType.name == "com.tencent.mm.storage.e9")
-            require(activity.returnType == Activity::class.java && !Modifier.isStatic(activity.modifiers))
+            require(chatField.type == chat && !Modifier.isStatic(chatField.modifiers))
+            require(message.declaringClass == tag && message.parameterCount == 0 &&
+                message.returnType == messageClass && !Modifier.isStatic(message.modifiers) &&
+                !Modifier.isAbstract(message.modifiers))
+            require(activity.declaringClass == chat && activity.returnType == Activity::class.java &&
+                activity.parameterCount == 0 && !Modifier.isStatic(activity.modifiers) &&
+                !Modifier.isAbstract(activity.modifiers))
             for (method in listOf(create, select)) {
-                require(method.returnType == Void.TYPE && !Modifier.isStatic(method.modifiers) && !Modifier.isAbstract(method.modifiers))
+                require(method.returnType == Void.TYPE && !Modifier.isStatic(method.modifiers) &&
+                    !Modifier.isAbstract(method.modifiers))
+            }
+            if (profile == VoicePanelHostProfile.WX_8080) {
+                require(ContextMenu::class.java.isAssignableFrom(menu)) { "ak5.h4 不实现 ContextMenu" }
+                val createCallback = cls("ak5.o4")
+                val selectCallback = cls("ak5.u4")
+                require(createCallback.isAssignableFrom(owner) && selectCallback.isAssignableFrom(clickOwner)) {
+                    "语音菜单回调接口角色变化: ${owner.name}, ${clickOwner.name}"
+                }
+                val menuMethods = listOfNotNull(addMenuItem, findItem, removeItem, size, getItem)
+                require(menuMethods.size == 5 && menuMethods.all {
+                    it.declaringClass == menu && !Modifier.isStatic(it.modifiers) && !Modifier.isAbstract(it.modifiers)
+                }) { "ak5.h4 菜单方法 owner/实例签名变化" }
+                require(requireNotNull(addMenuItem).returnType == MenuItem::class.java &&
+                    requireNotNull(findItem).returnType == MenuItem::class.java &&
+                    requireNotNull(removeItem).returnType == Void.TYPE &&
+                    requireNotNull(size).returnType == Integer.TYPE &&
+                    requireNotNull(getItem).returnType == MenuItem::class.java) {
+                    "ak5.h4 菜单方法返回类型变化"
+                }
             }
         }
     }
@@ -60,14 +101,15 @@ internal class VoicePanelMenus(
             val info = host.packageManager.getPackageInfo(host.packageName, 0)
             @Suppress("DEPRECATION")
             val versionCode = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
-            if (info.versionName != "8.0.78" || versionCode != 3180L) {
+            val profile = VoicePanelHostProfile.from(info.versionName.orEmpty(), versionCode)
+            if (profile == null) {
                 if (!versionReported) {
                     versionReported = true
                     logger("语音接管菜单版本未核验: ${info.versionName}/$versionCode", null)
                 }
                 return false
             }
-            val b = bridge ?: Bridge(context.hostClassLoader()).also { bridge = it }
+            val b = bridge ?: Bridge(context.hostClassLoader(), profile).also { bridge = it }
             val created = hook(b.create, object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     if (closed || param.hasThrowable()) return
@@ -96,7 +138,7 @@ internal class VoicePanelMenus(
                 }
             })
             created && selected
-        } catch (error: Throwable) { logger("解析8.0.78语音接管菜单失败", error); false }
+        } catch (error: Throwable) { logger("解析已核验版本的语音接管菜单失败", error); false }
     }
     private fun hook(method: Method, callback: XC_MethodHook): Boolean {
         if (hooks.containsKey(method)) return true

@@ -19,7 +19,7 @@ object StepMultiplierSettings {
     }
 }
 
-/** Verified 8.0.78 request constructor; never touch cumulative sensor readings or request retry dispatch. */
+/** Verified 8.0.78/8.0.80 request constructor; never touch cumulative sensor readings or request retry dispatch. */
 class StepMultiplierFeature:BaseFeature() {
     override fun featureId()=ID
     override fun name()="步数倍增"
@@ -36,9 +36,12 @@ class StepMultiplierFeature:BaseFeature() {
                 resources.register { ticket.close() }
                 ticket.schedule {
                     if (resources.isClosed()) return@schedule true
-                    val version = WeChatApis.version()?.current()?.versionName ?: return@schedule false
-                    if (version != "8.0.78") {
-                        HLog.w("[Hchat:StepMultiplier] 未验证的微信版本 $version，未安装步数倍增")
+                    val versionApi = WeChatApis.version() ?: return@schedule false
+                    val version = versionApi.current()?.versionName ?: return@schedule false
+                    val versionCode = versionApi.versionCode()
+                    if (!((version == "8.0.78" && versionCode == 3180L) ||
+                            (version == "8.0.80" && versionCode == 3220L))) {
+                        HLog.w("[Hchat:StepMultiplier] 未验证的微信版本 $version/$versionCode，未安装步数倍增")
                         return@schedule true
                     }
                     try {
@@ -46,6 +49,11 @@ class StepMultiplierFeature:BaseFeature() {
                         val intType = Int::class.javaPrimitiveType!!
                         val constructor = KavaReflector.findConstructor(type, String::class.java, String::class.java,
                             intType, intType, intType, String::class.java, intType) ?: return@schedule false
+                        check(type.name == "com.tencent.mm.plugin.sport.model.j" && constructor.declaringClass == type &&
+                            constructor.parameterTypes.toList() == listOf(String::class.java, String::class.java,
+                                intType, intType, intType, String::class.java, intType)) {
+                            "上传步数构造签名变化: ${constructor.toGenericString()}"
+                        }
                         val handle = HookRegistry.get().hook(constructor, object : XC_MethodHook() {
                             override fun beforeHookedMethod(param: MethodHookParam) {
                                 if (resources.isClosed() || !prefs.getBoolean(StepMultiplierSettings.ENABLE, false)) return
@@ -55,10 +63,10 @@ class StepMultiplierFeature:BaseFeature() {
                         })
                         // A concurrent close releases this late handle immediately, never into a new interval.
                         resources.register { HookRegistry.get().unhook(handle) }
-                        HLog.i("[Hchat:StepMultiplier] 已安装8.0.78上传步数构造入口，第5参数为原始步数")
+                        HLog.i("[Hchat:StepMultiplier] 已安装$version/${versionCode}上传步数构造入口，第5参数为原始步数")
                         true
                     } catch (error: Throwable) {
-                        HLog.e("[Hchat:StepMultiplier] 8.0.78上传步数入口Hook失败", error)
+                        HLog.e("[Hchat:StepMultiplier] $version/${versionCode}上传步数入口Hook失败", error)
                         false
                     }
                 }

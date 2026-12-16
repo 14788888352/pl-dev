@@ -177,6 +177,13 @@ def main() -> None:
     before = hashes()
     auto = checked[-1].read_text(encoding="utf-8")
     image_api = (BASE / "hooks/api/media/WeChatImageApi.java").read_text(encoding="utf-8")
+    assert 'version == "8.0.78" && versionCode == 3180L' in auto
+    assert 'version == "8.0.80" && versionCode == 3220L' in auto
+    assert 'Lcom/tencent/mm/pluginsdk/model/app/k0;->u(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;' in auto
+    assert 'it.declaringClass.name == "com.tencent.mm.pluginsdk.model.app.k0"' in auto
+    assert 'it.name == memberName && validInit(it)' in auto
+    assert 'method.declaringClass.name == "com.tencent.mm.vfs.z6" && method.name == "l"' in auto
+    assert '?.takeIf(::validAttachmentLength)' in auto
     assert "KavaReflector.invokeOrThrow(build, request)" in image_api
     assert "dexFinder.marsCdnStartDownloadMethod" in image_api and "KavaReflector.invokeOrThrow(" in image_api
     assert 'if (method == null) throw new NoSuchMethodException("C2CDownloadRequest." + name)' in image_api
@@ -193,6 +200,7 @@ def main() -> None:
             p.write_text(text, encoding="utf-8")
             fixtures.append(p)
         output = temp / "classes"
+        output.mkdir()
         args = ["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-nowarn", "-classpath",
                 os.pathsep.join(map(str, deps)), "-d", str(output), *map(str, SOURCES + fixtures + [FIXTURE])]
         argfile = temp / "compile.args"

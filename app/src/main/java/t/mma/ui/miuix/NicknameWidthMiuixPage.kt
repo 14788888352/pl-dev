@@ -28,7 +28,7 @@ internal fun NicknameWidthMiuixPage(context: Context, provider: FeatureSettingsP
                         "让群聊消息昵称使用可用宽度，保留原生单行显示", false)
                 }
             }
-            item { SmallTitle(text = "开启后在消息下次绑定时生效，可重新进入聊天查看。关闭后恢复宽度限制。当前适配微信 8.0.78。") }
+            item { SmallTitle(text = "开启后在消息下次绑定时生效，可重新进入聊天查看。关闭后恢复宽度限制。当前适配微信 8.0.78 / 3180、8.0.80 / 3220。") }
         }
     }
 }

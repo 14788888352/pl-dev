@@ -166,11 +166,7 @@ internal class NicknameWidthRuntime(
     private var hookFailures = 0
 
     fun start() {
-        val version = readVersion() ?: return
-        if (version != VERIFIED_VERSION) {
-            HLog.w("$TAG 未验证微信版本 $version，未安装昵称宽度 Hook")
-            return
-        }
+        val profile = readHostProfile() ?: return
         val ticket = try {
             // EARLY keeps the original immediate timing (no DexKit lookup); the ticket still gives
             // us bounded retries and cancellable ownership of any in-flight install attempt.
@@ -183,7 +179,7 @@ internal class NicknameWidthRuntime(
         }
         installation = ticket
         try {
-            ticket.schedule { install() }
+            ticket.schedule { install(profile) }
         } catch (error: Throwable) {
             report("调度昵称宽度 Hook 安装失败", error)
             close()
@@ -205,32 +201,49 @@ internal class NicknameWidthRuntime(
         }
     }
 
-    private fun readVersion(): String? = try {
+    private fun readHostProfile(): HostProfile? = try {
         val host = context.hostContext()
-        host.packageManager.getPackageInfo(host.packageName, 0).versionName
+        val info = host.packageManager.getPackageInfo(host.packageName, 0)
+        val version = info.versionName.orEmpty()
+        val versionCode = info.versionCode
+        val profile = when {
+            version == "8.0.78" && versionCode == 3180 -> HostProfile(
+                "8.0.78", 3180, "gk5.d", "com.tencent.mm.storage.e9"
+            )
+            version == "8.0.80" && versionCode == 3220 -> HostProfile(
+                "8.0.80", 3220, "wk5.d", "com.tencent.mm.storage.f9"
+            )
+            else -> null
+        }
+        if (profile == null) HLog.w("$TAG 未验证微信版本 $version/$versionCode，未安装昵称宽度 Hook")
+        profile
     } catch (error: Throwable) {
         report("读取微信版本失败，未安装昵称宽度 Hook", error)
         null
     }
 
     /** Runs on the DexInstallScheduler thread; returning false lets the scheduler retry. */
-    private fun install(): Boolean {
+    private fun install(profile: HostProfile): Boolean {
         if (closeRequested || state.isClosed()) return false
         val owner = hooks
         if (owner.isClosed()) return false
         if (owner.size() > 0) return true
+        var descriptor = "b0.p(h0,${profile.chatClass},${profile.messageClass},java.lang.String):void"
         return try {
             val loader = context.hostClassLoader()
             val holder = Class.forName(HOLDER_CLASS, false, loader)
-            val chat = Class.forName(CHAT_CLASS, false, loader)
-            val message = Class.forName(MESSAGE_CLASS, false, loader)
+            val chat = Class.forName(profile.chatClass, false, loader)
+            val message = Class.forName(profile.messageClass, false, loader)
             val binder = Class.forName(BINDER_CLASS, false, loader)
             val field = holder.getDeclaredField("userTV").apply { isAccessible = true }
             check(field.type == TextView::class.java) { "昵称视图字段类型变化" }
             val talker = chat.getDeclaredMethod("x").apply { isAccessible = true }
             check(talker.returnType == String::class.java) { "会话标识方法返回类型变化" }
             val method = binder.getDeclaredMethod("p", holder, chat, message, String::class.java)
-            check(method.returnType == Void.TYPE) { "昵称绑定方法签名变化" }
+            descriptor = method.toGenericString()
+            check(method.returnType == Void.TYPE && !java.lang.reflect.Modifier.isStatic(method.modifiers)) {
+                "昵称绑定方法签名变化"
+            }
             val handle = owner.hook(method, object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     if (closeRequested || state.isClosed()) return
@@ -251,7 +264,7 @@ internal class NicknameWidthRuntime(
             } else true
         } catch (error: Throwable) {
             releaseHooks()
-            report("安装昵称宽度 Hook 失败", error)
+            report("安装昵称宽度 Hook 失败 version=${profile.versionName}/${profile.versionCode} descriptor=$descriptor", error)
             false
         }
     }
@@ -282,18 +295,22 @@ internal class NicknameWidthRuntime(
 
     private companion object {
         private const val TAG = "[Hchat:NicknameWidth]"
-        private const val VERIFIED_VERSION = "8.0.78"
         private const val HOLDER_CLASS = "com.tencent.mm.ui.chatting.viewitems.h0"
-        private const val CHAT_CLASS = "gk5.d"
-        private const val MESSAGE_CLASS = "com.tencent.mm.storage.e9"
         private const val BINDER_CLASS = "com.tencent.mm.ui.chatting.viewitems.b0"
         private const val MAX_LOGGED_FAILURES = 5
         private const val LOG_INTERVAL = 10
         private const val MAX_TOLERATED_FAILURES = 50
     }
+
+    private data class HostProfile(
+        val versionName: String,
+        val versionCode: Int,
+        val chatClass: String,
+        val messageClass: String
+    )
 }
 
-/** Verified 8.0.78 username binder; no global TextView hook or per-frame work. */
+/** Verified 8.0.78/3180 and 8.0.80/3220 username binders; no global TextView hook or per-frame work. */
 class NicknameWidthFeature : BaseFeature() {
     override fun featureId() = NicknameWidthSettings.ID
     override fun name() = NicknameWidthSettings.TITLE

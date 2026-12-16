@@ -51,36 +51,54 @@ internal class NativeMediaCache(private val context: FeatureContext) {
                 it[2] == String::class.java && it[3].isInterface
         }
         val runtime = DexMethodCache.runtimeKey(context.hostContext(), context.hostClassLoader())
-        initAttach = DexMethodCache.load(cache, runtime, context.hostClassLoader(), "attach_init")
-            ?: run {
-                val version = WeChatApis.version()?.versionName().orEmpty()
-                if (version == "8.0.78") {
-                    // 已核对用户 APK classes12.dex 与持久化结果一致：
-                    // AppAttachNewDownloadUI.Y7 -> AppMsgLogic.s(J,String,String,String):String。
-                    // 用精确 DEX 描述符解析，绕过日志查询和无条件方法枚举。
-                    val descriptor = "Lcom/tencent/mm/pluginsdk/model/app/k0;->s(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"
-                    try {
-                        val method = DexMethod(descriptor).getMethodInstance(context.hostClassLoader())
-                        check(Modifier.isStatic(method.modifiers) && method.returnType == String::class.java &&
-                            method.parameterTypes.toList() == listOf(long, String::class.java, String::class.java, String::class.java)) {
-                            "附件初始化描述符签名不符: ${method.toGenericString()}"
-                        }
-                        DexMethodCache.save(cache, runtime, "attach_init", method)
-                        report("8.0.78 精确初始化入口已解析: ${method.toGenericString()}")
-                        method
-                    } catch (error: Throwable) {
-                        report("8.0.78 精确初始化解析失败: ${error.javaClass.name}: ${error.message}")
-                        t.mma.utils.HLog.e("[Hchat:AutoCache] 精确初始化入口解析失败 version=$version descriptor=$descriptor", error)
-                        null
+        val versionInfo = WeChatApis.version()
+        val version = versionInfo?.versionName().orEmpty()
+        val versionCode = versionInfo?.versionCode() ?: 0L
+        val expectedInit = when {
+            version == "8.0.78" && versionCode == 3180L ->
+                "s" to "Lcom/tencent/mm/pluginsdk/model/app/k0;->s(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"
+            version == "8.0.80" && versionCode == 3220L ->
+                "u" to "Lcom/tencent/mm/pluginsdk/model/app/k0;->u(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"
+            else -> null
+        }
+        val initParameters = listOf(long, String::class.java, String::class.java, String::class.java)
+        fun validInit(method: Method) = Modifier.isStatic(method.modifiers) && method.returnType == String::class.java &&
+            method.parameterTypes.toList() == initParameters
+        val cachedInit = DexMethodCache.load(cache, runtime, context.hostClassLoader(), "attach_init")
+        initAttach = if (version == "8.0.78" || version == "8.0.80") {
+            if (expectedInit == null) {
+                report("附件初始化入口版本号错配 version=$version/$versionCode")
+                null
+            } else {
+                val (memberName, descriptor) = expectedInit
+                cachedInit?.takeIf {
+                    it.declaringClass.name == "com.tencent.mm.pluginsdk.model.app.k0" &&
+                        it.name == memberName && validInit(it)
+                } ?: try {
+                    // The verified 8.0.80 return is mediaSvrId: it is persisted on app.d,
+                    // used by the download scene's fallback lookup, and sent as protocol media id.
+                    val method = DexMethod(descriptor).getMethodInstance(context.hostClassLoader())
+                    check(method.declaringClass.name == "com.tencent.mm.pluginsdk.model.app.k0" &&
+                        method.name == memberName && validInit(method)) {
+                        "附件初始化描述符签名不符: ${method.toGenericString()}"
                     }
-                } else {
-                    val candidates = methods("summerbig initDownloadAttach msgLocalId[%d], msgXml[%s], downloadPath[%s]")
-                        .filter { Modifier.isStatic(it.modifiers) && it.returnType == String::class.java &&
-                            it.parameterTypes.toList() == listOf(long, String::class.java, String::class.java, String::class.java) }
-                    report("附件初始化定位 version=$version candidates=${candidates.map { it.toGenericString() }}")
-                    candidates.singleOrNull()?.also { DexMethodCache.save(cache, runtime, "attach_init", it) }
+                    DexMethodCache.save(cache, runtime, "attach_init", method)
+                    report("$version/$versionCode 精确初始化入口已解析: ${method.toGenericString()}")
+                    method
+                } catch (error: Throwable) {
+                    report("$version/$versionCode 精确初始化解析失败: ${error.javaClass.name}: ${error.message}")
+                    t.mma.utils.HLog.e("[Hchat:AutoCache] 精确初始化入口解析失败 version=$version/$versionCode descriptor=$descriptor", error)
+                    null
                 }
             }
+        } else {
+            cachedInit ?: run {
+                val candidates = methods("summerbig initDownloadAttach msgLocalId[%d], msgXml[%s], downloadPath[%s]")
+                    .filter(::validInit)
+                report("附件初始化定位 version=$version/$versionCode candidates=${candidates.map { it.toGenericString() }}")
+                candidates.singleOrNull()?.also { DexMethodCache.save(cache, runtime, "attach_init", it) }
+            }
+        }
         downloadVideo = DexMethodCache.load(cache, runtime, context.hostClassLoader(), "video_offline")
             ?: run {
                 val online = methods("start complete online video, but can not stream video now!").toSet()
@@ -97,11 +115,20 @@ internal class NativeMediaCache(private val context: FeatureContext) {
                         it.parameterTypes.toList() == listOf(String::class.java) }.singleOrNull()
                     ?.also { DexMethodCache.save(cache, runtime, "video_offline", it) }
             }
-        // 8.0.78 原生 VFS 长度读取支持 attachment 虚拟路径，不能只用 java.io.File。
-        if (WeChatApis.version()?.versionName() == "8.0.78") {
+        // Both verified releases use native VFS length for attachment virtual paths.
+        if ((version == "8.0.78" && versionCode == 3180L) ||
+            (version == "8.0.80" && versionCode == 3220L)) {
+            fun validAttachmentLength(method: Method) =
+                method.declaringClass.name == "com.tencent.mm.vfs.z6" && method.name == "l" &&
+                    Modifier.isStatic(method.modifiers) && method.returnType == java.lang.Long.TYPE &&
+                    method.parameterTypes.toList() == listOf(String::class.java)
             attachmentFileLength = DexMethodCache.load(cache, runtime, context.hostClassLoader(), "attach_file_length")
+                ?.takeIf(::validAttachmentLength)
                 ?: DexMethod("Lcom/tencent/mm/vfs/z6;->l(Ljava/lang/String;)J")
                     .getMethodInstance(context.hostClassLoader()).also {
+                        check(validAttachmentLength(it)) {
+                            "VFS 附件长度签名变化: ${it.toGenericString()}"
+                        }
                         DexMethodCache.save(cache, runtime, "attach_file_length", it)
                     }
         }

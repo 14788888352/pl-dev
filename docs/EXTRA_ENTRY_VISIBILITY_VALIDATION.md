@@ -32,7 +32,7 @@
 
 ## 边界与待验收
 
-- 当前代码仅对微信8.0.78安装本次 Hook；其他版本未完成横向确认，不宣称兼容。
+- 截至本节对应的当时状态，代码仅对微信8.0.78安装本次 Hook；后续 8.0.80/3220 适配见下方补充记录。
 - 未运行 Gradle，未构建、安装 APK，未做 Android/R8/Compose 全量验证。
 - 实机待验收：冷启动、两项单独及同时启停、重新进入聊天与首页、电脑普通/锁定/退出/多设备切换、语音与键盘返回、原生隐藏状态、滚动流畅度。
 - 无实机性能/内存数据，不宣称性能或内存改善；不宣称功能整体验收完成。
@@ -58,3 +58,11 @@
 
 未运行Gradle、未构建APK或完成Android/Compose/R8全量编译；定向JVM/stub验证不代替实机验收。当前仅8.0.78有确认依据，未扩张其他版本适配。
 HEAD保持 d7da5265cf8f003deba20dbf549d2f8142268803；修正版待新版统一实机验收。
+
+## 微信 8.0.80/3220 适配补充
+
+静态 APK 对照确认 8.0.80 的 `SpeechInputLayout` 在 `t8` 布局中的实际节点 ID 是 `we0/0x7f0a6372`；`w2n/0x7f0a5b33` 是另一个资源，不能作为隐藏目标。语音状态刷新入口为 `SpeechInputLayout.e(int)`，内部再调用 `c(oldStatus,newStatus)`；`c(int)` 在 8.0.78 的旧 ABI 与 8.0.80 的双参数方法均不可互换。`ChatFooter.U0(Context,AttributeSet)` 负责 8.0.80 的 `t8` inflate，`onAttachedToWindow()` 与 `SpeechInputLayout.onWindowVisibilityChanged(int)` 仍存在。运行时同时验证资源 ID、类名和 `ChatFooter` 祖先。
+
+电脑 Banner 的 `l0.i():boolean`、`k(int):void`、`h(View):void` 及 `n:View`、`p:WeImageView` 均由 `l0` 自身声明；DEX flags 与 JADX 反编译确认两版的 `h(View)` 都直接覆盖父类抽象方法。8.0.78 父类是 `qb5.b`，8.0.80 为 `hc5.b`；两版父类都直接声明 `f:View` 与 `h:LinearLayout`，分别作为内容根和 wrapper。运行时按精确 profile 校验父类、字段 owner/type 和 `l0.h(View)` 声明 owner，随后才安装 Banner Hook。`MainUI` 的 helper 从 8.0.78 `x:r` 迁到 8.0.80 `w:r`，均通过 `r.h():void` 重建。电脑普通/锁定 tag 分别为 78 的 `0x7f11028b/0x7f110289` 和 80 的 `0x7f110295/0x7f110293`，对应各自 APK 的 `raw/display_regular` 与 `raw/display_lock_regular`；精确版本之外关闭。
+
+`scripts/test_extra_entry_visibility.py` 运行生产 Hook 夹具，覆盖 8.0.80 的 `U0/e`、正确 `we0` 与错误 `w2n` ID、电脑 tag 和 `MainUI.w` 刷新；`scripts/test_me_entry_visibility.py` 覆盖我页 8.0.80 的三处 Hook 安装及错误字段类型 fail-closed。结果为合成宿主 JVM 验证，不替代完整 Android/R8 构建或设备交互验收；本次未运行 Gradle，也未完成实机验收。

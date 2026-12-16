@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BASE = ROOT / 'app/src/main/java/t/mma'
 def source(path): return (BASE / path).read_text(encoding='utf-8')
 
-def verify(settings, provider, groups, page, runtime, clicks, inspector, ui, files, backup, registry):
+def verify(settings, provider, groups, page, runtime, clicks, inspector, ui, files, backup, registry, menus):
     assert 'const val PREFS_NAME = "Hchat_voice_preview_config"' in settings
     assert 'const val KEY_ENABLE = "voice_preview_enable"' in settings
     assert 'const val KEY_TAKEOVER_ENABLE = "voice_panel_takeover_enable"' in settings
@@ -38,16 +38,29 @@ def verify(settings, provider, groups, page, runtime, clicks, inspector, ui, fil
     assert 'SingleMessageMenuLocator' not in runtime and 'VoicePanelNativeMessages.resolve' not in runtime
     assert 'WeakReference(activity)' in runtime and 'binding.activity.get()?.takeIf(::alive)' in runtime
     assert 'menuHooks.install()' in runtime and 'menuHooks.close()' in runtime
-    assert 'info.versionName != "8.0.78" || versionCode != 3180L' in clicks
+    assert 'WX_8078("8.0.78", 3180L)' in clicks and 'WX_8080("8.0.80", 3220L)' in clicks
+    assert 'VoicePanelHostProfile.from(info.versionName.orEmpty(), versionCode)' in clicks
     assert 'if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()' in clicks
     for owner in ('bq', 'iq'):
-        assert f'entry(cls("com.tencent.mm.ui.chatting.viewitems.{owner}"), "g0", java.lang.Boolean.TYPE, 1, 2,' in clicks
+        assert f'entry(cls(viewItems + "{owner}"), "g0", java.lang.Boolean.TYPE, 1, 2,' in clicks
     assert 'entry(voice, "b", Void.TYPE, 2, 3, View::class.java,' in clicks
     for name in ('e', 'q'):
         assert f'entry(voice, "{name}", Void.TYPE, 1, 2, Integer.TYPE, chat, message)' in clicks
+    for owner in ('nq', 'gq'):
+        assert f'entry({owner}, "g0", java.lang.Boolean.TYPE, 1, 2, *bubbleTypes)' in clicks
+    for name in ('e', 's'):
+        assert f'entry(sq, "{name}", Void.TYPE, 1, 2, Integer.TYPE, chat, message)' in clicks
+    assert '"com.tencent.mm.storage.f9"' in clicks and 'else "ws"' in clicks and 'else "wk5.d"' in clicks
+    assert '"getMsgId", "field_msgId", "msgId"' in clicks and '"getType", "field_type", "type"' in clicks
     assert 'param.result = if (entry.method.returnType == java.lang.Boolean.TYPE) true else null' in clicks
     assert 'KavaReflector.invokeOrThrow(b.activity, chat) as? Activity' in clicks
     assert 'param.args.getOrNull(entry.messageIndex)' in clicks
+    assert 'cls(if (profile == VoicePanelHostProfile.WX_8078) "kj5.i4" else "ak5.h4")' in menus
+    assert 'ContextMenu::class.java.isAssignableFrom(menu)' in menus
+    assert '"ak5.o4"' in menus and '"ak5.u4"' in menus
+    for name in ('"findItem"', '"removeItem"', '"size"', '"getItem"'):
+        assert name in menus
+    assert '"com.tencent.mm.storage.f9"' in menus and 'else "ws"' in menus and 'else "wk5.d"' in menus
     assert 'private fun interceptNativeVoice(activity: Activity, message: Any)' in runtime
     installation = runtime.split('fun scheduleInstall()', 1)[1].split('@Synchronized', 1)[0]
     assert installation.index('clickHooks.install()') < installation.index('installation.schedule')
@@ -136,7 +149,8 @@ args = [source(p) for p in (
     'hooks/items/voicepreview/VoicePanelMessageClicks.kt',
     'hooks/items/voicepreview/VoicePanelAudioInspector.kt',
     'ui/miuix/VoicePreviewPanelDialog.kt', 'ui/miuix/VoicePanelFiles.kt',
-    'ui/miuix/HchatConfigBackup.kt', 'ui/FeatureToggleRegistry.kt')]
+    'ui/miuix/HchatConfigBackup.kt', 'ui/FeatureToggleRegistry.kt',
+    'hooks/items/voicepreview/VoicePanelMenus.kt')]
 verify(*args)
 mutations = [(0, 'DEFAULT_TAKEOVER_ENABLE = false', 'DEFAULT_TAKEOVER_ENABLE = true'),
              (1, 'CATEGORY_ENHANCE', 'CATEGORY_PRACTICAL'),

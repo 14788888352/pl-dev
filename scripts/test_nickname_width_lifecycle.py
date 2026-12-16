@@ -6,12 +6,16 @@ DexInstallScheduler under test are the real project sources. Not an Android/R8 b
 real WeChat session.
 """
 from pathlib import Path
+import os
 import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-LIBS = Path('/tmp/pl-kotlin-libs')
+LIBS = Path(os.environ.get('KOTLIN_LIB_DIR', '/tmp/pl-kotlin-libs'))
+if not LIBS.is_dir():
+    LIBS = ROOT.parent / '.toolchain' / 'folded-kotlin'
 STD = next(LIBS.glob('kotlin-stdlib-[0-9]*.jar'))
+JAVA = os.environ.get('JAVA', 'java')
 PRODUCTION = ROOT / 'app/src/main/java/t/mma/hooks/items/nicknamewidth/NicknameWidthFeature.kt'
 CORE = ROOT / 'app/src/main/java/t/mma/hooks/core'
 
@@ -80,12 +84,13 @@ interface SharedPreferences {
 '''
 
 STUBS['PackageManager.kt'] = '''package android.content.pm
-class PackageInfo(val versionName: String?)
+class PackageInfo(val versionName: String?, val versionCode: Int)
 class PackageManager {
-    fun getPackageInfo(packageName: String, flags: Int): PackageInfo = PackageInfo(versionName)
+    fun getPackageInfo(packageName: String, flags: Int): PackageInfo = PackageInfo(versionName, versionCode)
     companion object {
         // Process-wide like the real host package version.
         @Volatile var versionName: String = "8.0.78"
+        @Volatile var versionCode: Int = 3180
     }
 }
 '''
@@ -195,7 +200,10 @@ object HLog {
 STUBS['HostWechat.kt'] = '''package com.tencent.mm.ui.chatting.viewitems
 import android.widget.TextView
 class h0 { @JvmField var userTV: TextView = TextView() }
-class b0 { fun p(holder: h0, chat: gk5.d, message: com.tencent.mm.storage.e9, talker: String) {} }
+class b0 {
+    fun p(holder: h0, chat: gk5.d, message: com.tencent.mm.storage.e9, talker: String) {}
+    fun p(holder: h0, chat: wk5.d, message: com.tencent.mm.storage.f9, talker: String) {}
+}
 '''
 
 STUBS['HostChat.kt'] = '''package gk5
@@ -205,8 +213,16 @@ class d {
 }
 '''
 
+STUBS['HostChat80.kt'] = '''package wk5
+class d {
+    @Volatile var room: String = "12345@chatroom"
+    fun x(): String = room
+}
+'''
+
 STUBS['HostMessage.kt'] = '''package com.tencent.mm.storage
 class e9
+class f9
 '''
 
 TEST = '''package t.mma.hooks.items.nicknamewidth
@@ -316,7 +332,9 @@ internal fun stateSemantics() {
     MainQueue.reject = true
     rejected.close()
     check(rejectedView.maxWidth == 320) { "投递被拒应就地还原" }
-    check(rejectedErrors.any { it.message?.contains("投递被拒绝") == true }) { "投递被拒应有错误记录" }
+    check(rejectedErrors.size == 1 && rejectedErrors.single() is IllegalStateException) {
+        "投递被拒应记录一次 IllegalStateException，实际=${rejectedErrors.map { it.javaClass.name }}"
+    }
     MainQueue.reject = false
     Looper.mainThread = savedMain
     // A throwing host setter must not leave a stale claim behind.
@@ -423,15 +441,62 @@ internal fun runtimeLifecycle() {
     // Version gate.
     registry.reset()
     android.content.pm.PackageManager.versionName = "8.0.79"
+    android.content.pm.PackageManager.versionCode = 3180
     val gated = StubPrefs()
     gated.set(NicknameWidthSettings.ENABLE, true)
     val (gatedFeature, _) = newFeature(gated, loader)
     await("未验证版本不装 Hook", 400) { registry.size() == 0 }
-    check(Harness.logs.any { it.contains("未验证微信版本 8.0.79") }) { "版本门应有日志" }
+    check(Harness.logs.any { it.contains("未验证微信版本 8.0.79/3180") }) { "版本门应有日志" }
     gated.set(NicknameWidthSettings.ENABLE, false)
     gatedFeature.destroyAll()
     android.content.pm.PackageManager.versionName = "8.0.78"
+    android.content.pm.PackageManager.versionCode = 3180
     println("PASS runtime: default-off, enable, group/private/enterprise bind, disable-unhook-restore, reopen, install rollback + bounded retry, unhook fault isolation, destroy then new instance, version gate")
+}
+
+internal fun supported80Lifecycle() {
+    Looper.mainThread = Thread.currentThread()
+    MainQueue.clear()
+    val registry = HookRegistry.get()
+    registry.reset()
+    registry.rejectHook = false
+    registry.failUnhook = false
+
+    android.content.pm.PackageManager.versionName = "8.0.80"
+    android.content.pm.PackageManager.versionCode = 3180
+    val mismatched = StubPrefs().apply { set(NicknameWidthSettings.ENABLE, true) }
+    val (mismatchedFeature, _) = newFeature(mismatched, b0::class.java.classLoader!!)
+    await("8.0.80 错误 versionCode 必须拒绝", 400) { registry.size() == 0 }
+    check(Harness.logs.any { it.contains("未验证微信版本 8.0.80/3180") }) { "8.0.80 错误版本号应记录" }
+    mismatched.set(NicknameWidthSettings.ENABLE, false)
+    mismatchedFeature.destroyAll()
+
+    android.content.pm.PackageManager.versionCode = 3220
+    val prefs = StubPrefs().apply { set(NicknameWidthSettings.ENABLE, true) }
+    val (feature, _) = newFeature(prefs, b0::class.java.classLoader!!)
+    awaitHooks(1)
+    val method = registry.methods().single() as java.lang.reflect.Method
+    check(method.name == "p" && method.parameterTypes.toList() == listOf(
+        h0::class.java, wk5.d::class.java, com.tencent.mm.storage.f9::class.java, String::class.java
+    )) { "8.0.80 Hook 描述符不符: " + method.toGenericString() }
+
+    val holder = h0()
+    val groupView = view(240)
+    holder.userTV = groupView
+    val chat = wk5.d().apply { room = "998877@chatroom" }
+    registry.fire(0, XC_MethodHook.MethodHookParam(arrayOf(holder, chat, com.tencent.mm.storage.f9(), "998877@chatroom")))
+    check(groupView.maxWidth == Int.MAX_VALUE) { "8.0.80 群聊昵称应放宽" }
+    chat.room = "wxid_solo"
+    registry.fire(0, XC_MethodHook.MethodHookParam(arrayOf(holder, chat, com.tencent.mm.storage.f9(), "wxid_solo")))
+    check(groupView.maxWidth == 240) { "8.0.80 单聊不应保持放宽" }
+
+    prefs.set(NicknameWidthSettings.ENABLE, false)
+    awaitHooks(0)
+    check(groupView.maxWidth == 240) { "8.0.80 关闭后应还原宽度" }
+    feature.destroyAll()
+    android.content.pm.PackageManager.versionName = "8.0.78"
+    android.content.pm.PackageManager.versionCode = 3180
+    println("PASS 8.0.80/3220 runtime: exact wk5.d/f9 binder signature, group/private behavior, wrong versionCode fail-closed")
 }
 
 internal fun hookHandleCount(): Int = HookRegistry.get().size()
@@ -439,6 +504,7 @@ internal fun hookHandleCount(): Int = HookRegistry.get().size()
 fun main() {
     stateSemantics()
     runtimeLifecycle()
+    supported80Lifecycle()
     println("PASS nickname-width production lifecycle (synthetic platform boundaries only)")
 }
 '''
@@ -452,17 +518,18 @@ def main() -> None:
                CORE / 'DexInstallScheduler.kt']
     with tempfile.TemporaryDirectory(prefix='pl-nickname-width-') as td:
         path = Path(td)
+        (path / 'out').mkdir()
         for name, text in STUBS.items():
-            (path / name).write_text(text)
-        (path / 'Test.kt').write_text(TEST)
-        compile_cmd = ['java', '-Xmx320m', '-cp', ':'.join(map(str, LIBS.glob('*.jar'))),
+            (path / name).write_text(text, encoding='utf-8')
+        (path / 'Test.kt').write_text(TEST, encoding='utf-8')
+        compile_cmd = [JAVA, '-Xmx320m', '-cp', os.pathsep.join(map(str, LIBS.glob('*.jar'))),
                        'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-nowarn',
                        '-no-stdlib', '-no-reflect', '-jvm-target', '17',
                        '-classpath', str(STD), '-d', str(path / 'out')]
         compile_cmd += [str(p) for p in sorted(path.glob('*.kt'))]
         compile_cmd += [str(p) for p in sources]
         subprocess.run(compile_cmd, check=True, timeout=180)
-        subprocess.run(['java', '-cp', str(path / 'out') + ':' + str(STD),
+        subprocess.run([JAVA, '-cp', os.pathsep.join((str(path / 'out'), str(STD))),
                         't.mma.hooks.items.nicknamewidth.TestKt'], check=True, timeout=120)
 
 

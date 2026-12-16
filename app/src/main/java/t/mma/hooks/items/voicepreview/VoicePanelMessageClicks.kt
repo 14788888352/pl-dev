@@ -11,6 +11,16 @@ import t.mma.utils.KavaReflector
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 
+internal enum class VoicePanelHostProfile(val versionName: String, val versionCode: Long) {
+    WX_8078("8.0.78", 3180L),
+    WX_8080("8.0.80", 3220L);
+
+    companion object {
+        fun from(versionName: String, versionCode: Long): VoicePanelHostProfile? =
+            entries.firstOrNull { it.versionName == versionName && it.versionCode == versionCode }
+    }
+}
+
 /** Verified against 8.0.78/3180 APK 41f7dc1f…c9c1ba.
  * mq.d/TextView#brp dispatches through s0 -> bq/iq.T -> g0, not holder.clickArea.
  * Hook before download/queue/player side effects; continue/back-play have separate entries.
@@ -23,14 +33,14 @@ internal class VoicePanelMessageClicks(
     private val logger: (String, Throwable?) -> Unit
 ) : AutoCloseable {
     private data class Entry(val method: Method, val chatIndex: Int, val messageIndex: Int)
-    private class Bridge(private val loader: ClassLoader) {
+    private class Bridge(private val loader: ClassLoader, private val profile: VoicePanelHostProfile) {
         private fun cls(name: String) = requireNotNull(KavaReflector.loadClass(name, loader)) { name }
-        private val chat = cls("gk5.d")
-        private val message = cls("com.tencent.mm.storage.e9")
-        private val dataTag = cls("com.tencent.mm.ui.chatting.viewitems.ps")
+        private val chat = cls(if (profile == VoicePanelHostProfile.WX_8078) "gk5.d" else "wk5.d")
+        private val message = cls(if (profile == VoicePanelHostProfile.WX_8078) "com.tencent.mm.storage.e9" else "com.tencent.mm.storage.f9")
+        private val dataTag = cls("com.tencent.mm.ui.chatting.viewitems.${if (profile == VoicePanelHostProfile.WX_8078) "ps" else "ws"}")
         private val quote = cls("com.tencent.mm.plugin.msgquote.model.MsgQuoteItem")
-        private val voice = cls("com.tencent.mm.ui.chatting.viewitems.nq")
-        val activity = requireNotNull(KavaReflector.findMethod(chat, "g"))
+        private val viewItems = "com.tencent.mm.ui.chatting.viewitems."
+        val activity = requireNotNull(KavaReflector.findDeclaredMethod(chat, "g"))
         private fun entry(owner: Class<*>, name: String, result: Class<*>, chatIndex: Int,
                           messageIndex: Int, vararg types: Class<*>): Entry {
             val method = requireNotNull(KavaReflector.findMethod(owner, name, *types)) { "${owner.name}.$name" }
@@ -38,18 +48,32 @@ internal class VoicePanelMessageClicks(
                 method.returnType == result && method.declaringClass == owner) { method.toGenericString() }
             return Entry(method, chatIndex, messageIndex)
         }
-        val entries = listOf(
-            entry(cls("com.tencent.mm.ui.chatting.viewitems.bq"), "g0", java.lang.Boolean.TYPE, 1, 2,
-                View::class.java, chat, message, dataTag, quote),
-            entry(cls("com.tencent.mm.ui.chatting.viewitems.iq"), "g0", java.lang.Boolean.TYPE, 1, 2,
-                View::class.java, chat, message, dataTag, quote),
-            entry(voice, "b", Void.TYPE, 2, 3, View::class.java,
-                cls("com.tencent.mm.ui.chatting.viewitems.mq"), chat, message),
-            entry(voice, "e", Void.TYPE, 1, 2, Integer.TYPE, chat, message),
-            entry(voice, "q", Void.TYPE, 1, 2, Integer.TYPE, chat, message)
-        )
+        val entries = if (profile == VoicePanelHostProfile.WX_8078) {
+            val voice = cls(viewItems + "nq")
+            val bubbleTypes = arrayOf(View::class.java, chat, message, dataTag, quote)
+            listOf(
+                entry(cls(viewItems + "bq"), "g0", java.lang.Boolean.TYPE, 1, 2, *bubbleTypes),
+                entry(cls(viewItems + "iq"), "g0", java.lang.Boolean.TYPE, 1, 2, *bubbleTypes),
+                entry(voice, "b", Void.TYPE, 2, 3, View::class.java, cls(viewItems + "mq"), chat, message),
+                entry(voice, "e", Void.TYPE, 1, 2, Integer.TYPE, chat, message),
+                entry(voice, "q", Void.TYPE, 1, 2, Integer.TYPE, chat, message)
+            )
+        } else {
+            val bubbleTypes = arrayOf(View::class.java, chat, message, dataTag, quote)
+            val gq = cls(viewItems + "gq")
+            val nq = cls(viewItems + "nq")
+            val sq = cls(viewItems + "sq")
+            listOf(
+                entry(nq, "g0", java.lang.Boolean.TYPE, 1, 2, *bubbleTypes),
+                entry(gq, "g0", java.lang.Boolean.TYPE, 1, 2, *bubbleTypes),
+                entry(sq, "e", Void.TYPE, 1, 2, Integer.TYPE, chat, message),
+                entry(sq, "s", Void.TYPE, 1, 2, Integer.TYPE, chat, message)
+            )
+        }
         init {
-            require(!Modifier.isStatic(activity.modifiers) && activity.returnType == Activity::class.java)
+            require(activity.declaringClass == chat && activity.parameterCount == 0 &&
+                !Modifier.isStatic(activity.modifiers) && !Modifier.isAbstract(activity.modifiers) &&
+                activity.returnType == Activity::class.java) { "语音 Activity getter ABI 变化: ${activity.toGenericString()}" }
         }
     }
     private val hooks = LinkedHashMap<Method, XC_MethodHook.Unhook>()
@@ -59,20 +83,21 @@ internal class VoicePanelMessageClicks(
 
     @Synchronized fun install(): Boolean {
         if (closed) return false
-        if (hooks.size == 5) return true
+        if (hooks.isNotEmpty() && bridge?.entries?.size == hooks.size) return true
         return try {
             val host = context.hostContext()
             val info = host.packageManager.getPackageInfo(host.packageName, 0)
             @Suppress("DEPRECATION")
             val versionCode = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
-            if (info.versionName != "8.0.78" || versionCode != 3180L) {
+            val profile = VoicePanelHostProfile.from(info.versionName.orEmpty(), versionCode)
+            if (profile == null) {
                 if (!versionReported) {
                     versionReported = true
                     logger("原生语音入口版本未核验: ${info.versionName}/$versionCode", null)
                 }
                 return false
             }
-            val b = bridge ?: Bridge(context.hostClassLoader()).also { bridge = it }
+            val b = bridge ?: Bridge(context.hostClassLoader(), profile).also { bridge = it }
             b.entries.map { entry ->
                 if (hooks.containsKey(entry.method)) return@map true
                 runCatching {
@@ -86,8 +111,8 @@ internal class VoicePanelMessageClicks(
                                 val activity = KavaReflector.invokeOrThrow(b.activity, chat) as? Activity ?: return
                                 if (activity.isFinishing || activity.isDestroyed || activity.packageName != host.packageName) return
                                 if (intercept(activity, message)) {
-                                    // g0 acknowledges a handled click; void entries skip their entire body.
-                                    // Do not hook nq.g alone: q continues playback even when g returns false.
+                                     // g0 acknowledges a handled click; void entries skip the whole branch.
+                                     // 8.0.80 consumes both g0 dispatches and the permission-granted sq.s path.
                                     param.result = if (entry.method.returnType == java.lang.Boolean.TYPE) true else null
                                 }
                             } catch (error: Throwable) {
@@ -103,7 +128,7 @@ internal class VoicePanelMessageClicks(
                 }
             }.all { it }
         } catch (error: Throwable) {
-            logger("解析8.0.78原生语音入口失败", error)
+            logger("解析已核验版本的原生语音入口失败", error)
             false
         }
     }

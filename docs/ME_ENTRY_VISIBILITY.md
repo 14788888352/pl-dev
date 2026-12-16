@@ -6,7 +6,7 @@ MeEntryVisibilityFeature 独立注册，不依赖背景总开关、背景图片�
 
 继续使用 Hchat_background_beauty_config 的 me_hide_favorite/me_hide_moments/me_hide_works/me_hide_cards/me_hide_emoji，保留旧值，不迁移、不清空、不新增运行持久缓存。统一备份自动包含原配置库，运行缓存仍排除。背景总开关关闭后隐藏项仍独立生效。
 
-原生 key 和 g0.q/g、MoreTabUI.s 路径沿用已验证的微信8.0.78材料，不新增其它版本兼容声明。原生隐藏集合只临时叠加，构建完成撤销模块新增项，避免重新显示微信原本隐藏的条目；作品和小店与卡包覆盖两个灰度 key。列表分组仍由微信重建处理。
+原生 key 和 g0.q/g、MoreTabUI.s 路径已对照微信8.0.78/3180 与 8.0.80/3220；我页过滤只对这两个精确版本开放。原生隐藏集合只临时叠加，构建完成撤销模块新增项，避免重新显示微信原本隐藏的条目；作品和小店与卡包覆盖两个灰度 key。列表分组仍由微信重建处理。
 
 此次分离不等于背景渲染减负，不宣称四个主页性能已改善。用户确认此前聊天测试隐藏项全部关闭、背景已配置，手动体验十分流畅；对应数据不能评价隐藏开启后的性能。
 
@@ -17,12 +17,12 @@ MeEntryVisibilityFeature 独立注册，不依赖背景总开关、背景图片�
 
 `MeEntryVisibilityFeature` 同时持有原“我”页运行时和 `ExtraEntryVisibilityRuntime`。新增电脑、语音开关的 Hook、弱引用 owner、可见性快照分开管理；相关偏好刷新在主线程合并，关闭时卸载对应 Hook 并恢复原生状态，销毁时注销监听、移除回调。原五项行为不变。
 
-- 电脑：只处理 8.0.78 `OtherOnlineBanner` 的普通/锁定电脑图标，不退出登录、不改变设备状态；平板、手表、未知图标放行。Hook `l0.i()` / `k(int)`，隐藏 `n` 行及专用 `f/h` 容器，让 BannerHelper 按不可见条目整理。`MainUI.onResume` 经 `x.h()` 刷新已有条目；关闭时卸载后重建已记录的 BannerHelper，恢复共享容器/分组状态。
-- 语音（目标修正）：只隐藏文本输入框右端、表情按钮左侧的小麦克风，即聊天 `ChatFooter` 内 id 为 `w2n` 的 `SpeechInputLayout`。保留左侧语音/键盘切换、表情、加号和文本内容；不影响其他页面共用的语音输入控件。Hook `ChatFooter.Z0` / `onAttachedToWindow` 与 `SpeechInputLayout.c(int)` / `onWindowVisibilityChanged(int)`；方法前撤销覆盖、方法后应用，关闭恢复原生 GONE/INVISIBLE/VISIBLE 状态。旧 `q/M2/m0/getMode` 目标与图标资源判断已删除，不作兜底。
+- 电脑：只处理 8.0.78/3180、8.0.80/3220 `OtherOnlineBanner` 的普通/锁定电脑图标，不退出登录、不改变设备状态；平板、手表、未知图标放行。按版本校验 `l0.i()` / `k(int)`、由 `l0` 直接声明的 `n/p` 与 `h(View)`，以及 78 `qb5.b` / 80 `hc5.b` 父类直接声明的 `f/h` 字段和精确类型；隐藏状态行及专用内容容器，让 BannerHelper 按不可见条目整理。`MainUI.onResume` 分别经 `x.h()` / `w.h()` 刷新已有条目；关闭时卸载后重建已记录的 BannerHelper，恢复共享容器/分组状态。两版电脑图标 tag 与资源 ID 分别核对，不复用旧整数。
+- 语音（目标修正）：只隐藏文本输入框右端、表情按钮左侧的小麦克风，即聊天 `ChatFooter` 内、id 与类型匹配的 `SpeechInputLayout`。8.0.78 为 `w2n`（`0x7f0a64c1`）；8.0.80 的同名 `w2n` ID 已漂移，实际目标是 `we0`（`0x7f0a6372`），按 XML 树确认它仍位于 `ChatFooter` 输入区。分别 Hook `ChatFooter.Z0` / `U0` / `onAttachedToWindow` 与 `SpeechInputLayout.c(int)` / `e(int)` / `onWindowVisibilityChanged(int)`；其中 8.0.80 只使用 `U0` 和 `e(int)`，错误 ID、错误类或不属于 `ChatFooter` 的实例均保持原样。保留左侧语音/键盘切换、表情、加号和文本内容；关闭恢复原生 GONE/INVISIBLE/VISIBLE 状态。
 - 开销：不使用全局 View Hook、轮询、滚动/布局监听或工作线程；显式开启语音功能时仅一次有界查找（最多4096节点）。页面记录为弱引用，不新增持久缓存。此为代码设计，不是实机性能或内存收益证明。
 - 新键 `hide_home_computer_login` / `hide_input_voice_icon` 写入原 `Hchat_background_beauty_config`，默认 `false`，统一备份自动收录；新增四种独立组合归档往返与运行缓存排除测试。
 
-新增实际生产运行时的定向 JVM/stub 编译、四组合、原生隐藏恢复、键盘保留、非电脑放行、嵌套 i/k、首页容器重建、安装回滚/重试和监听异常清理通过；原“我”页及艾特相关回归、生产备份往返通过。验证记录见 `EXTRA_ENTRY_VISIBILITY_VALIDATION.md`，静态依据见 `ME_ENTRY_VISIBILITY_8078.md`。当前仅对8.0.78安装 Hook；未完成其他版本横向适配。未运行 Gradle、未完成 Android/Compose/R8 全量构建、未生成安装 APK、未实机验收，不将本地通过表述为功能整体验收。
+新增实际生产运行时的定向 JVM/stub 编译覆盖两版四组合、右侧语音节点与错误 ID 关闭、电脑 tag 与错误版本隔离、MainUI BannerHelper 刷新、原生隐藏恢复、安装回滚/重试和监听异常清理；原“我”页及艾特相关回归、生产备份往返通过。验证记录见 `EXTRA_ENTRY_VISIBILITY_VALIDATION.md`，我页静态依据见 `ME_ENTRY_VISIBILITY_8078.md`。五个我页开关和电脑/语音入口现支持 8.0.78/3180 与 8.0.80/3220。未运行 Gradle、未完成 Android/Compose/R8 全量构建、未生成安装 APK、未实机验收。
 
 
 ### 用户验收反馈与本次修正

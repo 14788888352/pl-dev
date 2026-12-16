@@ -5,6 +5,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
+import android.widget.LinearLayout
 import de.robv.android.xposed.XC_MethodHook
 import t.mma.hooks.api.core.WeChatApis
 import t.mma.hooks.core.FeatureContext
@@ -16,7 +17,7 @@ import java.lang.reflect.Member
 import java.util.Collections
 import java.util.WeakHashMap
 
-/** Verified 8.0.78 only. No global View hook, polling, layout listener or worker. */
+/** Exact 8.0.78/3180 and 8.0.80/3220 profiles; no global View hook or polling. */
 internal class ExtraEntryVisibilityRuntime(private val context: FeatureContext) {
     private val prefs = HchatStorage.preferences(context.hostContext(), BackgroundBeautySettings.PREFS_NAME)
     private val main = Handler(Looper.getMainLooper())
@@ -28,6 +29,9 @@ internal class ExtraEntryVisibilityRuntime(private val context: FeatureContext) 
     private var voiceRequested = false
     private var computerRequested = false
     private val failures = HashSet<String>()
+    private var activeProfile: ExtraEntryVisibility.Profile? = null
+    private var voiceProfile: ExtraEntryVisibility.Profile? = null
+    private var computerProfile: ExtraEntryVisibility.Profile? = null
     private val refresh = Runnable { if (!destroyed) update() }
     private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (!destroyed && (key == null || key in ExtraEntryVisibility.keys)) {
@@ -69,66 +73,88 @@ internal class ExtraEntryVisibilityRuntime(private val context: FeatureContext) 
     private fun update() {
         voiceRequested = prefs.getBoolean(ExtraEntryVisibility.VOICE, false)
         computerRequested = prefs.getBoolean(ExtraEntryVisibility.COMPUTER, false)
-        if (WeChatApis.version()?.versionName() != "8.0.78") {
+        val version = WeChatApis.version()
+        val profile = version?.let { ExtraEntryVisibility.profile(it.versionName(), it.versionCode()) }
+        activeProfile = profile
+        if (profile == null) {
             voice.close()
+            voiceProfile = null
             closeComputer()
             return
         }
+        if (voiceProfile != null && voiceProfile != profile) {
+            voice.close()
+            voiceProfile = null
+        }
+        if (computerProfile != null && computerProfile != profile) closeComputer()
         if (voiceRequested) {
-            if (!voice.installed) installVoice()
-            voice.owners.toList().forEach { safe("SpeechInputLayout/refresh") { applyVoice(it) } }
-        } else voice.close()
+            if (!voice.installed) installVoice(profile)
+            voice.owners.toList().forEach { safe("SpeechInputLayout/refresh") { applyVoice(it, profile) } }
+        } else {
+            voice.close()
+            voiceProfile = null
+        }
         if (computerRequested) {
-            if (!computer.installed) installComputer()
-            computer.owners.toList().forEach { safe("OtherOnlineBanner/refresh") { applyComputer(it) } }
+            if (!computer.installed) installComputer(profile)
+            computer.owners.toList().forEach { safe("OtherOnlineBanner/refresh") { applyComputer(it, profile) } }
         } else closeComputer()
     }
 
-    private fun installVoice() {
+    private fun installVoice(profile: ExtraEntryVisibility.Profile) {
         val attempt = ArrayList<XC_MethodHook.Unhook>()
         try {
             val footerClass = requireNotNull(KavaReflector.loadClass(FOOTER, context.hostClassLoader()))
             val speechClass = requireNotNull(KavaReflector.loadClass(SPEECH_INPUT, context.hostClassLoader()))
-            val initialize = requireNotNull(KavaReflector.findMethod(footerClass, "Z0",
+            val initialize = requireNotNull(KavaReflector.findMethod(footerClass, profile.voiceInitialize,
                 android.content.Context::class.java, android.util.AttributeSet::class.java))
             val attached = requireNotNull(KavaReflector.findMethod(footerClass, "onAttachedToWindow"))
-            val status = requireNotNull(KavaReflector.findMethod(speechClass, "c", Int::class.javaPrimitiveType!!))
+            val status = requireNotNull(KavaReflector.findMethod(speechClass, profile.voiceStatus, Int::class.javaPrimitiveType!!))
             val window = requireNotNull(KavaReflector.findMethod(speechClass, "onWindowVisibilityChanged",
                 Int::class.javaPrimitiveType!!))
+            for (method in listOf(initialize, attached, status, window)) {
+                require(method.returnType == Void.TYPE && !java.lang.reflect.Modifier.isStatic(method.modifiers) &&
+                    !java.lang.reflect.Modifier.isAbstract(method.modifiers)) { "语音控件入口签名变化: ${method.toGenericString()}" }
+            }
+            require(initialize.declaringClass == footerClass && attached.declaringClass == footerClass &&
+                status.declaringClass == speechClass && window.declaringClass == speechClass) {
+                "语音控件入口声明类变化: ${profile.versionName}/${profile.versionCode}"
+            }
             val callback = object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     if (destroyed || !voiceRequested) return
                     safe("SpeechInputLayout/before") {
-                        rightVoiceView(param.thisObject)?.let(voice::restore)
+                        rightVoiceView(param.thisObject, profile)?.let(voice::restore)
                     }
                 }
                 override fun afterHookedMethod(param: MethodHookParam) {
                     if (destroyed || !voiceRequested || param.hasThrowable()) return
-                    safe("SpeechInputLayout/after") { applyVoice(param.thisObject) }
+                    safe("SpeechInputLayout/after") { applyVoice(param.thisObject, profile) }
                 }
             }
             listOf(initialize, attached, status, window).forEach { attempt.add(hook(it, callback)) }
             voice.hooks.addAll(attempt)
             voice.installed = true
+            voiceProfile = profile
             // One bounded lookup on enable; never inspect the scrolling message list repeatedly.
             WeChatApis.currentActivity()?.currentActivity()?.window?.decorView?.let { root ->
-                findFooter(root)?.let(::applyVoice)
+                findFooter(root)?.let { applyVoice(it, profile) }
             }
         } catch (error: Throwable) {
             if (!voice.installed) attempt.forEach { unhook(it) }
             voice.close()
-            report("ChatFooter.Z0/attach/SpeechInputLayout.c/window/install", error)
+            voiceProfile = null
+            report("ChatFooter.${profile.voiceInitialize}/attach/SpeechInputLayout.${profile.voiceStatus}/window/install", error)
         }
     }
 
-    /** Only the right-hand w2n control owned by a ChatFooter, never shared search inputs. */
-    private fun rightVoiceView(owner: Any): View? {
+    /** Only the right-hand speech-input node owned by ChatFooter, never shared search inputs. */
+    private fun rightVoiceView(owner: Any, profile: ExtraEntryVisibility.Profile): View? {
         val view = owner as? View ?: return null
         if (view.javaClass.name == FOOTER) {
-            return view.findViewById<View>(ExtraEntryVisibility.RIGHT_VOICE_ID)
+            return view.findViewById<View>(profile.rightVoiceId)
                 ?.takeIf { it.javaClass.name == SPEECH_INPUT }
         }
-        if (view.javaClass.name != SPEECH_INPUT || view.id != ExtraEntryVisibility.RIGHT_VOICE_ID) return null
+        if (view.javaClass.name != SPEECH_INPUT || view.id != profile.rightVoiceId) return null
         var parent = view.parent
         while (parent is View) {
             if (parent.javaClass.name == FOOTER) return view
@@ -137,20 +163,46 @@ internal class ExtraEntryVisibilityRuntime(private val context: FeatureContext) 
         return null
     }
 
-    private fun applyVoice(owner: Any) {
-        val button = rightVoiceView(owner) ?: return
+    private fun applyVoice(owner: Any, profile: ExtraEntryVisibility.Profile) {
+        val button = rightVoiceView(owner, profile) ?: return
         voice.owners.add(owner)
         if (voiceRequested && !destroyed) voice.hide(button) else voice.restore(button)
     }
 
-    private fun installComputer() {
+    private fun installComputer(profile: ExtraEntryVisibility.Profile) {
         val attempt = ArrayList<XC_MethodHook.Unhook>()
         try {
             val clazz = requireNotNull(KavaReflector.loadClass(BANNER, context.hostClassLoader()))
             val refreshMethod = requireNotNull(KavaReflector.findMethod(clazz, "i"))
             val visibility = requireNotNull(KavaReflector.findMethod(clazz, "k", Int::class.javaPrimitiveType!!))
-            requireNotNull(KavaReflector.findFieldRecursive(clazz, "n"))
-            requireNotNull(KavaReflector.findFieldRecursive(clazz, "p"))
+            val baseClass = requireNotNull(clazz.superclass)
+            require(baseClass.name == profile.bannerBaseClass) {
+                "OtherOnlineBanner 父类变化: ${profile.versionName}/${profile.versionCode} ${baseClass.name}"
+            }
+            val bind = requireNotNull(KavaReflector.findDeclaredMethod(clazz, "h", View::class.java))
+            val rowField = requireNotNull(KavaReflector.findDeclaredField(clazz, "n"))
+            val iconField = requireNotNull(KavaReflector.findDeclaredField(clazz, "p"))
+            val contentField = requireNotNull(KavaReflector.findDeclaredField(baseClass, "f"))
+            val wrapperField = requireNotNull(KavaReflector.findDeclaredField(baseClass, "h"))
+            require(refreshMethod.declaringClass == clazz && refreshMethod.returnType == java.lang.Boolean.TYPE &&
+                !java.lang.reflect.Modifier.isStatic(refreshMethod.modifiers) && !java.lang.reflect.Modifier.isAbstract(refreshMethod.modifiers)) {
+                "OtherOnlineBanner.i() 签名变化: ${refreshMethod.toGenericString()}"
+            }
+            require(visibility.declaringClass == clazz && visibility.returnType == Void.TYPE &&
+                !java.lang.reflect.Modifier.isStatic(visibility.modifiers) && !java.lang.reflect.Modifier.isAbstract(visibility.modifiers)) {
+                "OtherOnlineBanner.k(int) 签名变化: ${visibility.toGenericString()}"
+            }
+            require(bind.declaringClass == clazz && bind.returnType == Void.TYPE &&
+                !java.lang.reflect.Modifier.isStatic(bind.modifiers) && !java.lang.reflect.Modifier.isAbstract(bind.modifiers)) {
+                "OtherOnlineBanner.h(View) 签名变化: ${bind.toGenericString()}"
+            }
+            require(listOf(rowField, iconField).all { it.declaringClass == clazz } &&
+                listOf(contentField, wrapperField).all { it.declaringClass == baseClass } &&
+                rowField.type == View::class.java &&
+                iconField.type.name == "com.tencent.mm.ui.widget.imageview.WeImageView" &&
+                contentField.type == View::class.java && wrapperField.type == LinearLayout::class.java) {
+                "OtherOnlineBanner view 字段类型变化: ${profile.versionName}/${profile.versionCode}"
+            }
             val callback = object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     if (destroyed || !computerRequested) return
@@ -160,20 +212,30 @@ internal class ExtraEntryVisibilityRuntime(private val context: FeatureContext) 
                     if (destroyed || !computerRequested || param.hasThrowable()) return
                     safe("OtherOnlineBanner/after") {
                         computer.owners.add(param.thisObject)
-                        if (applyComputer(param.thisObject) && param.method == refreshMethod) param.result = false
+                        if (applyComputer(param.thisObject, profile) && param.method == refreshMethod) param.result = false
                     }
                 }
             }
             listOf(refreshMethod, visibility).forEach { attempt.add(hook(it, callback)) }
-            // MainUI.x is its BannerHelper; resume refreshes existing rows after settings.
+            // MainUI.x/w is its BannerHelper; resume refreshes existing rows after settings.
             val mainClass = requireNotNull(KavaReflector.loadClass(
                 "com.tencent.mm.ui.conversation.MainUI", context.hostClassLoader()))
             val resume = requireNotNull(KavaReflector.findMethod(mainClass, "onResume"))
-            val helperField = requireNotNull(KavaReflector.findFieldRecursive(mainClass, "x"))
+            val helperField = requireNotNull(KavaReflector.findFieldRecursive(mainClass, profile.bannerHelperField))
+            val helperRefresh = requireNotNull(KavaReflector.findMethod(helperField.type, "h"))
+            require(!java.lang.reflect.Modifier.isStatic(helperField.modifiers) &&
+                helperField.type.name == "com.tencent.mm.ui.conversation.r" && helperRefresh.declaringClass == helperField.type &&
+                !java.lang.reflect.Modifier.isStatic(helperRefresh.modifiers) && !java.lang.reflect.Modifier.isAbstract(helperRefresh.modifiers) &&
+                helperRefresh.parameterCount == 0 && helperRefresh.returnType == Void.TYPE) {
+                "MainUI.${profile.bannerHelperField}.h() 签名变化: ${helperField.type.name}"
+            }
+            require(resume.declaringClass == mainClass && resume.returnType == Void.TYPE && resume.parameterCount == 0 &&
+                !java.lang.reflect.Modifier.isStatic(resume.modifiers) &&
+                !java.lang.reflect.Modifier.isAbstract(resume.modifiers)) { "MainUI.onResume() 签名变化: ${resume.toGenericString()}" }
             attempt.add(hook(resume, object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
-                    if (destroyed || !computerRequested || param.hasThrowable()) return
-                    safe("MainUI.x/h/resume") {
+                    if (destroyed || !computerRequested || param.hasThrowable() || !mainClass.isInstance(param.thisObject)) return
+                    safe("MainUI.${profile.bannerHelperField}.h/resume") {
                         val helper = KavaReflector.readField(helperField, param.thisObject) ?: return@safe
                         bannerHelpers.add(helper)
                         refreshBannerHelper(helper)
@@ -182,28 +244,35 @@ internal class ExtraEntryVisibilityRuntime(private val context: FeatureContext) 
             }))
             computer.hooks.addAll(attempt)
             computer.installed = true
+            computerProfile = profile
         } catch (error: Throwable) {
             attempt.forEach { unhook(it) }
             computer.close()
-            report("OtherOnlineBanner.i/k/install", error)
+            computerProfile = null
+            report("OtherOnlineBanner.i/k/${profile.bannerHelperField}/install", error)
         }
     }
 
     private fun refreshBannerHelper(helper: Any) {
         val rebuild = KavaReflector.findMethod(helper.javaClass, "h") ?: return
+        require(rebuild.returnType == Void.TYPE && !java.lang.reflect.Modifier.isStatic(rebuild.modifiers) &&
+            !java.lang.reflect.Modifier.isAbstract(rebuild.modifiers) && rebuild.parameterCount == 0) {
+            "BannerHelper.h() 签名变化: ${rebuild.toGenericString()}"
+        }
         KavaReflector.invokeOrThrow(rebuild, helper)
     }
     private fun closeComputer() {
         val helpers = bannerHelpers.toList()
         bannerHelpers.clear()
         computer.close()
+        computerProfile = null
         // i() participates in BannerHelper's shared header/group visibility. Restoring
         // only n/f/h cannot repair that state; rebuild after removing our hooks.
         helpers.forEach { helper -> safe("BannerHelper.h/restore") { refreshBannerHelper(helper) } }
     }
-    private fun applyComputer(owner: Any): Boolean {
+    private fun applyComputer(owner: Any, profile: ExtraEntryVisibility.Profile): Boolean {
         val icon = KavaReflector.readField(owner, "p") as? View
-        if (destroyed || !computerRequested || !ExtraEntryVisibility.isComputerIcon(icon?.tag)) {
+        if (destroyed || !computerRequested || !profile.isComputerIcon(icon?.tag)) {
             restoreComputer(owner)
             return false
         }
@@ -245,7 +314,10 @@ internal class ExtraEntryVisibilityRuntime(private val context: FeatureContext) 
         try { action() } catch (error: Throwable) { report(stage, error) }
     }
     private fun report(stage: String, error: Throwable) {
-        if (failures.add(stage)) HLog.e("隐藏条目 微信8.0.78 $stage", error)
+        if (failures.add(stage)) {
+            val host = activeProfile?.let { "微信${it.versionName}/${it.versionCode}" } ?: "微信未知版本"
+            HLog.e("隐藏条目 $host $stage", error)
+        }
     }
     private fun onMain(action: () -> Unit) {
         if (Looper.myLooper() == Looper.getMainLooper()) action() else main.post { action() }

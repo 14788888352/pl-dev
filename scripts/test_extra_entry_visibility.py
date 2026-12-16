@@ -1,11 +1,15 @@
 """Compile actual extra visibility runtime against host stubs; no Gradle/APK/device."""
 from pathlib import Path
+import os
 import subprocess
 import tempfile
 
 root = Path(__file__).resolve().parents[1]
-lib = Path('/tmp/pl-kotlin-libs')
+lib = Path(os.environ.get('KOTLIN_LIB_DIR', '/tmp/pl-kotlin-libs'))
+if not lib.is_dir():
+    lib = root.parent / '.toolchain' / 'folded-kotlin'
 std = next(lib.glob('kotlin-stdlib-[0-9]*.jar'))
+java = os.environ.get('JAVA', 'java')
 sources = {
 'Context.kt': '''package android.content
 open class Context
@@ -25,6 +29,12 @@ class Handler(l:Looper) {
 }
 ''',
 'Util.kt': 'package android.util\ninterface AttributeSet\n',
+'Widget.kt': '''package android.widget
+open class LinearLayout:android.view.ViewGroup()
+''',
+'WeImageView.kt': '''package com.tencent.mm.ui.widget.imageview
+class WeImageView:android.view.View()
+''',
 'View.kt': '''package android.view
 open class View {
  var visibility=0;var tag:Any?=null;var id=0;var parent:View?=null
@@ -93,18 +103,21 @@ class Prefs:SharedPreferences {
 }
 object HchatStorage {var prefs=Prefs();fun preferences(c:Context,n:String)=prefs}
 ''',
-'Utils.kt': '''package t.mma.utils
-import java.lang.reflect.*
-object HLog { val errors=mutableListOf<String>();fun e(s:String,t:Throwable){errors.add(s)} }
-object KavaReflector {
- fun loadClass(n:String,l:ClassLoader):Class<*>?=when(n){
+ 'Utils.kt': '''package t.mma.utils
+ import java.lang.reflect.*
+ object HLog { val errors=mutableListOf<String>();fun e(s:String,t:Throwable){errors.add(s)} }
+ object KavaReflector {
+  var inheritedMainUI=false
+  fun loadClass(n:String,l:ClassLoader):Class<*>?=when(n){
  "com.tencent.mm.pluginsdk.ui.chat.ChatFooter"->com.tencent.mm.pluginsdk.ui.chat.ChatFooter::class.java
  "com.tencent.mm.pluginsdk.ui.SpeechInputLayout"->com.tencent.mm.pluginsdk.ui.SpeechInputLayout::class.java
- "com.tencent.mm.ui.conversation.banner.l0"->fake.Banner::class.java
- "com.tencent.mm.ui.conversation.MainUI"->fake.MainUI::class.java
+  "com.tencent.mm.ui.conversation.banner.l0"->if(t.mma.hooks.api.core.WeChatApis.version=="8.0.80") fake.Banner80::class.java else fake.Banner78::class.java
+  "com.tencent.mm.ui.conversation.MainUI"->if(inheritedMainUI) fake.InheritedMainUI::class.java else fake.MainUI::class.java
  else->null }
- fun findFieldRecursive(c:Class<*>,n:String):Field?=runCatching{c.getField(n)}.getOrNull()
- fun findMethod(c:Class<*>,n:String,vararg p:Class<*>):Method?=runCatching{c.getMethod(n,*p)}.getOrNull()
+  fun findFieldRecursive(c:Class<*>,n:String):Field?=runCatching{c.getField(n)}.getOrNull()
+  fun findDeclaredField(c:Class<*>,n:String):Field?=runCatching{c.getDeclaredField(n)}.getOrNull()
+  fun findMethod(c:Class<*>,n:String,vararg p:Class<*>):Method?=runCatching{c.getMethod(n,*p)}.getOrNull()
+  fun findDeclaredMethod(c:Class<*>,n:String,vararg p:Class<*>):Method?=runCatching{c.getDeclaredMethod(n,*p)}.getOrNull()
  fun readField(f:Field?,o:Any?):Any?=f?.get(o)
  fun readField(o:Any,n:String):Any?=runCatching{o.javaClass.getField(n).get(o)}.getOrNull()
  fun invokeOrThrow(m:Method?,o:Any,vararg a:Any?):Any?=m?.invoke(o,*a)
@@ -112,12 +125,39 @@ object KavaReflector {
 ''',
 'Fake.kt': '''package fake
 import android.view.*
-class Banner {
- @JvmField var n=View();@JvmField var p=View();@JvmField var f=View();@JvmField var h=View()
- fun i()=true;fun k(v:Int){}
+ import com.tencent.mm.ui.widget.imageview.WeImageView
+ class Banner78:qb5.b(){
+  @JvmField var n=View();@JvmField var p=WeImageView()
+  override fun h(v:View){}
+  fun i()=true;fun k(v:Int){}
+ }
+ class Banner80:hc5.b(){
+  @JvmField var n=View();@JvmField var p=WeImageView()
+  override fun h(v:View){}
+  fun i()=true;fun k(v:Int){}
+ }
+  open class MainUIBase {fun onResume(){}}
+  class MainUI {@JvmField var x=com.tencent.mm.ui.conversation.r();@JvmField var w=com.tencent.mm.ui.conversation.r();fun onResume(){}}
+ class InheritedMainUI:MainUIBase(){@JvmField var x=com.tencent.mm.ui.conversation.r();@JvmField var w=com.tencent.mm.ui.conversation.r()}
+''',
+'BannerBases.kt': '''package qb5
+import android.view.View
+abstract class b {
+ @JvmField var f=View()
+ @JvmField var h=android.widget.LinearLayout()
+ abstract fun h(view:View)
 }
-class Helper {var calls=0;fun h(){calls++}}
-class MainUI {@JvmField var x=Helper();fun onResume(){}}
+''',
+'BannerBase80.kt': '''package hc5
+import android.view.View
+abstract class b {
+ @JvmField var f=View()
+ @JvmField var h=android.widget.LinearLayout()
+ abstract fun h(view:View)
+}
+''',
+'ConversationR.kt': '''package com.tencent.mm.ui.conversation
+class r {var calls=0;fun h(){calls++}}
 ''',
 'Settings.kt': '''package t.mma.hooks.items.backgroundbeauty
 object BackgroundBeautySettings {const val PREFS_NAME="Hchat_background_beauty_config"}
@@ -159,8 +199,8 @@ fun main(){
  HookRegistry.fire(right,"c",2){right.visibility=4;null}
  p.set(ExtraEntryVisibility.VOICE,false);check(right.visibility==4)
  p.set(ExtraEntryVisibility.VOICE,true)
- val unrelated=com.tencent.mm.pluginsdk.ui.SpeechInputLayout()
- unrelated.id=ExtraEntryVisibility.RIGHT_VOICE_ID
+  val unrelated=com.tencent.mm.pluginsdk.ui.SpeechInputLayout()
+  unrelated.id=ExtraEntryVisibility.profile("8.0.78",3180L)!!.rightVoiceId
  HookRegistry.fire(unrelated,"c",1){null};check(unrelated.visibility==0)
  val wrong=com.tencent.mm.pluginsdk.ui.SpeechInputLayout();footer.add(wrong)
  HookRegistry.fire(wrong,"c",1){null};check(wrong.visibility==0)
@@ -172,8 +212,8 @@ fun main(){
  p.set(ExtraEntryVisibility.VOICE,false);check(right.visibility==0)
  WeChatApis.activity=null
  println("PASS right microphone only; left/emoji/plus unchanged; native visibility restored; shared search inputs excluded")
- p.set(ExtraEntryVisibility.COMPUTER,true)
- val banner=fake.Banner();banner.p.tag=0x7f11028b
+  p.set(ExtraEntryVisibility.COMPUTER,true)
+  val banner=fake.Banner78();banner.p.tag=0x7f11028b
  check(HookRegistry.fire(banner,"i"){banner.n.visibility=0;true}==false)
  check(banner.n.visibility==8 && banner.f.visibility==8 && banner.h.visibility==8)
  // Native i() calls k(): nested callbacks preserve the host snapshot.
@@ -195,17 +235,57 @@ fun main(){
  HookRegistry.fire(banner,"k",0){banner.n.visibility=0;null};check(banner.n.visibility==8)
  val main=fake.MainUI();HookRegistry.fire(main,"onResume"){null};check(main.x.calls==1)
  p.set(ExtraEntryVisibility.COMPUTER,false);check(banner.n.visibility==0 && HookRegistry.handles.isEmpty() && main.x.calls==2)
- for(tag in listOf(null,0x7f110050,0x7f1109dc,0x7f110c45,"computer")) check(!ExtraEntryVisibility.isComputerIcon(tag))
+  val oldProfile=ExtraEntryVisibility.profile("8.0.78",3180L)!!
+  for(tag in listOf(null,0x7f110050,0x7f1109dc,0x7f110c45,"computer")) check(!oldProfile.isComputerIcon(tag))
  runtime.destroy();check(p.listeners.isEmpty())
- println("PASS computer tags, tablet passthrough, nested i/k snapshots, resume and shared-header restore")
+  println("PASS computer tags, tablet passthrough, nested i/k snapshots, resume and shared-header restore")
+
+  WeChatApis.version="8.0.80";WeChatApis.code=3220L
+  HchatStorage.prefs=Prefs();val newerPrefs=HchatStorage.prefs
+  newerPrefs.values[ExtraEntryVisibility.VOICE]=true;newerPrefs.values[ExtraEntryVisibility.COMPUTER]=true
+  val newer=ExtraEntryVisibilityRuntime(FeatureContext());newer.install()
+  check(HookRegistry.handles.size==7){"8.0.80 must install four voice and three computer hooks"}
+   val footer80=com.tencent.mm.pluginsdk.ui.chat.ChatFooter();footer80.right.id=0x7f0a5b33
+    HookRegistry.fire(footer80,"onAttachedToWindow"){null};check(footer80.right.visibility==0){"the unrelated w2n ID is not the SpeechInputLayout node"}
+   footer80.right.id=0x7f0a6372
+   HookRegistry.fire(footer80,"onAttachedToWindow"){null};check(footer80.right.visibility==8)
+  HookRegistry.fire(footer80,"U0",android.content.Context(),object:android.util.AttributeSet {}){null}
+  check(footer80.right.visibility==8)
+  HookRegistry.fire(footer80.right,"e",1){null};check(footer80.right.visibility==8)
+  footer80.right.visibility=0;HookRegistry.fire(footer80.right,"c",0){null};check(footer80.right.visibility==0){"8.0.80 must not use c(int) as status entry"}
+   val banner80=fake.Banner80();banner80.p.tag=0x7f110295
+  check(HookRegistry.fire(banner80,"i"){banner80.n.visibility=0;true}==false)
+  check(banner80.n.visibility==8 && banner80.f.visibility==8 && banner80.h.visibility==8)
+  val main80=fake.MainUI();HookRegistry.fire(main80,"onResume"){null}
+  check(main80.w.calls==1 && main80.x.calls==0){"8.0.80 refresh must bind MainUI.w"}
+  newerPrefs.set(ExtraEntryVisibility.COMPUTER,false)
+  check(banner80.n.visibility==0 && main80.w.calls==2)
+  newerPrefs.set(ExtraEntryVisibility.VOICE,false)
+  check(footer80.right.visibility==0 && HookRegistry.handles.isEmpty())
+  val newProfile=ExtraEntryVisibility.profile("8.0.80",3220L)!!
+  check(newProfile.isComputerIcon(0x7f110295) && newProfile.isComputerIcon(0x7f110293))
+  check(!newProfile.isComputerIcon(0x7f11028b) && !newProfile.isComputerIcon(0x7f110289))
+   println("PASS 8.0.80/3220 speech U0/e, we0 ID, Banner tags and MainUI.w refresh")
+   HchatStorage.prefs=Prefs().also{it.values[ExtraEntryVisibility.VOICE]=true;it.values[ExtraEntryVisibility.COMPUTER]=true}
+  t.mma.utils.KavaReflector.inheritedMainUI=true
+   val inheritedMain=ExtraEntryVisibilityRuntime(FeatureContext());inheritedMain.install()
+   check(HookRegistry.handles.size==4){"inherited MainUI.onResume must roll back both Banner hooks while retaining the independent speech hooks"}
+   check(HookRegistry.handles.none{it.member.declaringClass in setOf(fake.Banner78::class.java,fake.Banner80::class.java) || it.member.name=="onResume"})
+   val inheritedBanner=fake.Banner80();inheritedBanner.p.tag=0x7f110295
+   check(HookRegistry.fire(inheritedBanner,"i"){inheritedBanner.n.visibility=0;true}==true && inheritedBanner.n.visibility==0)
+  inheritedMain.destroy();check(HookRegistry.handles.isEmpty());t.mma.utils.KavaReflector.inheritedMainUI=false
+   println("PASS inherited MainUI.onResume rejects the Banner profile and rolls back its partial hook set")
  HchatStorage.prefs=Prefs();HchatStorage.prefs.values[ExtraEntryVisibility.VOICE]=true
  HookRegistry.failAt=HookRegistry.calls+2
  val failed=ExtraEntryVisibilityRuntime(FeatureContext());failed.install();check(HookRegistry.handles.isEmpty())
  HookRegistry.failAt=0;HchatStorage.prefs.set(ExtraEntryVisibility.VOICE,true);check(HookRegistry.handles.size==4)
- failed.destroy();check(HookRegistry.handles.isEmpty())
- HchatStorage.prefs=Prefs().also{it.failRegistration=true}
- ExtraEntryVisibilityRuntime(FeatureContext()).install();check(HchatStorage.prefs.listeners.isEmpty())
- WeChatApis.version="other";HchatStorage.prefs=Prefs();HchatStorage.prefs.values[ExtraEntryVisibility.VOICE]=true
+  failed.destroy();check(HookRegistry.handles.isEmpty())
+  HchatStorage.prefs=Prefs().also{it.failRegistration=true}
+  ExtraEntryVisibilityRuntime(FeatureContext()).install();check(HchatStorage.prefs.listeners.isEmpty())
+  WeChatApis.version="8.0.80";WeChatApis.code=3180L
+  HchatStorage.prefs=Prefs().also{it.values[ExtraEntryVisibility.VOICE]=true;it.values[ExtraEntryVisibility.COMPUTER]=true}
+  val mismatch=ExtraEntryVisibilityRuntime(FeatureContext());mismatch.install();check(HookRegistry.handles.isEmpty());mismatch.destroy()
+  WeChatApis.version="other";WeChatApis.code=0L;HchatStorage.prefs=Prefs();HchatStorage.prefs.values[ExtraEntryVisibility.VOICE]=true
  val other=ExtraEntryVisibilityRuntime(FeatureContext());other.install();check(HookRegistry.handles.isEmpty());other.destroy()
  println("PASS partial install rollback/retry, retained-listener failure and unsupported host")
 }
@@ -215,21 +295,25 @@ sources['Footer.kt'] = '''package com.tencent.mm.pluginsdk.ui.chat
 import android.view.*
 class ChatFooter:ViewGroup() {
  val q=View();val emoji=View();val plus=View()
- val right=com.tencent.mm.pluginsdk.ui.SpeechInputLayout()
- init {right.id=0x7f0a64c1;add(q);add(right);add(emoji);add(plus)}
- fun Z0(c:android.content.Context,a:android.util.AttributeSet){}
- fun M2(i:Int){};fun m0(){};fun onAttachedToWindow(){}
+  val right=com.tencent.mm.pluginsdk.ui.SpeechInputLayout()
+  init {right.id=0x7f0a64c1;add(q);add(right);add(emoji);add(plus)}
+  fun Z0(c:android.content.Context,a:android.util.AttributeSet){}
+  fun U0(c:android.content.Context,a:android.util.AttributeSet){}
+  fun M2(i:Int){};fun m0(){};fun onAttachedToWindow(){}
 }
 '''
 sources['Speech.kt'] = '''package com.tencent.mm.pluginsdk.ui
-class SpeechInputLayout:android.view.ViewGroup(){fun c(status:Int){};fun onWindowVisibilityChanged(v:Int){}}
+class SpeechInputLayout:android.view.ViewGroup(){
+ fun c(status:Int){};fun e(status:Int){};fun onWindowVisibilityChanged(v:Int){}
+}
 '''
 # Chained public API has two distinct receiver types.
 sources['Apis.kt'] = '''package t.mma.hooks.api.core
 object WeChatApis {
- var version="8.0.78"
- var activity:android.view.Activity?=null
- fun version()=this;fun versionName()=version
+  var version="8.0.78"
+  var code=3180L
+  var activity:android.view.Activity?=null
+  fun version()=this;fun versionName()=version;fun versionCode()=code
  fun currentActivity()=Current()
  class Current {fun currentActivity():android.view.Activity?=activity}
 }
@@ -237,11 +321,11 @@ object WeChatApis {
 with tempfile.TemporaryDirectory() as td:
     p = Path(td)
     for name, text in sources.items():
-        (p/name).write_text(text)
+     (p/name).write_text(text,encoding='utf-8')
     jar = p/'test.jar'
     production = root/'app/src/main/java/t/mma/hooks/items/backgroundbeauty'
-    subprocess.run(['java','-Xmx256m','-cp',':'.join(map(str,lib.glob('*.jar'))),
+    subprocess.run([java,'-Xmx256m','-cp',os.pathsep.join(map(str,lib.glob('*.jar'))),
         'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-nowarn','-no-stdlib','-no-reflect',
         '-classpath',str(std),'-d',str(jar),*[str(p/n) for n in sources],
         str(production/'ExtraEntryVisibility.kt'),str(production/'ExtraEntryVisibilityRuntime.kt')],check=True,timeout=60)
-    subprocess.run(['java','-cp',f'{jar}:{std}','t.mma.hooks.items.backgroundbeauty.TestKt'],check=True,timeout=30)
+    subprocess.run([java,'-cp',os.pathsep.join((str(jar),str(std))),'t.mma.hooks.items.backgroundbeauty.TestKt'],check=True,timeout=30)

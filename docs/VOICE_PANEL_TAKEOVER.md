@@ -1,5 +1,13 @@
 # 语音面板接管
 
+## 微信 8.0.80/3220 原生入口
+
+对照官方 8.0.80/3220 APK（SHA-256 `024c53bfc192c463d56b66a676d9133f6d5b1cdcd435601d02d4f6632a333152`），8.0.78 的五入口表不能直接复用。新版本语音气泡分发为 `nq.g0(View,wk5.d,f9,ws,MsgQuoteItem):boolean` 和 `gq.g0(View,wk5.d,f9,ws,MsgQuoteItem):boolean`；继续播放与已授权播放分别经 `sq.e(int,wk5.d,f9):void`、`sq.s(int,wk5.d,f9):void`。前两个在处理前返回 `true`，两个 void 分支在处理前跳过原方法；所有入口均按精确版本门控，并从同次聊天对象 `wk5.d.g():Activity` 获取宿主 Activity。
+
+新版菜单仍由共同实例入口 `o0.a`、`r0.onMMMenuItemSelected` 提供，但菜单参数改为 `ak5.h4`，标签为 `ws`，消息访问器为 `ws.c():f9`，聊天字段为 `o0.a:wk5.d`。消息 `f9` 直接声明 `getType():int`；消息 ID 存在父类 `lm.d8.field_msgId:long`，该类没有 `getMsgId()`，所以运行时通过反射读取继承字段。运行时同时验证 `ak5.o4` / `ak5.u4` 回调接口归属、`h4` 的 `ContextMenu` 实现，以及新增、查找、移除、计数和枚举菜单项的方法签名；创建回调在微信原方法之后执行，点击回调在原方法之前执行并保留微信清理逻辑。完整 APK 与 DEX 指纹及描述符见 [8.0.80 原生语音证据](VOICE_PANEL_NATIVE_8080_EVIDENCE.json)。
+
+8.0.78/3180 继续使用 `gk5.d`、`e9`、`ps`、`kj5.i4` 及其既有五个播放入口；8.0.80/3220 使用上述新版 ABI。运行时只接受这两个精确版本名与版本号组合，其余版本不会安装这些 Hook。APK/Dex 静态与合成宿主 JVM 验证覆盖入口签名、参数下标、消费结果、菜单接口和 Hook 清理；不代表微信设备交互验收。
+
 ## 2026-12-15 加密语音双播放器
 
 现有普通语音仍显示原来的单张播放卡，保留布局、配色、波浪、时长警告、信息、倍速、接管开关、下载和转发。只有后台文件检查确认给定插件的加密语音格式，且真实音轨解密与音频检查均成功后，才在原位置显示同款“伪装语音”“真实语音”两张卡。打开默认选中伪装语音并自动播放；双轨中只有当前选中卡的背景加深，其余描边和控件沿用原样。点击卡片切换选择，播放键则明确播放该卡；切换总是从该轨零位置开始，并保留当前播放／暂停意图与倍速。进度点击／拖动也先选中该卡，准备中的 seek 在 prepared 后应用。
@@ -111,7 +119,8 @@ h6.onClick -> s0.a(View,chat,e9) -> bq/iq.T
 
 ## 验证
 
-- `check_voice_panel_native_apk.py --apk <样本>`：独立 Python DEX 解析器核验 APK 及三个 DEX 的 SHA-256、五个播放静态入口、两个菜单实例回调、菜单 API、Activity 和消息 getter，并交叉检查生产入口清单。
+- `check_voice_panel_native_apk.py`：交叉检查 8.0.78/3180 与 8.0.80/3220 生产入口清单、两版精确版本门和菜单 ABI；证据 JSON 保存官方样本指纹。提供对应 APK 时，`--apk <8.0.78样本>` 与 `--apk-8080 <8.0.80样本>` 会用独立 Python DEX 解析器复核样本及关键 DEX SHA-256、播放 Hook、菜单接口、消息字段 owner 和 Activity getter。
+- `test_voice_panel_8080.py`：编译并执行生产新版桥接，覆盖四个 8.0.80/3220 播放入口、真实 f9→q3→d8 字段继承、h4 菜单 API、o0/r0 回调时序、错配版本、部分安装重试与 Hook 清理；宿主仍为合成 JVM 夹具。
 - `test_voice_panel_runtime.py`：编译生产 runtime／音频检查器／真实消息模型、真实 KavaReflector 与 KavaRef、真实 modern XC_MethodHook／ModernXposedRuntime；fake chain 计数 proceed，验证五个播放入口结果类型、真实实例菜单 ABI、null ContextMenuInfo、复杂聊天图中 ps.c 直出消息、全局 Activity 为空仍使用业务绑定、原生清理先于下一帧显示、调度队列未执行时七入口同步安装、当前面板三轮 ON→OFF→ON、单次面板、消息参数、缺文件、打开失败、生命周期释放、昵称及租约。按原生 mq.d/ps 结构复现旧身份门槛失败，并保留 `q(g=false)` 仍播的反例；新增二十五个真实面板参数用例，覆盖同人跨群、企业群、群/私/自发顺序、异常回退、备注隔离与长 Unicode 昵称原文传递。
 - `test_voice_panel_contracts.py`：双向状态同步、精确五播放入口、同步菜单安装、参考图的轨道在上/时间在下结构、前后台及剩余进度帧门控、群昵称优先顺序、版本边界及十五个反向变体。
 - `test_voice_panel_geometry.py`：执行原文几何绘制、波浪相位、帧循环和可见性回调；验证已播放直线/剩余波浪分区、波形端点衔接、相位变化与固定播放标记、seek 边界、暂停仍动、后台/末端停止、生命周期注册清理及变体拒绝。检查固定宽轨道与下方两个等宽时间格、两列四行信息格与长昵称单行省略。JVM 绘制/帧/视图夹具仅记录命令及执行原文逻辑，不替代 Android vsync、Compose 重组或设备像素验收。
