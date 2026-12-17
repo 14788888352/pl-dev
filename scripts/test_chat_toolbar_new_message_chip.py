@@ -359,7 +359,10 @@ def main():
             selector = "chips = arrayOf(Chip(quoteId))"
             if original.count(selector) != 1:
                 raise AssertionError("Quote-only selector changed; review the mutation fixture")
-            selected_history = original.replace('val quoteId = named("bm2")', 'val historyId = named("bm4")\n        val quoteId = named("bm2")')
+            selected_history = original.replace(
+                'val quoteId = named(profile.quoteIdName)',
+                'val historyId = named("bm4")\n        val quoteId = named(profile.quoteIdName)',
+            )
             selected_history = selected_history.replace(selector, "chips = arrayOf(Chip(historyId), Chip(quoteId))")
             compile_and_run(work / "history-selected", java, libs, stdlib, selected_history, "history-native", "history translation writes")
             dependency = "if (contentId == 0 || inputId == 0 || quoteId == 0) return"
