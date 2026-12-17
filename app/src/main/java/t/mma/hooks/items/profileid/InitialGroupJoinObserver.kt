@@ -15,8 +15,15 @@ internal class InitialGroupJoinObserver {
     private var open = false
 
     @Synchronized fun start(loader: ClassLoader?, accept: (String, String, Set<String>) -> Unit) {
-        if (open || loader == null || WeChatApis.version()?.versionName() != "8.0.78" ||
-            WeChatApis.version()?.versionCode() != 3180L) return
+        if (open || loader == null) return
+        val version = WeChatApis.version()
+        val profile = ProfileGroupAbi.from(version?.versionName(), version?.versionCode() ?: 0L)
+        if (profile != ProfileGroupAbi.WX_8078) {
+            if (profile == ProfileGroupAbi.WX_8080) HLog.w(
+                "[Hchat:profile_group_info] ${ProfileGroupAbi.evidence(profile)}；建群响应字段未闭合，观察器保持关闭"
+            )
+            return
+        }
         try {
             val type = loader.loadClass("qn.o")
             val dispatch = type.declaredMethods.single { it.name == "doScene" && it.parameterCount == 2 }

@@ -53,6 +53,7 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
     private val scrollTitleSessions = WeakHashMap<View, Session>()
     private var restoringScrollTitles = false
     private val prefs = HomeSidePanelSettings.preferences(context.hostContext())
+    private var hostProfile: HomeSidePanelHostProfile? = null
     private val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == HomeSidePanelSettings.KEY_SHOW_PROFILE || key == HomeSidePanelSettings.KEY_ENABLE || key == HomeSidePanelSettings.KEY_SIGNATURE || key == HomeSidePanelSettings.KEY_SHORTCUTS) {
             postActive { sessions.values.toList().forEach { if (key == HomeSidePanelSettings.KEY_SHORTCUTS) it.refreshShortcuts(); it.refresh() } }
@@ -64,11 +65,25 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
     private val effectListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key?.startsWith("avatar_effect_") == true) postActive { sessions.values.toList().forEach { it.refreshEffect() } }
     }
-    fun install() {
-        if (!active.get()) return
+    fun install(): Boolean {
+        if (!active.get()) return false
+        val packageInfo = runCatching {
+            context.hostContext().packageManager.getPackageInfo(context.hostContext().packageName, 0)
+        }.getOrNull() ?: return false
+        val profile = HomeSidePanelHostProfile.from(packageInfo.versionName, packageInfo.versionCode.toLong())
+            ?: run {
+                HLog.w("[Hchat:HomeSidePanel] 未核实首页版本 ${packageInfo.versionName}/${packageInfo.versionCode}，停止安装")
+                return false
+            }
+        if (!verifyHomeAbi(profile)) {
+            HLog.w("[Hchat:HomeSidePanel] 首页 ABI 校验失败 ${profile.id}，停止安装")
+            return false
+        }
+        val launcher = KavaReflector.loadClass("com.tencent.mm.ui.LauncherUI", context.hostClassLoader())
+            ?: return false
+        hostProfile = profile
         effectPrefs.registerOnSharedPreferenceChangeListener(effectListener)
         prefs.registerOnSharedPreferenceChangeListener(listener)
-        val launcher = KavaReflector.loadClass("com.tencent.mm.ui.LauncherUI", context.hostClassLoader()) ?: return
         KavaReflector.findMethodRecursive(View::class.java, "setVisibility", Int::class.javaPrimitiveType!!)?.let { method ->
             hooks += HookRegistry.get().hook(method, object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
@@ -92,6 +107,17 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
             }
         }
         bootstrapHomepage(launcher)
+        return true
+    }
+
+    private fun verifyHomeAbi(profile: HomeSidePanelHostProfile): Boolean {
+        val loader = context.hostClassLoader()
+        val mainUi = KavaReflector.loadClass("com.tencent.mm.ui.conversation.MainUI", loader) ?: return false
+        val mainList = KavaReflector.findDeclaredField(mainUi, profile.mainUiListField) ?: return false
+        if (mainList.type.name != profile.mainUiListType) return false
+        val conversation = KavaReflector.loadClass("com.tencent.mm.ui.conversation.ConversationListView", loader) ?: return false
+        val adapter = KavaReflector.findDeclaredField(conversation, "n") ?: return false
+        return adapter.type.name == profile.conversationListAdapterType
     }
     private fun bootstrapHomepage(launcher: Class<*>) {
         // Both lifecycle trackers may be installed after the first resume/focus.
@@ -100,7 +126,7 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
         val bootstrap = object : Runnable {
             private var attempts = 0
             override fun run() {
-                if (!active.get() || sessions.isNotEmpty()) return
+                if (!active.get() || hostProfile == null || sessions.isNotEmpty()) return
                 attempts++
                 fun usable(activity: Activity): Boolean =
                     isLauncher(activity) && !activity.isFinishing && !activity.isDestroyed
@@ -127,24 +153,25 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
     }
 
     fun onActivityEvent(event: WeChatLifecycleApi.ActivityEvent) {
-        if (!active.get()) return
+        if (!active.get() || hostProfile == null) return
         if (event.isResume()) attach(event.activity)
         if (event.isDestroy()) detach(event.activity)
     }
 
     fun onChatPageChanged(event: WeChatChatPageApi.ChatPageEvent) {
+        if (!active.get() || hostProfile == null) return
         val activity = WeChatApis.currentActivity()?.currentActivity() ?: return
         postActive { sessions[activity]?.setChatVisible(event.isEnter()) }
     }
 
     fun attach(activity: Activity) {
-        if (!active.get() || !isLauncher(activity)) return
+        if (!active.get() || hostProfile == null || !isLauncher(activity)) return
         if (Looper.myLooper() == Looper.getMainLooper()) attachNow(activity)
         else postActive { attachNow(activity) }
     }
 
     private fun attachNow(activity: Activity) {
-        if (!active.get() || !isLauncher(activity) || activity.isFinishing || activity.isDestroyed) return
+        if (!active.get() || hostProfile == null || !isLauncher(activity) || activity.isFinishing || activity.isDestroyed) return
         sessions[activity]?.let {
             it.recoverFromResume()
             return
@@ -161,6 +188,7 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
 
     fun destroy() {
         if (!active.compareAndSet(true, false)) return
+        hostProfile = null
         effectPrefs.unregisterOnSharedPreferenceChangeListener(effectListener)
         prefs.unregisterOnSharedPreferenceChangeListener(listener)
         handler.removeCallbacksAndMessages(null)

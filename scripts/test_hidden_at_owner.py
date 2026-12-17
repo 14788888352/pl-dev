@@ -5,19 +5,21 @@ r = Path(__file__).resolve().parents[1]
 import os, shutil
 
 def kotlin_tools(root):
-    tool = next((p / '.toolchain' for p in (root, *root.parents) if (p / '.toolchain').is_dir()), None)
-    configured = os.environ.get('KOTLIN_LIB_DIR')
+    candidates = [root / '.toolchain', root.parent / '.toolchain']
+    tool = next((p for p in candidates if (p / 'folded-kotlin').exists() and any(p.glob('jdk-*/bin/java.exe'))), None)
+    configured = os.environ.get('KOTLIN_LIB_DIR') or os.environ.get('PL_KOTLIN_LIBS')
     if configured:
         lib = Path(configured)
+    elif tool and (tool / 'folded-kotlin').exists():
+        lib = tool / 'folded-kotlin'
     elif Path('/tmp/pl-kotlin-libs').is_dir():
         lib = Path('/tmp/pl-kotlin-libs')
-    elif tool:
-        lib = next((tool / 'gradle-home/wrapper/dists/gradle').glob('*/gradle-*/lib'))
     else:
         raise FileNotFoundError('Set KOTLIN_LIB_DIR to cached Kotlin compiler dependencies')
-    java = (str(Path(os.environ['JAVA_HOME']) / 'bin' / ('java.exe' if os.name == 'nt' else 'java'))
-            if os.environ.get('JAVA_HOME') else None)
-    java = java or (str(tool / 'jdk-21.0.13+9/bin' / ('java.exe' if os.name == 'nt' else 'java')) if tool else shutil.which('java'))
+    java = os.environ.get('JAVA')
+    if not java:
+        java_path = next(tool.glob('jdk-*/bin/java.exe'), None) if tool else None
+        java = str(java_path) if java_path else shutil.which('java')
     return java, lib, next(lib.glob('kotlin-stdlib-[0-9]*.jar'))
 
 fixtures = {
@@ -158,7 +160,9 @@ HchatStorage.allPrefs.toggle(true);val allReenabled=DexInstallScheduler.tickets.
 }
 '''
 }
-with tempfile.TemporaryDirectory() as td:
+_tmp_root = next((candidate / 'ct-tmp' for candidate in (r / '.toolchain', r.parent / '.toolchain') if (candidate / 'ct-tmp').exists()), r.parent / '.toolchain' / 'ct-tmp')
+_tmp_root.mkdir(parents=True, exist_ok=True)
+with tempfile.TemporaryDirectory(dir=_tmp_root) as td:
  p=Path(td)
  for name, text in fixtures.items(): (p/name).write_text(text,encoding='utf-8')
  src=r/'app/src/main/java/t/mma/hooks/items/hiddenat/HiddenAtFeature.kt'
@@ -168,6 +172,8 @@ with tempfile.TemporaryDirectory() as td:
           r/'app/src/main/java/t/mma/hooks/items/mentionall/MentionAllCommand.kt',
           r/'app/src/main/java/t/mma/hooks/items/mentionextension/MentionMemberDirectory.kt']
  java,lib,std=kotlin_tools(r)
- jar=p/'test.jar'
- subprocess.run([str(java),'-Xmx512m','-cp',str(lib/'*'),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-nowarn','-no-stdlib','-no-reflect','-classpath',str(std),'-d',str(jar),*map(str,sources),*map(str,p.glob('*.kt'))],check=True,timeout=120)
- subprocess.run([str(java),'-cp',os.pathsep.join((str(jar),str(std))),'t.mma.hooks.items.hiddenat.TestKt'],check=True,timeout=30)
+ classes=p/'classes'
+ classes.mkdir()
+ compiler_cp=os.pathsep.join(map(str,lib.glob('*.jar')))
+ subprocess.run([str(java),'-Xmx512m','-cp',compiler_cp,'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-nowarn','-no-stdlib','-no-reflect','-classpath',str(std),'-d',str(classes),*map(str,sources),*map(str,p.glob('*.kt'))],check=True,timeout=120)
+ subprocess.run([str(java),'-cp',os.pathsep.join((str(classes),str(std))),'t.mma.hooks.items.hiddenat.TestKt'],check=True,timeout=30)

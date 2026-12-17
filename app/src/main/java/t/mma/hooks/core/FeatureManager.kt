@@ -112,6 +112,7 @@ class FeatureManager {
         release("小程序视频Hook") { t.mma.hooks.items.miniprogramvideoad.SkipMiniProgramVideoAdsFeature.destroyProcessHooks() }
         release("小程序开屏Hook") { t.mma.hooks.items.miniprogramsplashad.SkipGlobalMiniProgramSplashAdsFeature.destroyProcessHooks() }
         release("Mars运行时") { t.mma.hooks.api.media.WeChatImageApi.closeMarsRuntime() }
+        release("联系人资料页共享Hook") { t.mma.hooks.api.contact.WeContactHeaderApi.resetRuntimeState() }
         release("剩余Hook") { HookRegistry.get().unhookAll() }
     }
     private fun safeName(feature: Feature): String {

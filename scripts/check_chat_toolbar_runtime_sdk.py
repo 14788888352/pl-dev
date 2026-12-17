@@ -52,7 +52,7 @@ object WeChatApis {fun runtime()=Runtime();fun currentActivity():Current?=null;f
 class Message {fun sender():Sender?=null};class Sender {fun sendText(t:String,s:String)=true}
 class Runtime {fun database():Database?=null};class Database {fun rawQuery(s:String,a:Array<String>):android.database.Cursor?=null}
 class Current {fun currentActivity():android.app.Activity?=null}
-class Version {fun versionName()="8.0.78"}
+class Version {fun versionName()="8.0.78";fun versionCode()=3180L}
 class Chat {fun currentTalker():String?=null}
 class Contact {fun contacts():Contacts?=null}
 class Contacts {fun getAvatarUrl(talker:String,high:Boolean):String?=null}

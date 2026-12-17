@@ -38,6 +38,7 @@ object WeContactHeaderApi {
     private const val CACHE_METHOD = "normal_profile_header_bind_v1"
     private val providers = CopyOnWriteArrayList<Provider>()
     @Volatile private var installed = false
+    private var bindHook: XC_MethodHook.Unhook? = null
     @Volatile private var currentActivity: WeakReference<Activity>? = null
     @Volatile private var currentHeader: WeakReference<View.OnLongClickListener>? = null
     @Volatile private var currentRoot: WeakReference<View>? = null
@@ -53,15 +54,32 @@ object WeContactHeaderApi {
             return false
         }
         return runCatching {
-            HookRegistry.get().hook(method, object : XC_MethodHook() {
+            val hook = HookRegistry.get().hook(method, object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     runCatching { bind(param.thisObject as? View.OnLongClickListener, param.args.firstOrNull() as? View) }
                         .onFailure { HLog.e("[$TAG] 注入资料页头部失败", it) }
                 }
             })
+            bindHook = hook
             installed = true
             true
         }.onFailure { HLog.e("[$TAG] 安装资料页头部 Hook 失败", it) }.getOrDefault(false)
+    }
+
+    /** Release singleton state after FeatureManager has torn down a host runtime. */
+    @Synchronized
+    fun resetRuntimeState() {
+        val hook = bindHook
+        bindHook = null
+        installed = false
+        providers.clear()
+        currentActivity = null
+        currentHeader = null
+        currentRoot = null
+        currentGroupId = null
+        currentMemberId = null
+        runCatching { HookRegistry.get().unhook(hook) }
+            .onFailure { HLog.e("[$TAG] 释放资料页头部 Hook 失败", it) }
     }
 
     fun addProvider(provider: Provider) { providers.addIfAbsent(provider) }

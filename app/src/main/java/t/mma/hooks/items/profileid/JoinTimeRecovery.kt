@@ -25,11 +25,28 @@ internal object JoinTimeRecovery {
     private var epoch = 0L
     private var account = ""
     private var enabled = false
+    private val unsupportedReported = HashSet<String>()
     fun open() = synchronized(lock) { enabled = true }
     fun accountKey(loader: ClassLoader?): String = try {
-        if (WeChatApis.version()?.versionName() != "8.0.78") "native-provider"
-        else if (loader == null) "" else static(loader, "b41.y1", "u") as? String ?: ""
+        val version = WeChatApis.version()
+        val profile = ProfileGroupAbi.from(version?.versionName(), version?.versionCode() ?: 0L)
+        when {
+            profile == ProfileGroupAbi.WX_8078 && loader != null -> static(loader, "b41.y1", "u") as? String ?: ""
+            profile == ProfileGroupAbi.WX_8080 -> {
+                reportUnsupported(profile)
+                ""
+            }
+            else -> "native-provider"
+        }
     } catch (_: Throwable) { "" }
+    private fun reportUnsupported(profile: ProfileGroupAbi) {
+        synchronized(lock) {
+            val key = "${profile.versionName}/${profile.versionCode}"
+            if (unsupportedReported.add(key)) HLog.w(
+                "[Hchat:profile_group_info] ${ProfileGroupAbi.evidence(profile)}；响应字段未闭合，保持只读补查关闭"
+            )
+        }
+    }
     private fun releaseIdleHook() {
         if (pending.isEmpty()) {
             val old = hook
@@ -55,9 +72,10 @@ internal object JoinTimeRecovery {
     }
     /** Called only by the existing background group worker, never a view callback. */
     fun read(loader: ClassLoader?, group: String): Map<String, Long> {
-        if (loader == null || !group.endsWith("@chatroom") ||
-            WeChatApis.version()?.versionName() != "8.0.78" ||
-            WeChatApis.version()?.versionCode() != 3180L) return emptyMap()
+        val version = WeChatApis.version()
+        val profile = ProfileGroupAbi.from(version?.versionName(), version?.versionCode() ?: 0L)
+        if (profile == ProfileGroupAbi.WX_8080) reportUnsupported(profile)
+        if (loader == null || !group.endsWith("@chatroom") || profile != ProfileGroupAbi.WX_8078) return emptyMap()
         try {
             val self = static(loader, "b41.y1", "u") as? String ?: return emptyMap()
             if (self.isBlank()) return emptyMap()
@@ -117,7 +135,7 @@ internal object JoinTimeRecovery {
         } catch (t: InterruptedException) {
             Thread.currentThread().interrupt()
         } catch (t: Throwable) {
-            HLog.e("[Hchat:profile_group_info] 进群时间只读补查失败 version=8.0.78", t)
+            HLog.e("[Hchat:profile_group_info] 进群时间只读补查失败 version=8.0.78/3180 owner=qn.w ctor=(String,int):void type=551 uri=/cgi-bin/micromsg-bin/getchatroommemberdetail", t)
         }
         synchronized(lock) { releaseIdleHook() }
         return emptyMap()
@@ -165,6 +183,7 @@ internal object JoinTimeRecovery {
         cache.clear()
         account = ""
         pending.entries.toList().forEach { cancel(it.key, it.value) }
+        unsupportedReported.clear()
         releaseIdleHook()
     }
 }

@@ -2,6 +2,7 @@ package t.mma.hooks.items.voicetotext
 
 import android.os.Handler
 import android.os.Looper
+import android.os.Build
 import android.view.View
 import android.net.ConnectivityManager
 import android.content.Context
@@ -17,6 +18,7 @@ import t.mma.ui.FeatureSettingsProvider
 import t.mma.ui.SimpleFeatureSettingsProvider
 import t.mma.utils.KavaReflector
 import java.lang.ref.WeakReference
+import java.lang.reflect.Modifier
 
 class VoiceToTextFeature : BaseFeature() {
     override fun featureId() = ID
@@ -51,7 +53,71 @@ class VoiceToTextFeature : BaseFeature() {
     }
 }
 
-/** 8.0.78 verified incoming voice row -> native TransformComponent queue. */
+private enum class VoiceToTextHostProfile(
+    val versionName: String,
+    val versionCode: Long,
+    val rowClassName: String,
+    val chatClassName: String,
+    val wrapperClassName: String,
+    val wrapperDataClassName: String,
+    val nativeClassName: String,
+    val baseClassName: String,
+    val componentClassName: String,
+    val componentApiClassName: String,
+    val convertedOwnerClassName: String,
+    val convertedMethodName: String,
+    val convertedTakesChat: Boolean,
+    val downloadedOwnerClassName: String,
+    val downloadedMethodName: String,
+    val sendMethodName: String?,
+    val sendFieldName: String?
+) {
+    WX_8078(
+        versionName = "8.0.78",
+        versionCode = 3180L,
+        rowClassName = "com.tencent.mm.ui.chatting.viewitems.bq",
+        chatClassName = "gk5.d",
+        wrapperClassName = "am5.d",
+        wrapperDataClassName = "hn5.a",
+        nativeClassName = "com.tencent.mm.storage.e9",
+        baseClassName = "im.c8",
+        componentClassName = "com.tencent.mm.ui.chatting.component.vo",
+        componentApiClassName = "ak5.l2",
+        convertedOwnerClassName = "com.tencent.mm.storage.e9",
+        convertedMethodName = "Z1",
+        convertedTakesChat = false,
+        downloadedOwnerClassName = "com.tencent.mm.ui.chatting.viewitems.nq",
+        downloadedMethodName = "o",
+        sendMethodName = "z0",
+        sendFieldName = null
+    ),
+    WX_8080(
+        versionName = "8.0.80",
+        versionCode = 3220L,
+        rowClassName = "com.tencent.mm.ui.chatting.viewitems.gq",
+        chatClassName = "wk5.d",
+        wrapperClassName = "qm5.d",
+        wrapperDataClassName = "xn5.a",
+        nativeClassName = "com.tencent.mm.storage.f9",
+        baseClassName = "lm.d8",
+        componentClassName = "com.tencent.mm.ui.chatting.component.gp",
+        componentApiClassName = "qk5.n2",
+        convertedOwnerClassName = "com.tencent.mm.ui.chatting.viewitems.sq",
+        convertedMethodName = "a",
+        convertedTakesChat = true,
+        downloadedOwnerClassName = "com.tencent.mm.ui.chatting.viewitems.sq",
+        downloadedMethodName = "p",
+        sendMethodName = null,
+        sendFieldName = "field_isSend"
+    );
+
+    companion object {
+        fun from(versionName: String, versionCode: Long): VoiceToTextHostProfile? =
+            entries.firstOrNull { it.versionName == versionName && it.versionCode == versionCode }
+    }
+}
+
+/** Verified 8.0.78/3180 and 8.0.80/3220 incoming voice rows -> native TransformComponent queues. */
 private class VoiceToTextRuntime(private val context: FeatureContext) {
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var closed = false
@@ -66,54 +132,109 @@ private class VoiceToTextRuntime(private val context: FeatureContext) {
     fun schedule() {
         if (!closed) installation.schedule { install() }
     }
-    private class Bridge(private val loader: ClassLoader) {
+    private class Bridge(private val loader: ClassLoader, val profile: VoiceToTextHostProfile) {
         private fun cls(name: String) = requireNotNull(KavaReflector.loadClass(name, loader)) { name }
-        val row = cls("com.tencent.mm.ui.chatting.viewitems.bq")
+        val row = cls(profile.rowClassName)
         val holder = cls("com.tencent.mm.ui.chatting.viewitems.h0")
-        val chat = cls("gk5.d")
-        val wrapper = cls("am5.d")
-        val native = cls("com.tencent.mm.storage.e9")
-        val base = cls("im.c8")
-        val component = cls("com.tencent.mm.ui.chatting.component.vo")
+        val chat = cls(profile.chatClassName)
+        val wrapper = cls(profile.wrapperClassName)
+        val native = cls(profile.nativeClassName)
+        val base = cls(profile.baseClassName)
+        val component = cls(profile.componentClassName)
         val binding = requireNotNull(KavaReflector.findMethod(row, "n", holder, chat, wrapper, String::class.java))
         val wrapperData = KavaReflector.findField(wrapper, "d")
-        val wrappedMessage = KavaReflector.findField(cls("hn5.a"), "b")
+        val wrappedMessage = KavaReflector.findField(cls(profile.wrapperDataClassName), "b")
         val root = KavaReflector.findField(holder, "convertView")
         val msgId = KavaReflector.findMethod(base, "getMsgId")
-        val send = KavaReflector.findMethod(base, "z0")
-        val converted = KavaReflector.findMethod(native, "Z1")
-        val downloaded = KavaReflector.findMethod(cls("com.tencent.mm.ui.chatting.viewitems.nq"), "o", native)
+        val direction = KavaReflector.findMethod(row, "O")
+        val send = profile.sendMethodName?.let { KavaReflector.findMethod(base, it) }
+        val sendField = profile.sendFieldName?.let { KavaReflector.findField(base, it) }
+        val converted = KavaReflector.findMethod(
+            cls(profile.convertedOwnerClassName), profile.convertedMethodName,
+            *if (profile.convertedTakesChat) arrayOf(native, chat) else emptyArray()
+        )
+        val downloaded = KavaReflector.findMethod(
+            cls(profile.downloadedOwnerClassName), profile.downloadedMethodName, native
+        )
         val manager = KavaReflector.findField(chat, "c")
         val getComponent = KavaReflector.findMethod(cls("com.tencent.mm.ui.chatting.manager.c"), "a", Class::class.java)
-        val api = cls("ak5.l2")
+        val api = cls(profile.componentApiClassName)
         val queued = KavaReflector.findMethod(component, "y0", java.lang.Long.TYPE)
-        val convert = KavaReflector.findMethod(component, "b", native, java.lang.Boolean.TYPE,
+        val convert = KavaReflector.findMethod(component, if (profile == VoiceToTextHostProfile.WX_8078) "b" else "w0", native, java.lang.Boolean.TYPE,
             Integer.TYPE, Integer.TYPE, Integer.TYPE)
         init {
-            require(listOf(wrapperData, wrappedMessage, root, msgId, send, converted,
-                downloaded, manager, getComponent, queued, convert).all { it != null }) {
-                "8.0.78 voice bridge member missing"
+            require(wrapperData != null && wrappedMessage != null && root != null && msgId != null &&
+                direction != null && converted != null && downloaded != null && manager != null &&
+                getComponent != null && queued != null && convert != null &&
+                ((send != null) xor (sendField != null))) { "${profile.versionName} voice bridge member missing" }
+            require(binding.returnType == Void.TYPE && !Modifier.isStatic(binding.modifiers)) {
+                "${profile.versionName} voice binding ABI changed: ${binding.toGenericString()}"
+            }
+            require(wrapperData.type == cls(profile.wrapperDataClassName) &&
+                wrappedMessage.type == native && root.type == View::class.java) {
+                "${profile.versionName} voice wrapper/holder field ABI changed"
+            }
+            require(direction.returnType == java.lang.Boolean.TYPE && !Modifier.isStatic(direction.modifiers)) {
+                "${profile.versionName} voice direction ABI changed: ${direction.toGenericString()}"
+            }
+            require(msgId.returnType == java.lang.Long.TYPE && !Modifier.isStatic(msgId.modifiers)) {
+                "${profile.versionName} voice message ID ABI changed: ${msgId.toGenericString()}"
+            }
+            if (send != null) {
+                require(send.returnType == Integer.TYPE && !Modifier.isStatic(send.modifiers)) {
+                    "${profile.versionName} voice send ABI changed: ${send.toGenericString()}"
+                }
+            }
+            if (sendField != null) {
+                require(sendField.type == Integer.TYPE && !Modifier.isStatic(sendField.modifiers)) {
+                    "${profile.versionName} voice send field ABI changed"
+                }
+            }
+            require(converted.returnType == java.lang.Boolean.TYPE &&
+                Modifier.isStatic(converted.modifiers) == profile.convertedTakesChat &&
+                downloaded.returnType == java.lang.Boolean.TYPE && Modifier.isStatic(downloaded.modifiers) &&
+                queued.returnType == java.lang.Boolean.TYPE && !Modifier.isStatic(queued.modifiers) &&
+                convert.returnType == Void.TYPE && !Modifier.isStatic(convert.modifiers)) {
+                "${profile.versionName} voice transform ABI changed"
             }
         }
+
+        fun isOutgoing(message: Any): Boolean =
+            if (send != null) {
+                (KavaReflector.invoke(send, message) as? Number)?.toInt() != 0
+            } else {
+                (KavaReflector.readField(sendField, message) as? Number)?.toInt() != 0
+            }
+
+        fun isConverted(message: Any, chat: Any): Boolean =
+            if (profile.convertedTakesChat) {
+                KavaReflector.invoke(converted, null, message, chat) == true
+            } else {
+                KavaReflector.invoke(converted, message) == true
+            }
+
+        fun isDownloaded(message: Any): Boolean = KavaReflector.invoke(downloaded, null, message) == true
     }
     @Synchronized private fun install(): Boolean {
         if (closed || unhook != null) return true
-        // Descriptors are tied to the supplied 8.0.78 evidence; do not guess other versions.
-        if (context.hostContext().packageManager.getPackageInfo("com.tencent.mm", 0).versionName != "8.0.78") return false
         return try {
-            val b = bridge ?: Bridge(context.hostClassLoader()).also { bridge = it }
+            val info = context.hostContext().packageManager.getPackageInfo("com.tencent.mm", 0)
+            @Suppress("DEPRECATION")
+            val versionCode = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
+            val profile = VoiceToTextHostProfile.from(info.versionName.orEmpty(), versionCode) ?: return false
+            val b = bridge ?: Bridge(context.hostClassLoader(), profile).also { bridge = it }
             unhook = HookRegistry.get().hook(b.binding, object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     if (closed || Looper.myLooper() != Looper.getMainLooper() || param.hasThrowable()) return
                     try {
+                        if (KavaReflector.invoke(b.direction, param.thisObject) as? Boolean != false) return
                         val root = KavaReflector.readField(b.root, param.args[0]) as? View ?: return
                         val data = KavaReflector.readField(b.wrapperData, param.args[2]) ?: return
                         val msg = KavaReflector.readField(b.wrappedMessage, data) ?: return
                         val id = (KavaReflector.invoke(b.msgId, msg) as? Number)?.toLong() ?: return
                         boundIds[root] = id
                         val chat = param.args[1] ?: return
-                        if ((KavaReflector.invoke(b.send, msg) as? Number)?.toInt() != 0 ||
-                            KavaReflector.invoke(b.converted, msg) == true || !gate.offer(id)) return
+                        if (b.isOutgoing(msg) || b.isConverted(msg, chat) || !gate.offer(id)) return
                         queue.addLast(Candidate(WeakReference(root), chat, msg, id))
                         if (!draining) { draining = true; main.postDelayed(drain, 350) }
                     } catch (error: Throwable) { report(error) }
@@ -133,8 +254,8 @@ private class VoiceToTextRuntime(private val context: FeatureContext) {
                     ?.activeNetworkInfo?.isConnected == true
                 if (root == null || !root.isAttachedToWindow || !root.isShown || !root.hasWindowFocus() ||
                     boundIds[root] != item.id || !online) { gate.release(item.id); return }
-                if (KavaReflector.invoke(b.converted, item.message) == true) return
-                if (KavaReflector.invoke(b.downloaded, null, item.message) != true) { gate.release(item.id); return }
+                if (b.isConverted(item.message, item.chat)) return
+                if (!b.isDownloaded(item.message)) { gate.release(item.id); return }
                 val manager = KavaReflector.readField(b.manager, item.chat) ?: run { gate.release(item.id); return }
                 val component = KavaReflector.invoke(b.getComponent, manager, b.api) ?: run { gate.release(item.id); return }
                 if (KavaReflector.invoke(b.queued, component, item.id) == true) return

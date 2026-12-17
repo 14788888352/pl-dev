@@ -4,9 +4,19 @@ Extracted methods and actual choice queue; not full Android linkage or device ac
 from pathlib import Path
 import subprocess
 import tempfile
+import os
+import shutil
 
 ROOT = Path(__file__).resolve().parents[1]
-LIBS = Path('/tmp/pl-kotlin-libs')
+_toolchain_candidates=[ROOT/'.toolchain',ROOT.parent/'.toolchain']
+TOOLCHAIN=next((p for p in _toolchain_candidates if (p/'folded-kotlin').exists()),ROOT.parent/'.toolchain')
+LIBS=Path(os.environ.get('PL_KOTLIN_LIBS','')) if os.environ.get('PL_KOTLIN_LIBS') else TOOLCHAIN/'folded-kotlin'
+JAVA=os.environ.get('JAVA') or shutil.which('java')
+if not JAVA and os.environ.get('JAVA_HOME'):
+    JAVA=str(Path(os.environ['JAVA_HOME'])/'bin'/('java.exe' if os.name=='nt' else 'java'))
+if not JAVA:
+    java_path=next((p for pattern in ('jdk-*/bin/java.exe','jdk-*/bin/java') for p in TOOLCHAIN.glob(pattern)),None)
+    JAVA=str(java_path) if java_path else 'java'
 SOURCE = ROOT / 'app/src/main/java/t/mma/hooks/items/emojiat/EmojiAtRuntime.kt'
 
 def method(source, marker):
@@ -23,7 +33,7 @@ def method(source, marker):
     raise AssertionError(marker)
 
 def main():
-    source = SOURCE.read_text()
+    source = SOURCE.read_text(encoding='utf-8')
     bodies = [method(source, marker) for marker in [
         '    fun install()', '    @Synchronized private fun stop()',
         '    fun destroy()' if '    @Synchronized fun destroy()' not in source else '    @Synchronized fun destroy()',
@@ -106,15 +116,19 @@ fun main(){
  println("EMOJI-CLEANUP-OK")
 }
 '''
-    with tempfile.TemporaryDirectory() as temp:
+    tmp_root = TOOLCHAIN / 'ct-tmp'
+    tmp_root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=tmp_root) as temp:
         p = Path(temp)
         (p/'Main.kt').write_text(code.replace('Executors.newSingleThreadExecutor() as java.util.concurrent.ThreadPoolExecutor', 'java.util.concurrent.ThreadPoolExecutor(1,1,1L,TimeUnit.SECONDS,java.util.concurrent.LinkedBlockingQueue<Runnable>())'))
         (p/'Application.kt').write_text('package android.app\nopen class Application {open fun registerActivityLifecycleCallbacks(l:Any){};open fun unregisterActivityLifecycleCallbacks(l:Any){}}'.replace('\n',chr(10)))
         (p/'Preferences.kt').write_text('package android.content\ninterface SharedPreferences {fun getBoolean(key:String,default:Boolean):Boolean;fun interface OnSharedPreferenceChangeListener {fun onSharedPreferenceChanged(p:SharedPreferences,key:String?)}}'.replace('\n',chr(10)))
         std=next(LIBS.glob('kotlin-stdlib-[0-9]*.jar'))
-        jar=p/'test.jar'
-        subprocess.run(['java','-Xmx256m','-cp',':'.join(map(str,LIBS.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-nowarn','-classpath',str(std),'-d',str(jar),*map(str,p.glob('*.kt')),str(ROOT/'app/src/main/java/t/mma/hooks/items/emojiat/EmojiAtChoiceQueue.kt')],check=True,timeout=120)
-        subprocess.run(['java','-cp',f'{jar}:{std}','t.mma.hooks.items.emojiat.MainKt'],check=True,timeout=30)
+        classes=p/'classes'
+        classes.mkdir()
+        compiler_cp=os.pathsep.join(map(str,LIBS.glob('*.jar')))
+        subprocess.run([JAVA,'-Xmx256m','-cp',compiler_cp,'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-nowarn','-classpath',str(std),'-d',str(classes),*map(str,p.glob('*.kt')),str(ROOT/'app/src/main/java/t/mma/hooks/items/emojiat/EmojiAtChoiceQueue.kt')],check=True,timeout=120)
+        subprocess.run([JAVA,'-cp',os.pathsep.join((str(classes),str(std))),'t.mma.hooks.items.emojiat.MainKt'],check=True,timeout=30)
 
 if __name__=='__main__':
     main()

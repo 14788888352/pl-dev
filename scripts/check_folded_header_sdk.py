@@ -15,7 +15,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE_DIR = ROOT / 'app/src/main/java/t/mma/hooks/items/foldedheader'
-SOURCES = [SOURCE_DIR / f'FoldedHeader{name}.kt' for name in ('Geometry', 'Runtime', 'Feature')]
+SOURCES = [SOURCE_DIR / f'FoldedHeader{name}.kt' for name in ('Geometry', 'Runtime', 'Feature', 'HostProfile')]
 
 
 def toolchain():

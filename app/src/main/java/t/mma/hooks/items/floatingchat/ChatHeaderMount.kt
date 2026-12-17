@@ -413,7 +413,9 @@ internal class HeaderRuntime(private val context: FeatureContext) {
             val id = resourceId(layout, name)
             return if (id != 0) layout.findViewById<View>(id) else null
         }
-        val titleId = resourceId(layout, "obn")
+        // 8.0.78/8.0.80 use the verified profile; other known versions retain
+        // the pre-profile legacy path and are never treated as capsule hosts.
+        val titleId = resourceId(layout, capsule.verifiedProfile()?.titleIdName ?: "obn")
         val group = header as? ViewGroup ?: return
         val nativeTitle = if (titleId != 0) header.findViewById<TextView>(titleId) else null
         if (named("bki")?.javaClass?.name != CHATTING_CONTENT_CLASS ||

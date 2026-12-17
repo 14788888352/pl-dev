@@ -8,6 +8,24 @@ import android.widget.FrameLayout
 import java.io.Closeable
 import kotlin.math.roundToInt
 
+internal enum class ChatToolbarHostProfile(
+    val versionName: String,
+    val versionCode: Long,
+    val layoutClass: String,
+    val contentIdName: String,
+    val inputIdName: String,
+    val quoteIdName: String,
+) {
+    WX_8078("8.0.78", 3180L, "com.tencent.mm.pluginsdk.ui.chat.ChattingUILayout", "bki", "ssr", "bm2"),
+    WX_8080("8.0.80", 3220L, "com.tencent.mm.pluginsdk.ui.chat.ChattingUILayout", "bki", "ssr", "bm2"),
+    ;
+
+    companion object {
+        fun from(versionName: String, versionCode: Long): ChatToolbarHostProfile? =
+            entries.firstOrNull { it.versionName == versionName && it.versionCode == versionCode }
+    }
+}
+
 /** Footer-owned quote positioning; native history/new-message hints remain entirely host-owned. */
 internal class ChatToolbarNewMessagePosition(
     private val footer: ViewGroup,
@@ -52,17 +70,17 @@ internal class ChatToolbarNewMessagePosition(
         val info = host.packageManager.getPackageInfo(host.packageName, 0)
         @Suppress("DEPRECATION")
         val versionCode = if (android.os.Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
-        if (info.versionName != "8.0.78" || versionCode != 3180L) return
+        val profile = ChatToolbarHostProfile.from(info.versionName.orEmpty(), versionCode) ?: return
         var root: View = footer
         var depth = 0
-        while (root.javaClass.name != "com.tencent.mm.pluginsdk.ui.chat.ChattingUILayout") {
+        while (root.javaClass.name != profile.layoutClass) {
             if (++depth > 24) return
             root = root.parent as? View ?: return
         }
         fun named(name: String): Int = root.resources.getIdentifier(name, "id", host.packageName)
-        val contentId = named("bki")
-        val inputId = named("ssr")
-        val quoteId = named("bm2")
+        val contentId = named(profile.contentIdName)
+        val inputId = named(profile.inputIdName)
+        val quoteId = named(profile.quoteIdName)
         if (contentId == 0 || inputId == 0 || quoteId == 0) return
         val parent = root.findViewById<View>(contentId) as? ViewGroup ?: return
         if (parent.javaClass.name != "com.tencent.mm.pluginsdk.ui.chat.ChattingContent" ||

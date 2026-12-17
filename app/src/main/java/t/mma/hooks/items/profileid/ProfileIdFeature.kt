@@ -109,6 +109,9 @@ class ProfileIdFeature : BaseFeature(), WeContactHeaderApi.Provider {
     override fun onFeatureInstall(context: FeatureContext) {
         // Preference owners initialize providers and own retry tickets above.
     }
+    override fun onFeatureDestroy(context: FeatureContext) {
+        destroyProcessHooks()
+    }
     override fun getHeaderText(activity: Activity): String? {
         val idPrefs = HchatStorage.preferences(activity, ProfileIdSettings.PREFS_NAME)
         if (!idPrefs.getBoolean(ProfileIdSettings.KEY_ENABLE, ProfileIdSettings.DEFAULT_ENABLE)) return null
@@ -139,6 +142,7 @@ class ProfileIdFeature : BaseFeature(), WeContactHeaderApi.Provider {
 
         @Volatile
         private var installed = false
+        private val processHooks = ArrayList<XC_MethodHook.Unhook>()
 
         private fun isIdEnabled(context: Context?): Boolean {
             if (context == null) return false
@@ -175,6 +179,19 @@ class ProfileIdFeature : BaseFeature(), WeContactHeaderApi.Provider {
             }
         }
 
+        @JvmStatic
+        fun destroyProcessHooks() {
+            synchronized(this) {
+                val hooks = processHooks.toList()
+                processHooks.clear()
+                installed = false
+                hooks.forEach { hook ->
+                    runCatching { HookRegistry.get().unhook(hook) }
+                        .onFailure { HLog.e("$TAG 释放资料页 Hook 失败", it) }
+                }
+            }
+        }
+
         private fun hookContactProfile(context: Context, classLoader: ClassLoader) {
             val clazz = KavaReflector.loadClass(CONTACT_INFO_UI, classLoader)
             if (clazz == null) {
@@ -198,10 +215,10 @@ class ProfileIdFeature : BaseFeature(), WeContactHeaderApi.Provider {
         }
 
         private fun hookChatroomPreferenceClick(clazz: Class<*>) {
-            methodsOf(clazz)
+                methodsOf(clazz)
                 .firstOrNull { it.name == "onPreferenceTreeClick" && it.parameterTypes.size >= 2 }
                 ?.let { method ->
-                    HookRegistry.get().hook(method, object : XC_MethodHook() {
+                    val hook = HookRegistry.get().hook(method, object : XC_MethodHook() {
                         override fun beforeHookedMethod(param: MethodHookParam) {
                             val activity = param.thisObject as? Activity ?: return
                             val preference = param.args.getOrNull(1) ?: return
@@ -211,6 +228,7 @@ class ProfileIdFeature : BaseFeature(), WeContactHeaderApi.Provider {
                             param.result = true
                         }
                     })
+                    processHooks += hook
                 }
                 ?: HLog.e("$TAG 未找到群聊资料页 Preference 点击方法")
         }
@@ -234,13 +252,14 @@ class ProfileIdFeature : BaseFeature(), WeContactHeaderApi.Provider {
                 HLog.e("$TAG 未找到 ${clazz.name}#$methodName")
                 return
             }
-            HookRegistry.get().hook(method, object : XC_MethodHook() {
+            val hook = HookRegistry.get().hook(method, object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     runCatching { block(param) }.onFailure {
                         HLog.e("$TAG 注入资料页 ID 失败: ${it.message}", it)
                     }
                 }
             })
+            processHooks += hook
         }
 
         private fun injectProfileId(context: Context, activity: Activity?, kind: ProfileKind, post: Boolean = true) {

@@ -5,6 +5,7 @@ import subprocess,tempfile
 r=Path(__file__).resolve().parents[1];libs=Path(os.environ.get('KOTLIN_LIB_DIR','/tmp/pl-kotlin-libs'))
 if not libs.is_dir(): libs=r.parent/'.toolchain'/'folded-kotlin'
 std=next(libs.glob('kotlin-stdlib-[0-9]*.jar'));java=os.environ.get('JAVA','java')
+test_tmp_root=Path(os.environ.get('HCHAT_TEST_TMPDIR',r.parent/'.toolchain'/'ct-tmp'));test_tmp_root.mkdir(parents=True,exist_ok=True)
 stubs={
 'Prefs.kt':"""package android.content
 interface SharedPreferences {fun getBoolean(k:String,d:Boolean):Boolean;fun getInt(k:String,d:Int):Int;fun registerOnSharedPreferenceChangeListener(l:OnSharedPreferenceChangeListener);fun unregisterOnSharedPreferenceChangeListener(l:OnSharedPreferenceChangeListener);fun interface OnSharedPreferenceChangeListener{fun onSharedPreferenceChanged(p:SharedPreferences,k:String?)}}
@@ -61,9 +62,11 @@ fun main(){
   println("PASS production step feature: exact 8.0.78/3180 and 8.0.80/3220 gates, mismatch rejection, lifecycle cleanup, retries and clamp semantics")
 }
 """}
-with tempfile.TemporaryDirectory() as td:
+with tempfile.TemporaryDirectory(prefix='hchat-step-multiplier-',dir=test_tmp_root) as td:
  p=Path(td)
  for n,s in stubs.items():(p/n).write_text(s,encoding='utf-8')
  sources=list(map(str,p.glob('*.kt')))+[str(r/'app/src/main/java/t/mma/hooks/core'/n) for n in ['PreferenceRuntimeOwner.kt','FeatureResourceScope.kt']]+[str(r/'app/src/main/java/t/mma/hooks/items/stepmultiplier/StepMultiplierFeature.kt')]
- subprocess.run([java,'-Xmx256m','-cp',os.pathsep.join(map(str,libs.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-nowarn','-no-stdlib','-no-reflect','-classpath',str(std),'-d',str(p/'test.jar')]+sources,check=True,timeout=60)
- subprocess.run([java,'-cp',os.pathsep.join((str(p/'test.jar'),str(std))),'t.mma.hooks.items.stepmultiplier.TestKt'],check=True,timeout=15)
+ output=p/'classes'
+ output.mkdir()
+ subprocess.run([java,'-Xmx256m','-cp',os.pathsep.join(map(str,libs.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-nowarn','-no-stdlib','-no-reflect','-classpath',str(std),'-d',str(output)]+sources,check=True,timeout=60)
+ subprocess.run([java,'-cp',os.pathsep.join((str(output),str(std))),'t.mma.hooks.items.stepmultiplier.TestKt'],check=True,timeout=15)

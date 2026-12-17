@@ -114,7 +114,41 @@ jobs:
           python3 -B scripts/test_release_mapping_compression.py --require-bash
           python3 scripts/test_folded_header_margin.py
           python3 scripts/check_folded_header_sdk.py
+          python3 scripts/test_contact_header_runtime_reset.py
+          python3 scripts/check_wechat_8080_compatibility_matrix.py
           python3 scripts/tests/config_backup/archive.py
+
+      - name: 回归微信双版本 ABI 与生命周期
+        env:
+          KOTLIN_LIB_DIR: /tmp/hchat-voice-regression
+          PL_KOTLIN_LIBS: /tmp/hchat-voice-regression
+          HCHAT_KOTLIN_LIBS: /tmp/hchat-voice-regression
+          HCHAT_TEST_TMPDIR: /tmp/hchat-test
+        run: |
+          set -euo pipefail
+          export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar"
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          export HCHAT_ANDROID_SDK="$ANDROID_JAR"
+          export JAVA="$JAVA_HOME/bin/java"
+          export HCHAT_JAVA="$JAVA"
+          python3 scripts/test_auto_merge.py
+          python3 scripts/test_auto_merge_80.py
+          python3 scripts/test_auto_merge_sdk.py
+          python3 scripts/test_groupbar_install_lifecycle.py
+          python3 scripts/test_step_multiplier_lifecycle.py
+          python3 scripts/test_voice_to_text.py
+          python3 scripts/check_secure_message_entry_sdk.py
+          python3 scripts/test_secure_message_owner.py
+          node scripts/test_appmsg_source_abi.cjs
+          python3 scripts/test_message_menu_native_container.py
+          python3 scripts/test_message_menu_grid_geometry.py
+          python3 scripts/check_message_menu_grid_sdk.py
+          python3 scripts/test_moments_card.py
+          python3 scripts/test_home_side_panel_8080.py
+          python3 scripts/test_hidden_at_owner.py
+          python3 scripts/test_emoji_at_native_passthrough.py
+          python3 scripts/test_emoji_at_choice_queue.py
+          python3 scripts/test_emoji_at_cleanup.py
 
       - name: 回归自动缓存关闭与真实媒体订阅
         env:
@@ -155,7 +189,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -e
+          set -euo pipefail
+          checkout_commit="$(git rev-parse HEAD)"
+          if [ "$checkout_commit" != "$GITHUB_SHA" ]; then
+            echo "检出提交与 Actions 触发提交不一致: ${checkout_commit} != ${GITHUB_SHA}"
+            exit 1
+          fi
 
           current_branch="${GITHUB_REF_NAME}"
           if [ "$current_branch" = "alt-entry" ]; then
@@ -270,11 +309,18 @@ jobs:
           set -euo pipefail
           sdk="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
           tools="$(find "$sdk/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
-          "$tools/apksigner" verify --verbose --print-certs "dist/${HCAT_APK_NAME}"
+          signer_report="$("$tools/apksigner" verify --verbose --print-certs "dist/${HCAT_APK_NAME}")"
+          printf '%s\n' "$signer_report"
+          grep -Eiq 'Signer #1 certificate SHA-256 digest: 436c05bbce582d365551a50c79217866c6b61b6e70956de1d71050c07de3909e' <<<"$signer_report"
           package_info="$("$tools/aapt" dump badging "dist/${HCAT_APK_NAME}" | sed -n '1p')"
           printf '%s\n' "$package_info"
           [[ "$package_info" == *"versionName='${HCAT_VERSION_NAME}'"* ]]
           [[ "$package_info" == *"versionCode='${HCAT_VERSION_CODE}'"* ]]
+          apk_entries="$(mktemp)"
+          unzip -Z1 "dist/${HCAT_APK_NAME}" > "$apk_entries"
+          grep -Eq '^lib/arm64-v8a/[^/]+\.so$' "$apk_entries"
+          grep -Eq '^lib/armeabi-v7a/[^/]+\.so$' "$apk_entries"
+          rm -f "$apk_entries"
           sha256sum "dist/${HCAT_APK_NAME}"
 
       - name: 发布单频道发行版
@@ -302,6 +348,14 @@ jobs:
             --notes-file "$notes_file" \
             --target "${GITHUB_SHA}" \
             --latest
+
+          git fetch origin "refs/tags/${tag}:refs/tags/${tag}"
+          tag_commit="$(git rev-parse "${tag}^{commit}")"
+          [[ "$tag_commit" == "$GITHUB_SHA" ]]
+          release_assets="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${tag}" --jq '[.assets[].name] | join("\n")')"
+          printf '%s\n' "$release_assets"
+          grep -Fxq "$HCAT_APK_NAME" <<<"$release_assets"
+          grep -Fxq "Hchat-release-mapping-${GITHUB_SHA}.txt.gz" <<<"$release_assets"
 
       - name: 上传 APK 产物
         continue-on-error: true

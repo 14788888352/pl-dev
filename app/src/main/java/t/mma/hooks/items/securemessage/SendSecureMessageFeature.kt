@@ -168,8 +168,14 @@ private class SendSecureMessageRuntime(
      */
     private fun installMediaEncodingHooks(): Boolean {
         if (mediaInstalled) return true
-        val version = WeChatApis.version()?.current()
-        if (version?.versionName != "8.0.78" || version.versionCode != 3180L) return true
+        val version = WeChatApis.version()?.current() ?: return false
+        if (version.versionName == "8.0.80" && version.versionCode == 3220L) {
+            val imageReady = installIndexedImageSourceHook("gd5.o37", "8.0.80/3220")
+            val videoReady = installVideoRequestSourceHook("gd5.a47", "8.0.80/3220")
+            mediaInstalled = imageReady && videoReady
+            return mediaInstalled
+        }
+        if (version.versionName != "8.0.78" || version.versionCode != 3180L) return false
         val loader = context.hostClassLoader()
         var complete = true
         val fields = mapOf("pc5.ot" to "i", "pc5.h37" to "t",
@@ -230,11 +236,81 @@ private class SendSecureMessageRuntime(
         return mediaInstalled
     }
 
+    /** 8.0.80 UploadMsgImg is gd5.o37; MsgSource is protobuf tag 10 (index 9). */
+    private fun installIndexedImageSourceHook(className: String, hostVersion: String): Boolean = runCatching {
+        val loader = context.hostClassLoader()
+        val imageClass = requireNotNull(KavaReflector.loadClass(className, loader)) { "未找到 $className" }
+        val owner = requireNotNull(KavaReflector.loadClass("com.tencent.mm.protobuf.e", loader)) {
+            "未找到 com.tencent.mm.protobuf.e"
+        }
+        check(owner.isAssignableFrom(imageClass)) { "$className 不是 PB3 消息" }
+        val getter = requireNotNull(
+            KavaReflector.findMethodRecursive(owner, "getString", Int::class.javaPrimitiveType!!)
+        )
+        val setter = requireNotNull(
+            KavaReflector.findMethodRecursive(owner, "set", Int::class.javaPrimitiveType!!, Any::class.java)
+        )
+        val targets = KavaReflector.declaredMethods(owner).filter {
+            (it.name == "computeSize" && it.parameterCount == 0 && it.returnType == Int::class.javaPrimitiveType) ||
+                (it.name == "writeFields" && it.parameterCount == 1 && it.returnType == Void.TYPE)
+        }
+        check(targets.size == 2) { "PB3 编码入口不完整: $className" }
+        targets.map { target ->
+            hookOnce(target, object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    val request = param.thisObject ?: return
+                    if (request.javaClass != imageClass || closed || !enabled()) return
+                    val source = KavaReflector.invoke(getter, request, 9) as? String
+                    if (SecureMessageSource.containsMarker(source)) return
+                    if (!KavaReflector.invokeSuccessfully(
+                            setter, request, 9, SecureMessageSource.addMarker(source)
+                        )
+                    ) {
+                        report("图片请求 MsgSource 不可写: $className[9]", null)
+                    }
+                }
+            })
+        }.all { it }
+    }.getOrElse {
+        report("图片安全消息 PB3 编码入口安装失败[$hostVersion]: $className", it)
+        false
+    }
+
+    /** 8.0.80 uploadvideo request gd5.a47 serializes MsgSource field t at tag 15. */
+    private fun installVideoRequestSourceHook(className: String, hostVersion: String): Boolean = runCatching {
+        val loader = context.hostClassLoader()
+        val owner = requireNotNull(KavaReflector.loadClass(className, loader)) { "未找到 $className" }
+        val field = requireNotNull(KavaReflector.findFieldRecursive(owner, "t")) { "未找到 $className.t" }
+        check(field.type == String::class.java) { "$className.t 不是 String" }
+        val target = KavaReflector.declaredMethods(owner).single {
+            it.name == "op" && it.returnType == Int::class.javaPrimitiveType &&
+                it.parameterTypes.contentEquals(arrayOf(Int::class.javaPrimitiveType, Array<Any>::class.java))
+        }
+        hookOnce(target, object : XC_MethodHook() {
+            override fun beforeHookedMethod(param: MethodHookParam) {
+                if (closed || !enabled()) return
+                val operation = param.args?.getOrNull(0) as? Int ?: return
+                if (operation != 0 && operation != 1) return
+                val request = param.thisObject ?: return
+                if (request.javaClass != owner) return
+                val source = KavaReflector.readField(field, request) as? String
+                if (SecureMessageSource.containsMarker(source)) return
+                if (!KavaReflector.writeField(field, request, SecureMessageSource.addMarker(source))) {
+                    report("视频请求 MsgSource 不可写: $className.t", null)
+                }
+            }
+        })
+    }.getOrElse {
+        report("视频安全消息编码入口安装失败[$hostVersion]: $className", it)
+        false
+    }
+
     /** Normal image preparation constructs n95.e instead of calling vu1.d1.a. */
     private fun installImageSourceHook(): Boolean {
         if (imageSourceInstalled) return true
         val version = WeChatApis.version()?.current() ?: return false
-        if (version.versionName != "8.0.78" || version.versionCode != 3180L) return true
+        if (version.versionName == "8.0.80" && version.versionCode == 3220L) return mediaInstalled
+        if (version.versionName != "8.0.78" || version.versionCode != 3180L) return false
         val loader = context.hostClassLoader()
         val ready = runCatching {
             val owner = requireNotNull(KavaReflector.loadClass("oa0.d", loader))
@@ -260,7 +336,8 @@ private class SendSecureMessageRuntime(
     private fun installVideoSourceHooks(): Boolean {
         if (videoSourceInstalled) return true
         val version = WeChatApis.version()?.current() ?: return false
-        if (version.versionName != "8.0.78" || version.versionCode != 3180L) return true
+        if (version.versionName == "8.0.80" && version.versionCode == 3220L) return mediaInstalled
+        if (version.versionName != "8.0.78" || version.versionCode != 3180L) return false
         val loader = context.hostClassLoader()
         val ready = runCatching {
             val videoInfo = requireNotNull(KavaReflector.loadClass("s61.v2", loader))
@@ -384,7 +461,7 @@ private class SendSecureMessageRuntime(
                         "不在已验证映射中"
                 )
             }
-            return true
+            return false
         }
         val hostVersion = version?.displayVersion() ?: "未知"
         val sourceReady = emojiSourceInstalled || installEmojiSourceHook(profile, hostVersion)
@@ -405,7 +482,7 @@ private class SendSecureMessageRuntime(
         candidates += findMethods(SECURE_CHECK_ANCHOR).filter(::isCheckMethod)
         if (candidates.isEmpty()) {
             report("自发表情安全检查兜底入口未定位到", null)
-            return true
+            return false
         }
         if (candidates.size == 1) {
             DexMethodCache.save(
@@ -453,8 +530,8 @@ private class SendSecureMessageRuntime(
         hostVersion: String
     ): Boolean = runCatching {
         val loader = context.hostClassLoader()
-        val messageClass = requireNotNull(KavaReflector.loadClass(EMOJI_MESSAGE_CLASS, loader)) {
-            "未找到 $EMOJI_MESSAGE_CLASS"
+        val messageClass = requireNotNull(KavaReflector.loadClass(profile.messageClass, loader)) {
+            "未找到 ${profile.messageClass}"
         }
         val owner = requireNotNull(KavaReflector.loadClass(profile.sourceOwner, loader)) {
             "未找到 ${profile.sourceOwner}"
@@ -501,6 +578,12 @@ private class SendSecureMessageRuntime(
         val dispatcher = requireNotNull(KavaReflector.loadClass(EMOJI_DISPATCHER_CLASS, loader)) {
             "未找到 $EMOJI_DISPATCHER_CLASS"
         }
+        val expectedRequestClass = profile.emojiRequestClass?.let {
+            requireNotNull(KavaReflector.loadClass(it, loader)) { "未找到 $it" }
+        }
+        val expectedItemClass = profile.emojiItemClass?.let {
+            requireNotNull(KavaReflector.loadClass(it, loader)) { "未找到 $it" }
+        }
         val target = requireNotNull(
             KavaReflector.findMethodRecursive(scene, EMOJI_DISPATCH_METHOD, network, dispatcher)
         ) {
@@ -514,8 +597,14 @@ private class SendSecureMessageRuntime(
                     val request = KavaReflector.readField(param.thisObject, EMOJI_SCENE_REQUEST_FIELD) ?: return
                     val wrapper = KavaReflector.readField(request, EMOJI_REQUEST_WRAPPER_FIELD) ?: return
                     val list = KavaReflector.readField(wrapper, EMOJI_REQUEST_LIST_FIELD) ?: return
+                    if (expectedRequestClass != null) check(list.javaClass == expectedRequestClass) {
+                        "表情请求类型不匹配: ${list.javaClass.name}，期望 ${expectedRequestClass.name}"
+                    }
                     val items = KavaReflector.readField(list, EMOJI_ITEMS_FIELD) as? java.util.List<*> ?: return
                     val item = items.firstOrNull() ?: return
+                    if (expectedItemClass != null) check(item.javaClass == expectedItemClass) {
+                        "表情请求项类型不匹配: ${item.javaClass.name}，期望 ${expectedItemClass.name}"
+                    }
                     val field = KavaReflector.findFieldRecursive(item.javaClass, EMOJI_SOURCE_FIELD)
                     val source = KavaReflector.readField(field, item) as? String
                     check(KavaReflector.writeField(field, item, SecureMessageSource.addMarker(source))) {
@@ -686,7 +775,6 @@ private class SendSecureMessageRuntime(
         const val VIDEO_COMPAT = 62
         const val MESSAGE_PACKAGE = "com.tencent.mm.storage."
         const val EMOJI_TYPE = 47
-        const val EMOJI_MESSAGE_CLASS = "com.tencent.mm.storage.e9"
         const val EMOJI_SOURCE_METHOD = "a"
         const val EMOJI_DISPATCH_METHOD = "doScene"
         const val EMOJI_NETWORK_CLASS = "com.tencent.mm.network.s"

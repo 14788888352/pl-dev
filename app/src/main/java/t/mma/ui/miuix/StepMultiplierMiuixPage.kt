@@ -45,7 +45,7 @@ internal fun StepMultiplierMiuixPage(context:Context,provider:FeatureSettingsPro
                 }
             }
             item {
-                Text("当前仅核查微信 8.0.78。修改在微信下次创建步数上报请求时生效，不会立即改写已同步的排行榜；实际同步结果以微信为准。",
+                Text("当前核查微信 8.0.78 / 3180、8.0.80 / 3220。修改在微信下次创建步数上报请求时生效，不会立即改写已同步的排行榜；实际同步结果以微信为准。",
                     color=MiuixTheme.colorScheme.onSurfaceVariantSummary,modifier=Modifier.padding(24.dp))
             }
         }

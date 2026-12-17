@@ -12,12 +12,13 @@ import android.view.ViewGroup
 import de.robv.android.xposed.XC_MethodHook
 import t.mma.event.Events
 import t.mma.hooks.core.*
+import t.mma.hooks.api.runtime.WeChatVersionApi
 import t.mma.hooks.items.antirecall.DynamicRecallGradient
 import t.mma.preferences.HchatStorage
 import t.mma.ui.FeatureSettingsProvider
 import t.mma.ui.SimpleFeatureSettingsProvider
+import t.mma.utils.KavaReflector
 import java.lang.ref.WeakReference
-import java.lang.reflect.Modifier
 import java.util.WeakHashMap
 
 class MomentsCardFeature : BaseFeature() {
@@ -54,7 +55,12 @@ class MomentsCardFeature : BaseFeature() {
                 resources.register {
                     try { runtime.close() } finally { current.compareAndSet(runtime, null) }
                 }
-                runtime.install()
+                if (!runtime.install()) {
+                    logError(
+                        "朋友圈卡片模式未完整安装，将在 DexReady 时重试",
+                        IllegalStateException("one or more confirmed MomentsCard targets are still missing")
+                    )
+                }
             },
             onError = { logError("朋友圈卡片启停失败", it) }, restartOnChange = true
         )
@@ -66,7 +72,34 @@ class MomentsCardFeature : BaseFeature() {
     companion object { const val ID = "moments_card_mode" }
 }
 
-/** 8078 evidence: BaseTimeLineItem.t/n and fk4.m2.h. No generic View/scroll hooks. */
+internal data class MomentsCardHostProfile(
+    val versionName: String,
+    val versionCode: Long,
+    val legacyMediaClass: String,
+    val legacyAuxiliaryClass: String,
+    val improveTargetClass: String,
+    val improveDispatchOwner: String,
+    val improveHolderClass: String,
+    val improveItemClass: String
+) {
+    companion object {
+        fun resolve(versionName: String?, versionCode: Long): MomentsCardHostProfile? = when {
+            versionName == "8.0.78" && versionCode == 3180L -> MomentsCardHostProfile(
+                versionName, versionCode,
+                "com.tencent.mm.plugin.sns.ui.et", "com.tencent.mm.plugin.sns.ui.rt",
+                "fk4.m2", "fk4.m2", "vv5.s0", "lk4.b"
+            )
+            versionName == "8.0.80" && versionCode == 3220L -> MomentsCardHostProfile(
+                versionName, versionCode,
+                "com.tencent.mm.plugin.sns.ui.bu", "com.tencent.mm.plugin.sns.ui.ou",
+                "yk4.o2", "yk4.f2", "qw5.s0", "el4.b"
+            )
+            else -> null
+        }
+    }
+}
+
+/** Hooks only the DEX-confirmed legacy and Improve row bindings for supported builds. */
 internal class MomentsCardRuntime(
     private val context: FeatureContext,
     private val border: Boolean,
@@ -111,72 +144,180 @@ internal class MomentsCardRuntime(
         }
     }
     @Volatile private var closed = false
+    private var hostProfileResolved = false
+    private var resolvedProfile: MomentsCardHostProfile? = null
+    private var hostVersionSummary = "unknown"
+    private val reportedInstallFailures = mutableSetOf<String>()
     private var legacyCreateInstalled = false
-    private var legacyInstalled = false
+    private var legacyBindInstalled = false
     private var improveInstalled = false
 
-    @Synchronized fun install() {
-        if (closed) return
+    @Synchronized fun install(): Boolean {
+        if (closed) return false
         val loader = context.loadPackageParam().classLoader
-        if (!legacyInstalled) runCatching {
-            val cls = loader.loadClass(LEGACY)
-            val holder = loader.loadClass(HOLDER)
-            val rootField = holder.getDeclaredField("h").apply {
-                check(type == View::class.java); isAccessible = true
+        val profile = resolveHostProfile(loader) ?: return false
+        if (!legacyCreateInstalled || !legacyBindInstalled) installLegacy(loader, profile)
+        if (!improveInstalled) installImprove(loader, profile)
+        val complete = legacyCreateInstalled && legacyBindInstalled && improveInstalled
+        if (!complete) {
+            reportInstallFailure(
+                "incomplete-hook-set",
+                IllegalStateException(
+                    "confirmed target set incomplete: legacyCreate=$legacyCreateInstalled " +
+                        "legacyBind=$legacyBindInstalled improve=$improveInstalled"
+                )
+            )
+        }
+        return complete
+    }
+
+    private fun resolveHostProfile(loader: ClassLoader): MomentsCardHostProfile? {
+        if (hostProfileResolved) return resolvedProfile
+        val info = runCatching { WeChatVersionApi.build(context.hostContext(), loader) }
+            .onFailure { reportInstallFailure("version", it) }
+            .getOrNull() ?: return null
+        hostVersionSummary = "${info.versionName}/code=${info.versionCode}"
+        hostProfileResolved = true
+        return MomentsCardHostProfile.resolve(info.versionName, info.versionCode).also { profile ->
+            resolvedProfile = profile
+            if (profile == null) {
+                reportInstallFailure(
+                    "unsupported-version",
+                    IllegalStateException("unsupported exact version pair $hostVersionSummary")
+                )
             }
-            val create = cls.declaredMethods.single {
-                it.name == "t" && it.returnType == View::class.java &&
-                    it.parameterTypes.map { p -> p.name } == listOf(
-                        "android.app.Activity", HOLDER, "int",
-                        "com.tencent.mm.plugin.sns.ui.et", "com.tencent.mm.plugin.sns.storage.SnsInfo"
+        }
+    }
+
+    private fun installLegacy(loader: ClassLoader, profile: MomentsCardHostProfile) {
+        try {
+            val owner = requireHostClass(loader, LEGACY, "legacy-owner")
+            val holder = requireHostClass(loader, HOLDER, "legacy-holder")
+            val media = requireHostClass(loader, profile.legacyMediaClass, "legacy-media")
+            val auxiliary = requireHostClass(loader, profile.legacyAuxiliaryClass, "legacy-auxiliary")
+            val snsInfo = requireHostClass(loader, SNS_INFO, "legacy-sns-info")
+            val timeLineObject = requireHostClass(loader, TIMELINE_OBJECT, "legacy-timeline-object")
+            val rootField = KavaReflector.findDeclaredField(holder, "h")
+                ?.takeIf { it.type == View::class.java }
+                ?: throw NoSuchFieldException("$HOLDER.h: android.view.View")
+            val create = KavaReflector.declaredMethods(owner).singleOrNull { method ->
+                method.declaringClass == owner && method.name == "t" &&
+                    method.returnType == View::class.java && !KavaReflector.isStatic(method) &&
+                    !KavaReflector.isAbstract(method) && method.parameterTypes.toList() == listOf(
+                        android.app.Activity::class.java, holder, Integer.TYPE, media, snsInfo
                     )
-            }
-            val bind = cls.declaredMethods.single {
-                it.name == "n" && !Modifier.isAbstract(it.modifiers) &&
-                    it.returnType == Void.TYPE && it.parameterTypes.map { p -> p.name } == listOf(
-                        HOLDER, "int", "com.tencent.mm.plugin.sns.storage.SnsInfo",
-                        "com.tencent.mm.protocal.protobuf.TimeLineObject", "int",
-                        "com.tencent.mm.plugin.sns.ui.et", "com.tencent.mm.plugin.sns.ui.rt"
+            } ?: throw NoSuchMethodException(
+                "$LEGACY.t(Activity,$HOLDER,int,${profile.legacyMediaClass},$SNS_INFO):View"
+            )
+            val bind = KavaReflector.declaredMethods(owner).singleOrNull { method ->
+                method.declaringClass == owner && method.name == "n" &&
+                    method.returnType == Void.TYPE && !KavaReflector.isStatic(method) &&
+                    !KavaReflector.isAbstract(method) && method.parameterTypes.toList() == listOf(
+                        holder, Integer.TYPE, snsInfo, timeLineObject, Integer.TYPE, media, auxiliary
                     )
-            }
-            // Creation is needed for first bind; subsequent binds reuse the same drawable.
+            } ?: throw NoSuchMethodException(
+                "$LEGACY.n($HOLDER,int,$SNS_INFO,$TIMELINE_OBJECT,int,${profile.legacyMediaClass},${profile.legacyAuxiliaryClass}):void"
+            )
             if (!legacyCreateInstalled) {
-                check(hooks.hook(create, object : XC_MethodHook() {
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    if (!closed && !param.hasThrowable()) (param.result as? View)?.let { style(it) }
+                val createHandle = hooks.hook(create, object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        if (!closed && !param.hasThrowable()) (param.result as? View)?.let { style(it) }
+                    }
+                })
+                if (createHandle == null) {
+                    reportInstallFailure(
+                        "legacy-create-hook",
+                        IllegalStateException("OwnedHooks.hook returned null for ${create.toGenericString()}")
+                    )
+                } else {
+                    legacyCreateInstalled = true
                 }
-            }) != null)
-                legacyCreateInstalled = true
             }
-            check(hooks.hook(bind, object : XC_MethodHook() {
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    if (closed || param.hasThrowable()) return
-                    runCatching { (rootField.get(param.args[0]) as? View)?.let { style(it) } }
-                        .onFailure(report)
+            if (!legacyBindInstalled) {
+                val bindHandle = hooks.hook(bind, object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        if (closed || param.hasThrowable()) return
+                        runCatching {
+                            (KavaReflector.readField(rootField, param.args[0]) as? View)?.let { style(it) }
+                        }.onFailure(report)
+                    }
+                })
+                if (bindHandle == null) {
+                    reportInstallFailure(
+                        "legacy-bind-hook",
+                        IllegalStateException("OwnedHooks.hook returned null for ${bind.toGenericString()}")
+                    )
+                } else {
+                    legacyBindInstalled = true
                 }
-            }) != null)
-            legacyInstalled = true
-        }.onFailure(report)
-        if (!improveInstalled) runCatching {
-            val cls = loader.loadClass("fk4.m2")
-            check(ViewGroup::class.java.isAssignableFrom(cls))
-            val divider = cls.getMethod("getDivider").apply { check(returnType == View::class.java) }
-            val bind = cls.getDeclaredMethod(
-                "h", loader.loadClass("vv5.s0"), loader.loadClass("lk4.b"), Integer.TYPE
-            ).apply { check(returnType == java.lang.Boolean.TYPE) }
-            check(hooks.hook(bind, object : XC_MethodHook() {
+            }
+        } catch (error: Throwable) {
+            reportInstallFailure("legacy-resolve", error)
+        }
+    }
+
+    private fun installImprove(loader: ClassLoader, profile: MomentsCardHostProfile) {
+        try {
+            val target = requireHostClass(loader, profile.improveTargetClass, "improve-target")
+            check(ViewGroup::class.java.isAssignableFrom(target)) {
+                "${profile.improveTargetClass} is not a ViewGroup subclass"
+            }
+            val dispatchOwner = requireHostClass(loader, profile.improveDispatchOwner, "improve-dispatch-owner")
+            check(target.isAssignableFrom(dispatchOwner) && ViewGroup::class.java.isAssignableFrom(dispatchOwner)) {
+                "${profile.improveDispatchOwner} is outside ViewGroup target ${profile.improveTargetClass}"
+            }
+            val holder = requireHostClass(loader, profile.improveHolderClass, "improve-holder")
+            val item = requireHostClass(loader, profile.improveItemClass, "improve-item")
+            val divider = KavaReflector.findMethod(target, "getDivider")
+                ?.takeIf {
+                    it.returnType == View::class.java && !KavaReflector.isStatic(it) &&
+                        !KavaReflector.isAbstract(it) && it.declaringClass.isAssignableFrom(target)
+                }
+                ?: throw NoSuchMethodException(
+                    "${profile.improveTargetClass}.getDivider():View (including inherited public method)"
+                )
+            val bind = KavaReflector.declaredMethods(dispatchOwner).singleOrNull { method ->
+                method.declaringClass == dispatchOwner && method.name == "h" &&
+                    method.returnType == java.lang.Boolean.TYPE && !KavaReflector.isStatic(method) &&
+                    !KavaReflector.isAbstract(method) && method.parameterTypes.toList() == listOf(
+                        holder, item, Integer.TYPE
+                    )
+            } ?: throw NoSuchMethodException(
+                "${profile.improveDispatchOwner}.h(${profile.improveHolderClass},${profile.improveItemClass},int):boolean"
+            )
+            val bindHandle = hooks.hook(bind, object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
-                    // h() returns isItemChanged, not bind success (8078 m2.p/h).
-                    // Unchanged/payload binds still need styling after settings are enabled.
                     if (closed || param.hasThrowable()) return
+                    val view = param.thisObject as? ViewGroup ?: return
+                    if (!target.isInstance(view) || !dispatchOwner.isInstance(view)) return
                     runCatching {
-                        val view = param.thisObject as View
-                        style(view, divider.invoke(view) as? View)
+                        val dividerView = KavaReflector.invokeOrThrow(divider, view) as? View
+                        style(view, dividerView)
                     }.onFailure(report)
                 }
-            }) != null)
-            improveInstalled = true
-        }.onFailure(report)
+            })
+            if (bindHandle == null) {
+                reportInstallFailure(
+                    "improve-hook",
+                    IllegalStateException("OwnedHooks.hook returned null for ${bind.toGenericString()}")
+                )
+            } else {
+                improveInstalled = true
+            }
+        } catch (error: Throwable) {
+            reportInstallFailure("improve-resolve", error)
+        }
+    }
+
+    private fun requireHostClass(loader: ClassLoader, className: String, stage: String): Class<*> =
+        KavaReflector.loadClass(className, loader)
+            ?: throw ClassNotFoundException("$stage class $className missing for $hostVersionSummary")
+
+    private fun reportInstallFailure(stage: String, error: Throwable) {
+        if (!reportedInstallFailures.add(stage)) return
+        runCatching {
+            report(IllegalStateException("朋友圈卡片模式安装失败: version=$hostVersionSummary stage=$stage", error))
+        }
     }
 
     private fun style(view: View, divider: View? = null) {
@@ -286,6 +427,8 @@ internal class MomentsCardRuntime(
     companion object {
         private const val LEGACY = "com.tencent.mm.plugin.sns.ui.item.BaseTimeLineItem"
         private const val HOLDER = "com.tencent.mm.plugin.sns.ui.item.BaseTimeLineItem\$BaseViewHolder"
+        private const val SNS_INFO = "com.tencent.mm.plugin.sns.storage.SnsInfo"
+        private const val TIMELINE_OBJECT = "com.tencent.mm.protocal.protobuf.TimeLineObject"
         private const val MAX_VIEWS = 192
     }
 }

@@ -1,17 +1,47 @@
 """Run production auto-merge runtime/owner with explicit JVM host fixtures; no APK/device."""
 from pathlib import Path
+import os
 import subprocess, tempfile
 repo = Path(__file__).resolve().parents[1]
 base = repo / 'app/src/main/java/t/mma'
-libs = Path('/tmp/pl-kotlin-libs')
-stdlib = next(libs.glob('kotlin-stdlib-[0-9]*.jar'))
+
+
+def first_existing(*paths):
+    for path in paths:
+        if path and path.exists():
+            return path
+    return None
+
+
+workspace = repo
+repo_parent = repo.parent
+_toolchain_candidates = [repo / '.toolchain', repo_parent / '.toolchain']
+toolchain = next((candidate for candidate in _toolchain_candidates if (candidate / 'folded-kotlin').exists() and any(candidate.glob('jdk-*/bin/java.exe'))), repo_parent / '.toolchain')
+libs = Path(os.environ.get('KOTLIN_LIB_DIR', '')) if os.environ.get('KOTLIN_LIB_DIR') else None
+libs = libs or first_existing(toolchain / 'folded-kotlin', Path('/tmp/pl-kotlin-libs'))
+if libs is None:
+    raise SystemExit('KOTLIN_LIB_DIR 未设置，且未找到工作区 .toolchain/folded-kotlin')
+stdlib_candidates = sorted(libs.glob('kotlin-stdlib-[0-9]*.jar'))
+if not stdlib_candidates:
+    raise SystemExit(f'未找到 Kotlin stdlib: {libs}')
+stdlib = stdlib_candidates[0]
+
+jdk_home = Path(os.environ['JAVA_HOME']) if os.environ.get('JAVA_HOME') else first_existing(
+    *sorted(toolchain.glob('jdk*')),
+)
+java = None
+if jdk_home:
+    java = first_existing(jdk_home / 'bin' / 'java.exe', jdk_home / 'bin' / 'java')
+java = java or Path(os.environ['JAVA_BIN']) if os.environ.get('JAVA_BIN') else java
+java = str(java or 'java')
+pathsep = os.pathsep
 # Registration contracts supplement (not replace) the runtime behavior checks below.
-assert '.register(AutoMergeFeature())' in (base/'hooks/core/FeatureRegistry.kt').read_text()
-ui = (base/'ui/miuix/MiuixSettingsPagePart02.kt').read_text()
+assert '.register(AutoMergeFeature())' in (base/'hooks/core/FeatureRegistry.kt').read_text(encoding='utf-8')
+ui = (base/'ui/miuix/MiuixSettingsPagePart02.kt').read_text(encoding='utf-8')
 assert '                AutoMergeFeature.ID,' in ui and 'AutoMergeFeature.ID -> listOf(' in ui
-assert 'AutoMergeFeature.ID -> AutoMergeMiuixPage(context, provider, onBack)' in (base/'ui/miuix/MiuixSettingsPagePart03.kt').read_text()
-assert '"auto_merge" to Toggle("Hchat_auto_merge_config", "auto_merge_enable")' in (base/'ui/FeatureToggleRegistry.kt').read_text()
-provider = (base/'hooks/items/automerge/AutoMergeSettingsProvider.kt').read_text()
+assert 'AutoMergeFeature.ID -> AutoMergeMiuixPage(context, provider, onBack)' in (base/'ui/miuix/MiuixSettingsPagePart03.kt').read_text(encoding='utf-8')
+assert '"auto_merge" to Toggle("Hchat_auto_merge_config", "auto_merge_enable")' in (base/'ui/FeatureToggleRegistry.kt').read_text(encoding='utf-8')
+provider = (base/'hooks/items/automerge/AutoMergeSettingsProvider.kt').read_text(encoding='utf-8')
 assert 'CATEGORY_PRACTICAL,\n    true' in provider
 sources = {
 'Context.kt': '''package android.content
@@ -40,7 +70,7 @@ class Prefs:SharedPreferences {
 }
 ''',
 'Pm.kt': '''package android.content.pm
-class PackageInfo {var versionName:String?="8.0.78"}
+class PackageInfo {var versionName:String?="8.0.78";var versionCode=3180}
 class PackageManager {val info=PackageInfo();fun getPackageInfo(n:String,f:Int)=info}
 ''',
 'Activity.kt': '''package android.app
@@ -176,18 +206,24 @@ fun main() {
  prefs.set(false);check(hooks.hooks.isEmpty());select(1,1,1);check(!album.i2)
  repeat(20){prefs.set(true);check(hooks.hooks.size==2);prefs.set(false);check(hooks.hooks.isEmpty())}
  prefs.set(true);feature.stop(ctx);check(hooks.hooks.isEmpty() && prefs.listeners.isEmpty())
- ctx.host.packageManager.info.versionName="8.0.77"
- val unsupported=AutoMergeFeature();unsupported.start(ctx);check(hooks.hooks.isEmpty());unsupported.stop(ctx)
- check(t.mma.utils.HLog.errors.size==1)
+  ctx.host.packageManager.info.versionName="8.0.77"
+  val unsupported=AutoMergeFeature();unsupported.start(ctx);check(hooks.hooks.isEmpty());unsupported.stop(ctx)
+  ctx.host.packageManager.info.versionName="8.0.78";ctx.host.packageManager.info.versionCode=3220
+  val wrongCode=AutoMergeFeature();wrongCode.start(ctx);check(hooks.hooks.isEmpty());wrongCode.stop(ctx)
+  check(t.mma.utils.HLog.errors.size==2)
  println("PASS production runtime: media threshold 1/2/3/4, 2-photo+1-video, 1-photo+2-video, pure video, unknown types, selected preview paths, native sending state, idempotence, manual uncheck, business/visibility/thread/destroy guards, default-off, 20 enable/disable cycles, destroy cleanup and unverified version rejection")
 }
 '''
 }
 production = list((base/'hooks/items/automerge').glob('*.kt')) + [base/'hooks/core'/n for n in ['PreferenceRuntimeOwner.kt','FeatureResourceScope.kt']]
-with tempfile.TemporaryDirectory() as td:
+test_tmp_root = Path(os.environ.get('HCHAT_TEST_TMPDIR', toolchain / 'ct-tmp'))
+test_tmp_root.mkdir(parents=True, exist_ok=True)
+with tempfile.TemporaryDirectory(dir=test_tmp_root) as td:
     p = Path(td)
     for name, text in sources.items(): (p/name).write_text(text)
-    jar = p/'test.jar'
-    subprocess.run(['java','-Xmx384m','-cp',':'.join(map(str,libs.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-classpath',str(stdlib),'-d',str(jar),*map(str,p.glob('*.kt')),*map(str,production)],check=True,timeout=60)
-    subprocess.run(['java','-cp',f'{jar}:{stdlib}','t.mma.hooks.items.automerge.MainKt'],check=True,timeout=20)
+    classes = p/'classes'
+    classes.mkdir()
+    compiler_cp = pathsep.join(map(str, libs.glob('*.jar')))
+    subprocess.run([java,'-Xmx384m','-cp',compiler_cp,'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-classpath',str(stdlib),'-d',str(classes),*map(str,p.glob('*.kt')),*map(str,production)],check=True,timeout=60)
+    subprocess.run([java,'-cp',pathsep.join((str(classes),str(stdlib))),'t.mma.hooks.items.automerge.MainKt'],check=True,timeout=20)
 print('PASS registration, chat/new feature provider, search, enabled aggregation and route source contracts; UI rendering not verified')

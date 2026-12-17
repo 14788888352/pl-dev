@@ -19,7 +19,12 @@ object StepMultiplierSettings {
     }
 }
 
-/** Verified 8.0.78/8.0.80 request constructor; never touch cumulative sensor readings or request retry dispatch. */
+/**
+ * Verified 8.0.78/3180 and 8.0.80/3220:
+ * com.tencent.mm.plugin.sport.model.j-><init>(String,String,int,int,int,String,int):void.
+ * The fifth constructor parameter is passed from the native step-count value;
+ * never touch cumulative sensor readings or request retry dispatch.
+ */
 class StepMultiplierFeature:BaseFeature() {
     override fun featureId()=ID
     override fun name()="步数倍增"
@@ -63,7 +68,9 @@ class StepMultiplierFeature:BaseFeature() {
                         })
                         // A concurrent close releases this late handle immediately, never into a new interval.
                         resources.register { HookRegistry.get().unhook(handle) }
-                        HLog.i("[Hchat:StepMultiplier] 已安装$version/${versionCode}上传步数构造入口，第5参数为原始步数")
+                        HLog.i("[Hchat:StepMultiplier] 已安装$version/${versionCode} " +
+                            "com.tencent.mm.plugin.sport.model.j.<init>(String,String,int,int,int,String,int):void，" +
+                            "第5参数为原始步数")
                         true
                     } catch (error: Throwable) {
                         HLog.e("[Hchat:StepMultiplier] $version/${versionCode}上传步数入口Hook失败", error)

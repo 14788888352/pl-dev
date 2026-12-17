@@ -1,7 +1,7 @@
 """Structural integration guards; behavior covered by test_emoji_at_choice_queue.py."""
 from pathlib import Path
 r=Path(__file__).resolve().parents[1]
-s=(r/'app/src/main/java/t/mma/hooks/items/emojiat/EmojiAtRuntime.kt').read_text()
+s=(r/'app/src/main/java/t/mma/hooks/items/emojiat/EmojiAtRuntime.kt').read_text(encoding='utf-8')
 assert 'val args = param.args.clone()' in s
 assert 'R.readField(foreground, "d2")' not in s
 assert 'choices.offer(Choice(t, receiver, args, talker, epoch, account))' in s

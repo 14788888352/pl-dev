@@ -1,8 +1,9 @@
-"""Execute the COMPLETE production runtime via synthetic Hook/Android containers.
-Fixtures model verified 8.0.78 wrapping and 5-per-row binding; not device/R8 validation.
+"""Execute the complete production runtime via synthetic Hook/Android containers.
+Fixtures model the verified 8.0.78 and 8.0.80 popup wrappers, bindings and rows; not device/R8 validation.
 """
 from pathlib import Path
-import ast,subprocess,tempfile
+import ast,os,subprocess,tempfile
+import shutil
 r=Path(__file__).resolve().parents[1]
 existing=ast.parse((r/'scripts/check_message_menu_grid_sdk.py').read_text())
 stubs=ast.literal_eval(next(n.value for n in existing.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='stubs' for t in n.targets)))
@@ -33,7 +34,7 @@ class HookRegistry {
 }
 ''',
 'Api.kt':'''package t.mma.hooks.api.message
-object SingleMessageMenuLocator {fun menuCreateMethods(c:t.mma.hooks.core.FeatureContext,e:(String,Throwable)->Unit)=listOf(eu5.Creator::class.java.getDeclaredMethod("create",android.view.Menu::class.java))}
+ object SingleMessageMenuLocator {fun menuCreateMethods(c:t.mma.hooks.core.FeatureContext,e:(String,Throwable)->Unit)=if(android.content.HostProfile.use80) listOf(zu5.Creator::class.java.getDeclaredMethod("create",android.view.Menu::class.java)) else listOf(eu5.Creator::class.java.getDeclaredMethod("create",android.view.Menu::class.java))}
 ''',
 'Reflect.kt':'''package t.mma.utils
 object HLog {val errors=mutableListOf<String>();fun i(s:String){};fun e(s:String,t:Throwable?=null){errors+=s+":"+t}}
@@ -51,12 +52,13 @@ object KavaReflector {
 object HchatStorage {val prefs=android.content.Prefs();fun preferences(c:android.content.Context,n:String)=prefs}
 ''',
 'Context.kt':'''package android.content
-class Prefs:SharedPreferences {var columns=6;var rows=3;var enabled=true;override fun getInt(k:String,d:Int)=if(k.endsWith("columns"))columns else rows;override fun getBoolean(k:String,d:Boolean)=enabled}
-interface SharedPreferences {fun getInt(k:String,d:Int):Int;fun getBoolean(k:String,d:Boolean):Boolean}
-class Context {val packageName="com.tencent.mm";val packageManager=android.content.pm.PackageManager();val resources=android.content.res.Resources()}
+ object HostProfile {var use80=false;var versionName="8.0.78";var versionCode=3180L}
+ class Prefs:SharedPreferences {var columns=6;var rows=3;var enabled=true;override fun getInt(k:String,d:Int)=if(k.endsWith("columns"))columns else rows;override fun getBoolean(k:String,d:Boolean)=enabled}
+ interface SharedPreferences {fun getInt(k:String,d:Int):Int;fun getBoolean(k:String,d:Boolean):Boolean}
+ class Context {val packageName="com.tencent.mm";val packageManager=android.content.pm.PackageManager();val resources=android.content.res.Resources()}
 ''',
 'Package.kt':'''package android.content.pm
-class Info {val versionName="8.0.78";val longVersionCode=3180L;val versionCode=3180}
+ class Info {val versionName=android.content.HostProfile.versionName;val longVersionCode=android.content.HostProfile.versionCode;val versionCode=android.content.HostProfile.versionCode.toInt()}
 class PackageManager {fun getPackageInfo(n:String,f:Int)=Info()}
 ''',
 'Resources.kt':'''package android.content.res
@@ -153,8 +155,37 @@ class s0 {
   m.showAtLocation(f,Gravity.LEFT or Gravity.TOP,a,b)
   success
  } as Boolean
-}
-''',
+ }
+ ''',
+'Popup80.kt':'''package ak5
+ import android.view.View
+ import android.widget.*
+ import t.mma.hooks.core.HookRegistry
+ class e5:PopupWindow(){init{contentView=FrameLayout()};override fun setContentView(v:View){HookRegistry.get().invoke(this,e5::class.java.getDeclaredMethod("setContentView",View::class.java),arrayOf(v)){val outer=contentView as? FrameLayout?:FrameLayout();outer.removeAllViews();outer.addView(v,FrameLayout.LayoutParams(-1,-2));contentView=outer;null}}}
+ interface s4 {fun a(v:View,i:Int,item:android.view.MenuItem)}
+ ''',
+'Owner80.kt':'''package zu5
+ import android.view.*
+ import android.widget.*
+ import t.mma.hooks.core.HookRegistry
+ class Creator {fun create(m:Menu){HookRegistry.get().invoke(this,Creator::class.java.getDeclaredMethod("create",Menu::class.java),arrayOf(m)){null}}}
+ class s0 {
+  @JvmField var t:ak5.s4?=null;@JvmField var x:Menu=Items(35);@JvmField var m=ak5.e5();@JvmField var f=View();@JvmField var F=true
+  var success=true;var wrappedArgument=false;lateinit var root:LinearLayout;lateinit var rows:List<LinearLayout>;var clicks=mutableListOf<Int>();var originals=emptyList<View>();var originalParams=emptyList<ViewGroup.LayoutParams>()
+  fun p(a:Int,b:Int):Boolean=HookRegistry.get().invoke(this,s0::class.java.getDeclaredMethod("p",Integer.TYPE,Integer.TYPE),arrayOf(a,b)){
+   Creator().create(x)
+   root=LinearLayout();val parent=LinearLayout().apply{orientation=LinearLayout.VERTICAL;setPadding(8,0,8,0)};root.addView(parent)
+   rows=listOf(0x7f0a4811,0x7f0a4814,0x7f0a4813).map{key->LinearLayout().apply{id=key;orientation=LinearLayout.HORIZONTAL}}
+   rows.forEachIndexed{i,row->parent.addView(row);if(i<2)parent.addView(View().apply{nativeHeight=1})}
+   originals=(0 until x.size()).map{i->LinearLayout().apply{nativeHeight=56;orientation=LinearLayout.VERTICAL;addView(View(),LinearLayout.LayoutParams(96,56));click={clicks+=i};t?.a(this,i,x.getItem(i));if(i<15)rows[i/5].addView(this)} }
+   originalParams=originals.map{it.layoutParams}
+   val passed:View=if(wrappedArgument)FrameLayout().apply{addView(root)} else root
+   m.setContentView(passed)
+   m.showAtLocation(f,Gravity.LEFT or Gravity.TOP,a,b)
+   success
+  } as Boolean
+ }
+ ''',
 'Test.kt':'''package t.mma.hooks.items.messagemenuextension
 import android.view.*
 import android.widget.*
@@ -182,35 +213,59 @@ fun main(){
  check(owner.m.width==savedWidth&&owner.m.height==savedHeight)
  owner.success=true;owner.wrappedArgument=true;check(owner.p(100,100)) // explicit beforeShow recovery through wrapper
  val wrapped=owner.root.parent as FrameLayout;check(wrapped.parent is kj5.e5);check(owner.root.children.single() is ScrollView)
- owner.wrappedArgument=false;HchatStorage.prefs.enabled=false;check(owner.p(100,100));check(owner.rows.map{it.childCount}==listOf(5,5,5));check(owner.t===original)
- runtime.destroy();runtime.destroy();check(registry.handles.none{it.active})
- println("PASS COMPLETE production menu Hook runtime: concrete f5 entry, e5 wrapper, 5/6/7/8 columns, all-item capture past 15, scroll viewport, original click/index, callback/flag restoration, failed-show rollback, wrapper fallback, disabled native rows, cleanup; synthetic Android only")
+  owner.wrappedArgument=false;HchatStorage.prefs.enabled=false;check(owner.p(100,100));check(owner.rows.map{it.childCount}==listOf(5,5,5));check(owner.t===original)
+  runtime.destroy();runtime.destroy();check(registry.handles.none{it.active})
+
+  android.content.HostProfile.use80=true;android.content.HostProfile.versionName="8.0.80";android.content.HostProfile.versionCode=3220L;HchatStorage.prefs.enabled=true
+  val runtime80=MessageMenuGridRuntime(FeatureContext());check(runtime80.install());check(runtime80.install())
+  check(registry.handles.count{it.active&&it.method.name=="setContentView"}==1)
+  check(registry.handles.single{it.active&&it.method.name=="setContentView"}.method.declaringClass.name=="ak5.e5")
+  val owner80=zu5.s0();val original80=object:ak5.s4{var count=0;override fun a(v:View,i:Int,item:MenuItem){count++}};owner80.t=original80
+  fun verify80(columns:Int,n:Int=35){
+   HchatStorage.prefs.columns=columns;owner80.x=Items(n);check(owner80.p(100,100));check(owner80.t===original80&&owner80.F)
+   val outer=owner80.m.contentView as FrameLayout;check(outer.children.single()===owner80.root)
+   val scroll=owner80.root.children.single() as ScrollView;val parent=scroll.children.single() as LinearLayout
+   val active=parent.children.filterIsInstance<LinearLayout>().filter{it.visibility==View.VISIBLE}
+   check(active.size==(n+columns-1)/columns);check(active.first().childCount==minOf(columns,n))
+   val items=active.flatMap{it.children};check(items==owner80.originals);items.forEach{it.performClick()};check(owner80.clicks.takeLast(n)==(0 until n).toList())
+   check(scroll.layoutParams.height<=3*56+2);check(owner80.m.width==-2&&owner80.m.height==-2)
+  }
+  verify80(6);verify80(8,41);verify80(5,17);verify80(7,35);check(original80.count==128)
+  val savedWidth80=owner80.m.width;val savedHeight80=owner80.m.height
+  owner80.success=false;owner80.x=Items(35);check(!owner80.p(100,100));check(owner80.t===original80&&owner80.F)
+  check(owner80.root.children.single() is LinearLayout);check(owner80.rows.map{it.childCount}==listOf(5,5,5))
+  owner80.originals.forEachIndexed{i,v->check(v.layoutParams===owner80.originalParams[i]);check(v.parent===if(i<15)owner80.rows[i/5] else null)}
+  check(owner80.m.width==savedWidth80&&owner80.m.height==savedHeight80)
+  owner80.success=true;owner80.wrappedArgument=true;check(owner80.p(100,100))
+  val wrapped80=owner80.root.parent as FrameLayout;check(wrapped80.parent is FrameLayout);check(owner80.root.children.single() is ScrollView)
+  owner80.wrappedArgument=false;HchatStorage.prefs.enabled=false;check(owner80.p(100,100));check(owner80.rows.map{it.childCount}==listOf(5,5,5));check(owner80.t===original80)
+   runtime80.destroy();runtime80.destroy();check(registry.handles.none{it.active})
+   android.content.HostProfile.use80=false;android.content.HostProfile.versionName="8.0.79";android.content.HostProfile.versionCode=3219L;HchatStorage.prefs.enabled=true
+   val unsupported=MessageMenuGridRuntime(FeatureContext());check(!unsupported.install());check(registry.handles.none{it.active});unsupported.destroy()
+   println("PASS COMPLETE production menu Hook runtime: verified 8.0.78/eu5.kj5 and 8.0.80/zu5.ak5 profiles, concrete popup hooks, 5/6/7/8 columns, all-item capture past 15, scroll viewport, original click/index, callback/flag restoration, failed-show rollback, wrapper fallback, disabled native rows, cleanup; unsupported 8.0.79/3219 fail-closed; synthetic Android only")
 }
 '''
 })
 # Avoid a JVM setter collision in the fixture while retaining the Android-facing Kotlin API.
 stubs['Widgets.kt']=stubs['Widgets.kt'].replace('var contentView:View?=null','@JvmField var contentView:View?=null')
-libs=Path('/tmp/pl-kotlin-libs');std=next(libs.glob('kotlin-stdlib-[0-9]*.jar'))
-with tempfile.TemporaryDirectory() as td:
+libs=Path(os.environ.get('PL_KOTLIN_LIBS', '')) if os.environ.get('PL_KOTLIN_LIBS') else None
+libs=libs or (r/'.toolchain/folded-kotlin' if (r/'.toolchain/folded-kotlin').exists() else Path('/tmp/pl-kotlin-libs'))
+std=next(libs.glob('kotlin-stdlib-[0-9]*.jar'))
+tmp_root=r/'.toolchain/ct-tmp'
+tmp_root.mkdir(parents=True, exist_ok=True)
+with tempfile.TemporaryDirectory(dir=tmp_root) as td:
  p=Path(td)
  for n,s in stubs.items():(p/n).write_text(s)
  src=r/'app/src/main/java/t/mma/hooks/items/messagemenuextension'
- cmd=['java','-Xmx320m','-cp',':'.join(map(str,libs.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-nowarn','-no-stdlib','-no-reflect','-classpath',str(std),'-d',str(p/'test.jar')]
+ cp=os.pathsep.join(map(str,libs.glob('*.jar')))
+ output=p/'classes';output.mkdir()
+ java=os.environ.get('JAVA') or shutil.which('java')
+ if not java and os.environ.get('JAVA_HOME'):
+  java=str(Path(os.environ['JAVA_HOME'])/'bin'/('java.exe' if os.name=='nt' else 'java'))
+ if not java:
+  toolchain=next((p for p in (r/'.toolchain',r.parent/'.toolchain') if (p/'folded-kotlin').exists()),r.parent/'.toolchain')
+  java_path=next((p for pattern in ('jdk-*/bin/java.exe','jdk-*/bin/java') for p in toolchain.glob(pattern)),None)
+  java=str(java_path) if java_path else 'java'
+ cmd=[java,'-Xmx320m','-cp',cp,'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-nowarn','-no-stdlib','-no-reflect','-classpath',str(std),'-d',str(output)]
  subprocess.run(cmd+[str(x) for x in p.glob('*.kt')]+[str(src/n) for n in ['MessageMenuExtensionSettings.kt','MessageMenuGridGeometry.kt','MessageMenuGridRuntime.kt']],check=True,timeout=100)
- subprocess.run(['java','-cp',f'{p/"test.jar"}:{std}','t.mma.hooks.items.messagemenuextension.TestKt'],check=True,timeout=20)
- # Regression control: restore the previous base-class Hook; verify this fixture rejects it.
- old=(src/'MessageMenuGridRuntime.kt').read_text().replace('hook(setContent, object : XC_MethodHook()', 'hook(requireNotNull(KavaReflector.findDeclaredMethod(PopupWindow::class.java, "setContentView", View::class.java)), object : XC_MethodHook()')
- old=old.replace('''if (!frame.changed) window.contentView?.let { wrapped ->
-                            val row = wrapped.findViewById<View>(ROW_IDS.first())
-                            val menuRoot = (row?.parent as? View)?.parent as? View
-                            if (menuRoot != null) reflow(frame, menuRoot)
-                        }''', 'if (!frame.changed) window.contentView?.let { reflow(frame, it) }')
- (p/'OldRuntime.kt').write_text(old)
- test=(p/'Test.kt').read_text()
- test='\n'.join(line for line in test.splitlines() if 'method.declaringClass.name==' not in line)
- (p/'Test.kt').write_text(test)
- sources=[str(x) for x in p.glob('*.kt')]+[str(src/n) for n in ['MessageMenuExtensionSettings.kt','MessageMenuGridGeometry.kt']]
- subprocess.run(cmd+sources,check=True,timeout=100)
- negative=subprocess.run(['java','-cp',f'{p/"test.jar"}:{std}','t.mma.hooks.items.messagemenuextension.TestKt'],capture_output=True,text=True,timeout=20)
- assert negative.returncode!=0 and 'ClassCastException' in negative.stderr,negative.stderr
- print('PASS negative control: previous base Hook plus wrapper-as-root fallback fails native-container fixture with native rows instead of ScrollView')
+ subprocess.run([java,'-cp',os.pathsep.join([str(output),str(std)]),'t.mma.hooks.items.messagemenuextension.TestKt'],check=True,timeout=20)

@@ -24,10 +24,13 @@ internal class AutoMergeRuntime(
 
     fun install() {
         val host = context.hostContext()
-        val version = host.packageManager.getPackageInfo(host.packageName, 0).versionName
-        check(version == SUPPORTED_VERSION) { "自动勾选合并尚未适配微信 $version（已核实8.0.78）" }
+        val packageInfo = host.packageManager.getPackageInfo(host.packageName, 0)
+        val version = packageInfo.versionName
+        val versionCode = packageInfo.versionCode.toLong()
+        val profile = PROFILE_BY_VERSION["$version/$versionCode"]
+            ?: error("自动勾选合并尚未适配微信 $version/$versionCode（已核实8.0.78/3180、8.0.80/3220）")
         // Resolve both paths before installing either, so a partial binding fails closed.
-        val bindings = listOf(resolve(false), resolve(true))
+        val bindings = listOf(resolve(false, profile), resolve(true, profile))
         bindings.forEach { binding ->
             val handle = HookRegistry.get().hook(binding.refresh, object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
@@ -85,10 +88,10 @@ internal class AutoMergeRuntime(
         }
     }
 
-    private fun resolve(preview: Boolean): Binding {
+    private fun resolve(preview: Boolean, profile: AbiProfile): Binding {
         val page = requiredClass("com.tencent.mm.plugin.gallery.ui." +
             if (preview) "ImagePreviewUI" else "AlbumPreviewUI")
-        val task = requiredClass(if (preview) "l93.q3\$\$k" else "l93.c0\$\$f")
+        val task = requiredClass(if (preview) profile.previewTask else profile.albumTask)
         val media = requiredClass("com.tencent.mm.plugin.gallery.model.GalleryItem\$MediaItem")
         val adapter = if (preview) null else requiredField(page, "m")
         val listOwner = adapter?.type ?: page
@@ -96,9 +99,12 @@ internal class AutoMergeRuntime(
             preview,
             KavaReflector.findDeclaredMethod(task, "run") ?: error("缺少 ${task.name}.run()"),
             requiredField(task, "d").also { check(it.type == page) },
-            requiredField(page, if (preview) "U1" else "j2").also { check(View::class.java.isAssignableFrom(it.type)) },
-            requiredField(page, if (preview) "V1" else "k2").also { check(CheckBox::class.java.isAssignableFrom(it.type)) },
-            requiredField(page, if (preview) "T1" else "i2").also { check(it.type == Boolean::class.javaPrimitiveType) },
+            requiredField(page, if (preview) profile.previewContainer else profile.albumContainer)
+                .also { check(View::class.java.isAssignableFrom(it.type)) },
+            requiredField(page, if (preview) profile.previewCheckbox else profile.albumCheckbox)
+                .also { check(CheckBox::class.java.isAssignableFrom(it.type)) },
+            requiredField(page, if (preview) profile.previewState else profile.albumState)
+                .also { check(it.type == Boolean::class.javaPrimitiveType) },
             adapter,
             requiredField(listOwner, if (preview) "n" else "g").also { check(List::class.java.isAssignableFrom(it.type)) },
             if (preview) requiredField(page, "m").also { check(List::class.java.isAssignableFrom(it.type)) } else null,
@@ -127,8 +133,45 @@ internal class AutoMergeRuntime(
         val mediaPath: Field
     )
 
+    private data class AbiProfile(
+        val albumTask: String,
+        val albumContainer: String,
+        val albumCheckbox: String,
+        val albumState: String,
+        val previewTask: String,
+        val previewContainer: String,
+        val previewCheckbox: String,
+        val previewState: String
+    )
+
     companion object {
-        private const val SUPPORTED_VERSION = "8.0.78"
         private const val MIN_MEDIA = 3
+
+        private val PROFILE_8078 = AbiProfile(
+            albumTask = "l93.c0\$\$f",
+            albumContainer = "j2",
+            albumCheckbox = "k2",
+            albumState = "i2",
+            previewTask = "l93.q3\$\$k",
+            previewContainer = "U1",
+            previewCheckbox = "V1",
+            previewState = "T1"
+        )
+
+        private val PROFILE_8080 = AbiProfile(
+            albumTask = "db3.e0\$\$e",
+            albumContainer = "l2",
+            albumCheckbox = "m2",
+            albumState = "k2",
+            previewTask = "db3.s3\$\$k",
+            previewContainer = "V1",
+            previewCheckbox = "W1",
+            previewState = "U1"
+        )
+
+        private val PROFILE_BY_VERSION = mapOf(
+            "8.0.78/3180" to PROFILE_8078,
+            "8.0.80/3220" to PROFILE_8080
+        )
     }
 }

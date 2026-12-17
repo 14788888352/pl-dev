@@ -29,7 +29,7 @@ def source_checks():
     feature = (BASE / "ChatToolbarFeature.kt").read_text(encoding='utf-8')
     header = (BASE.parent / "floatingchat/ChatHeaderMount.kt").read_text(encoding='utf-8')
     assert 'named("bm4")' not in position and 'historyId' not in position
-    assert 'val quoteId = named("bm2")' in position
+    assert 'val quoteId = named(profile.quoteIdName)' in position
     assert 'chips = arrayOf(Chip(quoteId))' in position
     assert 'if (contentId == 0 || inputId == 0 || quoteId == 0) return' in position
     assert 'input = footer.findViewById<View>(inputId)' in position
@@ -46,7 +46,9 @@ def source_checks():
     assert 'close()' in body(position, 'private val preDraw =')
     for forbidden in ['setOnClickListener', 'setOnTouchListener', 'dispatchTouchEvent', 'requestLayout(', 'postDelayed(', 'Thread(', 'bringToFront(', 'addView(', 'removeView(', '.layoutParams =', '.bottomMargin =']:
         assert forbidden not in position, forbidden
-    assert 'info.versionName != "8.0.78" || versionCode != 3180L' in position
+    assert 'ChatToolbarHostProfile.from(info.versionName.orEmpty(), versionCode)' in position
+    assert 'WX_8078("8.0.78", 3180L' in position
+    assert 'WX_8080("8.0.80", 3220L' in position
     assert 'observer?.takeIf { it.isAlive }?.removeOnPreDrawListener(preDraw)' in position
     disabled = body(runtime, 'if (!toolbarEnabled()) {\n            binding.root.visibility')
     assert 'binding.chipPosition.attach()' in disabled and 'chipPosition.close()' not in disabled

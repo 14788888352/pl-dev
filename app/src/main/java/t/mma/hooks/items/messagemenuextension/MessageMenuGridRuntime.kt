@@ -22,7 +22,7 @@ import java.lang.reflect.Method
 import java.lang.reflect.Proxy
 import java.util.IdentityHashMap
 
-/** 8.0.78/3180 only. Reuse native item Views and native click dispatch. */
+/** Reuse native item Views and native click dispatch on verified WeChat ABIs. */
 internal class MessageMenuGridRuntime(private val context: FeatureContext) {
     private class Frame(val owner: Any, val previous: Frame?) {
         val views = IdentityHashMap<MenuItem, View>()
@@ -43,6 +43,7 @@ internal class MessageMenuGridRuntime(private val context: FeatureContext) {
     private lateinit var anchorField: Field
     private lateinit var flag: Field
     private lateinit var bindMethod: Method
+    private lateinit var profile: AbiProfile
     private var installed = false
     @Volatile private var active = true
 
@@ -55,17 +56,19 @@ internal class MessageMenuGridRuntime(private val context: FeatureContext) {
             val info = host.packageManager.getPackageInfo(host.packageName, 0)
             @Suppress("DEPRECATION")
             val code = if (android.os.Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
-            check(info.versionName == "8.0.78" && code == 3180L) { "Unsupported version ${info.versionName}/$code" }
-            val owner = requireNotNull(KavaReflector.loadClass("eu5.s0", context.hostClassLoader()))
-            binding = requireNotNull(KavaReflector.findDeclaredField(owner, "t"))
-            model = requireNotNull(KavaReflector.findDeclaredField(owner, "x"))
-            popup = requireNotNull(KavaReflector.findDeclaredField(owner, "m"))
-            anchorField = requireNotNull(KavaReflector.findDeclaredField(owner, "f"))
-            flag = requireNotNull(KavaReflector.findDeclaredField(owner, "F"))
-            // f5.setContentView wraps bij in e5 before calling PopupWindow.setContentView.
+            profile = PROFILES["${info.versionName}/$code"] ?:
+                error("Unsupported version ${info.versionName}/$code")
+            val owner = requireNotNull(KavaReflector.loadClass(profile.ownerClass, context.hostClassLoader()))
+            binding = requireNotNull(KavaReflector.findDeclaredField(owner, profile.bindingField))
+            model = requireNotNull(KavaReflector.findDeclaredField(owner, profile.modelField))
+            popup = requireNotNull(KavaReflector.findDeclaredField(owner, profile.popupField))
+            anchorField = requireNotNull(KavaReflector.findDeclaredField(owner, profile.anchorField))
+            flag = requireNotNull(KavaReflector.findDeclaredField(owner, profile.flagField))
+            check(popup.type.name == profile.popupClass) { "Unsupported popup type ${popup.type.name}" }
+            // The concrete popup override wraps the native menu root before calling PopupWindow.setContentView.
             // Intercept the verified concrete override, not the base method's wrapper argument.
             setContent = requireNotNull(KavaReflector.findDeclaredMethod(popup.type, "setContentView", View::class.java))
-            check(setContent.declaringClass.name == "kj5.f5") { "Unsupported popup content owner" }
+            check(setContent.declaringClass.name == profile.popupClass) { "Unsupported popup content owner" }
             check(binding.type.isInterface && flag.type == java.lang.Boolean.TYPE)
             bindMethod = KavaReflector.declaredMethods(binding.type).single {
                 it.returnType == Void.TYPE && it.parameterTypes.contentEquals(arrayOf(View::class.java, Integer.TYPE, MenuItem::class.java))
@@ -96,7 +99,7 @@ internal class MessageMenuGridRuntime(private val context: FeatureContext) {
                     attempt("beforeShow") {
                         val window = param.thisObject as PopupWindow
                         if (!frame.changed) window.contentView?.let { wrapped ->
-                            val row = wrapped.findViewById<View>(ROW_IDS.first())
+                            val row = wrapped.findViewById<View>(profile.rowIds.first())
                             val menuRoot = (row?.parent as? View)?.parent as? View
                             if (menuRoot != null) reflow(frame, menuRoot)
                         }
@@ -136,7 +139,7 @@ internal class MessageMenuGridRuntime(private val context: FeatureContext) {
                 }
             })
             installed = true
-            HLog.i("$TAG stage=install version=8.0.78/3180 mode=grid configurable=true")
+            HLog.i("$TAG stage=install version=${profile.version} mode=grid configurable=true")
             return true
         } catch (error: Throwable) {
             hooks.forEach { HookRegistry.get().unhook(it) }; hooks.clear()
@@ -182,7 +185,7 @@ internal class MessageMenuGridRuntime(private val context: FeatureContext) {
         if (items.isEmpty()) return
         val allViews = items.map { frame.views[it] ?: error("Capture incomplete: visible=${items.size} captured=${frame.views.size}") }
         check(allViews.toSet().size == allViews.size) { "Duplicate item Views" }
-        val nativeRows = ROW_IDS.map { content.findViewById<View>(it) as? LinearLayout ?: error("Missing native row ${Integer.toHexString(it)}") }
+        val nativeRows = profile.rowIds.map { content.findViewById<View>(it) as? LinearLayout ?: error("Missing native row ${Integer.toHexString(it)}") }
         val parent = nativeRows.first().parent as? LinearLayout ?: error("Unsupported row parent")
         check(parent.orientation == LinearLayout.VERTICAL && nativeRows.all { it.parent === parent && it.orientation == LinearLayout.HORIZONTAL })
         // Resource order is not necessarily visual order; native separators may sit between rows.
@@ -356,6 +359,41 @@ internal class MessageMenuGridRuntime(private val context: FeatureContext) {
     companion object {
         private const val TAG = "[Hchat:消息菜单扩展]"
         private const val EXTRA = "hchat.menuGrid.frame"
-        private val ROW_IDS = listOf(0x7f0a48cf, 0x7f0a48d2, 0x7f0a48d1)
+        private data class AbiProfile(
+            val version: String,
+            val ownerClass: String,
+            val bindingField: String,
+            val modelField: String,
+            val popupField: String,
+            val anchorField: String,
+            val flagField: String,
+            val popupClass: String,
+            val rowIds: List<Int>
+        )
+
+        private val PROFILES = mapOf(
+            "8.0.78/3180" to AbiProfile(
+                version = "8.0.78/3180",
+                ownerClass = "eu5.s0",
+                bindingField = "t",
+                modelField = "x",
+                popupField = "m",
+                anchorField = "f",
+                flagField = "F",
+                popupClass = "kj5.f5",
+                rowIds = listOf(0x7f0a48cf, 0x7f0a48d2, 0x7f0a48d1)
+            ),
+            "8.0.80/3220" to AbiProfile(
+                version = "8.0.80/3220",
+                ownerClass = "zu5.s0",
+                bindingField = "t",
+                modelField = "x",
+                popupField = "m",
+                anchorField = "f",
+                flagField = "F",
+                popupClass = "ak5.e5",
+                rowIds = listOf(0x7f0a4811, 0x7f0a4814, 0x7f0a4813)
+            )
+        )
     }
 }

@@ -1,7 +1,20 @@
 """Production group bar installer with synthetic retry/runtime; no host actions."""
 from pathlib import Path
+import os
+import shutil
 import subprocess,tempfile
-r=Path(__file__).resolve().parents[1];libs=Path("/tmp/pl-kotlin-libs");std=next(libs.glob("kotlin-stdlib-[0-9]*.jar"))
+r=Path(__file__).resolve().parents[1]
+toolchain=next((p for p in (r/'.toolchain',r.parent/'.toolchain') if (p/'folded-kotlin').exists()),r.parent/'.toolchain')
+libs=Path(os.environ.get('KOTLIN_LIB_DIR') or os.environ.get('PL_KOTLIN_LIBS','')) if (os.environ.get('KOTLIN_LIB_DIR') or os.environ.get('PL_KOTLIN_LIBS')) else toolchain/'folded-kotlin'
+std=next(libs.glob("kotlin-stdlib-[0-9]*.jar"))
+java=os.environ.get('JAVA') or shutil.which('java')
+if not java and os.environ.get('JAVA_HOME'):
+ java=str(Path(os.environ['JAVA_HOME'])/'bin'/('java.exe' if os.name=='nt' else 'java'))
+if not java:
+ java_path=next((p for pattern in ('jdk-*/bin/java.exe','jdk-*/bin/java') for p in toolchain.glob(pattern)),None)
+ java=str(java_path) if java_path else 'java'
+test_tmp_root=Path(os.environ.get('HCHAT_TEST_TMPDIR',toolchain/'ct-tmp'))
+test_tmp_root.mkdir(parents=True,exist_ok=True)
 stubs = {
 'Core.kt': """package t.mma.hooks.core
 import de.robv.android.xposed.XC_MethodHook
@@ -34,9 +47,19 @@ fun main(){val f=GroupBarFeature();val c=FeatureContext(android.content.Prefs())
  println("PASS actual group bar feature: retry cancellation, stale callback inert after reinstall, install/destroy serialization")}
 """,
 }
-with tempfile.TemporaryDirectory() as td:
+with tempfile.TemporaryDirectory(prefix='hchat-groupbar-',dir=test_tmp_root) as td:
  p=Path(td)
  for n,s in stubs.items():(p/n).write_text(s)
  sources=list(map(str,p.glob('*.kt')))+[str(r/'app/src/main/java/t/mma/hooks/core'/n) for n in []]+[str(r/'app/src/main/java/t/mma/hooks/items/groupbar/GroupBarFeature.kt')]
- subprocess.run(['java','-Xmx256m','-cp',':'.join(map(str,libs.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-nowarn','-no-stdlib','-no-reflect','-classpath',str(std),'-d',str(p/'test.jar')]+sources,check=True,timeout=60)
- subprocess.run(['java','-cp',f'{p/"test.jar"}:{std}','t.mma.hooks.items.groupbar.TestKt'],check=True,timeout=15)
+ output=p/'classes'
+ output.mkdir()
+ subprocess.run([java,'-Xmx256m','-cp',os.pathsep.join(map(str,libs.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-nowarn','-no-stdlib','-no-reflect','-classpath',str(std),'-d',str(output)]+sources,check=True,timeout=60)
+ subprocess.run([java,'-cp',os.pathsep.join((str(output),str(std))),'t.mma.hooks.items.groupbar.TestKt'],check=True,timeout=15)
+
+profile=(r/'app/src/main/java/t/mma/hooks/items/groupbar/GroupBarHostProfile.kt').read_text(encoding='utf-8')
+runtime=(r/'app/src/main/java/t/mma/hooks/items/groupbar/GroupBarRuntime.kt').read_text(encoding='utf-8')
+assert 'versionName = "8.0.78"' in profile and 'versionCode = 3180L' in profile
+assert 'versionName = "8.0.80"' in profile and 'versionCode = 3220L' in profile
+assert 'probeOnly = true' in profile and 'if (profile.probeOnly)' in runtime
+assert 'probe8080(loader)' in runtime and '未闭合' in runtime
+print('PASS GroupBar exact profile inventory: 8.0.80 ABI probes but remains fail-closed until query source closes')

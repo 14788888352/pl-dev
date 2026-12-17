@@ -1,6 +1,7 @@
 """Whole production secure-message pair on a synthetic host; not device acceptance."""
 from pathlib import Path
 import subprocess, tempfile
+import os
 
 r = Path(__file__).resolve().parents[1]
 anti = r / 'app/src/main/java/t/mma/hooks/items/securemessage/AntiSecureMessageFeature.kt'
@@ -13,8 +14,8 @@ types = r / 'app/src/main/java/t/mma/hooks/api/model/WeChatMessageTypes.kt'
 version = r / 'app/src/main/java/t/mma/hooks/api/model/WeChatVersionInfo.kt'
 core = r / 'app/src/main/java/t/mma/hooks/core'
 
-a = anti.read_text()
-s = send.read_text()
+a = anti.read_text(encoding='utf-8')
+s = send.read_text(encoding='utf-8')
 
 # 1) Shared schedule and every feature-static installed flag are gone from both files.
 for text in (a, s):
@@ -68,38 +69,60 @@ assert 'private fun looksLikeMsgSource(value: String): Boolean' in s
 assert 'if (params.size == 2 && params[1] == Boolean::class.javaPrimitiveType) score += 8' in s
 assert 'if (params.any { it.name.startsWith("com.tencent.mm.storage.") }) score += 6' in s
 assert 'const val EMOJI_TYPE = 47' in s
-assert 'const val EMOJI_MESSAGE_CLASS = "com.tencent.mm.storage.e9"' in s
 assert s.count('.findMethod(') == 2
 
 # 4) Settings boundary must stay byte-identical: ids, prefs names and the marker XML.
-settings_text = settings.read_text()
+settings_text = settings.read_text(encoding='utf-8')
 assert 'const val SEND_ID = "send_secure_message"' in settings_text
 assert 'const val ANTI_ID = "anti_secure_message"' in settings_text
 assert 'const val SEND_PREFS = "Hchat_secure_message"' in settings_text
 assert 'const val ANTI_PREFS = "Hchat_anti_secure_message"' in settings_text
 assert 'const val CACHE_SCHEMA = "secure_message_v4"' in settings_text
 assert '<sec_msg_node>' in settings_text
-assert 'fun addMarker(value: String?): String' in source.read_text()
-assert 'sourceOwner = "ft1.d1"' in profile.read_text()
-assert 'emojiScene = "k52.y"' in profile.read_text()
-assert '0x48435250' in locator.read_text()
+assert 'fun addMarker(value: String?): String' in source.read_text(encoding='utf-8')
+profile_text = profile.read_text(encoding='utf-8')
+assert 'sourceOwner = "ft1.d1"' in profile_text
+assert 'emojiScene = "k52.y"' in profile_text
+assert 'sourceOwner = "aw1.d1"' in profile_text
+assert 'messageClass = "com.tencent.mm.storage.f9"' in profile_text
+assert 'emojiScene = "j82.y"' in profile_text
+assert 'emojiRequestClass = "gd5.c37"' in profile_text
+assert 'emojiItemClass = "gd5.el0"' in profile_text
+assert 'installIndexedImageSourceHook("gd5.o37", "8.0.80/3220")' in s
+assert 'installVideoRequestSourceHook("gd5.a47", "8.0.80/3220")' in s
+assert 'request.javaClass != imageClass || closed || !enabled()' in s
+assert 'request.javaClass != owner' in s
+assert 'expectedRequestClass != null' in s and 'expectedItemClass != null' in s
+assert '0x48435250' in locator.read_text(encoding='utf-8')
 
 # 5) Both features stay registered in the feature registry.
-registry = (r / 'app/src/main/java/t/mma/hooks/core/FeatureRegistry.kt').read_text()
+registry = (r / 'app/src/main/java/t/mma/hooks/core/FeatureRegistry.kt').read_text(encoding='utf-8')
 assert 'register(AntiSecureMessageFeature())' in registry
 assert 'register(SendSecureMessageFeature())' in registry
 
-libs = Path('/tmp/pl-kotlin-libs')
+workspace = r.parent
+_toolchain_candidates = [r / '.toolchain', workspace / '.toolchain']
+toolchain = next((candidate for candidate in _toolchain_candidates if (candidate / 'folded-kotlin').exists() and any(candidate.glob('jdk-*/bin/java.exe'))), workspace / '.toolchain')
+configured_libs = os.environ.get('HCHAT_KOTLIN_LIBS') or os.environ.get('PL_KOTLIN_LIBS')
+libs = Path(configured_libs) if configured_libs else toolchain / 'folded-kotlin'
 std = next(libs.glob('kotlin-stdlib-[0-9]*.jar'))
+java = os.environ.get('HCHAT_JAVA')
+if not java:
+    java_path = next(toolchain.glob('jdk-*/bin/java.exe'), None)
+    java = str(java_path) if java_path else 'java'
 root = r / 'scripts/tests/securemessage'
 hosts = sorted((root / 'host').glob('*.kt'))
-with tempfile.TemporaryDirectory() as td:
+tmp_root = toolchain / 'ct-tmp'
+tmp_root.mkdir(parents=True, exist_ok=True)
+with tempfile.TemporaryDirectory(prefix='secure-message-jvm-', dir=tmp_root) as td:
     p = Path(td)
+    output = p / 'classes'
+    output.mkdir()
     cmd = [
-        'java', '-Xmx512m', '-cp', ':'.join(map(str, libs.glob('*.jar'))),
+        java, '-Xmx512m', '-cp', os.pathsep.join(map(str, libs.glob('*.jar'))),
         'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler',
         '-no-stdlib', '-no-reflect', '-nowarn',
-        '-classpath', str(std), '-d', str(p / 'test.jar'),
+        '-classpath', str(std), '-d', str(output),
         str(root / 'RegressionMain.kt'), str(anti), str(send), str(settings),
         str(source), str(profile), str(locator), str(types), str(version),
         str(core / 'PreferenceRuntimeOwner.kt'), str(core / 'FeatureResourceScope.kt'),
@@ -111,7 +134,7 @@ with tempfile.TemporaryDirectory() as td:
         print(compiled.stderr)
         raise SystemExit(compiled.returncode)
     ran = subprocess.run(
-        ['java', '-cp', str(p / 'test.jar') + ':' + str(std),
+        [java, '-cp', os.pathsep.join((str(output), str(std))),
          't.mma.hooks.items.securemessage.RegressionMainKt'],
         capture_output=True, text=True, timeout=300
     )

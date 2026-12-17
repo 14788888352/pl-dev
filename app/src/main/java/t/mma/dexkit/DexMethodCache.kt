@@ -28,7 +28,9 @@ object DexMethodCache {
         if (runtimeKey.isBlank()) return null
         if (!ensureRuntimeKey(prefs, runtimeKey)) return null
         val descriptor = prefs.getString(name, "")?.takeIf { it.isNotBlank() } ?: return null
-        return runCatching { DexMethod(descriptor).getMethodInstance(classLoader) }.getOrNull()
+        return runCatching { DexMethod(descriptor).getMethodInstance(classLoader) }
+            .onFailure { removeDescriptor(prefs, name) }
+            .getOrNull()
     }
 
     /**
@@ -47,7 +49,9 @@ object DexMethodCache {
         val cachedRuntimeKey = prefs.getString(CACHE_KEY, "").orEmpty()
         if (!sameRuntimeAcrossProcesses(cachedRuntimeKey, runtimeKey)) return null
         val descriptor = prefs.getString(name, "")?.takeIf { it.isNotBlank() } ?: return null
-        return runCatching { DexMethod(descriptor).getMethodInstance(classLoader) }.getOrNull()
+        return runCatching { DexMethod(descriptor).getMethodInstance(classLoader) }
+            .onFailure { removeDescriptor(prefs, name) }
+            .getOrNull()
     }
 
     fun save(
@@ -65,7 +69,7 @@ object DexMethodCache {
             editor
                 .putString(CACHE_KEY, runtimeKey)
                 .putString(name, method.toDexDescriptor())
-                .apply()
+                .commit()
         }
     }
 
@@ -78,7 +82,9 @@ object DexMethodCache {
         if (runtimeKey.isBlank()) return null
         if (!ensureRuntimeKey(prefs, runtimeKey)) return null
         val descriptor = prefs.getString(name, "")?.takeIf { it.isNotBlank() } ?: return null
-        return runCatching { DexMethod(descriptor).getConstructorInstance(classLoader) }.getOrNull()
+        return runCatching { DexMethod(descriptor).getConstructorInstance(classLoader) }
+            .onFailure { removeDescriptor(prefs, name) }
+            .getOrNull()
     }
 
     fun saveConstructor(
@@ -96,7 +102,7 @@ object DexMethodCache {
             editor
                 .putString(CACHE_KEY, runtimeKey)
                 .putString(name, constructor.toDexDescriptor())
-                .apply()
+                .commit()
         }
     }
 
@@ -109,13 +115,16 @@ object DexMethodCache {
         if (runtimeKey.isBlank()) return emptyList()
         if (!ensureRuntimeKey(prefs, runtimeKey)) return emptyList()
         val descriptors = prefs.getString(name, "")?.takeIf { it.isNotBlank() } ?: return emptyList()
-        return descriptors
-            .split('\n')
-            .mapNotNull { descriptor ->
-                descriptor.takeIf { it.isNotBlank() }?.let {
-                    runCatching { DexMethod(it).getMethodInstance(classLoader) }.getOrNull()
-                }
+        var failed = false
+        val methods = descriptors.split('\n').mapNotNull { descriptor ->
+            descriptor.takeIf { it.isNotBlank() }?.let {
+                runCatching { DexMethod(it).getMethodInstance(classLoader) }
+                    .onFailure { failed = true }
+                    .getOrNull()
             }
+        }
+        if (failed) removeDescriptor(prefs, name)
+        return methods
     }
 
     fun loadListCrossProcess(
@@ -128,13 +137,16 @@ object DexMethodCache {
         val cachedRuntimeKey = prefs.getString(CACHE_KEY, "").orEmpty()
         if (!sameRuntimeAcrossProcesses(cachedRuntimeKey, runtimeKey)) return emptyList()
         val descriptors = prefs.getString(name, "")?.takeIf { it.isNotBlank() } ?: return emptyList()
-        return descriptors
-            .split('\n')
-            .mapNotNull { descriptor ->
-                descriptor.takeIf { it.isNotBlank() }?.let {
-                    runCatching { DexMethod(it).getMethodInstance(classLoader) }.getOrNull()
-                }
+        var failed = false
+        val methods = descriptors.split('\n').mapNotNull { descriptor ->
+            descriptor.takeIf { it.isNotBlank() }?.let {
+                runCatching { DexMethod(it).getMethodInstance(classLoader) }
+                    .onFailure { failed = true }
+                    .getOrNull()
             }
+        }
+        if (failed) removeDescriptor(prefs, name)
+        return methods
     }
 
     fun saveList(
@@ -152,7 +164,7 @@ object DexMethodCache {
             editor
                 .putString(CACHE_KEY, runtimeKey)
                 .putString(name, methods.distinctBy { it.toGenericString() }.joinToString("\n") { it.toDexDescriptor() })
-                .apply()
+                .commit()
         }
     }
 
@@ -166,8 +178,12 @@ object DexMethodCache {
             if (prefs.getString(CACHE_KEY, "") != runtimeKey) {
                 editor.clear().putString(CACHE_KEY, runtimeKey)
             }
-            editor.remove(name).apply()
+            editor.remove(name).commit()
         }
+    }
+
+    private fun removeDescriptor(prefs: SharedPreferences, name: String) {
+        runCatching { prefs.edit().remove(name).commit() }
     }
 
     private fun Method.toDexDescriptor(): String {

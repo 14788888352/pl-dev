@@ -25,11 +25,16 @@ assert '0x7f0e006a' in ha and 'Lcom/tencent/mm/ui/widget/WXActionMenuView;->a(' 
 menu = ET.parse(decoded / 'res/layout/bc.xml').getroot()
 assert menu.tag == 'com.tencent.mm.ui.widget.WXActionMenuView'
 source = (root / 'app/src/main/java/t/mma/hooks/items/floatingchat/FloatingChatHeaderCapsule.kt').read_text()
-assert 'val nativeTitle = named("obn") as? TextView' in source
+mount = (root / 'app/src/main/java/t/mma/hooks/items/floatingchat/ChatHeaderMount.kt').read_text()
+assert 'WX_8078("8.0.78", 3180L' in source
+assert 'WX_8080("8.0.80", 3220L' in source
+assert 'fun supportsHost(): Boolean = hostProfile() != null' in source
+assert 'capsule.verifiedProfile()?.titleIdName' in mount
+assert 'val nativeTitle = named(profile.titleIdName) as? TextView' in source
 assert 'header.findViewById<TextView>(android.R.id.text1)' not in source
-assert 'named("obr")' in source and 'collectMenuActions(menu, candidates)' in source
-assert 'icon?.constantState == settingIcon?.constantState' in source
-assert 'settingRaw = header.resources.getIdentifier("actionbar_setting_icon", "raw"' in source
+assert 'named(profile.suffixIdName)' in source and 'collectMenuActions(menu, fqId, candidates)' in source
+assert 'icon.constantState == settingIcon?.constantState' in source
+assert 'profile.settingsRawName' in source and 'profile.chatroomMoreRawName' in source
 assert 'view.javaClass.name == "com.tencent.mm.ui.widget.WXActionMenuView"' in source
 print('PASS: fg.I0 -> ba.xml; obn/obr/back/coy bindings; bc.xml WXActionMenuView menu; obsolete text1 lookup removed')
 for feature in ['hiddenat/HiddenAtFeature.kt', 'emojiat/EmojiAtRuntime.kt']:

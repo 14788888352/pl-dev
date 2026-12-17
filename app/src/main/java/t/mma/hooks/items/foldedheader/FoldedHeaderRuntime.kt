@@ -21,7 +21,10 @@ import java.util.ArrayDeque
 import java.util.WeakHashMap
 
 /** Independent compatibility owner for the native folded-list title, not a floating chat bar. */
-internal class FoldedHeaderRuntime(private val loader: ClassLoader) {
+internal class FoldedHeaderRuntime(
+    private val loader: ClassLoader,
+    private val profile: FoldedHeaderHostProfile = FoldedHeaderHostProfile.WX_8078,
+) {
     private val resources = FeatureResourceScope { HLog.e("$TAG release failed", it) }
     private val members = HashSet<Member>()
     private val bindings = WeakHashMap<Activity, Binding>()
@@ -41,7 +44,9 @@ internal class FoldedHeaderRuntime(private val loader: ClassLoader) {
         val resume = KavaReflector.findMethodRecursive(activity, "onResume") ?: return false
         val focus = KavaReflector.findMethodRecursive(activity, "onWindowFocusChanged", Boolean::class.javaPrimitiveType!!) ?: return false
         val destroy = KavaReflector.findMethodRecursive(activity, "onDestroy") ?: return false
-        val homeWriter = KavaReflector.findDeclaredMethod(home, "s", Activity::class.java, View::class.java) ?: return false
+        val homeWriter = KavaReflector.findDeclaredMethod(
+            home, profile.homeWriterName ?: return false, Activity::class.java, View::class.java
+        ) ?: return false
         val nativeInsets = KavaReflector.findDeclaredMethod(overlay, "fitSystemWindows", Rect::class.java) ?: return false
         val ready = hook(create, after = { p -> (p.thisObject as? Activity)?.let(::watch) }) &&
             hook(resume, after = { p -> (p.thisObject as? Activity)?.let(::watch) }) &&
@@ -152,8 +157,8 @@ internal class FoldedHeaderRuntime(private val loader: ClassLoader) {
         fun nativeWrite() { owner.nativeWrite(); ownerParams = null }
 
         private fun findTargets(decor: View, activity: Activity): Boolean {
-            val barId = decor.resources.getIdentifier("ei", "id", activity.packageName)
-            val listId = decor.resources.getIdentifier("odk", "id", activity.packageName)
+            val barId = decor.resources.getIdentifier(profile.barIdName, "id", activity.packageName)
+            val listId = decor.resources.getIdentifier(profile.listIdName, "id", activity.packageName)
             if (barId == 0 || listId == 0) return false
             val queue = ArrayDeque<View>()
             queue.add(decor)

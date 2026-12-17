@@ -17,8 +17,9 @@ class FoldedHeaderFeature : BaseFeature() {
         val info = host.packageManager.getPackageInfo(host.packageName, 0)
         @Suppress("DEPRECATION")
         val code = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
-        if (info.versionName != "8.0.78" || code != 3180L) return
-        val current = FoldedHeaderRuntime(context.hostClassLoader())
+        val profile = FoldedHeaderHostProfile.from(info.versionName.orEmpty(), code) ?: return
+        if (profile.homeWriterName == null) return
+        val current = FoldedHeaderRuntime(context.hostClassLoader(), profile)
         trackResource { current.close() }
         if (!current.install()) current.close()
     }

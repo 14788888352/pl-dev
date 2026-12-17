@@ -256,6 +256,7 @@ fun antiScenarios() {
 fun sendScenarios() {
     // 1) 关闭状态安装：只留 preference owner，不建运行时、不调度、不装 Hook、不订阅
     resetHost()
+    WeChatApis.versionApi = t.mma.hooks.api.core.VersionApi(hostVersion("8.0.80", 3220L))
     val feature = installSend()
     check(feature.tracked.size == 1) { "send: preference owner must stay listenable while disabled" }
     check(scheduler().installations.isEmpty()) { "send: disabled startup must not take a ticket" }
@@ -307,18 +308,17 @@ fun sendScenarios() {
     setter.callback.beforeHookedMethod(strangerParam)
     check(strangerParam.args[0] == "not-a-msgsource") { "send: non-msgsource must pass through" }
 
-    // 6) 表情链路：未映射版本不额外装钩，已映射版本按 8.0.77 描述符装两钩
+    // 6) 表情链路：未知 profile 与未闭合媒体目标均报告失败，不伪报安装成功
     check(SendSecureMessageFeature.isEnabled(context().hostContext()))
     WeChatApis.versionApi = t.mma.hooks.api.core.VersionApi(hostVersion("8.0.75", 3120L))
     sendPrefs().toggle(false, key())
-    check(registry().hooks.isEmpty())
     sendPrefs().toggle(true, key())
-    check(scheduler().drain() == listOf(true))
+    check(scheduler().drain() == listOf(false)) { "unmapped profile must not report success" }
     check(hookCount("a") == 0 && hookCount("doScene") == 0) { "unmapped version must not add emoji hooks" }
     WeChatApis.versionApi = t.mma.hooks.api.core.VersionApi(hostVersion("8.0.77", 3160L))
     sendPrefs().toggle(false, key())
     sendPrefs().toggle(true, key())
-    check(scheduler().drain() == listOf(true))
+    check(scheduler().drain() == listOf(false)) { "unmapped media targets must not report success" }
     check(hookCount("a") == 1) { "emoji source hook must be installed once" }
     check(hookCount("doScene") == 1) { "emoji dispatch hook must be installed once" }
 
@@ -343,20 +343,106 @@ fun sendScenarios() {
     fire(dispatchHook, arrayOf<Any?>(com.tencent.mm.network.s(), com.tencent.mm.modelbase.u0()), scene)
     check(item.p!!.contains("sec_msg_node")) { "emoji request source must be marked, got ${item.p}" }
 
-    // 8) 关开关释放票根、订阅与全部句柄
+    // 8) 8.0.80 profile uses f9/aw1.d1 and exact gd5.c37 -> gd5.el0 request types.
+    sendPrefs().toggle(false, key())
+    WeChatApis.versionApi = t.mma.hooks.api.core.VersionApi(hostVersion("8.0.80", 3220L))
+    sendPrefs().toggle(true, key())
+    check(scheduler().drain() == listOf(true)) { "8.0.80 verified targets must install" }
+    val profile80 = requireNotNull(EmojiSecureMessageProfile.forVersion("8.0.80", 3220L))
+    check(profile80.sourceOwner == "aw1.d1" && profile80.messageClass == "com.tencent.mm.storage.f9")
+    check(profile80.emojiScene == "j82.y" && profile80.emojiRequestClass == "gd5.c37")
+    check(profile80.emojiItemClass == "gd5.el0")
+    check(EmojiSecureMessageProfile.forVersion("8.0.80", 3180L) == null)
+
+    val sourceHook80 = hookNamed("a")
+    val emojiMsg80 = com.tencent.mm.storage.f9()
+    val sourceParam80 = XC_MethodHook.MethodHookParam(arrayOf<Any?>(emojiMsg80), emojiMsg80)
+    sourceParam80.result = plainSource()
+    fireAfter(sourceHook80, sourceParam80)
+    check((sourceParam80.result as String).contains("sec_msg_node")) { "8.0.80 f9 source must be marked" }
+
+    val imageRequest80 = gd5.o37().also { it.set(9, plainSource()) }
+    val sizeHook80 = hookNamed("computeSize")
+    fire(sizeHook80, emptyArray(), imageRequest80)
+    check(SecureMessageSource.containsMarker(imageRequest80.getString(9))) {
+        "8.0.80 gd5.o37 MsgSource must be updated before size calculation"
+    }
+    val otherPb3 = com.tencent.mm.protobuf.e().also { it.set(9, plainSource()) }
+    fire(sizeHook80, emptyArray(), otherPb3)
+    check(!SecureMessageSource.containsMarker(otherPb3.getString(9))) {
+        "8.0.80 image hook must ignore other PB3 request owners"
+    }
+    imageRequest80.set(9, plainSource())
+    fire(hookNamed("writeFields"), arrayOf<Any?>(Any()), imageRequest80)
+    check(SecureMessageSource.containsMarker(imageRequest80.getString(9))) {
+        "8.0.80 gd5.o37 MsgSource must be updated before encoding"
+    }
+
+    val videoRequest80 = gd5.a47().also { it.t = plainSource() }
+    val videoOpHook80 = hookNamed("op")
+    fire(videoOpHook80, arrayOf<Any?>(1, emptyArray<Any?>()), videoRequest80)
+    check(SecureMessageSource.containsMarker(videoRequest80.t)) {
+        "8.0.80 gd5.a47.t MsgSource must be updated before size calculation"
+    }
+    videoRequest80.t = plainSource()
+    fire(videoOpHook80, arrayOf<Any?>(0, emptyArray<Any?>()), videoRequest80)
+    check(SecureMessageSource.containsMarker(videoRequest80.t)) {
+        "8.0.80 gd5.a47.t MsgSource must be updated before encoding"
+    }
+    val derivedVideoRequest80 = gd5.OtherVideoRequest().also { it.t = plainSource() }
+    fire(videoOpHook80, arrayOf<Any?>(1, emptyArray<Any?>()), derivedVideoRequest80)
+    check(!SecureMessageSource.containsMarker(derivedVideoRequest80.t)) {
+        "8.0.80 video hook must ignore a different request class"
+    }
+
+    val scene80 = j82.y()
+    val emojiItem80 = gd5.el0().also { it.p = plainSource() }
+    val emojiList80 = gd5.c37().also { it.e.add(emojiItem80) }
+    val middle80 = t.mma.hooks.items.securemessage.host8080.RequestNode().also { it.a = emojiList80 }
+    val root80 = t.mma.hooks.items.securemessage.host8080.RequestNode().also { it.a = middle80 }
+    scene80.d = root80
+    val dispatchHook80 = hookNamed("doScene")
+    fire(dispatchHook80, arrayOf<Any?>(com.tencent.mm.network.s(), com.tencent.mm.modelbase.u0()), scene80)
+    check(SecureMessageSource.containsMarker(emojiItem80.p)) {
+        "8.0.80 gd5.el0.p MsgSource must be marked before sendemoji dispatch"
+    }
+
+    val wrongTypeScene80 = j82.y()
+    val wrongTypeList80 = k52.EmojiList()
+    val wrongTypeItem80 = k52.EmojiItem().also { it.p = plainSource() }
+    wrongTypeList80.e.add(wrongTypeItem80)
+    val wrongTypeMiddle80 = t.mma.hooks.items.securemessage.host8080.RequestNode().also { it.a = wrongTypeList80 }
+    wrongTypeScene80.d = t.mma.hooks.items.securemessage.host8080.RequestNode().also { it.a = wrongTypeMiddle80 }
+    fire(dispatchHook80, arrayOf<Any?>(com.tencent.mm.network.s(), com.tencent.mm.modelbase.u0()), wrongTypeScene80)
+    check(!SecureMessageSource.containsMarker(wrongTypeItem80.p)) {
+        "8.0.80 dispatch must reject a request graph with the wrong protobuf owner"
+    }
+    val wrongItemScene80 = j82.y()
+    val wrongItem80 = k52.EmojiItem().also { it.p = plainSource() }
+    val wrongItemList80 = gd5.c37().also {
+        it.e.add(wrongItem80)
+    }
+    val wrongItemMiddle80 = t.mma.hooks.items.securemessage.host8080.RequestNode().also { it.a = wrongItemList80 }
+    wrongItemScene80.d = t.mma.hooks.items.securemessage.host8080.RequestNode().also { it.a = wrongItemMiddle80 }
+    fire(dispatchHook80, arrayOf<Any?>(com.tencent.mm.network.s(), com.tencent.mm.modelbase.u0()), wrongItemScene80)
+    check(!SecureMessageSource.containsMarker(wrongItem80.p)) {
+        "8.0.80 dispatch must reject wrong item classes"
+    }
+
+    // 9) 关开关释放票根、订阅与全部句柄
     sendPrefs().toggle(false, key())
     check(scheduler().installations.last().closed) { "send: ticket must be cancelled" }
     check(registry().hooks.isEmpty()) { "send: every handle must be released" }
     check(ctx.eventBus().size() == 0) { "send: subscription must be released" }
 
-    // 9) 重装不再被静态已装标记跳过
+    // 10) 重装不再被静态已装标记跳过
     sendPrefs().toggle(true, key())
     check(scheduler().drain() == listOf(true))
     check(hookCount("insert") == 1)
     sendPrefs().toggle(false, key())
     check(registry().hooks.isEmpty())
 
-    // 10) 100 代开关：每代恰一票根一订阅
+    // 11) 100 代开关：每代恰一票根一订阅
     val baseTickets = scheduler().installations.size
     // 旧一代先释放，否则两个 owner 同时监听同一份偏好，每次开关会排入两个安装器。
     feature.releaseAll()
@@ -375,7 +461,7 @@ fun sendScenarios() {
     sendPrefs().toggle(false, key())
     check(registry().hooks.isEmpty())
 
-    // 11) 重复 DexReady 去重
+    // 12) 重复 DexReady 去重
     sendPrefs().toggle(true, key())
     check(scheduler().drain() == listOf(true))
     val before = registry().hooks.size
@@ -383,13 +469,14 @@ fun sendScenarios() {
     check(scheduler().drain().size == 5)
     check(registry().hooks.size == before) { "send: repeated DexReady must dedupe by member" }
 
-    // 12) feature scope 释放
+    // 13) feature scope 释放
     generation.releaseAll()
     check(registry().hooks.isEmpty()) { "send: feature destroy must release every handle" }
     check(genCtx.eventBus().size() == 0) { "send: feature destroy must release the subscription" }
 
-    // 13) 缺入库方法返回 false 且恢复后可重试
+    // 14) 缺入库方法返回 false 且恢复后可重试
     resetHost()
+    WeChatApis.versionApi = t.mma.hooks.api.core.VersionApi(hostVersion("8.0.80", 3220L))
     val retry = installSend()
     val retryCtx = context()
     dexResults(hostCheck())
@@ -402,7 +489,7 @@ fun sendScenarios() {
     check(scheduler().drain() == listOf(true)) { "send: retry after insert restore" }
     check(hookCount("insert") == 1)
 
-    // 14) Hook 抛异常不留句柄，恢复后可重试
+    // 15) Hook 抛异常不留句柄，恢复后可重试
     sendPrefs().toggle(false, key())
     registry().failHook = true
     sendPrefs().toggle(true, key())
@@ -430,7 +517,8 @@ fun main() {
             "retry after missing descriptors and after hook failures; " +
             "unhook failure releases local ownership and reports once; " +
             "send side marks outgoing text, image and emoji sources through the insert hook, " +
-            "the msgSource setter layer and the verified emoji request graph only; " +
-            "unmapped host versions add no emoji hooks; feature scope release clears every handle and subscription"
+            "the msgSource setter layer and verified emoji request graphs; " +
+            "8.0.80 uses exact f9/aw1.d1, j82.y/gd5.c37/gd5.el0, gd5.o37 and gd5.a47 targets; " +
+            "unmapped host versions and missing targets report failure; feature scope release clears every handle and subscription"
     )
 }

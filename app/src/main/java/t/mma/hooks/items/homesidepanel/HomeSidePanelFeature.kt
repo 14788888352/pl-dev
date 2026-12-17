@@ -58,7 +58,10 @@ class HomeSidePanelFeature : BaseFeature() {
             val installed = HomeSidePanelRuntime(context)
             runtime = installed
             resources.register { installed.destroy(); if (runtime === installed) runtime = null }
-            installed.install()
+            if (!installed.install()) {
+                stopRuntime()
+                return
+            }
             t.mma.hooks.api.core.WeChatApis.lifecycle()?.let { lifecycle ->
                 registerSubscription(resources, lifecycle.subscribe { event -> installed.onActivityEvent(event) })
             }

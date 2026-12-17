@@ -1,15 +1,34 @@
-"""Exercise production card style/restore/draw with synthetic host APIs; no Gradle/device.
-Hook installation is covered separately by SDK compilation and decoded-host evidence.
+"""Exercise MomentsCard profiles and production style/restore/draw; no Gradle/device.
+Hook installation has static contract checks plus decoded-host evidence.
 """
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = ROOT / 'app/src/main/java/t/mma'
-LIBS = Path('/tmp/pl-kotlin-libs')
-STD = next(LIBS.glob('kotlin-stdlib-[0-9]*.jar'))
-source = (BASE / 'hooks/items/moments/MomentsCardFeature.kt').read_text()
+TOOLCHAIN = next((candidate for candidate in (ROOT / '.toolchain', ROOT.parent / '.toolchain') if (candidate / 'folded-kotlin').exists()), ROOT.parent / '.toolchain')
+LIBS = Path(os.environ['PL_KOTLIN_LIBS']) if os.environ.get('PL_KOTLIN_LIBS') else TOOLCHAIN / 'folded-kotlin'
+if not LIBS.is_dir() and Path('/tmp/pl-kotlin-libs').is_dir():
+    LIBS = Path('/tmp/pl-kotlin-libs')
+KOTLIN_JARS = sorted(LIBS.glob('*.jar'))
+STD = next((jar for jar in KOTLIN_JARS if jar.name.startswith('kotlin-stdlib-')), None)
+if STD is None:
+    raise SystemExit(f'Kotlin stdlib jars not found in {LIBS}; set PL_KOTLIN_LIBS')
+JAVA = os.environ.get('JAVA') or shutil.which('java')
+if JAVA is None:
+    java_name = 'java.exe' if os.name == 'nt' else 'java'
+    bundled_java = TOOLCHAIN / 'jdk-21.0.13+9' / 'bin' / java_name
+    if bundled_java.is_file():
+        JAVA = str(bundled_java)
+if JAVA is None:
+    raise SystemExit('Java executable not found; set JAVA or install Java 21')
+source = (BASE / 'hooks/items/moments/MomentsCardFeature.kt').read_text(encoding='utf-8')
+profile_start = source.index('internal data class MomentsCardHostProfile')
+profile_end = source.index('/** Hooks only the DEX-confirmed', profile_start)
+profile_source = source[profile_start:profile_end]
 # Execute the production style, restoration and drawable bodies unchanged.
 start = source.index('internal class MomentsCardRuntime(')
 body = source[start:]
@@ -28,7 +47,7 @@ import java.util.WeakHashMap
 import t.mma.hooks.core.*
 '''
 SOURCES = {
-    'Runtime.kt': imports + body,
+    'Runtime.kt': imports + profile_source + body,
     'Resources.kt': '''package android.content.res
 class Configuration { var uiMode=0; companion object { const val UI_MODE_NIGHT_MASK=48;const val UI_MODE_NIGHT_YES=32 } }
 class Metrics { var density=2f }
@@ -84,8 +103,20 @@ open class View {val resources=Resources();var foreground:Drawable?=null
 }
 open class ViewGroup:View()
 ''',
-    'Widget.kt': '''package android.widget
+ 'Widget.kt': '''package android.widget
 open class AbsListView:android.view.ViewGroup()
+open class LinearLayout:android.view.ViewGroup()
+''',
+ 'Holder.kt': 'package qw5\nclass s0\n',
+ 'Item.kt': 'package el4\nclass b\n',
+ 'ImproveAbi.kt': '''package yk4
+open class d2:android.widget.LinearLayout(){fun getDivider()=android.view.View()}
+open class o2:d2(){open fun h(holder:qw5.s0,item:el4.b,index:Int)=true}
+open class j2:o2()
+open class d1:j2()
+open class s2:d1()
+abstract class f2:s2(){override fun h(holder:qw5.s0,item:el4.b,index:Int)=super.h(holder,item,index)}
+class ConcreteF2:f2()
 ''',
     'Os.kt': '''package android.os
 class Looper {companion object {private val main=Looper();var current:Looper?=main;fun getMainLooper()=main;fun myLooper()=current}}
@@ -101,6 +132,8 @@ import android.view.*
 import android.graphics.*
 import android.graphics.drawable.*
 import android.os.*
+import qw5.s0
+import el4.b
 import java.lang.ref.WeakReference
 import t.mma.hooks.core.FeatureContext
 private fun runtime(border:Boolean=true)=MomentsCardRuntime(FeatureContext(),border,intArrayOf(1,2,3)){throw it}
@@ -108,8 +141,37 @@ private val style=MomentsCardRuntime::class.java.getDeclaredMethod("style",View:
 private fun apply(r:MomentsCardRuntime,v:View,d:View?=null){style.invoke(r,v,d)}
 private fun padding(v:View)=listOf(v.paddingLeft,v.paddingTop,v.paddingRight,v.paddingBottom)
 private fun abandoned(r:MomentsCardRuntime):WeakReference<View>{val v=View();v.background=HostDrawable();apply(r,v);return WeakReference(v)}
-fun main(){
- val r=runtime();val v=View();val bg=HostDrawable();val fg=HostDrawable();val divider=View()
+ fun main(){
+  val legacyProfile=requireNotNull(MomentsCardHostProfile.resolve("8.0.78",3180))
+  check(legacyProfile.versionName=="8.0.78" && legacyProfile.versionCode==3180L)
+  check(listOf(legacyProfile.legacyMediaClass,legacyProfile.legacyAuxiliaryClass,
+   legacyProfile.improveTargetClass,legacyProfile.improveDispatchOwner,
+   legacyProfile.improveHolderClass,legacyProfile.improveItemClass)==listOf(
+   "com.tencent.mm.plugin.sns.ui.et","com.tencent.mm.plugin.sns.ui.rt",
+   "fk4.m2","fk4.m2","vv5.s0","lk4.b"))
+  val modernProfile=requireNotNull(MomentsCardHostProfile.resolve("8.0.80",3220))
+  check(modernProfile.versionName=="8.0.80" && modernProfile.versionCode==3220L)
+  check(listOf(modernProfile.legacyMediaClass,modernProfile.legacyAuxiliaryClass,
+   modernProfile.improveTargetClass,modernProfile.improveDispatchOwner,
+   modernProfile.improveHolderClass,modernProfile.improveItemClass)==listOf(
+   "com.tencent.mm.plugin.sns.ui.bu","com.tencent.mm.plugin.sns.ui.ou",
+   "yk4.o2","yk4.f2","qw5.s0","el4.b"))
+  val improveTarget=Class.forName(modernProfile.improveTargetClass)
+  val improveOwner=Class.forName(modernProfile.improveDispatchOwner)
+  check(improveTarget.isAssignableFrom(improveOwner))
+  check(ViewGroup::class.java.isAssignableFrom(improveOwner))
+  val dividerMethod=improveTarget.getMethod("getDivider")
+  check(dividerMethod.declaringClass.name=="yk4.d2" && dividerMethod.declaringClass.isAssignableFrom(improveTarget))
+  val improveBind=improveOwner.getDeclaredMethod("h",s0::class.java,b::class.java,Integer.TYPE)
+  check(improveBind.declaringClass==improveOwner && improveBind.returnType==java.lang.Boolean.TYPE)
+  check(!java.lang.reflect.Modifier.isAbstract(improveBind.modifiers) && !java.lang.reflect.Modifier.isStatic(improveBind.modifiers))
+  val improveRow=yk4.ConcreteF2()
+  check(improveTarget.isInstance(improveRow) && improveOwner.isInstance(improveRow))
+  check(improveBind.invoke(improveRow,s0(),b(),0)==true)
+  check(MomentsCardHostProfile.resolve("8.0.78",3220)==null)
+  check(MomentsCardHostProfile.resolve("8.0.80",3180)==null)
+  check(MomentsCardHostProfile.resolve("8.0.81",3230)==null)
+  val r=runtime();val v=View();val bg=HostDrawable();val fg=HostDrawable();val divider=View()
  v.background=bg;v.foreground=fg;v.elevation=7f;v.translationZ=3f;v.setPadding(1,2,3,4)
  apply(r,v,divider);val card=v.background
  check(card is MomentsCardDrawable && v.foreground is LayerDrawable)
@@ -175,10 +237,10 @@ fun main(){
 ''',
 }
 # Integration checks complement execution; they do not establish live WeChat compatibility.
-registry = (BASE / 'hooks/core/FeatureRegistry.kt').read_text()
-groups = (BASE / 'ui/miuix/MiuixSettingsPagePart02.kt').read_text()
-route = (BASE / 'ui/miuix/MiuixSettingsPagePart03.kt').read_text()
-toggles = (BASE / 'ui/FeatureToggleRegistry.kt').read_text()
+registry = (BASE / 'hooks/core/FeatureRegistry.kt').read_text(encoding='utf-8')
+groups = (BASE / 'ui/miuix/MiuixSettingsPagePart02.kt').read_text(encoding='utf-8')
+route = (BASE / 'ui/miuix/MiuixSettingsPagePart03.kt').read_text(encoding='utf-8')
+toggles = (BASE / 'ui/FeatureToggleRegistry.kt').read_text(encoding='utf-8')
 assert 'MomentsCardFeature()' in registry
 assert 't.mma.hooks.items.moments.MomentsCardFeature.ID' in groups
 assert 'MomentsCardMiuixPage' in route
@@ -186,15 +248,33 @@ assert '"moments_card_mode" to Toggle("Hchat_moments_card_config", "enable")' in
 assert 'FeatureSettingsProvider.CATEGORY_PRACTICAL, true' in source
 assert 'PreferenceRuntimeOwner(' in source and 'trackResource { owner.close() }' in source
 assert 'restartOnChange = true' in source and 'private val hooks = OwnedHooks(report)' in source
+assert 'WeChatVersionApi.build(context.hostContext(), loader)' in source
+assert 'target.isAssignableFrom(dispatchOwner)' in source
+assert '"yk4.o2", "yk4.f2", "qw5.s0", "el4.b"' in source
+assert 'KavaReflector.findMethod(target, "getDivider")' in source
+assert 'method.returnType == java.lang.Boolean.TYPE' in source
+assert 'confirmed target set incomplete:' in source
+assert 'fun install(): Boolean' in source
+assert 'if (!runtime.install())' in source
+assert '将在 DexReady 时重试' in source
+assert source.index('if (createHandle == null)') < source.index('legacyCreateInstalled = true')
+assert source.index('if (bindHandle == null)') < source.index('legacyBindInstalled = true')
+assert source.rindex('if (bindHandle == null)') < source.index('improveInstalled = true')
 assert 'OnScrollListener' not in source and 'ValueAnimator' not in source
-with tempfile.TemporaryDirectory(prefix='pl-moments-card-behavior-') as td:
+tmp_root = TOOLCHAIN / 'ct-tmp'
+tmp_root.mkdir(parents=True, exist_ok=True)
+with tempfile.TemporaryDirectory(prefix='pl-moments-card-behavior-', dir=tmp_root) as td:
     path = Path(td)
     for name, value in SOURCES.items():
-        (path / name).write_text(value)
-    jar = path / 'test.jar'
-    subprocess.run(['java', '-Xmx256m', '-cp', ':'.join(map(str, LIBS.glob('*.jar'))),
+        (path / name).write_text(value, encoding='utf-8')
+    classes = path / 'classes'
+    classes.mkdir()
+    subprocess.run([JAVA, '-Xmx256m', '-cp', os.pathsep.join(map(str, KOTLIN_JARS)),
                     'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-nowarn', '-no-stdlib', '-no-reflect',
-                    '-classpath', str(STD), '-d', str(jar), *map(str, path.glob('*.kt')),
+                    '-classpath', str(STD), '-d', str(classes), *map(str, path.glob('*.kt')),
                     str(BASE / 'hooks/items/moments/MomentsCardSettings.kt')], check=True, timeout=60)
-    subprocess.run(['java', '-cp', f'{jar}:{STD}', 't.mma.hooks.items.moments.MainKt'], check=True, timeout=20)
-print('PASS static integration: both categories, one route/config, new-feature flag, owned preference runtime/hooks; no scroll listener/animation')
+    subprocess.run([JAVA, '-cp', os.pathsep.join((str(classes), str(STD))),
+                    't.mma.hooks.items.moments.MainKt'], check=True, timeout=20)
+print('PASS profiles: exact 8.0.78/3180 and 8.0.80/3220 pairs; mismatches fail closed')
+print('PASS 8.0.80 DEX-shaped inheritance fixture: f2 -> s2 -> d1 -> j2 -> o2 -> d2 -> LinearLayout; f2.h dispatches through o2.h and inherits d2.getDivider')
+print('PASS static integration: profile-driven Hook signatures, verified ViewGroup/target assignability, inherited divider lookup, success-only installed state; no scroll listener/animation')

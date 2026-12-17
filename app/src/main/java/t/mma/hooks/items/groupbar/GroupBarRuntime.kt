@@ -3,6 +3,7 @@ package t.mma.hooks.items.groupbar
 import android.database.DataSetObserver
 import android.app.Activity
 import android.content.SharedPreferences
+import android.os.Build
 import t.mma.hooks.items.homeextension.HomeExtensionSurface
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
@@ -24,7 +25,7 @@ import java.lang.reflect.Method
 import java.util.WeakHashMap
 import java.util.concurrent.Executors
 
-/** Shared native MVVM data source for both 8.0.78 homepage list implementations. */
+/** Shared native MVVM data source for the verified 8.0.78 homepage list implementations. */
 internal class GroupBarRuntime(private val context: FeatureContext) {
     private val prefs = GroupBarStore.prefs(context.hostContext())
     private val main = Handler(Looper.getMainLooper())
@@ -106,9 +107,32 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
     fun install(): Boolean {
         try {
             val host = context.hostContext()
-            if (host.packageManager.getPackageInfo(host.packageName, 0).versionName != "8.0.78") return true
+            val info = host.packageManager.getPackageInfo(host.packageName, 0)
+            @Suppress("DEPRECATION")
+            val versionCode = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
+            val profile = GroupBarHostProfile.from(info.versionName.orEmpty(), versionCode)
+            if (profile == null) {
+                HLog.w("[Hchat:GroupBar] 未核验微信版本，未安装 native 分组过滤: ${info.versionName}/$versionCode")
+                destroy()
+                return false
+            }
             val loader = context.hostClassLoader()
             fun type(name: String) = Class.forName(name, false, loader)
+            if (profile.probeOnly) {
+                val abi = runCatching { GroupBarHostProfile.probe8080(loader) }
+                    .getOrElse { error ->
+                        HLog.e("[Hchat:GroupBar] ${profile.versionName}/${profile.versionCode} ABI 探测失败，未安装旧 jo5 绑定", error)
+                        destroy()
+                        return false
+                    }
+                HLog.w(
+                    "[Hchat:GroupBar] ${profile.versionName}/${profile.versionCode} ABI 已确认但 native 查询入口未闭合，" +
+                        "拒绝绑定 ${profile.nativeLoadDescriptor}; evidence=$abi"
+                )
+                destroy()
+                return false
+            }
+            check(profile == GroupBarHostProfile.WX_8078) { "Unexpected GroupBar profile ${profile.versionName}/${profile.versionCode}" }
             val source = type("jo5.e")
             val row = type("jo5.z")
             val conversation = KavaReflector.findFieldRecursive(row, "d")!!.apply { isAccessible = true }

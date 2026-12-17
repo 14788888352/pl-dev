@@ -12,6 +12,31 @@ import t.mma.hooks.api.core.WeChatApis
 import t.mma.utils.HLog
 import java.util.WeakHashMap
 
+internal enum class FloatingChatHostProfile(
+    val versionName: String,
+    val versionCode: Long,
+    val backIdName: String,
+    val titleIdName: String,
+    val suffixIdName: String,
+    val menuIdName: String,
+    val menuIconIdName: String,
+    val settingsStringName: String,
+    val settingsRawName: String,
+    val iconTagIdName: String,
+    val chatroomMoreRawName: String,
+) {
+    WX_8078("8.0.78", 3180L, "actionbar_up_indicator", "obn", "obr", "coy", "fq", "cm",
+        "actionbar_setting_icon", "nwr", "actionbar_icon_dark_more"),
+    WX_8080("8.0.80", 3220L, "actionbar_up_indicator", "obn", "obr", "coy", "fq", "cm",
+        "actionbar_setting_icon", "nwr", "actionbar_icon_dark_more"),
+    ;
+
+    companion object {
+        fun from(versionName: String, versionCode: Long): FloatingChatHostProfile? =
+            entries.firstOrNull { it.versionName == versionName && it.versionCode == versionCode }
+    }
+}
+
 /** Presentation only: native children keep parents, IDs and click listeners. */
 internal class FloatingChatHeaderCapsule {
     private data class ChildState(val alpha: Float, val accessibility: Int)
@@ -37,34 +62,43 @@ internal class FloatingChatHeaderCapsule {
     }
     // APK versionName is stable for this host process. Avoid rebuilding the full
     // runtime/patch fingerprint on every layout. Retry unavailable startup values.
-    private var hostVersionName: String? = null
-    private fun hostVersionName(): String? {
-        hostVersionName?.let { return it }
-        return WeChatApis.version()?.versionName()?.takeIf { it.isNotBlank() }?.also {
-            hostVersionName = it
+    private var hostProfile: FloatingChatHostProfile? = null
+    private fun hostProfile(): FloatingChatHostProfile? {
+        hostProfile?.let { return it }
+        val version = WeChatApis.version() ?: return null
+        return FloatingChatHostProfile.from(version.versionName(), version.versionCode())?.also {
+            hostProfile = it
         }
     }
     @Volatile private var closed = false
 
     // Capability is independent of transient native title/menu readiness.
-    fun supportsHost(): Boolean = hostVersionName() == "8.0.78"
+    fun supportsHost(): Boolean = hostProfile() != null
+
+    /** The exact 8.0.78/8.0.80 resource profile, when the host is verified. */
+    fun verifiedProfile(): FloatingChatHostProfile? = hostProfile()
 
     // An unresolved version must wait, never install a legacy surface first.
-    fun usesLegacyPresentation(): Boolean = hostVersionName()?.let { it != "8.0.78" } == true
+    fun usesLegacyPresentation(): Boolean {
+        val version = WeChatApis.version() ?: return false
+        return FloatingChatHostProfile.from(version.versionName(), version.versionCode()) == null &&
+            version.versionName().isNotBlank()
+    }
 
     fun apply(header: ViewGroup, transparency: Int = -1, excluded: View? = null, surfaceColor: Int? = null,
               shadowStrength: Int = FloatingChatHeaderShadow.DEFAULT_STRENGTH): Boolean {
         if (closed) return false
         if (header.width <= 0 || header.height <= 0) return fail(header, shadowStrength, excluded)
         if (!supportsHost()) return fail(header, shadowStrength, excluded)
+        val profile = hostProfile() ?: return fail(header, shadowStrength, excluded)
         fun named(name: String): View? {
             val id = resourceId(header, name, "id")
             return if (id == 0) null else header.findViewById<View>(id)
         }
-        val nativeBack = named("actionbar_up_indicator") ?: return fail(header, shadowStrength, excluded)
-        val nativeTitle = named("obn") as? TextView ?: return fail(header, shadowStrength, excluded)
-        val menu = named("coy") as? ViewGroup ?: return fail(header, shadowStrength, excluded)
-        val nativeMore = findVerifiedMore(menu, header) ?: return fail(header, shadowStrength, excluded)
+        val nativeBack = named(profile.backIdName) ?: return fail(header, shadowStrength, excluded)
+        val nativeTitle = named(profile.titleIdName) as? TextView ?: return fail(header, shadowStrength, excluded)
+        val menu = named(profile.menuIdName) as? ViewGroup ?: return fail(header, shadowStrength, excluded)
+        val nativeMore = findVerifiedMore(menu, header, profile) ?: return fail(header, shadowStrength, excluded)
         if (!nativeBack.isClickable || nativeBack.visibility != View.VISIBLE) return fail(header, shadowStrength, excluded)
         if (nativeTitle.text.isNullOrBlank()) return fail(header, shadowStrength, excluded)
         val state = states[header] ?: create(header).also { states[header] = it }
@@ -82,7 +116,7 @@ internal class FloatingChatHeaderCapsule {
         applyShadows(header, state, shadowStrength)
         val rawTitle = nativeTitle.text.toString()
         // ba.xml stores the trailing count/status text separately in obr.
-        val suffix = (named("obr") as? TextView)?.takeIf { it.visibility == View.VISIBLE }?.text?.toString().orEmpty()
+        val suffix = (named(profile.suffixIdName) as? TextView)?.takeIf { it.visibility == View.VISIBLE }?.text?.toString().orEmpty()
         val title = rawTitle + suffix
         if (state.title.text.toString() != title) state.title.text = title
         hideNativeChildren(header, state, excluded)
@@ -217,20 +251,20 @@ internal class FloatingChatHeaderCapsule {
         applyShadows(header, state, shadowStrength)
         return true
     }
-    private fun findVerifiedMore(menu: ViewGroup, header: ViewGroup): View? {
+    private fun findVerifiedMore(menu: ViewGroup, header: ViewGroup, profile: FloatingChatHostProfile): View? {
         val candidates = mutableListOf<View>()
-        val fqId = resourceId(header, "fq", "id")
+        val fqId = resourceId(header, profile.menuIconIdName, "id")
         collectMenuActions(menu, fqId, candidates)
-        val settingText = runCatching { header.context.getString(resourceId(header, "cm", "string")) }.getOrNull()
-        val settingRaw = resourceId(header, "actionbar_setting_icon", "raw")
+        val settingText = runCatching { header.context.getString(resourceId(header, profile.settingsStringName, "string")) }.getOrNull()
+        val settingRaw = resourceId(header, profile.settingsRawName, "raw")
         val settingIcon by lazy(LazyThreadSafetyMode.NONE) {
             runCatching { header.context.resources.getDrawable(settingRaw, header.context.theme) }.getOrNull()
         }
         // MMActivityController writes fb.b (the menu icon resource ID) to id/nwr.
         // Drawable constantState is unreliable after WeChat wraps/tints the icon.
-        val iconTagId = resourceId(header, "nwr", "id")
+        val iconTagId = resourceId(header, profile.iconTagIdName, "id")
         // fg's chatroom branch registers dark_more, not actionbar_setting_icon.
-        val moreRaw = resourceId(header, "actionbar_icon_dark_more", "raw")
+        val moreRaw = resourceId(header, profile.chatroomMoreRawName, "raw")
         val verified = candidates.filter { view ->
             val title = (view.findViewById<TextView>(android.R.id.text1)?.text ?: view.contentDescription)?.toString()
             val icon = (view as? ImageView)?.drawable
@@ -317,7 +351,7 @@ internal class FloatingChatHeaderCapsule {
         closed = true
         states.keys.toList().forEach { header -> releaseSafely { restore(header) } }
         states.clear()
-        hostVersionName = null
+        hostProfile = null
         resourceIds.clear()
     }
     private fun collectMenuActions(view: View, fq: Int, output: MutableList<View>) {
