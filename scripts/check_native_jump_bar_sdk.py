@@ -149,6 +149,7 @@ public final class WeChatCurrentActivityApi {
     "WeChatVersionApi.java": '''package t.mma.hooks.api.runtime;
 public final class WeChatVersionApi {
     public String versionName() { return null; }
+    public long versionCode() { return 0L; }
 }
 ''',
 }
@@ -283,7 +284,9 @@ def check_stub_origins() -> None:
             "public static WeChatCurrentActivityApi currentActivity()",
             "public static WeChatVersionApi version()"),
         "hooks/api/ui/WeChatCurrentActivityApi.java": ("public Activity currentActivity()",),
-        "hooks/api/runtime/WeChatVersionApi.java": ("public String versionName()",),
+        "hooks/api/runtime/WeChatVersionApi.java": (
+            "public String versionName()",
+            "public long versionCode()"),
         "hooks/items/floatingchat/GroupMemberStatisticsRuntime.kt": (
             "fun bind(view: ViewGroup, enabled: Boolean, friendsOnly: Boolean = false): String?",
             "fun loadMembers(onLoaded: (List<WeChatContact>?, Throwable?) -> Unit)"),
