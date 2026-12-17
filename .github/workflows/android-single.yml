@@ -311,7 +311,7 @@ jobs:
           tools="$(find "$sdk/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
           signer_report="$("$tools/apksigner" verify --verbose --print-certs "dist/${HCAT_APK_NAME}")"
           printf '%s\n' "$signer_report"
-          grep -Eiq 'Signer #1 certificate SHA-256 digest: 436c05bbce582d365551a50c79217866c6b61b6e70956de1d71050c07de3909e' <<<"$signer_report"
+          grep -Eiq '^(Signer #1|V[0-9]+ Signer): certificate SHA-256 digest: 436c05bbce582d365551a50c79217866c6b61b6e70956de1d71050c07de3909e$' <<<"$signer_report"
           package_info="$("$tools/aapt" dump badging "dist/${HCAT_APK_NAME}" | sed -n '1p')"
           printf '%s\n' "$package_info"
           [[ "$package_info" == *"versionName='${HCAT_VERSION_NAME}'"* ]]
