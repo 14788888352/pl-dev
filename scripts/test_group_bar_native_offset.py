@@ -1,8 +1,10 @@
 """Execute production offset integration with deterministic native-field stubs."""
 from pathlib import Path
+import os
+import shutil
 import subprocess,tempfile
 r=Path(__file__).resolve().parents[1]
-s=(r/'app/src/main/java/t/mma/hooks/items/groupbar/GroupBarRuntime.kt').read_text()
+s=(r/'app/src/main/java/t/mma/hooks/items/groupbar/GroupBarRuntime.kt').read_text(encoding='utf-8')
 a=s.index('        private fun applyNativeOffset(');z=s.index('        fun headerState(',a)
 methods=s[a:z]
 code='''import java.lang.ref.WeakReference
@@ -59,8 +61,16 @@ fun main() {
  println("PASS idempotent reserve, native recompute, taskbar parity, disable restore, open-header preservation and zero resting title translation")
 }
 '''
-lib=Path('/tmp/pl-kotlin-libs');std=next(lib.glob('kotlin-stdlib-[0-9]*.jar'))
-with tempfile.TemporaryDirectory() as td:
- p=Path(td);(p/'Test.kt').write_text(code)
- subprocess.run(['java','-Xmx256m','-cp',':'.join(map(str,lib.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-classpath',str(std),'-d',str(p/'test.jar'),str(p/'Test.kt')],check=True,timeout=45)
- subprocess.run(['java','-cp',f'{p/"test.jar"}:{std}','TestKt'],check=True,timeout=10)
+toolchain=next((p/'.toolchain' for p in (r,*r.parents) if (p/'.toolchain').is_dir()),r.parent/'.toolchain')
+lib=Path(os.environ.get('KOTLIN_LIB_DIR') or '') if os.environ.get('KOTLIN_LIB_DIR') else next((p for p in (toolchain/'folded-kotlin',Path('/tmp/pl-kotlin-libs')) if p.is_dir()),toolchain/'folded-kotlin')
+std=next(lib.glob('kotlin-stdlib-[0-9]*.jar'))
+java=os.environ.get('JAVA') or (str(Path(os.environ['JAVA_HOME'])/'bin'/('java.exe' if os.name=='nt' else 'java')) if os.environ.get('JAVA_HOME') else None)
+if not java:
+ java_path=next((p for pattern in ('jdk-*/bin/java.exe','jdk-*/bin/java') for p in toolchain.glob(pattern)),None)
+ java=str(java_path) if java_path else shutil.which('java') or 'java'
+tmp_root=toolchain/'ct-tmp';tmp_root.mkdir(parents=True,exist_ok=True)
+with tempfile.TemporaryDirectory(prefix='groupbar-offset-',dir=tmp_root) as td:
+ p=Path(td);(p/'Test.kt').write_text(code,encoding='utf-8')
+ output=p/'classes';output.mkdir()
+ subprocess.run([java,'-Xmx256m','-cp',os.pathsep.join(map(str,lib.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-classpath',str(std),'-d',str(output),str(p/'Test.kt')],check=True,timeout=45)
+ subprocess.run([java,'-cp',os.pathsep.join((str(output),str(std))),'TestKt'],check=True,timeout=10)

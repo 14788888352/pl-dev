@@ -1,16 +1,25 @@
 """Compile and exercise the production hook with a native-draw fixture; no Gradle."""
 from pathlib import Path
+import os
+import shutil
 import subprocess
 import tempfile
 
 root = Path(__file__).resolve().parents[1]
-source = (root / 'app/src/main/java/t/mma/hooks/items/backgroundbeauty/BackgroundBeautyFeature.kt').read_text()
+source = (root / 'app/src/main/java/t/mma/hooks/items/backgroundbeauty/BackgroundBeautyFeature.kt').read_text(encoding='utf-8')
 a = source.index('    private fun installConversationPullDownShadeHook(')
 b = source.index('    private fun readNativeField', a)
 method = source[a:b]
-libs = Path('/tmp/pl-kotlin-libs')
+toolchain = next((p / '.toolchain' for p in (root, *root.parents) if (p / '.toolchain').is_dir()), root.parent / '.toolchain')
+libs = Path(os.environ.get('KOTLIN_LIB_DIR') or '') if os.environ.get('KOTLIN_LIB_DIR') else next((p for p in (toolchain / 'folded-kotlin', Path('/tmp/pl-kotlin-libs')) if p.is_dir()), toolchain / 'folded-kotlin')
 stdlib = next(libs.glob('kotlin-stdlib-[0-9]*.jar'))
-compiler = ['java', '-Xmx256m', '-cp', ':'.join(map(str, libs.glob('*.jar'))),
+java = os.environ.get('JAVA') or (str(Path(os.environ['JAVA_HOME']) / 'bin' / ('java.exe' if os.name == 'nt' else 'java')) if os.environ.get('JAVA_HOME') else None)
+if not java:
+    java_path = next((p for pattern in ('jdk-*/bin/java.exe', 'jdk-*/bin/java') for p in toolchain.glob(pattern)), None)
+    java = str(java_path) if java_path else shutil.which('java') or 'java'
+android_jar = Path(os.environ.get('ANDROID_JAR') or toolchain / 'android-sdk/platforms/android-36/android.jar')
+tmp_root = toolchain / 'ct-tmp'; tmp_root.mkdir(parents=True, exist_ok=True)
+compiler = [java, '-Xmx256m', '-cp', os.pathsep.join(map(str, libs.glob('*.jar'))),
             'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-nowarn', '-no-stdlib', '-no-reflect']
 fixture = '''import android.view.View
 import android.graphics.Canvas
@@ -40,11 +49,13 @@ object KavaReflector {
  var failWrite=false
 }
 class Fixture {
- val TAG="test";var version="8.0.78";var destroyed=false;var backgroundRenderingEnabled=true
+  val TAG="test";var version="8.0.78";var versionCode=3180L;var destroyed=false;var backgroundRenderingEnabled=true
  var enabled=true;var target=BackgroundBeautySettings.Slot.WECHAT
  val homeLists=mutableMapOf<View,BackgroundBeautySettings.Slot>();val activity=Any();val state=State();val states=mutableMapOf(activity to state)
- val hookedMembers=mutableSetOf<Member>();val ownedHooks=mutableListOf<Any>()
- fun chatChromeVersionName()=version
+  val hookedMembers=mutableSetOf<Member>();val ownedHooks=mutableListOf<Any>()
+  fun ownHook(handle:Any){ownedHooks+=handle}
+  fun chatChromeVersionName()=version
+  fun isConversationPullDownShadeVersionSupported()=(version to versionCode) in setOf("8.0.78" to 3180L,"8.0.80" to 3220L)
  fun findActivity(v:View):Any?=activity
  fun wechatHomepageBackdropEnabled(a:Any)=enabled
  fun resolveTarget(a:Any)=target
@@ -88,22 +99,29 @@ main = '''fun main(){
  check(n.o==120)
  KavaReflector.failWrite=true;draw(true);KavaReflector.failWrite=false
  check(!Fixture().install(Missing::class.java));check(!Fixture().install(Wrong::class.java))
- val other=Fixture();other.version="8.0.77";check(!other.install());check(!other.install(null))
+   val current=Fixture();current.version="8.0.80";current.versionCode=3220L;check(current.install())
+   val wrongCode=Fixture();wrongCode.version="8.0.80";wrongCode.versionCode=3180L;check(!wrongCode.install())
+  val other=Fixture();other.version="8.0.77";check(!other.install());check(!other.install(null))
  HookRegistry.fail=true;val retry=Fixture();check(!retry.install());check(retry.hookedMembers.isEmpty());check(HLog.errors==1)
  HookRegistry.fail=false;check(retry.install())
  println("PASS production hook: pull thresholds/themes, native draw retained, disabled/other-page/missing/recycled gates, exception/mid-call restore, metadata/version guards, failed-write passthrough, install retry/dedup")
 }
 '''
-with tempfile.TemporaryDirectory() as td:
+with tempfile.TemporaryDirectory(prefix='conversation-shade-', dir=tmp_root) as td:
     p = Path(td)
-    (p/'Fixture.kt').write_text(fixture)
-    (p/'View.kt').write_text('package android.view\nopen class View')
-    (p/'Canvas.kt').write_text('package android.graphics\nclass Canvas')
-    (p/'Main.kt').write_text('import android.graphics.Canvas\n'+main)
-    subprocess.run(compiler+['-classpath',str(stdlib),'-d',str(p/'test.jar'),*map(str,p.glob('*.kt'))],check=True,timeout=60)
-    subprocess.run(['java','-cp',str(p/'test.jar')+':'+str(stdlib),'MainKt'],check=True,timeout=20)
-    (p/'Fixture.kt').write_text(fixture[:fixture.index('// Mirrors the verified')] + '\nclass Native\n')
-    subprocess.run(compiler+['-classpath',str(stdlib)+':/usr/lib/android-sdk/platforms/android-36/android.jar','-d',str(p/'sdk.jar'),str(p/'Fixture.kt')],check=True,timeout=60)
+    output = p/'classes'; output.mkdir()
+    (p/'Fixture.kt').write_text(fixture, encoding='utf-8')
+    (p/'View.kt').write_text('package android.view\nopen class View', encoding='utf-8')
+    (p/'Canvas.kt').write_text('package android.graphics\nclass Canvas', encoding='utf-8')
+    (p/'Main.kt').write_text('import android.graphics.Canvas\n'+main, encoding='utf-8')
+    subprocess.run(compiler+['-classpath',str(stdlib),'-d',str(output),*map(str,p.glob('*.kt'))],check=True,timeout=60)
+    subprocess.run([java,'-cp',os.pathsep.join((str(output),str(stdlib))),'MainKt'],check=True,timeout=20)
+    (p/'Fixture.kt').write_text(fixture[:fixture.index('// Mirrors the verified')] + '\nclass Native\n', encoding='utf-8')
+    sdk_output=p/'sdk-classes';sdk_output.mkdir()
+    subprocess.run(compiler+['-classpath',os.pathsep.join((str(stdlib),str(android_jar))),'-d',str(sdk_output),str(p/'Fixture.kt')],check=True,timeout=60)
     print('PASS production hook Android SDK signature compile (runtime/registry stubs)')
 assert 'installConversationPullDownShadeHook(conversationClass)' in source
+assert 'isConversationPullDownShadeVersionSupported()' in method
+assert '"8.0.78" -> version.versionCode() == 3180L' in source
+assert '"8.0.80" -> version.versionCode() == 3220L' in source
 assert 'param.result' not in method

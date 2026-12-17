@@ -1,6 +1,6 @@
-# 分组横栏：8.0.78 原生首页数据入口接入
+# 分组横栏：8.0.78 原生首页数据入口与 8.0.80 profile 审计
 
-本地功能 ID `conversation_group_bar`，配置 `Hchat_conversation_group_bar_config`，开关 `enable` 默认关闭。增强下“聊天分组”和新功能均收录。未提交、未推送；此前昵称宽度修改和遗留测试保留。
+本地功能 ID `conversation_group_bar`，配置 `Hchat_conversation_group_bar_config`，开关 `enable` 默认关闭。增强下“聊天分组”和新功能均收录。8.0.78 native 入口已接入；8.0.80 查询链已完成 profile 取证，但横栏 runtime 继续 probe-only/fail-closed，待 offset/selection 适配闭合。
 
 ## 功能
 
@@ -40,7 +40,7 @@
 
 ## 验证边界
 
-代码仅支持已核查微信8.0.78，两种首页列表路径均已接入源码并定向编译。没有完整Gradle构建、APK安装、真机显示/点击/快速切组/新消息测试或帧率测量，不能声称已达到附件APK的真机秒显或不掉帧。SQL与调度入口具备静态证据，完整微信运行链路仍需真机复测。
+代码对已核查微信8.0.78接入两种首页列表路径；8.0.80仅完成查询与数据源 profile 取证并保持 fail-closed。没有完整Gradle构建、APK安装、真机显示/点击/快速切组/新消息测试或帧率测量，不能声称已达到附件APK的真机秒显或不掉帧。SQL与调度入口具备静态证据，完整微信运行链路仍需真机复测。
 
 ### 2026-10-28 运行日志修复
 
@@ -51,6 +51,14 @@ MainUI 通过列表 topMargin 留出标题区域；横栏承接该边距并让�
 管理页删除所有左右移动行；自定义分组的重命名、移除使用 Miuix TextButton 放在同一行右侧。首页原有长按排序保留。
 
 定向验证不能代替真机位置、快速切组和帧率验收。
+
+## 8.0.80 兼容性复核（2026-12-18）
+
+8.0.80 的查询与首页数据源关联已有 APK/DEX 静态证据：`cp5.e.g(cp5.n0):cp5.o0` 从 storage `l4` 取行，`ip5.l.c` 同步调用该查询后包装 flow；Recycler 首页的 `ip5.v` 首屏查询和 `ConcurrentMvvmList` 使用同一个 `ip5.l` 数据源，`MainUI.u0` 再把该 adapter 安装到实际 `ConversationRecyclerView`。精确来源实例不能按类全局登记，因为 `cp5.z` 还用于 `UnreadConversationActivity` fallback。
+
+两种 WCDB raw query 路径都进入现有同步 SQL listener：new DB 的 lazy cursor 首次操作同步执行 `rawQuery`；legacy 路径同步执行 `rawQueryWithFactory`。其 `com.tencent.wcdb.Cursor` 继承 `android.database.Cursor`，现有返回类型筛选会纳入该入口。这闭合了查询侧，不代表横栏 8.0.80 runtime 已接入。
+
+Recycler offset 与旧版不同：字段 `w2` 由 `x1()` 按旧值加 delta，随后同步写入 TaskBar controller、调用 `TaskBarContainer.s(w2)`，变化时再执行 `setSelectionWithOffset(1)`。这和旧版 `y1()` 先建立原生基线的算法不一致；把旧 reserve 逻辑直接挂到 `x1()` 会累计偏移。当前 8.0.80 仍保持 probe-only/fail-closed，待 offset 基线、controller/container 同步及 selection 时序完成独立改写和验证后再解除。
 
 
 ### 2026-10-28 横栏挂载和最高优先级修复

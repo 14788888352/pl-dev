@@ -92,6 +92,8 @@ internal class HiddenAtRuntime(private val context: FeatureContext) {
     private val pending = HiddenAtPending { android.os.SystemClock.elapsedRealtime() }
     private var sourceHook: de.robv.android.xposed.XC_MethodHook.Unhook? = null
     private var appRouteHook: de.robv.android.xposed.XC_MethodHook.Unhook? = null
+    private var talkerName = "N0"
+    private var hostProfile: t.mma.hooks.api.message.OutgoingAtMessageHook.HostProfile? = null
     private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         synchronized(this) {
             if (alive && (key == null || key == HiddenAtSettings.ENABLE || key == HiddenAtSettings.TEXT_ENABLE)) {
@@ -142,32 +144,55 @@ internal class HiddenAtRuntime(private val context: FeatureContext) {
             synchronized(this) {
                 if (!alive || !enabled || epoch != generation || handle != null) true
                 else try {
+                    val profile = t.mma.hooks.api.message.OutgoingAtMessageHook.hostProfile(context)
                     val method = t.mma.hooks.api.message.OutgoingAtMessageHook.locate(context)
+                    talkerName = profile.talkerName
+                    hostProfile = profile
                     val appOwner = KavaReflector.loadClass("com.tencent.mm.pluginsdk.model.app.k0", context.hostClassLoader()) ?: error("AppMsg owner缺失")
                     val routeArg = KavaReflector.loadClass("com.tencent.mm.pluginsdk.model.app.s0", context.hostClassLoader()) ?: error("AppMsg route参数缺失")
-                    val route = KavaReflector.findMethodRecursive(appOwner, "U", routeArg) ?: error("AppMsg U路由缺失")
-                    check(route.returnType == Boolean::class.javaPrimitiveType)
+                    val route = KavaReflector.findMethodRecursive(appOwner, profile.routeName, routeArg) ?: error("AppMsg ${profile.routeName}路由缺失")
+                    check(route.returnType == Boolean::class.javaPrimitiveType &&
+                        route.parameterTypes.contentEquals(arrayOf(routeArg)) &&
+                        (profile.routeStatic == null || KavaReflector.isStatic(route) == profile.routeStatic))
                     appRouteHook = t.mma.hooks.core.HookRegistry.get().hook(route, object : XC_MethodHook() {
                         override fun beforeHookedMethod(param: MethodHookParam) {
                             // This exact call scope belongs only to our replacement; all ordinary sends keep their route.
                             if (alive && enabled && epoch == generation && replacing.get() == true) param.result = false
                         }
                     })
-                    val sourceOwner = KavaReflector.loadClass("vu1.d1", context.hostClassLoader()) ?: error("上行source owner缺失")
-                    val sourceMethod = KavaReflector.findMethodRecursive(sourceOwner, "a", method.parameterTypes[0]) ?: error("上行source入口缺失")
-                    check(sourceMethod.returnType == String::class.java && !KavaReflector.isAbstract(sourceMethod))
+                    val sourceMethod = t.mma.hooks.api.message.OutgoingAtMessageHook.locateSource(
+                        context, profile, method.parameterTypes[0]
+                    )
                     sourceHook = t.mma.hooks.core.HookRegistry.get().hook(sourceMethod, object : XC_MethodHook() {
                         override fun afterHookedMethod(param: MethodHookParam) {
                             if (!alive || !enabled || epoch != generation || param.hasThrowable()) return
                             try {
                                 val message = param.args[0] ?: return
-                                val talker = call(message, "N0") as? String ?: return
+                                val talker = call(message, talkerName) as? String ?: return
                                 val id = (call(message, "getMsgId") as? Number)?.toLong() ?: return
                                 val users = pending.get(talker, id) ?: return
-                                check(talker.endsWith("@chatroom") && (call(message, "z0") as? Number)?.toInt() == 1)
-                                // d4.doScene uses nonempty a(message) directly for AppMsg field index 11.
-                                // Only exact replacement (talker, localId) records enter this branch.
-                                param.result = HiddenAtSource.merge(param.result as? String, users)
+                                check(talker.endsWith("@chatroom") && hostProfile?.let {
+                                    t.mma.hooks.api.message.OutgoingAtMessageHook.readDirection(message, it)
+                                } == 1)
+                                if (hostProfile?.sourceUsesMessageFieldFallback == true) {
+                                    // aw1.d1.a(f9) may return a nonempty default built from null, which makes
+                                    // d4 skip oa.a(G); update G and force that verified fallback to normalize it.
+                                    val type = (call(message, "getType") as? Number)?.toInt() ?: return
+                                    if (type != 0x01000031 && type != 0x31000031) return
+                                    val field = KavaReflector.findFieldRecursive(message.javaClass, "G")
+                                        ?: error("MsgSource字段缺失")
+                                    val source = HiddenAtSource.merge(KavaReflector.readField(field, message) as? String, users)
+                                    val setter = KavaReflector.findMethodRecursive(message.javaClass, "r3", String::class.java)
+                                        ?: error("MsgSource原生setter缺失")
+                                    KavaReflector.invokeOrThrow(setter, message, source)
+                                    check(KavaReflector.readField(field, message) == source) { "MsgSource回写校验失败" }
+                                    // Keep the provider result unchanged unless the exact G write verified.
+                                    param.result = ""
+                                } else {
+                                    val nativeSource = param.result as? String ?: return
+                                    // 8.0.78 uses its source provider result directly in the request.
+                                    param.result = HiddenAtSource.merge(nativeSource, users)
+                                }
                             } catch (e: Throwable) { HLog.e("[Hchat:隐藏艾特] 上行source补入失败，未确认提醒", e) }
                         }
                     })
@@ -178,9 +203,11 @@ internal class HiddenAtRuntime(private val context: FeatureContext) {
                             if (replacing.get() == true) {
                                 val scope = replacement.get() ?: return
                                 try {
-                                    val talker = call(message, "N0") as? String ?: return
+                                    val talker = call(message, talkerName) as? String ?: return
                                     val type = (call(message, "getType") as? Number)?.toInt() ?: return
-                                    val direction = (call(message, "z0") as? Number)?.toInt() ?: return
+                                    val direction = hostProfile?.let {
+                                        t.mma.hooks.api.message.OutgoingAtMessageHook.readDirection(message, it)
+                                    } ?: return
                                     if (talker != scope.talker || direction != 1) return
                                     // Other hooks may insert a different message within this same call scope.
                                     // Never cancel or mutate those messages, including when the text carrier is on.
@@ -211,9 +238,11 @@ internal class HiddenAtRuntime(private val context: FeatureContext) {
                             }
                             try {
                                 // Use throwing reflection: invokeMethod used to turn lookup/invocation failures into silent null.
-                                val talker = call(message, "N0") as? String ?: error("talker非字符串")
+                                val talker = call(message, talkerName) as? String ?: error("talker非字符串")
                                 val type = (call(message, "getType") as? Number)?.toInt() ?: error("type非数字")
-                                val direction = (call(message, "z0") as? Number)?.toInt() ?: error("isSend非数字")
+                                val direction = hostProfile?.let {
+                                    t.mma.hooks.api.message.OutgoingAtMessageHook.readDirection(message, it)
+                                } ?: error("isSend非数字")
                                 if (!talker.endsWith("@chatroom") || type != 1 || direction != 1) return
                                 val content = call(message, "j") as? String ?: error("正文非字符串")
                                 val allBody = if (allEnabled) MentionAllCommand.body(content, allCommand) else null
@@ -273,12 +302,14 @@ internal class HiddenAtRuntime(private val context: FeatureContext) {
                             if (!enabled || !alive || epoch != generation || param.hasThrowable()) return
                             try {
                                 val message = param.args.firstOrNull() ?: return
-                                val talker = call(message, "N0") as? String ?: return
+                                val talker = call(message, talkerName) as? String ?: return
                                 if (talker != scope.talker) return
                                 val type = (call(message, "getType") as? Number)?.toInt() ?: return
                                 if (scope.appType == 1) {
                                     if (!scope.textSourceVerified || message !== scope.textMessage || type != scope.messageType ||
-                                        (call(message, "z0") as? Number)?.toInt() != 1) return
+                                        hostProfile?.let {
+                                            t.mma.hooks.api.message.OutgoingAtMessageHook.readDirection(message, it)
+                                        } != 1) return
                                 } else if ((type and 0xffff) != 49) return // Preserve legacy Type57 association.
                                 val id = (param.result as? Number)?.toLong() ?: return
                                 if (id <= 0) return

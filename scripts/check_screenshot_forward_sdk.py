@@ -44,7 +44,7 @@ ABI_ORIGINS = [MAIN / relative for relative in (
     "hooks/core/BaseFeature.kt", "hooks/core/FeatureContext.kt",
     "hooks/core/DexInstallScheduler.kt", "hooks/core/HookRegistry.kt",
     "dexkit/DexKitBridgeManager.java", "preferences/HchatStorage.kt",
-    "hooks/api/runtime/WeChatVersionApi.java", "event/EventBus.java")]
+    "hooks/api/runtime/WeChatVersionApi.java", "event/EventBus.java", "utils/KavaReflector.kt")]
 WIRING_SOURCES = [MAIN / relative for relative in (
     "hooks/core/FeatureRegistry.kt", "ui/FeatureToggleRegistry.kt",
     "ui/miuix/MiuixSettingsPagePart02.kt", "ui/miuix/MiuixSettingsPagePart03.kt",
@@ -52,6 +52,20 @@ WIRING_SOURCES = [MAIN / relative for relative in (
 INPUTS = list(dict.fromkeys(FULL_SOURCES + ABI_ORIGINS + WIRING_SOURCES + [PAGE, ROWS, ACTIONS]))
 
 STUBS = {
+    "ProjectReflector.kt": '''package t.mma.utils
+import java.lang.reflect.Field
+import java.lang.reflect.Method
+object KavaReflector {
+    fun loadClass(name: String?, classLoader: ClassLoader?): Class<*>? = TODO()
+    fun declaredMethods(clazz: Class<*>?): List<Method> = TODO()
+    fun findMethodRecursive(clazz: Class<*>?, name: String?, vararg parameterTypes: Class<*>): Method? = TODO()
+    fun findFieldRecursive(clazz: Class<*>?, name: String?): Field? = TODO()
+    fun isStatic(method: Method?): Boolean = TODO()
+    fun isStatic(field: Field?): Boolean = TODO()
+    fun readField(field: Field?, receiver: Any?): Any? = TODO()
+    fun invokeOrThrow(method: Method?, receiver: Any?, vararg args: Any?): Any? = TODO()
+}
+''',
     "ProjectCore.kt": '''package t.mma.hooks.core
 import android.content.Context
 import de.robv.android.xposed.XC_MethodHook
@@ -195,6 +209,14 @@ def check_abi_origins() -> None:
         "hooks/api/runtime/WeChatVersionApi.java": (
             "public static String buildCacheKey(Context context, ClassLoader loader)",),
         "event/EventBus.java": ("class Subscription",),
+        "utils/KavaReflector.kt": (
+            "fun loadClass(name: String?, classLoader: ClassLoader?): Class<*>?",
+            "fun declaredMethods(clazz: Class<*>?): List<Method>",
+            "fun findMethodRecursive(clazz: Class<*>?, name: String?, vararg parameterTypes: Class<*>): Method?",
+            "fun findFieldRecursive(clazz: Class<*>?, name: String?): Field?",
+            "fun isStatic(method: Method?): Boolean", "fun isStatic(field: Field?): Boolean",
+            "fun readField(field: Field?, receiver: Any?): Any?",
+            "fun invokeOrThrow(method: Method?, receiver: Any?, vararg args: Any?): Any?"),
     }
     for name, signatures in expected.items():
         body = re.sub(r"\s+", " ", (MAIN / name).read_text(encoding="utf-8"))
@@ -240,6 +262,7 @@ def extract_ui(production: Path) -> tuple[list[Path], list[dict]]:
 def check_wiring() -> dict:
     settings = FEATURE_FILES[2].read_text(encoding="utf-8")
     provider = FEATURE_FILES[3].read_text(encoding="utf-8")
+    runtime = FEATURE_FILES[1].read_text(encoding="utf-8")
     required = {
         "独立配置库": 'const val PREFS_NAME = "Hchat_hide_screenshot_forward_config"' in settings,
         "启用键": 'const val KEY_ENABLE = "enable"' in settings,
@@ -251,6 +274,11 @@ def check_wiring() -> dict:
         "功能注册一次": WIRING_SOURCES[0].read_text(encoding="utf-8").count('.register(ScreenshotForwardFeature())') == 1,
         "状态读取路由": 'ScreenshotForwardFeature.ID -> ScreenshotForwardSettings.isEnabled(context)' in WIRING_SOURCES[1].read_text(encoding="utf-8"),
         "设置页路由": 'ScreenshotForwardFeature.ID -> ScreenshotForwardMiuixPage(context, provider, onBack)' in WIRING_SOURCES[3].read_text(encoding="utf-8"),
+        "78/80精确profile": all(value in runtime for value in ('WX_8078("8.0.78", 3180L)', 'WX_8080("8.0.80", 3220L)')),
+        "80 provider完整ABI": all(value in runtime for value in ('com.tencent.mm.ui.feature.api.screenshot.u0', 'zs5.w', '"screenshot_share"', 'isProviderMethod')),
+        "使用原生空动作单例": all(value in runtime for value in ('qa6.q0', 'WX_8080_EMPTY_ACTIONS_FIELD = "d"', 'emptyProviderActions')),
+        "保留78同实例清理": 'release.invoke(service, activity)' in runtime,
+        "版本缓存schema升级": 'screenshot_forward_shortcut_v2' in runtime,
     }
     if not all(required.values()):
         raise ValueError(f"Wiring check failed: {required}")

@@ -141,6 +141,7 @@ object KavaReflector {
     fun findMethodRecursive(clazz: Class<*>?, name: String?, vararg parameters: Class<*>): Method? = TODO()
     fun findFieldRecursive(clazz: Class<*>?, name: String?): Field? = TODO()
     fun isStatic(method: Method?): Boolean = TODO()
+    fun isStatic(field: Field?): Boolean = TODO()
     fun isAbstract(method: Method?): Boolean = TODO()
     fun readField(receiver: Any?, name: String?): Any? = TODO()
     fun readField(field: Field?, receiver: Any?): Any? = TODO()

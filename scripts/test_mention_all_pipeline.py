@@ -29,10 +29,12 @@ fixtures = next(ast.literal_eval(node.value) for node in tree.body
                 if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'fixtures' for t in node.targets))
 fixtures['Utils.kt'] = '''package t.mma.utils
 object HLog {fun e(s:String,t:Throwable) {}}
-class Host {fun U(x:Host)=true;fun a(x:Any)="";fun insert(x:Any)=1L}
+class Host {fun U(x:Host)=true;fun a(x:Any)="";fun insert(x:Any)=1L
+ companion object {@JvmStatic fun W(x:Host)=true}}
 class Message(val talker:String="room@chatroom",val content:String="#aa hello",private val type:Int=1,val direction:Int=1,var id:Long=0L) {
  @JvmField var G=""
- fun N0()=talker;fun j()=content;fun getType()=type;fun z0()=direction;fun getMsgId()=id
+ @JvmField var field_isSend=direction
+ fun N0()=talker;fun O0()=talker;fun j()=content;fun getType()=type;fun z0()=direction;fun getMsgId()=id
  fun r3(value:String){G=value}
 }
 object KavaReflector {
@@ -42,10 +44,21 @@ object KavaReflector {
  fun findFieldRecursive(c:Class<*>,n:String)=c.getField(n)
  fun readField(f:java.lang.reflect.Field,o:Any):Any?=f.get(o)
  fun isAbstract(m:java.lang.reflect.Method)=false
+ fun isStatic(m:java.lang.reflect.Method)=java.lang.reflect.Modifier.isStatic(m.modifiers)
 }
 '''
 fixtures['Outgoing.kt'] = '''package t.mma.hooks.api.message
 object OutgoingAtMessageHook {
+  data class HostProfile(val talkerName:String="N0",val directionName:String="z0",val directionIsField:Boolean=false,
+   val routeName:String="U",val sourceOwner:String="vu1.d1",val sourceName:String="a",val routeStatic:Boolean?=null,
+   val sourceUsesMessageFieldFallback:Boolean=false)
+  var use80=false
+  fun hostProfile(c:t.mma.hooks.core.FeatureContext)=if(use80) HostProfile("O0","field_isSend",true,"W","aw1.d1","a",true,true) else HostProfile()
+  fun readDirection(m:Any,p:HostProfile):Int?=runCatching {
+  val value=if(p.directionIsField)m.javaClass.getField(p.directionName).get(m) else m.javaClass.getMethod(p.directionName).invoke(m)
+  (value as? Number)?.toInt()
+  }.getOrNull()
+  fun locateSource(c:t.mma.hooks.core.FeatureContext,p:HostProfile,m:Class<*>)=t.mma.utils.Host::class.java.getDeclaredMethod("a",Any::class.java)
  interface Observer {fun before(p:de.robv.android.xposed.XC_MethodHook.MethodHookParam);fun after(p:de.robv.android.xposed.XC_MethodHook.MethodHookParam)}
  var observer:Observer?=null
  fun locate(c:t.mma.hooks.core.FeatureContext)=t.mma.utils.Host::class.java.getDeclaredMethod("insert",Any::class.java)
@@ -95,7 +108,13 @@ import t.mma.hooks.api.core.State
 import t.mma.utils.Message
 import de.robv.android.xposed.XC_MethodHook.MethodHookParam
 fun main() {
- Store.prefs=android.content.Prefs().also{it.enabled=false}
+ val profileMessage=Message(direction=1).also{it.field_isSend=0}
+ Out.use80=false
+ check(Out.readDirection(profileMessage,Out.hostProfile(FeatureContext()))==1)
+ Out.use80=true
+ check(Out.readDirection(profileMessage,Out.hostProfile(FeatureContext()))==0)
+  Out.use80=true
+  Store.prefs=android.content.Prefs().also{it.enabled=false}
  Store.allPrefs=android.content.Prefs().also{it.enabled=true}
  val runtime=HiddenAtRuntime(FeatureContext());runtime.install();check(DexInstallScheduler.tickets.last().run()==true)
  fun send(msg:Message):MethodHookParam {val p=MethodHookParam();p.args=arrayOf(msg);Out.observer!!.before(p);return p}
@@ -103,10 +122,12 @@ fun main() {
  check(State.queries==1&&State.nameQueries==0&&State.sends==1)
  check(State.xml.contains("<title>hello</title>")&&!State.xml.contains("#aa"))
  check(HiddenAtText.users(State.replacement!!.G.toByteArray(),"self")==listOf("alice","bob"))
- val source=MethodHookParam();source.args=arrayOf(State.replacement);source.result="<msgsource><bizflag>1</bizflag></msgsource>"
- HookRegistry.callbacks.last().afterHookedMethod(source)
- check((source.result as String).contains("<bizflag>1</bizflag>"))
- check(HiddenAtText.users((source.result as String).toByteArray(),"")==listOf("alice","bob"))
+  State.replacement!!.r3("<msgsource><bizflag>1</bizflag></msgsource>")
+  val source=MethodHookParam();source.args=arrayOf(State.replacement);source.result="<msgsource><native>ignored</native></msgsource>"
+  HookRegistry.callbacks.last().afterHookedMethod(source)
+  check(source.result=="") // Force d4.doScene through oa.a(G), which preserves atuserlist-bearing input.
+  check(State.replacement!!.G.contains("<bizflag>1</bizflag>"))
+  check(HiddenAtText.users(State.replacement!!.G.toByteArray(),"")==listOf("alice","bob"))
  val unrelated=MethodHookParam();unrelated.args=arrayOf(Message(type=0x31000031,id=99));unrelated.result="unchanged"
  HookRegistry.callbacks.last().afterHookedMethod(unrelated);check(unrelated.result=="unchanged")
  for(msg in listOf(Message(talker="friend"),Message(direction=0),Message(type=49),Message(content="#aabb"),Message(content="prefix #aa")))check(send(msg).result==null)
@@ -134,20 +155,24 @@ fun main() {
   check(runtime.sendSelected("room@chatroom","selected text",selected))
   check(State.xml.contains("<title>selected text</title>")&&!State.xml.contains("#aa"))
   check(HiddenAtText.users(State.replacement!!.G.toByteArray(),"")==selected)
-  val selectedSource=MethodHookParam();selectedSource.args=arrayOf(State.replacement);selectedSource.result="<msgsource><bizflag>1</bizflag><atuserlist>old</atuserlist></msgsource>"
-  HookRegistry.callbacks.last().afterHookedMethod(selectedSource)
-  check((selectedSource.result as String).contains("<bizflag>1</bizflag>"))
-  check(HiddenAtText.users((selectedSource.result as String).toByteArray(),"")==selected)
+   State.replacement!!.r3("<msgsource><bizflag>1</bizflag><atuserlist>old</atuserlist></msgsource>")
+   val selectedSource=MethodHookParam();selectedSource.args=arrayOf(State.replacement);selectedSource.result="<msgsource><native>ignored</native></msgsource>"
+   HookRegistry.callbacks.last().afterHookedMethod(selectedSource)
+   check(selectedSource.result=="")
+   check(State.replacement!!.G.contains("<bizflag>1</bizflag>"))
+   check(HiddenAtText.users(State.replacement!!.G.toByteArray(),"")==selected)
   // Empty and whitespace-only bodies are real sends, with a single invisible transport title.
   for(blank in listOf("", " ", "\\t\\r\\n\\u2003")) {
    check(runtime.sendSelected("room@chatroom",blank,selected))
    check(State.xml.contains("<title>\\u200B</title>")&&State.xml.contains("<type>57</type>"))
    check(HiddenAtText.users(State.xml.toByteArray(),"")==selected)
    check(HiddenAtText.users(State.replacement!!.G.toByteArray(),"")==selected)
-   val reminder=MethodHookParam();reminder.args=arrayOf(State.replacement);reminder.result="<msgsource><bizflag>1</bizflag></msgsource>"
-   HookRegistry.callbacks.last().afterHookedMethod(reminder)
-   check(HiddenAtText.users((reminder.result as String).toByteArray(),"")==selected)
-   check((reminder.result as String).contains("<bizflag>1</bizflag>"))
+    State.replacement!!.r3("<msgsource><bizflag>1</bizflag></msgsource>")
+    val reminder=MethodHookParam();reminder.args=arrayOf(State.replacement);reminder.result="<msgsource><native>ignored</native></msgsource>"
+    HookRegistry.callbacks.last().afterHookedMethod(reminder)
+    check(reminder.result=="")
+    check(HiddenAtText.users(State.replacement!!.G.toByteArray(),"")==selected)
+    check(State.replacement!!.G.contains("<bizflag>1</bizflag>"))
   }
   val meaningful=" \\t正文<&>\\r\\n尾巴 "
   check(runtime.sendSelected("room@chatroom",meaningful,selected))

@@ -8,9 +8,10 @@ import java.util.List
  * Static APK profiles for the conversation home surface.
  *
  * 8.0.78 keeps the verified jo5.e native query source.  8.0.80 moved the
- * default path to a RecyclerView and a storage.l4 row model; its native query
- * and incremental membership ABI is still separate from jo5.e, so that
- * profile is probe-only until the replacement source is verified.
+ * default path to a RecyclerView and a storage.l4 row model.  Its cp5.e query
+ * path is confirmed, but source-instance registration and RecyclerView
+ * offset/selection integration are not wired into this runtime, so it remains
+ * probe-only.
  */
 internal enum class GroupBarHostProfile(
     val versionName: String,
@@ -35,7 +36,7 @@ internal enum class GroupBarHostProfile(
         versionCode = 3220L,
         nativeSourceOwner = null,
         rowOwner = "com.tencent.mm.storage.l4",
-        nativeLoadDescriptor = "Lcom/tencent/mm/ui/conversation/z5;->f(Lcp5/m0;):Ljava/util/List;",
+        nativeLoadDescriptor = "Lcp5/e;->g(Lcp5/n0;):Lcp5/o0;",
         nativeMembershipDescriptor = null,
         probeOnly = true,
     );
@@ -45,8 +46,8 @@ internal enum class GroupBarHostProfile(
             entries.firstOrNull { it.versionName == versionName && it.versionCode == versionCode }
 
         /**
-         * Validate only immutable class/method shapes observed in wx8080.
-         * This deliberately does not claim that z5.f is the old SQL source.
+         * Validate immutable UI, query and row shapes observed in wx8080.
+         * The profile remains probe-only until source identity and offset integration are implemented.
          */
         fun probe8080(loader: ClassLoader): String {
             fun type(name: String): Class<*> = Class.forName(name, false, loader)
@@ -80,16 +81,9 @@ internal enum class GroupBarHostProfile(
                 "MainUI.x type=${main.getDeclaredField("x").type.name}"
             }
 
-            val row = type("com.tencent.mm.ui.conversation.z5")
-            val listModel = type("com.tencent.mm.ui.conversation.b6")
-            check(method(listModel, "f", type("cp5.m0")).returnType == List::class.java) {
-                "conversation.b6.f descriptor changed"
-            }
-            check(method(row, "f", type("cp5.m0")).returnType == List::class.java) {
-                "conversation.z5.f descriptor changed"
-            }
-            check(row.interfaces.any { it.name == "com.tencent.mm.ui.conversation.b6" }) {
-                "conversation.z5 no longer implements b6"
+            val query = method(type("cp5.e"), "g", type("cp5.n0"))
+            check(query.returnType.name == "cp5.o0") {
+                "cp5.e.g descriptor changed: ${query.toGenericString()}"
             }
 
             val l4 = type("com.tencent.mm.storage.l4")
@@ -109,7 +103,7 @@ internal enum class GroupBarHostProfile(
                 "Lcom/tencent/mm/ui/conversation/MainUI;->x:Lcom/tencent/mm/ui/conversation/b6;",
                 "Lcom/tencent/mm/ui/conversation/recycler/ConversationRecyclerView;->getAdapter():Landroidx/recyclerview/widget/f2;",
                 "Lcom/tencent/mm/ui/conversation/recycler/ConversationRecyclerView;->Y2:Ljava/util/List;",
-                "Lcom/tencent/mm/ui/conversation/z5;->f(Lcp5/m0;):Ljava/util/List;",
+                "Lcp5/e;->g(Lcp5/n0;):Lcp5/o0;",
                 "Lcom/tencent/mm/storage/l4;->A0():Ljava/lang/String;",
                 "Llm/j2;->h1():Ljava/lang/String;",
                 "Llm/j2;->field_parentRef:Ljava/lang/String;",

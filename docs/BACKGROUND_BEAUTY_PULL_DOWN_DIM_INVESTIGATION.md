@@ -32,12 +32,12 @@ smali_classes16/com/tencent/mm/ui/conversation/ConversationListView.smali：
 后续验证应限定微信首页自定义背景开启的实际ConversationListView，对该独立绘制分支做前后对照，保留父类绘制、会话点击反馈、滚动与TaskBar开合。不能跳过整个onDraw/dispatchDraw，不能全局拦截Paint或Canvas。透明度在原生onDraw内部重新写入，简单在入口令p.alpha=0不会有效，必须选择能覆盖真实绘制点的方案并正常恢复。
 
 
-## 已实现的源码处理（未提交）
+## 已实现的源码处理
 
-新增 installConversationPullDownShadeHook：严格限定版本8.0.78和具体ConversationListView.onDraw(Canvas):void，预解析并校验字段o:int。只在被背景美化登记的WECHAT列表、首页图片已配置且实际bitmap未回收、当前目标为微信首页、渲染及功能开关开启时处理。
+新增 installConversationPullDownShadeHook：严格限定版本8.0.78/3180 与 8.0.80/3220 的当前 versionName 门控和具体ConversationListView.onDraw(Canvas):void，预解析并校验字段o:int。8.0.80 APK DEX 已确认同一 onDraw 绘制分支仍以 o>=30 门控备份页脚矩形并调用 Canvas.drawRect；运行时还要求精确方法和字段形状命中。只在被背景美化登记的WECHAT列表、首页图片已配置且实际bitmap未回收、当前目标为微信首页、渲染及功能开关开启时处理。
 
 onDraw开始前保存o；o>=30时临时写0，使原生跳过独立主题色矩形分支，仍执行原方法及父类绘制。after回调无条件恢复本次保存值，包括宿主异常、渲染开关中途改变等路径。字段仅在绘制调用期间变化，不改滚动、下拉开合、布局高度和会话点击反馈。元数据仅安装时解析；不遍历子树，不新增定时任务或诊断日志。其它版本因缺少对应APK逆向依据保持原行为，本次不宣称跨版本兼容。
 
-验证：scripts/test_conversation_pull_down_shade.py提取实际生产安装代码完成JVM行为回归及Android SDK签名编译，覆盖阈值、原生绘制保留、关闭/其它页面/图片缺失及回收、异常及中途开关恢复、元数据/版本校验、写入失败放行和重复安装/安装失败重试。首次SDK检查被测试夹具继承View方式阻断，修正夹具后完整通过。scripts/test_conversation_empty_footer.py原有页脚回归及SDK编译通过，scripts/test_background_render_gate.py的64种渲染组合通过。上述测试为受控夹具验证，尚未验证真实设备渲染效果或帧耗时。
+验证：scripts/test_conversation_pull_down_shade.py提取实际生产安装代码完成JVM行为回归及Android SDK签名编译，覆盖阈值、原生绘制保留、关闭/其它页面/图片缺失及回收、异常及中途开关恢复、元数据/版本校验（包括8.0.80放行与未知版本拒绝）、写入失败放行和重复安装/安装失败重试。首次SDK检查被测试夹具继承View方式阻断，修正夹具后完整通过。scripts/test_conversation_empty_footer.py原有页脚回归及SDK编译通过，scripts/test_background_render_gate.py的64种渲染组合通过。上述测试为受控夹具验证，尚未验证真实设备渲染效果或帧耗时。
 
-未运行Gradle、未构建安装APK、未提交推送。仍需新包实机确认下拉轻微变暗是否全部消除，并检查下拉小程序展开/收起和单会话点击反馈。
+未运行Gradle、未构建安装APK、未进行微信实机验收。仍需新包确认下拉轻微变暗是否全部消除，并检查下拉小程序展开/收起和单会话点击反馈。

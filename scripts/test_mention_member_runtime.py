@@ -12,6 +12,9 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = {
+    'Outgoing.kt': '''package t.mma.hooks.api.message
+object OutgoingAtMessageHook {data class HostProfile(val talkerName:String="N0");fun hostProfile(c:t.mma.hooks.core.FeatureContext)=HostProfile()}
+''',
     'Context.kt': '''package android.content
 open class Context {open val applicationContext:Context get()=this}
 open class ContextWrapper(val baseContext:Context):Context(){override val applicationContext get()=baseContext.applicationContext}

@@ -125,10 +125,9 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
                         destroy()
                         return false
                     }
-                HLog.w(
-                    "[Hchat:GroupBar] ${profile.versionName}/${profile.versionCode} ABI 已确认但 native 查询入口未闭合，" +
-                        "拒绝绑定 ${profile.nativeLoadDescriptor}; evidence=$abi"
-                )
+                HLog.w("[Hchat:GroupBar] ${profile.versionName}/${profile.versionCode} 查询 ABI 已确认，" +
+                    "但 RecyclerView source 身份与 offset/selection 适配仍未闭合，保持 probe-only; " +
+                    "query=${profile.nativeLoadDescriptor}; evidence=$abi")
                 destroy()
                 return false
             }

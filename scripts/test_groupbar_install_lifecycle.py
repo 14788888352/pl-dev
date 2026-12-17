@@ -61,5 +61,6 @@ runtime=(r/'app/src/main/java/t/mma/hooks/items/groupbar/GroupBarRuntime.kt').re
 assert 'versionName = "8.0.78"' in profile and 'versionCode = 3180L' in profile
 assert 'versionName = "8.0.80"' in profile and 'versionCode = 3220L' in profile
 assert 'probeOnly = true' in profile and 'if (profile.probeOnly)' in runtime
-assert 'probe8080(loader)' in runtime and '未闭合' in runtime
-print('PASS GroupBar exact profile inventory: 8.0.80 ABI probes but remains fail-closed until query source closes')
+assert 'probe8080(loader)' in runtime and 'source 身份与 offset/selection 适配仍未闭合' in runtime
+assert 'Lcp5/e;->g(Lcp5/n0;):Lcp5/o0;' in profile
+print('PASS GroupBar exact profile inventory: 8.0.80 query source is confirmed; source binding and offset/selection remain fail-closed')

@@ -96,8 +96,9 @@ object KavaReflector {
  fun invokeOrThrow(m:java.lang.reflect.Method?,o:Any,vararg args:Any?):Any?=null
  fun findFieldRecursive(c:Class<*>,n:String)=Host::class.java.getDeclaredField("G")
  fun readField(f:java.lang.reflect.Field,o:Any):Any?=""
- fun writeField(f:java.lang.reflect.Field,o:Any,v:Any?){}
- fun isAbstract(m:java.lang.reflect.Method)=false
+  fun writeField(f:java.lang.reflect.Field,o:Any,v:Any?){}
+  fun isAbstract(m:java.lang.reflect.Method)=false
+  fun isStatic(m:java.lang.reflect.Method)=false
 }
 ''',
 'Apis.kt': '''package t.mma.hooks.api.core
@@ -115,11 +116,17 @@ class MentionSelectionDialogs {data class Member(val id:String,val nickname:Stri
  'Composer.kt': '''package t.mma.hooks.items.hiddenat
 internal class HiddenAtComposerRuntime(c:t.mma.hooks.core.FeatureContext,s:HiddenAtRuntime){fun install(){};fun destroy(){}}
 ''',
-'Outgoing.kt': '''package t.mma.hooks.api.message
-object OutgoingAtMessageHook {
- interface Observer {fun before(p:de.robv.android.xposed.XC_MethodHook.MethodHookParam);fun after(p:de.robv.android.xposed.XC_MethodHook.MethodHookParam)}
- class Handle:java.io.Closeable {var closes=0;var fail=false;override fun close(){closes++;if(fail)error("observer")}}
- val handles=mutableListOf<Handle>();var failRegister=false
+ 'Outgoing.kt': '''package t.mma.hooks.api.message
+ object OutgoingAtMessageHook {
+   data class HostProfile(val talkerName:String="N0",val directionName:String="z0",val directionIsField:Boolean=false,
+    val routeName:String="U",val sourceOwner:String="vu1.d1",val sourceName:String="a",val routeStatic:Boolean?=null,
+    val sourceUsesMessageFieldFallback:Boolean=false)
+  interface Observer {fun before(p:de.robv.android.xposed.XC_MethodHook.MethodHookParam);fun after(p:de.robv.android.xposed.XC_MethodHook.MethodHookParam)}
+  class Handle:java.io.Closeable {var closes=0;var fail=false;override fun close(){closes++;if(fail)error("observer")}}
+  val handles=mutableListOf<Handle>();var failRegister=false
+  fun hostProfile(c:t.mma.hooks.core.FeatureContext)=HostProfile()
+  fun readDirection(m:Any,p:HostProfile):Int?=null
+  fun locateSource(c:t.mma.hooks.core.FeatureContext,p:HostProfile,m:Class<*>)=t.mma.utils.Host::class.java.getDeclaredMethod("insert",Any::class.java)
  fun locate(c:t.mma.hooks.core.FeatureContext)=t.mma.utils.Host::class.java.getDeclaredMethod("insert",Any::class.java)
  fun register(m:java.lang.reflect.Method,k:String,o:Observer):java.io.Closeable {if(failRegister)error("observer install");return Handle().also{handles+=it}}
 }

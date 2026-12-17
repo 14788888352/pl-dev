@@ -41,6 +41,7 @@ internal class EmojiAtRuntime(private val context: FeatureContext) {
     @Volatile private var alive = true
     @Volatile private var generation = 0
     private var targets: EmojiAtLocator.Targets? = null
+    private var hostProfile: OutgoingAtMessageHook.HostProfile? = null
     private var installed = false
     private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         synchronized(this) {
@@ -78,11 +79,12 @@ internal class EmojiAtRuntime(private val context: FeatureContext) {
                 if (!alive || !enabled || epoch != generation) true
                 else if (handles.isNotEmpty()) true
                 else try {
+                    hostProfile = OutgoingAtMessageHook.hostProfile(context)
                     val t = EmojiAtLocator(context).locate()
                     installTargets(t); targets = t; true
                 } catch (e: Throwable) {
                     releaseHooks()
-                    targets = null; pending.clear(); requests.clear()
+                    targets = null; hostProfile = null; pending.clear(); requests.clear()
                     report("适配检查或安装失败，保留原发送流程", e); false
                 }
             }
@@ -130,8 +132,9 @@ internal class EmojiAtRuntime(private val context: FeatureContext) {
                 if (!enabled || send.users.isEmpty()) return
                 val message = param.args.firstOrNull() ?: return
                 try {
-                    if (R.invokeMethod(message, "N0") != send.talker || (R.invokeMethod(message, "getType") as? Number)?.toInt() != 47 ||
-                        (R.invokeMethod(message, "z0") as? Number)?.toInt() != 1) return
+                    val profile = hostProfile ?: return
+                    if (R.invokeMethod(message, t.talkerName) != send.talker || (R.invokeMethod(message, "getType") as? Number)?.toInt() != 47 ||
+                        OutgoingAtMessageHook.readDirection(message, profile) != 1) return
                     val source = EmojiAtText.merge(R.readField(message, "G") as? String, send.users)
                     val setter = R.findMethodRecursive(message.javaClass, "r3", String::class.java) ?: error("消息 setter 不存在")
                     R.invokeOrThrow(setter, message, source)
@@ -338,7 +341,7 @@ internal class EmojiAtRuntime(private val context: FeatureContext) {
         releaseSafely("撤销清理任务失败") { main.removeCallbacks(cleanup) }
         releaseSafely("清理排队任务失败") { worker.queue.clear() }
         releaseHooks()
-        targets = null; pending.clear(); requests.clear()
+        targets = null; hostProfile = null; pending.clear(); requests.clear()
         val stoppedEpoch = generation
         releaseSafely("投递选择页清理失败") {
             check(main.post {

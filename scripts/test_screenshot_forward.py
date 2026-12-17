@@ -14,12 +14,19 @@ SOURCES=[MAIN/'hooks/items/screenshotforward'/name for name in (
     'ScreenshotForwardSettingsProvider.kt')]+[MAIN/'hooks/core/FeatureResourceScope.kt',
     ROOT/'app/src/modern/java/de/robv/android/xposed/XC_MethodHook.java']
 FIXTURES={
-'Android.kt':'''package android.content
-open class Context
-interface SharedPreferences {fun getBoolean(k:String,d:Boolean):Boolean}
-class Prefs:SharedPreferences {val data=mutableMapOf<String,Boolean>();var fail=false
- override fun getBoolean(k:String,d:Boolean):Boolean {if(fail)error("read failed");return data[k]?:d}}
-''',
+ 'Android.kt':'''package android.content
+ data class PackageInfo(var versionName:String? = Context.versionName, var versionCode:Int = Context.versionCode, var longVersionCode:Long = versionCode.toLong())
+ class PackageManager {fun getPackageInfo(name:String,flags:Int)=PackageInfo()}
+ open class Context {val packageName:String="com.tencent.mm";val packageManager=PackageManager()
+  companion object {var versionName:String="8.0.78";var versionCode:Int=3180}
+ }
+ interface SharedPreferences {fun getBoolean(k:String,d:Boolean):Boolean}
+ class Prefs:SharedPreferences {val data=mutableMapOf<String,Boolean>();var fail=false
+  override fun getBoolean(k:String,d:Boolean):Boolean {if(fail)error("read failed");return data[k]?:d}}
+ ''',
+ 'Build.kt':'''package android.os
+ object Build {object VERSION {const val SDK_INT=36}}
+ ''',
 'Activity.kt':'''package android.app
 open class Activity:android.content.Context()
 ''',
@@ -100,11 +107,48 @@ class Data(val method:Method?,val fails:Boolean=false) {fun getMethodInstance(l:
 class Bridge {var data=listOf<Data>();var releases=listOf<Data>();var fail=false;var queries=0;val anchors=mutableListOf<List<String>>()
  fun findMethod(q:FindMethod):List<Data> {queries++;val strings=q.matcher!!.strings;anchors+=strings;if(fail)error("bridge");return if(strings.size==4)data else releases}}
 ''',
-'Config.kt':'''package com.tencent.mm.ui.screenshot
-interface Config
-class ConfigValue:Config
-class ConcreteConfig
-''',
+ 'Config.kt':'''package com.tencent.mm.ui.screenshot
+ interface Config
+ class ConfigValue:Config
+ class ConcreteConfig
+ ''',
+ 'Request.kt':'''package zs5
+ class w
+ ''',
+  'Provider.kt':'''package com.tencent.mm.ui.feature.api.screenshot
+  import zs5.w
+   class u0 {var providerId="screenshot_share";var nativeCalls=0;var failId=false
+    fun getId():String {if(failId)error("provider id failure");return providerId}
+    fun a(request:w):List<Any> {nativeCalls++;return listOf(Any())}}
+  ''',
+  'Empty.kt':'''package qa6
+  class q0 private constructor():AbstractList<Any>() {
+   override val size:Int get()=0
+   override fun get(index:Int):Any=throw IndexOutOfBoundsException()
+   companion object {@JvmField val d=q0()}
+  }
+  ''',
+ 'Reflector.kt':'''package t.mma.utils
+ import java.lang.reflect.*
+  object KavaReflector {
+   fun loadClass(name:String?,loader:ClassLoader?):Class<*>?=runCatching{Class.forName(name,false,loader)}.getOrNull()
+   fun declaredMethods(clazz:Class<*>?):List<Method> = clazz?.declaredMethods?.onEach{it.isAccessible=true}?.toList() ?: emptyList()
+    fun findMethodRecursive(clazz:Class<*>?,name:String,vararg parameters:Class<*>):Method? {
+     var current=clazz
+     while(current!=null){current.declaredMethods.firstOrNull{it.name==name&&it.parameterTypes.contentEquals(parameters)}?.let{it.isAccessible=true;return it};current=current.superclass}
+     return clazz?.methods?.firstOrNull{it.name==name&&it.parameterTypes.contentEquals(parameters)}?.also{it.isAccessible=true}
+    }
+    fun findFieldRecursive(clazz:Class<*>?,name:String):Field? {
+     var current=clazz
+     while(current!=null){runCatching{current.getDeclaredField(name)}.getOrNull()?.let{it.isAccessible=true;return it};current=current.superclass}
+     return null
+    }
+   fun isStatic(field:Field?)=field!=null&&Modifier.isStatic(field.modifiers)
+   fun isStatic(method:Method?)=method!=null&&Modifier.isStatic(method.modifiers)
+   fun readField(field:Field?,receiver:Any?):Any?=field?.get(receiver)
+   fun invokeOrThrow(method:Method?,receiver:Any?,vararg args:Any?):Any?=method?.invoke(receiver,*args)
+  }
+ ''',
 'Native.kt':'''package com.tencent.mm.ui.feature.api.screenshot
 import android.app.Activity
 import android.view.View
@@ -147,7 +191,7 @@ fun main(){
  val second=Service::class.java.getDeclaredMethod("duplicate",Activity::class.java,Config::class.java,View.OnClickListener::class.java)
  val release=Service::class.java.getDeclaredMethod("release",Activity::class.java)
  val registry=HookRegistry.get();val errors=mutableListOf<String>()
- fun cachePair() {Cache.storedKey=Cache.key+"|screenshot_forward_shortcut_v1";Cache.stored["show_screenshot_shortcut"]=method;Cache.stored["release_shortcut_without_bottom_sheet"]=release}
+  fun cachePair() {Cache.storedKey=Cache.key+"|screenshot_forward_shortcut_v2";Cache.stored["show_screenshot_shortcut"]=method;Cache.stored["release_shortcut_without_bottom_sheet"]=release}
  fun fresh(data:List<Data> = listOf(Data(method))):Pair<FeatureContext,ScreenshotForwardRuntime> {
   Cache.reset();registry.fail=false
   val c=FeatureContext();c.manager.bridge.data=data;c.manager.bridge.releases=listOf(Data(release))
@@ -165,7 +209,7 @@ fun main(){
  verify(r.install(true));verify(c.manager.bridge.queries==2)
  verify(c.manager.bridge.anchors.first().toSet()==setOf("MicroMsg.ScreenShotShareService","com.tencent.mm/.ScreenShotShareTongue","com.tencent.mm/.ScreenShotShareMask","forward_screenshot_btn"))
  verify(c.manager.bridge.anchors.last()==listOf("MicroMsg.ScreenShotShareService","releaseActiveSessionIfNoBottomSheet, keep active BottomSheet"))
- verify(Cache.stored["show_screenshot_shortcut"]==method&&Cache.stored["release_shortcut_without_bottom_sheet"]==release&&Cache.storedKey.endsWith("|screenshot_forward_shortcut_v1"))
+  verify(Cache.stored["show_screenshot_shortcut"]==method&&Cache.stored["release_shortcut_without_bottom_sheet"]==release&&Cache.storedKey.endsWith("|screenshot_forward_shortcut_v2"))
  val entry=registry.entries.last()
  fun call(e:HookRegistry.Entry=entry,m:java.lang.reflect.Method=method,service:Any?=Service(),activity:Any?=Activity(),config:Any?=com.tencent.mm.ui.screenshot.ConfigValue()):MethodHookParam {
   val p=MethodHookParam();p.method=m;p.thisObject=service;p.args=arrayOf(activity,config,View.OnClickListener{})
@@ -202,7 +246,7 @@ fun main(){
  verify(cr.install(false));verify(cc.manager.bridge.queries==0);cr.destroy()
  val (ic,ir)=fresh();cachePair();Cache.stored["show_screenshot_shortcut"]=second.declaringClass.declaredMethods.first{it.name=="wrongCount"}
  verify(!ir.install(false));verify(Cache.clears==2&&Cache.stored.isEmpty());verify(ir.install(true));ir.destroy()
- val (vc,vr)=fresh();cachePair();Cache.storedKey="old|screenshot_forward_shortcut_v1"
+  val (vc,vr)=fresh();cachePair();Cache.storedKey="old|screenshot_forward_shortcut_v2"
  verify(!vr.install(false));verify(vr.install(true));vr.destroy()
  val (mc,mr)=fresh();cachePair();Cache.stored.remove("release_shortcut_without_bottom_sheet")
  verify(!mr.install(false));verify(mr.install(true));mr.destroy()
@@ -213,15 +257,57 @@ fun main(){
  verify(!ScreenshotForwardRuntime.isReleaseMethod(release,Any::class.java))
  verify(!ScreenshotForwardRuntime.isReleaseMethod(method,Service::class.java))
  val (kc,kr)=fresh();Cache.key="";verify(kr.install(true));verify(Cache.saves==0);kr.destroy()
- val (fc,fr)=fresh();registry.fail=true;verify(!fr.install(true));registry.fail=false;verify(fr.install(true));fr.destroy()
+  val (fc,fr)=fresh();registry.fail=true;verify(!fr.install(true));registry.fail=false;verify(fr.install(true));fr.destroy()
  // Feature registers one provider and owns installer/runtime resources across teardown.
  Cache.reset();val featureContext=FeatureContext();featureContext.manager.bridge.data=listOf(Data(method));featureContext.manager.bridge.releases=listOf(Data(release))
  val feature=ScreenshotForwardFeature();feature.start(featureContext);verify(feature.providers.size==1)
  val ticket=DexInstallScheduler.tickets.last();verify(ticket.run());verify(registry.entries.size==1)
  feature.subscriptions.forEach{it()};verify(ticket.run());verify(registry.entries.size==1)
  val stale=registry.entries.single();feature.stop();verify(ticket.closed&&registry.entries.isEmpty())
- verify(!call(e=stale).isReturnEarly);verify(!ticket.run());verify(unrelated.data==mapOf("enable" to true))
- settings.data["enable"]=false
+  verify(!call(e=stale).isReturnEarly);verify(!ticket.run());verify(unrelated.data==mapOf("enable" to true))
+  // 8.0.80 uses only the screenshot_share provider. Native aggregation retains
+   // other providers and performs its own common-session cleanup for global empty.
+   android.content.Context.versionName="8.0.80";android.content.Context.versionCode=3220
+   settings.data["enable"]=false
+   val (providerContext,providerRuntime)=fresh()
+  verify(!providerRuntime.install(false))
+  verify(providerRuntime.install(true)&&providerContext.manager.bridge.queries==0)
+  val providerMethod=com.tencent.mm.ui.feature.api.screenshot.u0::class.java.getDeclaredMethod("a",zs5.w::class.java)
+  val providerEntry=registry.entries.last()
+  verify(providerEntry.method==providerMethod)
+  val shareProvider=com.tencent.mm.ui.feature.api.screenshot.u0()
+   fun providerCall(id:String="screenshot_share",receiver:Any?=shareProvider,request:Any?=zs5.w()):MethodHookParam {
+    shareProvider.providerId=id
+    val p=MethodHookParam();p.method=providerMethod;p.thisObject=receiver;p.args=arrayOf(request)
+   providerEntry.callback.callBeforeHookedMethod(p);return p
+  }
+  verify(!providerCall().isReturnEarly&&shareProvider.nativeCalls==0)
+  settings.data["enable"]=true
+  val hidden=providerCall()
+  verify(hidden.isReturnEarly&&hidden.result===qa6.q0.d&&shareProvider.nativeCalls==0)
+  val otherProviderActions=listOf("other-provider-action")
+  verify(otherProviderActions+ (hidden.result as List<*>) == otherProviderActions)
+   val wrongId=providerCall("another_provider")
+   verify(!wrongId.isReturnEarly&&wrongId.result==null&&shareProvider.nativeCalls==0)
+   verify(!providerCall(receiver=null).isReturnEarly&&!providerCall(receiver=Any()).isReturnEarly)
+   verify(!providerCall(request=null).isReturnEarly&&!providerCall(request=Any()).isReturnEarly)
+   shareProvider.failId=true;verify(!providerCall().isReturnEarly);shareProvider.failId=false
+   settings.fail=true;verify(!providerCall().isReturnEarly);settings.fail=false
+   settings.data["enable"]=false;verify(!providerCall().isReturnEarly)
+   settings.data["enable"]=true;verify(providerCall().result===qa6.q0.d)
+  verify(ScreenshotForwardRuntime.isProviderMethod(providerMethod,providerContext.hostClassLoader()))
+  verify(!ScreenshotForwardRuntime.isProviderMethod(method,providerContext.hostClassLoader()))
+  val cachedProvider=Cache.stored["show_screenshot_shortcut"]
+  verify(cachedProvider==providerMethod&&Cache.storedKey.endsWith("|screenshot_forward_shortcut_v2"))
+   providerRuntime.destroy();verify(!providerCall().isReturnEarly);verify(registry.entries.isEmpty())
+  val (cachedContext,cachedRuntime)=fresh();android.content.Context.versionName="8.0.80";android.content.Context.versionCode=3220
+  Cache.storedKey=Cache.key+"|screenshot_forward_shortcut_v2";Cache.stored["show_screenshot_shortcut"]=providerMethod
+  verify(cachedRuntime.install(false)&&cachedContext.manager.bridge.queries==0)
+  cachedRuntime.destroy();registry.entries.clear()
+  android.content.Context.versionCode=3221
+  val (_,wrongVersion)=fresh();verify(!wrongVersion.install(true));wrongVersion.destroy()
+  android.content.Context.versionName="8.0.78";android.content.Context.versionCode=3180
+  settings.data["enable"]=false
  println("PASS screenshot-forward production discovery/settings/returnEarly/lifecycle isolation: $checks assertions")
 }
 '''

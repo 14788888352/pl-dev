@@ -53,7 +53,7 @@ object WeChatApis {var self="self";var talker="room@chatroom";var current:androi
 class Contact {fun account()=Account()};class Account {fun selfWxId()=WeChatApis.self};class ChatPage {fun currentTalker()=WeChatApis.talker};class Current {fun currentActivity()=WeChatApis.current}
 ''',
 'Outgoing.kt':'''package t.mma.hooks.api.message
-object OutgoingAtMessageHook {interface Observer{fun before(p:de.robv.android.xposed.XC_MethodHook.MethodHookParam);fun after(p:de.robv.android.xposed.XC_MethodHook.MethodHookParam)};fun register(m:java.lang.reflect.Method,k:String,o:Observer):java.io.Closeable=java.io.Closeable{}}
+object OutgoingAtMessageHook {data class HostProfile(val talkerName:String="N0",val directionName:String="z0",val directionIsField:Boolean=false);fun hostProfile(c:t.mma.hooks.core.FeatureContext)=HostProfile();fun readDirection(m:Any,p:HostProfile):Int?=null;interface Observer{fun before(p:de.robv.android.xposed.XC_MethodHook.MethodHookParam);fun after(p:de.robv.android.xposed.XC_MethodHook.MethodHookParam)};fun register(m:java.lang.reflect.Method,k:String,o:Observer):java.io.Closeable=java.io.Closeable{}}
 ''',
 'Utils.kt':'''package t.mma.utils
 object HLog {fun e(s:String,t:Throwable){}}
@@ -80,7 +80,7 @@ internal object MentionSelectionMemory {
 ''',
  'Locator.kt':'''package t.mma.hooks.items.emojiat
 object EmojiAtSettings {const val ENABLE="enable";val prefs=android.content.Prefs();fun preferences(c:android.content.Context)=prefs}
-internal class EmojiAtLocator(c:t.mma.hooks.core.FeatureContext){data class Targets(val send:java.lang.reflect.Method,val storage:java.lang.reflect.Method,val scene:java.lang.reflect.Constructor<*>,val serialize:java.lang.reflect.Method);fun locate()=TARGET;companion object{val TARGET=Targets(Host::class.java.getDeclaredMethod("send",String::class.java,Any::class.java,Any::class.java,Any::class.java,Any::class.java,Integer.TYPE),Host::class.java.getDeclaredMethod("storage",Any::class.java),Host::class.java.getDeclaredConstructor(),Host::class.java.getDeclaredMethod("serialize"))}}
+internal class EmojiAtLocator(c:t.mma.hooks.core.FeatureContext){data class Targets(val send:java.lang.reflect.Method,val storage:java.lang.reflect.Method,val scene:java.lang.reflect.Constructor<*>,val serialize:java.lang.reflect.Method,val talkerName:String="N0");fun locate()=TARGET;companion object{val TARGET=Targets(Host::class.java.getDeclaredMethod("send",String::class.java,Any::class.java,Any::class.java,Any::class.java,Any::class.java,Integer.TYPE),Host::class.java.getDeclaredMethod("storage",Any::class.java),Host::class.java.getDeclaredConstructor(),Host::class.java.getDeclaredMethod("serialize"))}}
 class Host {var sends=0;var arguments:List<Any?> = emptyList();fun send(t:String,e:Any?,m:Any?,id:Any?,x:Any?,i:Int){sends++;arguments=listOf(t,e,m,id,x,i)};fun storage(m:Any)=1L;fun serialize()=0}
 ''',
 'Test.kt':'''package t.mma.hooks.items.emojiat

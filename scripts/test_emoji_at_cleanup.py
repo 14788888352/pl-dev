@@ -79,7 +79,7 @@ internal class Owner {
  val worker=Executors.newSingleThreadExecutor() as java.util.concurrent.ThreadPoolExecutor
  val scope=ThreadLocal<Any>();val pending=mutableListOf<Any>();val requests=mutableListOf<Any>()
  val handles=mutableListOf<Hook>();var storageHandle:java.io.Closeable?=null
- var installation:Handle?=null;var targets:Any?=Any()
+  var installation:Handle?=null;var targets:Any?=Any();var hostProfile:Any?=null
  val choices=EmojiAtChoiceQueue<Choice>();var shown:Choice?=null
  var enabled=true;var alive=true;var generation=0;var installed=false
  var scheduled=0;var reports=0;var reporterFails=false

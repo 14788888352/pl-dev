@@ -1,7 +1,18 @@
 """Exercise production store and projections, without Gradle or device writes."""
 from pathlib import Path
-import subprocess,tempfile
-r=Path(__file__).resolve().parents[1];libs=Path('/tmp/pl-kotlin-libs');std=next(libs.glob('kotlin-stdlib-[0-9]*.jar'));json=Path('/tmp/backup-json.jar')
+import os,shutil,subprocess,tempfile
+r=Path(__file__).resolve().parents[1]
+toolchain=next((p/'.toolchain' for p in (r,*r.parents) if (p/'.toolchain').is_dir()),r.parent/'.toolchain')
+libs=Path(os.environ.get('KOTLIN_LIB_DIR') or os.environ.get('PL_KOTLIN_LIBS') or '') if (os.environ.get('KOTLIN_LIB_DIR') or os.environ.get('PL_KOTLIN_LIBS')) else next((p for p in (toolchain/'folded-kotlin',Path('/tmp/pl-kotlin-libs')) if p.is_dir()),toolchain/'folded-kotlin')
+std=next(libs.glob('kotlin-stdlib-[0-9]*.jar'))
+java=os.environ.get('JAVA') or (str(Path(os.environ['JAVA_HOME'])/'bin'/('java.exe' if os.name=='nt' else 'java')) if os.environ.get('JAVA_HOME') else None)
+if not java:
+ java_path=next((p for pattern in ('jdk-*/bin/java.exe','jdk-*/bin/java') for p in toolchain.glob(pattern)),None)
+ java=str(java_path) if java_path else shutil.which('java') or 'java'
+json_candidates=([Path(os.environ['JSON_JAR'])] if os.environ.get('JSON_JAR') else [])+list(r.parent.glob('*/deps/json-*.jar'))+[Path('/tmp/backup-json.jar')]
+json=next((p for p in json_candidates if p.is_file()),None)
+if json is None: raise FileNotFoundError('Set JSON_JAR or provide an existing org.json jar')
+tmp_root=toolchain/'ct-tmp';tmp_root.mkdir(parents=True,exist_ok=True)
 source=r/'app/src/main/java/t/mma/hooks/items/groupbar/GroupBarStore.kt'
 stubs='''package android.content
 open class Context
@@ -14,9 +25,9 @@ object HchatStorage {val prefs=android.content.Prefs();fun preferences(c:android
 main='''package t.mma.hooks.items.groupbar
 import android.content.Context
 fun main(){
- val c=Context();check(GroupBarStore.load(c).map{it.id}==listOf("all","friends","rooms","official","unread"))
- repeat(5){check(GroupBarStore.add(c))};check(!GroupBarStore.add(c));check(GroupBarStore.load(c).size==10)
- check(GroupBarStore.load(c).last().name=="分组5")
+  val c=Context();val defaults=GroupBarStore.load(c).map{it.id};check(defaults==listOf("all","friends","rooms","official","unread")){"defaults=$defaults"}
+  repeat(5){check(GroupBarStore.add(c))};check(!GroupBarStore.add(c));check(GroupBarStore.load(c).size==10)
+  check(GroupBarStore.load(c).last().name=="分组5")
  val named=GroupBarStore.load(c).map { if(!it.fixed)it.copy(name="自定义昵称",members=setOf("friend","room@chatroom")) else it }
  GroupBarStore.save(c,named);check(GroupBarStore.load(c).last().members==setOf("friend","room@chatroom"))
  check(GroupBarStore.load(c).last().name=="自定义昵称")
@@ -36,8 +47,9 @@ fun main(){
  println("PASS defaults, 10-group cap, numbering, rename/order persistence; all/friend/room/official/unread/custom; 100000 cached switches without row reads")
 }
 '''
-with tempfile.TemporaryDirectory() as td:
- p=Path(td);(p/'Context.kt').write_text(stubs);(p/'Storage.kt').write_text(store);(p/'Test.kt').write_text(main)
- cmd=['java','-Xmx256m','-cp',':'.join(map(str,libs.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-classpath',f'{std}:{json}','-d',str(p/'test.jar'),str(source),*map(str,p.glob('*.kt'))]
+with tempfile.TemporaryDirectory(prefix='groupbar-store-',dir=tmp_root) as td:
+ p=Path(td);(p/'Context.kt').write_text(stubs,encoding='utf-8');(p/'Storage.kt').write_text(store,encoding='utf-8');(p/'Test.kt').write_text(main,encoding='utf-8')
+ output=p/'classes';output.mkdir()
+ cmd=[java,'-Xmx256m','-cp',os.pathsep.join(map(str,libs.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-classpath',os.pathsep.join((str(std),str(json))),'-d',str(output),str(source),*map(str,p.glob('*.kt'))]
  subprocess.run(cmd,check=True,timeout=45)
- subprocess.run(['java','-cp',f'{p/"test.jar"}:{std}:{json}','t.mma.hooks.items.groupbar.TestKt'],check=True,timeout=15)
+ subprocess.run([java,'-cp',os.pathsep.join((str(output),str(std),str(json))),'t.mma.hooks.items.groupbar.TestKt'],check=True,timeout=15)

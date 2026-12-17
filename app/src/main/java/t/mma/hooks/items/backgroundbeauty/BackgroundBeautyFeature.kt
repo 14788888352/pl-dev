@@ -723,9 +723,9 @@ private class BackgroundBeautyRuntime(
         return installed
     }
 
-    /** 8.0.78 onDraw reads o after super.onDraw, then paints the taskbar backup footer. */
+    /** 8.0.78/8.0.80 onDraw reads o after super.onDraw, then paints the taskbar backup footer. */
     private fun installConversationPullDownShadeHook(clazz: Class<*>?): Boolean {
-        if (chatChromeVersionName() != "8.0.78" || clazz == null) return false
+        if (!isConversationPullDownShadeVersionSupported() || clazz == null) return false
         val draw = KavaReflector.findDeclaredMethod(clazz, "onDraw", Canvas::class.java)
             ?.takeIf { it.returnType == Void.TYPE } ?: return false
         val strength = KavaReflector.findDeclaredField(clazz, "o")
@@ -2474,14 +2474,12 @@ private class BackgroundBeautyRuntime(
         }
         return best
     }
-    // APK versionName is stable for this runtime. current() rebuilds the full
-    // patch fingerprint, so keep it out of per-layout compatibility checks.
-    // Missing startup values are retried; no public version API policy changes.
-    private var chatChromeVersionName: String? = null
-    private fun chatChromeVersionName(): String? {
-        chatChromeVersionName?.let { return it }
-        return WeChatApis.version()?.versionName()?.takeIf { it.isNotBlank() }?.also {
-            chatChromeVersionName = it
+    private fun isConversationPullDownShadeVersionSupported(): Boolean {
+        val version = WeChatApis.version() ?: return false
+        return when (version.versionName()) {
+            "8.0.78" -> version.versionCode() == 3180L
+            "8.0.80" -> version.versionCode() == 3220L
+            else -> false
         }
     }
     private fun applyChatChromeRoot(state: HostState, root: View) {

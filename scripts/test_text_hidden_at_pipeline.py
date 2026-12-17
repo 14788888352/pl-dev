@@ -77,7 +77,8 @@ fixtures['Utils.kt'] = fixtures['Utils.kt'].replace(
   setterCalls++
   val reentrant=t.mma.hooks.api.core.State.onSetter;t.mma.hooks.api.core.State.onSetter=null;reentrant?.invoke(this)
   when(t.mma.hooks.api.core.State.setterMode){"throw"->error("setter failure");"noop"->Unit;"noop-clobbered"->{G="<msgsource><host>changed-before-noop</host></msgsource>"};else->G=value}
- }''')
+  }''')
+fixtures['Utils.kt'] = fixtures['Utils.kt'].replace('fun z0()=direction', 'fun z0()=talker')
 fixtures['Apis.kt'] = r'''package t.mma.hooks.api.core
 import t.mma.utils.Message
 import t.mma.hooks.api.message.OutgoingAtMessageHook as Out
@@ -159,6 +160,7 @@ private fun users(source:String)=HiddenAtText.users(source.toByteArray(Charsets.
 private fun sourceFor(vararg ids:String)="<msgsource><bizflag>original</bizflag><atuserlist>${ids.joinToString(",")}</atuserlist></msgsource>"
 fun main() {
  val context=FeatureContext()
+ Out.use80=true
  Store.prefs=android.content.Prefs();Store.allPrefs=android.content.Prefs()
  val prefs=Store.prefs
  HiddenAtSettings.setEnabled(context.hostContext(),true,true)
@@ -170,12 +172,14 @@ fun main() {
  fun send(message:Message):MethodHookParam {
   val p=MethodHookParam();p.args=arrayOf(message);Out.observer!!.before(p);Out.observer!!.after(p);return p
  }
- fun native(text:String="@alice\u2005hello",source:String=sourceFor("alice"),type:Int=1,talker:String="room@chatroom",direction:Int=1)=
-  Message(talker,text,type,direction).also{it.G=source}
- fun uplink(message:Message,source:String="<msgsource><bizflag>uplink</bizflag><atuserlist>old</atuserlist></msgsource>"):String {
-  val p=MethodHookParam();p.args=arrayOf(message);p.result=source;HookRegistry.callbacks.last().afterHookedMethod(p);return p.result as String
+  fun native(text:String="@alice\u2005hello",source:String=sourceFor("alice"),type:Int=1,talker:String="room@chatroom",direction:Int=1)=
+   Message(talker,text,type,direction).also{it.G=source;it.field_isSend=direction}
+  fun uplink(message:Message,source:String="<msgsource><bizflag>uplink</bizflag><atuserlist>old</atuserlist></msgsource>"):String {
+   val p=MethodHookParam();p.args=arrayOf(message);p.result=source;HookRegistry.callbacks.last().afterHookedMethod(p)
+   // 8.0.80 returns empty from aw1.d1.a after updating G, so d4.doScene uses oa.a(G).
+   return if(p.result=="")message.G else p.result as String
  }
- fun verifiedReplacement(expectedType:Int,expectedUsers:List<String>) {
+  fun verifiedReplacement(expectedType:Int,expectedUsers:List<String>) {
   val msg=State.replacement!!
   expect(msg.getType()==expectedType,"exact database carrier type")
   expect(msg.setterCalls==1&&users(msg.G)==expectedUsers,"r3 wrote and verified local recipient list")
@@ -183,9 +187,22 @@ fun main() {
    "text keeps p12 metadata with normalized atuserlist; legacy retains native nodes and replaces old list")
   expect(State.routeResult==false,"only replacement takes synchronous AppMsg route")
   val source=uplink(msg)
-  expect(users(source)==expectedUsers&&source.contains("<bizflag>uplink</bizflag>"),"pending identity binds local ID to uplink recipients")
-  expect(uplink(msg,source)==source,"uplink retry is non-consuming and idempotent")
- }
+   expect(users(source)==expectedUsers&&source==msg.G,
+    "pending identity binds local ID and preserves original G through oa.a fallback: expected=$expectedUsers actual=${users(source)} source=$source G=${msg.G}")
+   expect(uplink(msg,source)==source,"uplink retry is non-consuming and idempotent")
+  }
+   fun failedFallbackWriteKeepsProviderResult(mode:String) {
+    val msg=State.replacement!!
+     val original=msg.G
+     msg.G="<msgsource><native>provider-before-write</native></msgsource>"
+     val nativeResult="<msgsource><provider>native-default</provider></msgsource>"
+    State.setterMode=mode
+   val p=MethodHookParam();p.args=arrayOf(msg);p.result=nativeResult
+   HookRegistry.callbacks.last().afterHookedMethod(p)
+   expect(p.result==nativeResult,"fallback write mode=$mode preserves original provider result on failure")
+    msg.G=original
+    State.setterMode="write"
+  }
  val selected=listOf("bob","alice")
  val untouched="<msgsource><bizflag>untouched</bizflag></msgsource>"
  // Independent snapshot of the pre-feature Type57 builder, with explicit byte-for-byte expectations.
@@ -198,11 +215,10 @@ fun main() {
  }
  val retained=HiddenAtSource.merge("<msgsource><native>local</native><atuserlist>old</atuserlist></msgsource>",selected)
  expect(retained.contains("<native>local</native>")&&users(retained)==selected,"source helper keeps unrelated native metadata")
- fun nestedPassthrough(textCard:Boolean) {
-  HiddenAtSettings.setEnabled(context.hostContext(),textCard,true);prefs.drain()
-  val expectedRaw=if(textCard)0x01000031 else 0x31000031
-  val sends=State.sends
-  State.duringSend={owner->
+  fun nestedPassthrough(textCard:Boolean) {
+   HiddenAtSettings.setEnabled(context.hostContext(),textCard,true);prefs.drain()
+   val expectedRaw=if(textCard)0x01000031 else 0x31000031
+    val nestedProbe:(Message)->Unit={owner->
    val differentRaw=listOf(1,47,49,57,if(textCard)0x31000031 else 0x01000031)
    val probes=differentRaw.mapIndexed{index,raw->Message(owner.talker,"other",raw,1,owner.id*100+index+10000)}+
     listOf(Message("different@chatroom","other",expectedRaw,1,owner.id*100+10010),
@@ -215,7 +231,8 @@ fun main() {
     expect(param.result==null&&probe.G==source&&probe.setterCalls==0,"nested unowned type/group/direction before is untouched")
     param.result=probe.id;Out.observer!!.after(param)
     expect(param.result==probe.id&&probe.G==source&&probe.setterCalls==0,"nested unowned type/group/direction after leaves native result and G unchanged")
-    val oldAssociation=!textCard&&probe.talker==owner.talker&&probe.direction==1&&(probe.getType() and 0xffff)==49
+     val oldAssociation=!textCard&&probe.talker==owner.talker&&probe.direction==1&&(probe.getType() and 0xffff)==49&&
+      (probe.getType()==0x01000031||probe.getType()==0x31000031)
     expect(if(oldAssociation)users(uplink(probe))==selected else uplink(probe,untouched)==untouched,
      "text isolates nested pending; original Type57 keeps its baseline low16 AppMsg after rule")
    }
@@ -244,10 +261,22 @@ fun main() {
     }
    }
   }
-  expect(runtime.sendSelected("room@chatroom","nested carrier isolation",selected,textCard),"owned carrier still sends around nested native insertions")
-  expect(State.sends==sends+1&&State.onSetter==null,"nested probes do not recursively send replacements")
-  verifiedReplacement(expectedRaw,selected)
- }
+  val directionCalls=State.sends
+  val fieldSelected=native(direction=0).also{it.field_isSend=1}
+  val fieldSelectedResult=send(fieldSelected).result as? Long
+  expect(fieldSelectedResult==State.replacement!!.id&&State.sends==directionCalls+1,
+   "8.0.80 field_isSend selects outbound send even though z0 returns String")
+  val fieldRejected=native(direction=1).also{it.field_isSend=0}
+  val beforeFieldRejected=State.sends
+   expect(send(fieldRejected).result==null&&State.sends==beforeFieldRejected,
+    "8.0.80 field_isSend rejects inbound message even when legacy direction accessor differs")
+    val sends=State.sends
+    State.duringSend=nestedProbe
+    val nestedSent=runtime.sendSelected("room@chatroom","nested carrier isolation",selected,textCard)
+    expect(nestedSent,"owned carrier still sends around nested native insertions textCard=$textCard sends=${State.sends} local=${State.localResult} next=${State.nextId} setter=${State.replacement?.setterCalls} route=${State.routeResult}")
+   expect(State.sends==sends+1&&State.onSetter==null,"nested probes do not recursively send replacements: sends=$sends->${State.sends}, setter=${State.onSetter!=null}")
+    verifiedReplacement(expectedRaw,selected)
+  }
  nestedPassthrough(true)
  nestedPassthrough(false)
  HiddenAtSettings.setEnabled(context.hostContext(),true,true);prefs.drain()
@@ -382,9 +411,14 @@ fun main() {
  val stale=MethodHookParam();stale.args=arrayOf(cleanupMessage);stale.result=untouched;oldSource.afterHookedMethod(stale)
  expect(stale.result==untouched,"disabled stale source callback is inert")
  HiddenAtSettings.setEnabled(context.hostContext(),true,true);prefs.drain()
- expect(DexInstallScheduler.tickets.last().run()==true,"text mode re-enables cleanly")
- expect(uplink(cleanupMessage,untouched)==untouched,"disable cleared pending associations before re-enable")
- runtime.destroy();runtime.destroy()
+  expect(DexInstallScheduler.tickets.last().run()==true,"text mode re-enables cleanly")
+  expect(uplink(cleanupMessage,untouched)==untouched,"disable cleared pending associations before re-enable")
+  expect(runtime.sendSelected("room@chatroom","fallback failure fixture",selected,true),"fallback failure fixture sends")
+  verifiedReplacement(0x01000031,selected)
+  failedFallbackWriteKeepsProviderResult("throw")
+  failedFallbackWriteKeepsProviderResult("noop")
+  failedFallbackWriteKeepsProviderResult("noop-clobbered")
+  runtime.destroy();runtime.destroy()
  expect(Out.observer==null&&prefs.listeners.isEmpty()&&Store.allPrefs.listeners.isEmpty(),"destroy is idempotent and removes both listeners")
  expect(HookRegistry.handles.all{it.releases==1},"each native Hook released exactly once")
  println("PASS text hidden-at pipeline: $assertions assertions; XML-aware type1/type57 raw carriers and baseline Type57 bytes, FastKV immediate-put mutual exclusion, nested unowned type/group/direction/source passthrough, exact pre-verified text object identity and setter re-entry isolation, positive-ID no duplicate, p12/r3 propagation, no-op/throw/clobbered setter, independent mention-all hooks, uplink identity/retry/TTL and lifecycle cleanup")
@@ -417,14 +451,17 @@ if __name__ == '__main__':
     sources = [hidden / 'HiddenAtFeature.kt', hidden / 'HiddenAtState.kt', hidden / 'HiddenAtText.kt',
                production / 'mentionall/MentionAllSettings.kt', production / 'mentionall/MentionAllCommand.kt',
                production / 'mentionextension/MentionMemberDirectory.kt']
-    with tempfile.TemporaryDirectory(prefix='text-hidden-at-') as td:
+    temp_root = root / '.toolchain/ct-tmp'
+    temp_root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='text-hidden-at-', dir=temp_root) as td:
         tmp = Path(td)
         for name, text in fixtures.items():
             (tmp / name).write_text(text, encoding='utf-8')
-        jar = tmp / 'test.jar'
+        classes = tmp / 'classes'
+        classes.mkdir()
         subprocess.run([str(java), '-Xmx512m', '-cp', str(lib / '*'),
                         'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-nowarn', '-no-stdlib', '-no-reflect',
-                        '-classpath', str(stdlib), '-d', str(jar), *map(str, sources), *map(str, tmp.glob('*.kt'))],
+                        '-classpath', str(stdlib), '-d', str(classes), *map(str, sources), *map(str, tmp.glob('*.kt'))],
                        check=True, timeout=120)
-        subprocess.run([str(java), '-cp', os.pathsep.join((str(jar), str(stdlib))),
+        subprocess.run([str(java), '-cp', os.pathsep.join((str(classes), str(stdlib))),
                         't.mma.hooks.items.hiddenat.TestKt'], check=True, timeout=30)

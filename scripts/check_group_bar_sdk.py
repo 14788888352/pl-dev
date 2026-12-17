@@ -1,7 +1,16 @@
 """Compile group-bar production classes against Android SDK; project service stubs only."""
 from pathlib import Path
-import subprocess,tempfile
-r=Path(__file__).resolve().parents[1];libs=Path('/tmp/pl-kotlin-libs');std=next(libs.glob('kotlin-stdlib-[0-9]*.jar'))
+import os,shutil,subprocess,tempfile
+r=Path(__file__).resolve().parents[1]
+toolchain=next((p/'.toolchain' for p in (r,*r.parents) if (p/'.toolchain').is_dir()),r.parent/'.toolchain')
+libs=Path(os.environ.get('KOTLIN_LIB_DIR') or os.environ.get('PL_KOTLIN_LIBS') or '') if (os.environ.get('KOTLIN_LIB_DIR') or os.environ.get('PL_KOTLIN_LIBS')) else next((p for p in (toolchain/'folded-kotlin',Path('/tmp/pl-kotlin-libs')) if p.is_dir()),toolchain/'folded-kotlin')
+std=next(libs.glob('kotlin-stdlib-[0-9]*.jar'))
+java=os.environ.get('JAVA') or (str(Path(os.environ['JAVA_HOME'])/'bin'/('java.exe' if os.name=='nt' else 'java')) if os.environ.get('JAVA_HOME') else None)
+if not java:
+ java_path=next((p for pattern in ('jdk-*/bin/java.exe','jdk-*/bin/java') for p in toolchain.glob(pattern)),None)
+ java=str(java_path) if java_path else shutil.which('java') or 'java'
+sdk=Path(os.environ.get('ANDROID_JAR') or toolchain/'android-sdk/platforms/android-36/android.jar')
+tmp_root=toolchain/'ct-tmp';tmp_root.mkdir(parents=True,exist_ok=True)
 sources={
 'Core.kt':'''package t.mma.hooks.core
 open class BaseFeature {open fun featureId()="";open fun name()="";open fun onFeatureInit(context:FeatureContext){};open fun onFeatureInstall(context:FeatureContext){};open fun onFeatureDestroy(context:FeatureContext){};fun registerSettingsProvider(p:Any){};fun trackResource(release:()->Unit){}}
@@ -34,9 +43,10 @@ class User(val wxId:String)
 sources['Database.kt']='package t.mma.hooks.api.runtime\nclass WeChatDatabaseListenerApi {class QuerySubscription {fun unsubscribe(){}};fun install(){};fun subscribeQuery(callback:(String)->String):QuerySubscription?=null}\n'
 sources['Change.kt']='package t.mma.hooks.api.conversation\nclass WeChatConversationChangeApi {class Subscription {fun unsubscribe(){}};fun subscribe(callback:(Any?)->Unit):Subscription?=null}\n'
 sources['Group.kt']='package t.mma.hooks.items.conversationgroup\nobject ConversationGroupRuntime {fun afterDisabledRestore(context:android.content.Context,complete:(Boolean)->Unit){}}\n'
-with tempfile.TemporaryDirectory() as td:
+with tempfile.TemporaryDirectory(prefix='groupbar-sdk-',dir=tmp_root) as td:
  p=Path(td)
- for name,text in sources.items():(p/name).write_text(text)
- cmd=['java','-Xmx384m','-cp',':'.join(map(str,libs.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-classpath',f'{std}:/usr/lib/android-sdk/platforms/android-36/android.jar','-d',str(p/'check.jar'),*map(str,p.glob('*.kt')),*map(str,(r/'app/src/main/java/t/mma/hooks/items/groupbar').glob('*.kt')),str(r/'app/src/main/java/t/mma/hooks/core/DexInstallScheduler.kt'),str(r/'app/src/main/java/t/mma/hooks/items/homeextension/HomeExtensionSurface.kt')]
+ for name,text in sources.items():(p/name).write_text(text,encoding='utf-8')
+ output=p/'classes';output.mkdir()
+ cmd=[java,'-Xmx384m','-cp',os.pathsep.join(map(str,libs.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-classpath',os.pathsep.join((str(std),str(sdk))),'-d',str(output),*map(str,p.glob('*.kt')),*map(str,(r/'app/src/main/java/t/mma/hooks/items/groupbar').glob('*.kt')),str(r/'app/src/main/java/t/mma/hooks/core/DexInstallScheduler.kt'),str(r/'app/src/main/java/t/mma/hooks/items/homeextension/HomeExtensionSurface.kt')]
  subprocess.run(cmd,check=True,timeout=45)
 print('PASS production group bar store, feature and runtime Android SDK compile')

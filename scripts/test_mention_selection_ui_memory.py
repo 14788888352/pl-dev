@@ -464,8 +464,8 @@ def main() -> None:
     before = SOURCE.read_bytes()
     text = before.decode('utf-8')
     fragments = {name: method(text, name) for name in METHODS}
-    const = re.search(r'^    private const val MAX_SELECTED = \d+$', text, re.M).group()
-    member = re.search(r'^    data class Member\(.+\)$', text, re.M).group()
+    const = re.search(r'^    private const val MAX_SELECTED = \d+\s*$', text, re.M).group()
+    member = re.search(r'^    data class Member\([^\n]+\)\s*$', text, re.M).group()
     production = ('package t.mma.ui.miuix\nimport android.app.Activity\nimport android.widget.Toast\n'
                   'import kotlinx.coroutines.*\nimport t.mma.utils.HLog\n'
                   'import t.mma.hooks.items.mentionextension.MentionSelectionMemory\n'

@@ -519,8 +519,8 @@ def main() -> None:
     before = {path: path.read_bytes() for path in tracked}
     text = before[source].decode('utf-8')
     fragments = {name: ui.method(text, name) for name in METHODS}
-    const = re.search(r'^    private const val MAX_SELECTED = \d+$', text, re.M).group()
-    member = re.search(r'^    data class Member\(.+\)$', text, re.M).group()
+    const = re.search(r'^    private const val MAX_SELECTED = \d+\s*$', text, re.M).group()
+    member = re.search(r'^    data class Member\([^\n]+\)\s*$', text, re.M).group()
     production_ui = ('package t.mma.ui.miuix\nimport android.app.Activity\nimport android.widget.Toast\n'
                      'import kotlinx.coroutines.*\nimport t.mma.utils.HLog\n'
                      'import t.mma.hooks.items.mentionextension.MentionSelectionMemory\n'
@@ -535,7 +535,8 @@ def main() -> None:
         'object HLog {fun e(s:String,t:Throwable){}}\n', '')
     fixtures.update({'Android.kt': ANDROID, 'Activity.kt': ACTIVITY, 'Storage.kt': STORAGE,
                      'Apis.kt': APIS, 'Dialog.kt': DIALOG, 'AvatarSelectionMain.kt': TESTS,
-                     'MentionSelectionDialogs.kt': production_ui})
+                     'MentionSelectionDialogs.kt': production_ui,
+                     'Outgoing.kt': 'package t.mma.hooks.api.message\nobject OutgoingAtMessageHook {data class HostProfile(val talkerName:String="N0");fun hostProfile(c:t.mma.hooks.core.FeatureContext)=HostProfile()}\n'})
     fixture_paths = []
     for name, content in fixtures.items():
         path = fixtures_dir / name

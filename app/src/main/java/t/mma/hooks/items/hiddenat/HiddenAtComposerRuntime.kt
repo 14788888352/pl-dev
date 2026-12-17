@@ -25,6 +25,9 @@ import java.util.WeakHashMap
 /** Only owns group-avatar long presses while the existing hidden-mention switch is on. */
 internal class HiddenAtComposerRuntime(private val context: FeatureContext, private val sender: HiddenAtRuntime) {
     private val prefs = HiddenAtSettings.preferences(context.hostContext())
+    private val hostProfile by lazy(LazyThreadSafetyMode.NONE) {
+        t.mma.hooks.api.message.OutgoingAtMessageHook.hostProfile(context)
+    }
     private val main = Handler(Looper.getMainLooper())
     private data class Binding(var talker: String, var member: String, var epoch: Int,
         val original: View.OnLongClickListener?, val originallyLongClickable: Boolean,
@@ -101,8 +104,9 @@ internal class HiddenAtComposerRuntime(private val context: FeatureContext, priv
     private fun bind(binding: ChatAvatarBinding.Binding) {
         if (!alive || !enabled || Looper.myLooper() != Looper.getMainLooper()) return
         // Reuse the exact native row object; never query a roster or profile during row binding.
+        val talkerName = runCatching { hostProfile.talkerName }.getOrNull() ?: return
         val talker = (KavaReflector.invokeMethod(binding.message, "getTalker") as? String)
-            ?.takeIf { it.isNotEmpty() } ?: (KavaReflector.invokeMethod(binding.message, "N0") as? String).orEmpty()
+            ?.takeIf { it.isNotEmpty() } ?: (KavaReflector.invokeMethod(binding.message, talkerName) as? String).orEmpty()
         val member = binding.username.orEmpty()
         listOfNotNull(binding.avatar, binding.mask).distinct().forEach { view ->
             if (!talker.endsWith("@chatroom") || member.isBlank()) { restore(view); return@forEach }
