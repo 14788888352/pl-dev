@@ -173,7 +173,7 @@ internal class ScreenshotForwardRuntime(
         val owner = R.loadClass(WX_8080_EMPTY_ACTIONS_OWNER, loader) ?: return null
         val field = R.findFieldRecursive(owner, WX_8080_EMPTY_ACTIONS_FIELD)
             ?.takeIf { it.type == owner && R.isStatic(it) } ?: return null
-        (R.readField(field, null) as? List<*>)?.takeIf { it.isEmpty() }
+        (R.readField(field, null as Any?) as? List<*>)?.takeIf { it.isEmpty() }
     }.getOrNull()
 
     internal companion object {
