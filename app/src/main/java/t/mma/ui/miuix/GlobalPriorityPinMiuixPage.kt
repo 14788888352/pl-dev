@@ -83,7 +83,7 @@ internal fun GlobalPriorityPinMiuixPage(
     }
 
     if (managing) {
-        ConversationGroupConversationPickerPage(
+        ConversationGroupSettingsUi.ConversationGroupConversationPickerPage(
             context = context,
             group = pickerGroup,
             groups = pickerGroups,
