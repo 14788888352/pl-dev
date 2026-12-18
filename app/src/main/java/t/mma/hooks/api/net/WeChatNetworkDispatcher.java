@@ -33,6 +33,24 @@ public class WeChatNetworkDispatcher {
         void log(String message);
     }
 
+    /**
+     * A short, side-effect-free check evaluated before native send admission.
+     * It may run under dispatcher locks: read local cancellation state only,
+     * without host calls, I/O, callbacks, or acquiring other locks.
+     */
+    public interface SendGuard {
+        boolean canSend();
+    }
+
+    public static boolean isSendAllowed(SendGuard guard) {
+        if (guard == null) return true;
+        try {
+            return guard.canSend();
+        } catch (Throwable error) {
+            return false;
+        }
+    }
+
     private volatile boolean destroyed;
     private final java.util.List<XC_MethodHook.Unhook> ownedHooks = new java.util.ArrayList<>();
     private synchronized XC_MethodHook.Unhook hookOwned(java.lang.reflect.Member member, XC_MethodHook callback) {
@@ -124,10 +142,13 @@ public class WeChatNetworkDispatcher {
             this.argCount = argCount;
         }
     }
-    private synchronized SendAdmission admitSend(Object request) {
+    private synchronized SendAdmission admitSend(Object request, SendGuard guard) {
         if (destroyed || dispatcherInstance == null || dispatcherMethod == null) return null;
         // Diagnostic ownership only. Never hold the lifecycle monitor across a host call.
         synchronized (moduleRequests) {
+            // Both monitors may have been contended after the caller's check.
+            // This local-state check is the cancellation admission boundary.
+            if (!isSendAllowed(guard)) return null;
             if (moduleRequests.size() >= 256) {
                 java.util.Iterator<Object> oldest = moduleRequests.keySet().iterator();
                 if (oldest.hasNext()) { oldest.next(); oldest.remove(); }
@@ -137,7 +158,11 @@ public class WeChatNetworkDispatcher {
         return new SendAdmission(dispatcherInstance, dispatcherMethod, dispatcherArgCount);
     }
     public boolean send(Object request) {
-        if (destroyed || request == null) return false;
+        return send(request, null);
+    }
+
+    public boolean send(Object request, SendGuard guard) {
+        if (destroyed || request == null || !isSendAllowed(guard)) return false;
         Object realRequest = unwrapRequest(request);
         if (realRequest == null) return false;
         Object candidate = dispatcherInstance;
@@ -147,7 +172,10 @@ public class WeChatNetworkDispatcher {
         } else if (methodPriority(candidateMethod) < 100) {
             tryCacheFromObject(candidate, realRequest.getClass());
         }
-        SendAdmission admission = admitSend(realRequest);
+        // Resolution may have taken time. Check here and again after acquiring
+        // the admission monitors; an admitted submission is never replayed.
+        if (!isSendAllowed(guard)) return false;
+        SendAdmission admission = admitSend(realRequest, guard);
         if (admission == null) return false;
         // Successful admission belongs to this call even if destroy follows. Do not retry/cancel it.
         try {

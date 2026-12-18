@@ -55,6 +55,14 @@ object ConversationGroupStore {
         loadLocked(context, account, persistRepairs = true)
     }
 
+    /** Load groups for an explicitly verified account without consulting the cached account API. */
+    @JvmStatic
+    fun loadForAccount(context: Context, account: String): List<ConversationGroup> = synchronized(lock) {
+        val current = account.trim()
+        if (current.isBlank()) return@synchronized emptyList()
+        loadLocked(context, current, persistRepairs = true)
+    }
+
     @JvmStatic
     fun save(context: Context, groups: List<ConversationGroup>): Boolean = synchronized(lock) {
         val account = accountKey()

@@ -28,16 +28,17 @@ internal object ConversationGroupSendPicker {
         activity: Activity,
         mimeType: String,
         chooserTitle: String,
+        persistReadPermission: Boolean = true,
         callback: (PickedFile?) -> Unit
     ) {
         hookActivityHierarchy(activity.javaClass)
         val requestCode = allocateRequestCode()
-        pending[requestCode] = Pending(WeakReference(activity), callback)
+        pending[requestCode] = Pending(WeakReference(activity), persistReadPermission, callback)
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = mimeType
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+            if (persistReadPermission) addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
         }.preferSystemDocumentsUi(activity)
         runCatching { activity.startActivityForResult(intent, requestCode) }
             .onFailure { firstError ->
@@ -87,7 +88,7 @@ internal object ConversationGroupSendPicker {
                         request.deliver(null)
                         return
                     }
-                    takeReadPermission(activity, data, uri)
+                    if (request.persistReadPermission) takeReadPermission(activity, data, uri)
                     request.deliver(PickedFile(uri, displayName(activity, uri)))
                 }
             })
@@ -209,6 +210,7 @@ internal object ConversationGroupSendPicker {
 
     private data class Pending(
         val activity: WeakReference<Activity>,
+        val persistReadPermission: Boolean,
         val callback: (PickedFile?) -> Unit
     ) {
         fun deliver(result: PickedFile?) {

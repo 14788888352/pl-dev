@@ -4,6 +4,14 @@ import android.content.Context
 import t.mma.hooks.items.conversationgroup.ConversationGroupStore
 import t.mma.hooks.items.conversationanalysis.ConversationAnalysisFeature
 import t.mma.hooks.items.conversationanalysis.ConversationAnalysisSettings
+import t.mma.hooks.items.chattoolbar.ChatToolbarSettings
+import t.mma.hooks.items.conversationlistbeauty.ConversationListBeautySettings
+import t.mma.hooks.items.groupautomute.GroupAutoMuteFeature
+import t.mma.hooks.items.groupautomute.GroupAutoMuteSettings
+import t.mma.hooks.items.globalprioritypin.GlobalPriorityPinSettings
+import t.mma.hooks.items.messagemenuaggregate.MessageMenuAggregateSettings
+import t.mma.hooks.items.chatinputmenu.ChatInputMenuSettings
+import t.mma.hooks.items.sendcardvoice.SendCardVoiceSettings
 
 import t.mma.hooks.items.hchatextra.HchatExtraSettings
 import t.mma.hooks.items.momentsfake.MomentsFakeInteractionSettings
@@ -28,6 +36,11 @@ object FeatureToggleRegistry {
         "chat_toolbar" to Toggle("Hchat_chat_toolbar_config", "enable"),
         "upload_transparent_avatar" to Toggle("Hchat_upload_transparent_avatar_config", "upload_transparent_avatar_enable"),
         "conversation_group_bar" to Toggle("Hchat_conversation_group_bar_config", "enable"),
+        ConversationListBeautySettings.ID to Toggle(ConversationListBeautySettings.PREFS_NAME, ConversationListBeautySettings.KEY_ENABLE, ConversationListBeautySettings.DEFAULT_ENABLE),
+        GroupAutoMuteFeature.ID to Toggle(GroupAutoMuteSettings.PREFS_NAME, GroupAutoMuteSettings.KEY_ENABLE, GroupAutoMuteSettings.DEFAULT_ENABLE),
+        MessageMenuAggregateSettings.ID to Toggle(MessageMenuAggregateSettings.PREFS_NAME, MessageMenuAggregateSettings.KEY_ENABLE, MessageMenuAggregateSettings.DEFAULT_ENABLE),
+        ChatInputMenuSettings.ID to Toggle(ChatInputMenuSettings.PREFS_NAME, ChatInputMenuSettings.KEY_ENABLE, ChatInputMenuSettings.DEFAULT_ENABLE),
+        SendCardVoiceSettings.ID to Toggle(SendCardVoiceSettings.PREFS_NAME, SendCardVoiceSettings.KEY_ENABLE, SendCardVoiceSettings.DEFAULT_ENABLE),
         "group_nickname_width" to Toggle("Hchat_group_nickname_width_config", "enable"),
         "step_multiplier" to Toggle("Hchat_step_multiplier", "enable"),
         "auto_cache" to Toggle("Hchat_auto_cache_config", "enable"),
@@ -138,6 +151,18 @@ object FeatureToggleRegistry {
                 sp.getBoolean("enabled", false) || sp.getBoolean("link", false)
             }
             "conversation_group" -> boolean(context, ConversationGroupStore.PREFS_NAME, ConversationGroupStore.KEY_ENABLE, ConversationGroupStore.DEFAULT_ENABLE)
+            GlobalPriorityPinSettings.ID -> GlobalPriorityPinSettings.load(context).isNotEmpty()
+            SendCardVoiceSettings.ID -> boolean(
+                context,
+                SendCardVoiceSettings.PREFS_NAME,
+                SendCardVoiceSettings.KEY_ENABLE,
+                SendCardVoiceSettings.DEFAULT_ENABLE
+            ) && boolean(
+                context,
+                ChatToolbarSettings.PREFS_NAME,
+                ChatToolbarSettings.KEY_ENABLE,
+                ChatToolbarSettings.DEFAULT_ENABLE
+            )
             ConversationAnalysisFeature.ID -> ConversationAnalysisSettings.isEnabled(context)
             QuoteAiFeature.ID -> QuoteAiSettings.isEnabled(context)
             ScreenshotForwardFeature.ID -> ScreenshotForwardSettings.isEnabled(context)

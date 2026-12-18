@@ -9,6 +9,8 @@ HchatStorage.backupPreferenceNames 组合当前包已打开的缓存实例及 Hc
 
 运行数据使用 HchatStorage.runtimePreferences，分类标记持久化于 .runtime_stores；DexMethodCache 已统一接入。兼容现有命名，默认排除 _cache、_seen 后缀、_method_cache 和 _runtime_log。不要用这些名称保存用户设置。未来采用普通 preferences 且不遵循运行数据约定的运行库仍可能被收录，开发者必须正确分类。
 
+群聊自动免打扰的账号基线与已处理群集合保存在 runtime store；旧版本配置库中的同名运行键会迁移后清理，归档导入导出也会显式过滤这些遗留键，避免将账号状态复制到其它安装。
+
 会话分析 AI 设置原先绕过统一存储，现切换到 HchatStorage，并在创建该配置库时一次性迁移旧 SharedPreferences 缺失键。导出也会检查这份旧库，不要求用户先打开 AI 设置页；已有 FastKV 值优先。迁移标记不参与备份。
 
 ## 格式与资源

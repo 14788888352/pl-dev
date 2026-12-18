@@ -239,6 +239,12 @@ import t.mma.hooks.items.quoteai.QuoteAiFeature
 import t.mma.hooks.items.conversationgroup.ConversationGroupPickerSupport
 import t.mma.hooks.items.conversationgroup.ConversationGroupRuntime
 import t.mma.hooks.items.conversationgroup.ConversationGroupStore
+import t.mma.hooks.items.conversationlistbeauty.ConversationListBeautySettings
+import t.mma.hooks.items.groupautomute.GroupAutoMuteFeature
+import t.mma.hooks.items.globalprioritypin.GlobalPriorityPinSettings
+import t.mma.hooks.items.messagemenuaggregate.MessageMenuAggregateSettings
+import t.mma.hooks.items.chatinputmenu.ChatInputMenuSettings
+import t.mma.hooks.items.sendcardvoice.SendCardVoiceSettings
 import t.mma.hooks.items.custombottombar.CustomBottomBarFeature
 import t.mma.hooks.items.dynamicbadge.DynamicBadgeSettings
 import t.mma.hooks.items.custombottombar.FloatingBottomBarSettings
@@ -1209,7 +1215,8 @@ internal fun practicalFeatureGroups(
                 SwipeQuoteFeature.ID,
                 EmojiSaveFeature.ID,
                 CallMediaLimitFeature.ID,
-                CallRingtoneBlockFeature.ID
+                CallRingtoneBlockFeature.ID,
+                ChatInputMenuSettings.ID
             )
         ),
         FeatureGroupEntry(
@@ -1983,6 +1990,12 @@ internal fun featureSubSearchTerms(featureId: String): List<String> {
     return when (featureId) {
         "me_entry_visibility" -> listOf("主页电脑登录", "隐藏电脑登录状态", "输入框语音图标", "隐藏输入框语音图标", "Windows", "收藏", "朋友圈", "作品", "小店与卡包", "表情")
         "conversation_group_bar" -> listOf("分组横栏", "顶部聊天分组", "标准分组", "悬浮分组", "管理分组")
+        ConversationListBeautySettings.ID -> listOf("会话列表美化", "对话列表美化", "聊天列表美化", "岛式布局", "未读突出", "未读高亮", "会话分隔线", "分隔线")
+        GroupAutoMuteFeature.ID -> listOf("加入群聊自动免打扰", "群聊自动免打扰", "入群免打扰", "群聊勿扰", "新群免打扰", "自动设置免打扰", "自动勿扰")
+        GlobalPriorityPinSettings.ID -> listOf("全局会话置顶", "超级对话置顶", "全局优先级", "超级置顶", "优先级置顶", "会话优先级", "置顶排序", "跨分组置顶", "会话顺序")
+        MessageMenuAggregateSettings.ID -> listOf("消息长按菜单聚合", "消息长按菜单项合并展示", "长按菜单合并", "菜单项合并", "操作收纳", "长按消息", "Hchat操作", "菜单子菜单", "消息菜单整理")
+        ChatInputMenuSettings.ID -> listOf("输入栏长按菜单", "聊天输入栏菜单", "加号菜单", "发送按钮菜单", "卡片消息", "长按发送按钮", "长按加号", "发送名片", "发送语音文件")
+        SendCardVoiceSettings.ID -> listOf("发送联系人名片", "发送卡片消息", "发送卡片", "名片消息", "本地音频", "发送名片", "发送本地语音", "语音文件", "聊天工具栏", "工具栏发送")
         "group_nickname_width" -> listOf("解除群成员昵称长度限制", "群昵称宽度", "长昵称", "昵称截断", "240dp")
         "step_multiplier" -> listOf("步数倍增", "微信运动", "运动步数", "倍率", "步数")
         "auto_cache" -> listOf("自动缓存", "自动下载", "图片", "视频", "文件", "文档", "防过期", "适用聊天")

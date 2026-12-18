@@ -282,13 +282,16 @@ def registry_stubs() -> dict[str, str]:
             references[full] = full.rsplit(".", 1)[1]
     sources = {}
     for full, name in references.items():
-        if not full.startswith("t.mma.hooks.items.") or name in ("MeEntryVisibility", "ExtraEntryVisibility", "QuoteAiFeature", "QuoteAiSettings"):
+        if not full.startswith("t.mma.hooks.items.") or name in ("MeEntryVisibility", "ExtraEntryVisibility", "QuoteAiFeature", "QuoteAiSettings", "GroupAutoMuteSettings"):
             continue
         members = []
         feature_type = "Feature" in name
         for attr in set(re.findall(re.escape(name) + r"\.(\w+)", registry)):
             if attr in ("enabled", "isEnabled"):
                 members.append("fun " + attr + "(context:android.content.Context)=false")
+            elif name == "GlobalPriorityPinSettings" and attr == "load":
+                # The current WeChat account is outside this quote-AI UI fixture.
+                members.append("fun load(context:android.content.Context):List<String> = emptyList()")
             elif attr != "Entry":
                 match = re.search(r"const val " + attr + r'\s*=\s*("[^"]*"|true|false)', classes.get(full, ""))
                 assert match, (full, attr)
@@ -664,6 +667,7 @@ def main() -> None:
             (tmp / name).write_text(code, encoding="utf-8")
         production = [ROOT / path for path in (
             "hooks/items/quoteai/QuoteAiModels.kt", "hooks/items/quoteai/QuoteAiSettingsProvider.kt", "hooks/items/quoteai/QuoteAiCache.kt",
+            "hooks/items/groupautomute/GroupAutoMuteSettings.kt",
             "preferences/HchatStorage.kt", "preferences/ConversationGroupingExclusion.kt",
             "ui/FeatureSettingsProvider.kt", "ui/SimpleFeatureSettingsProvider.kt", "ui/UIRegistry.kt", "ui/FeatureToggleRegistry.kt",
             "hooks/core/FeatureRegistry.kt", "hooks/items/backgroundbeauty/MeEntryVisibility.kt", "hooks/items/backgroundbeauty/ExtraEntryVisibility.kt",

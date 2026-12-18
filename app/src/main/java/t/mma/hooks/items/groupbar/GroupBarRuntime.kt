@@ -25,6 +25,8 @@ import java.lang.reflect.Method
 import java.util.WeakHashMap
 import java.util.concurrent.Executors
 
+private const val RECYCLER_SWITCH_QUIET_MS = 48L
+
 /** Shared native MVVM data source for the verified 8.0.78 homepage list implementations. */
 internal class GroupBarRuntime(private val context: FeatureContext) {
     private val prefs = GroupBarStore.prefs(context.hostContext())
@@ -34,6 +36,8 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
     private val sessions = WeakHashMap<View, Session>()
     private val sources = java.util.Collections.synchronizedMap(WeakHashMap<Any, Boolean>())
     private var homepageSourceTypes = emptyList<Class<*>>()
+    private var homepageAdapterSourceField: java.lang.reflect.Field? = null
+    @Volatile private var hostProfile: GroupBarHostProfile? = null
     private fun isHomepageSource(value: Any): Boolean = sources.containsKey(value) || homepageSourceTypes.any { it.isInstance(value) }
     private val pending = java.util.Collections.newSetFromMap(WeakHashMap<View, Boolean>())
     private var groups = GroupBarStore.load(context.hostContext())
@@ -73,7 +77,11 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
             val previousMembership = groups.associate { it.id to (it.enabled to it.members) }
             groups = GroupBarStore.load(context.hostContext())
             val membershipChanged = previousMembership != groups.associate { it.id to (it.enabled to it.members) }
-            if (!enabled) { ready = false; handoff++ }
+            if (!enabled) {
+                ready = false
+                handoff++
+                sessions.values.toList().forEach { it.cancelPendingSwitchReset() }
+            }
             if (changed) updateFilter()
             if (enabled && !wasEnabled) prepareHandoff()
             if (enabled) loadContacts()
@@ -116,38 +124,51 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
                 destroy()
                 return false
             }
+            hostProfile = profile
             val loader = context.hostClassLoader()
             fun type(name: String) = Class.forName(name, false, loader)
-            if (profile.probeOnly) {
+            if (profile == GroupBarHostProfile.WX_8080) {
                 val abi = runCatching { GroupBarHostProfile.probe8080(loader) }
                     .getOrElse { error ->
-                        HLog.e("[Hchat:GroupBar] ${profile.versionName}/${profile.versionCode} ABI 探测失败，未安装旧 jo5 绑定", error)
+                        HLog.e("[Hchat:GroupBar] ${profile.versionName}/${profile.versionCode} ABI 探测失败，分组横栏保持关闭", error)
                         destroy()
                         return false
                     }
-                HLog.w("[Hchat:GroupBar] ${profile.versionName}/${profile.versionCode} 查询 ABI 已确认，" +
-                    "但 RecyclerView source 身份与 offset/selection 适配仍未闭合，保持 probe-only; " +
-                    "query=${profile.nativeLoadDescriptor}; evidence=$abi")
+                HLog.i("[Hchat:GroupBar] ${profile.versionName}/${profile.versionCode} RecyclerView profile 已核验: $abi")
+            }
+            if (profile.probeOnly) {
+                HLog.w("[Hchat:GroupBar] ${profile.versionName}/${profile.versionCode} profile 仍为 probe-only，保持关闭")
                 destroy()
                 return false
             }
-            check(profile == GroupBarHostProfile.WX_8078) { "Unexpected GroupBar profile ${profile.versionName}/${profile.versionCode}" }
-            val source = type("jo5.e")
-            val row = type("jo5.z")
+            val source = type(profile.nativeSourceOwner ?: error("Missing source owner for ${profile.versionName}"))
+            val row = type(profile.rowOwner)
             val conversation = KavaReflector.findFieldRecursive(row, "d")!!.apply { isAccessible = true }
-            val user = KavaReflector.findFieldRecursive(type("com.tencent.mm.storage.k4"), "field_username")!!.apply { isAccessible = true }
-            val unread = KavaReflector.findFieldRecursive(type("com.tencent.mm.storage.k4"), "field_unReadCount")!!.apply { isAccessible = true }
-            val parent = KavaReflector.findFieldRecursive(type("com.tencent.mm.storage.k4"), "field_parentRef")!!.apply { isAccessible = true }
-            val load = source.getDeclaredMethod("g", type("jo5.m0"))
+            val nativeConversation = type(if (profile == GroupBarHostProfile.WX_8078) "com.tencent.mm.storage.k4" else "com.tencent.mm.storage.l4")
+            val user = KavaReflector.findFieldRecursive(nativeConversation, "field_username")!!.apply { isAccessible = true }
+            val unread = KavaReflector.findFieldRecursive(nativeConversation, "field_unReadCount")!!.apply { isAccessible = true }
+            val parent = KavaReflector.findFieldRecursive(nativeConversation, "field_parentRef")!!.apply { isAccessible = true }
+            val queryArgument = type(if (profile == GroupBarHostProfile.WX_8078) "jo5.m0" else "cp5.n0")
+            val load = source.getDeclaredMethod("g", queryArgument)
             val membership = source.getDeclaredMethod("l", row)
             load.isAccessible = true; membership.isAccessible = true
-            check(load.returnType.name == "jo5.n0" && membership.returnType == Boolean::class.javaPrimitiveType)
-            // Constructors identify only the two verified homepage data sources, excluding forward pickers.
-            homepageSourceTypes = listOf("jo5.y", "po5.l").map(::type)
-            for (sourceType in homepageSourceTypes) for (ctor in sourceType.declaredConstructors) {
-                hooks += HookRegistry.get().hook(ctor, object : XC_MethodHook() {
-                    override fun afterHookedMethod(param: MethodHookParam) { sources[param.thisObject] = true }
-                })
+            check(membership.returnType == Boolean::class.javaPrimitiveType)
+            if (profile == GroupBarHostProfile.WX_8078) {
+                check(load.returnType.name == "jo5.n0")
+                // Constructors identify only the two verified homepage data sources, excluding forward pickers.
+                homepageSourceTypes = listOf("jo5.y", "po5.l").map(::type)
+                homepageAdapterSourceField = null
+                for (sourceType in homepageSourceTypes) for (ctor in sourceType.declaredConstructors) {
+                    hooks += HookRegistry.get().hook(ctor, object : XC_MethodHook() {
+                        override fun afterHookedMethod(param: MethodHookParam) { sources[param.thisObject] = true }
+                    })
+                }
+            } else {
+                check(load.returnType.name == "cp5.o0")
+                homepageSourceTypes = emptyList()
+                homepageAdapterSourceField = KavaReflector.findFieldRecursive(type("ip5.v"), "M")!!
+                    .apply { isAccessible = true }
+                check(homepageAdapterSourceField?.type?.name == "ip5.l")
             }
             hooks += HookRegistry.get().hook(load, object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
@@ -186,7 +207,10 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
                 })
             }
             val list = type("com.tencent.mm.ui.conversation.ConversationListView")
-            hookAttach(list, "setAdapter", ListAdapter::class.java); hookAttach(list, "onAttachedToWindow")
+            if (profile == GroupBarHostProfile.WX_8078) {
+                hookAttach(list, "setAdapter", ListAdapter::class.java)
+                hookAttach(list, "onAttachedToWindow")
+            }
             fun nativeListHook(owner: Class<*>, name: String, vararg args: Class<*>, before: (Session) -> Unit = {}, after: (Session) -> Unit = {}) {
                 val method = KavaReflector.findMethodRecursive(owner, name, *args) ?: error("Missing native list method: $name")
                 hooks += HookRegistry.get().hook(method, object : XC_MethodHook() {
@@ -202,15 +226,18 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
                     }
                 })
             }
-            // C/y1 invokes TaskBarContainer.q before its own selection. Its animation
-            // consumers must see the same reserved offset, not the temporary native base.
-            val taskBarResize = KavaReflector.findMethodRecursive(type("com.tencent.mm.plugin.taskbar.ui.TaskBarContainer"), "q", Int::class.javaPrimitiveType!!)
-                ?: error("Missing TaskBarContainer.q")
-            hooks += HookRegistry.get().hook(taskBarResize, object : XC_MethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) {
-                    sessions.values.forEach { it.beforeTaskBarResize(param.thisObject) }
-                }
-            })
+            if (profile == GroupBarHostProfile.WX_8078) {
+                val taskBarResize = KavaReflector.findMethodRecursive(
+                    type("com.tencent.mm.plugin.taskbar.ui.TaskBarContainer"),
+                    "q",
+                    Int::class.javaPrimitiveType!!,
+                ) ?: error("Missing TaskBarContainer.q(I)")
+                hooks += HookRegistry.get().hook(taskBarResize, object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        sessions.values.forEach { it.beforeTaskBarResize(param.thisObject) }
+                    }
+                })
+            }
             // Both native lists fill the viewport using only native chrome heights.
             fun hookFooterSpace(owner: Class<*>, name: String) {
                 val method = KavaReflector.findMethodRecursive(owner, name,
@@ -224,24 +251,31 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
                     }
                 })
             }
-            hookFooterSpace(list, "g")
-            nativeListHook(list, "C", before = { it.beforeNativeOffset() }, after = { it.afterNativeOffset() })
-            nativeListHook(list, "setSelection", Int::class.javaPrimitiveType!!, before = { it.beforeNativeSelection() })
-            nativeListHook(list, "o", after = { it.headerState(true) })
-            nativeListHook(list, "q", Int::class.javaPrimitiveType!!, Int::class.javaPrimitiveType!!, after = { it.headerState(false) })
-            // Constant-time state reads only; no view search, layout mutation, SQL or reload on scroll.
-
-            nativeListHook(list, "onScroll", android.widget.AbsListView::class.java, Int::class.javaPrimitiveType!!,
-                Int::class.javaPrimitiveType!!, Int::class.javaPrimitiveType!!, after = { it.syncHeaderVisibility() })
             val recycler = type("com.tencent.mm.ui.conversation.recycler.ConversationRecyclerView")
             hookFooterSpace(recycler, "j1")
             hookAttach(recycler, "setAdapter", type("androidx.recyclerview.widget.f2")); hookAttach(recycler, "onAttachedToWindow")
-            nativeListHook(recycler, "y1", before = { it.beforeNativeOffset() }, after = { it.afterNativeOffset() })
-            nativeListHook(recycler, "setSelectionWithOffset", Int::class.javaPrimitiveType!!, before = { it.beforeNativeSelection() })
-            nativeListHook(recycler, "o", after = { it.headerState(true) })
-            nativeListHook(recycler, "q", Int::class.javaPrimitiveType!!, Int::class.javaPrimitiveType!!, after = { it.headerState(false) })
             nativeListHook(recycler, "u1", after = { it.syncHeaderVisibility() })
-            for (owner in listOf(list, recycler)) {
+            if (profile == GroupBarHostProfile.WX_8078) {
+                hookFooterSpace(list, "g")
+                nativeListHook(list, "C", before = { it.beforeNativeOffset() }, after = { it.afterNativeOffset() })
+                nativeListHook(list, "setSelection", Int::class.javaPrimitiveType!!, before = { it.beforeNativeSelection() })
+                nativeListHook(list, "o", after = { it.headerState(true) })
+                nativeListHook(list, "q", Int::class.javaPrimitiveType!!, Int::class.javaPrimitiveType!!, after = { it.headerState(false) })
+                nativeListHook(list, "onScroll", android.widget.AbsListView::class.java, Int::class.javaPrimitiveType!!,
+                    Int::class.javaPrimitiveType!!, Int::class.javaPrimitiveType!!, after = { it.syncHeaderVisibility() })
+                nativeListHook(recycler, "y1", before = { it.beforeNativeOffset() }, after = { it.afterNativeOffset() })
+                nativeListHook(recycler, "setSelectionWithOffset", Int::class.javaPrimitiveType!!, before = { it.beforeNativeSelection() })
+                nativeListHook(recycler, "o", after = { it.headerState(true) })
+                nativeListHook(recycler, "q", Int::class.javaPrimitiveType!!, Int::class.javaPrimitiveType!!, after = { it.headerState(false) })
+            } else {
+                nativeListHook(recycler, "x1", before = { it.beforeNativeOffset8080() }, after = { it.afterNativeOffset8080() })
+                nativeListHook(recycler, "setSelectionWithOffset", Int::class.javaPrimitiveType!!, before = { it.beforeNativeSelection8080() })
+                nativeListHook(recycler, "m", after = { it.headerState(true) })
+                nativeListHook(recycler, "p", Int::class.javaPrimitiveType!!, Int::class.javaPrimitiveType!!, after = { it.headerState(false) })
+            }
+            // Constant-time state reads only; no view search, layout mutation, SQL or reload on scroll.
+            val touchLists = if (profile == GroupBarHostProfile.WX_8078) listOf(list, recycler) else listOf(recycler)
+            for (owner in touchLists) {
                 val dispatch = KavaReflector.findMethodRecursive(owner, "dispatchTouchEvent", android.view.MotionEvent::class.java)
                     ?: error("Missing homepage dispatchTouchEvent")
                 hooks += HookRegistry.get().hook(dispatch, object : XC_MethodHook() {
@@ -354,6 +388,7 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
     private fun attach(view: View) {
         if (!view.isAttachedToWindow || destroyed) return
         runCatching {
+            val profile = hostProfile ?: return
             val parent = view.parent as? RelativeLayout
             if (parent == null) {
                 HLog.w("[Hchat:GroupBar] 首页容器不匹配: list=${view.javaClass.name} parent=${view.parent?.javaClass?.name}")
@@ -368,6 +403,14 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
                 return
             }
             reset.isAccessible = true
+            val homepageSource = if (profile == GroupBarHostProfile.WX_8080) {
+                val sourceField = homepageAdapterSourceField ?: error("8.0.80 homepage adapter source field missing")
+                sourceField.get(adapter)?.also { source ->
+                    check(sourceField.type.isInstance(source) && source.javaClass.name == "ip5.l") {
+                        "Homepage adapter source mismatch: ${source.javaClass.name}"
+                    }
+                } ?: error("8.0.80 homepage adapter has no ip5.l source")
+            } else null
             if (!sessions.containsKey(view)) {
                 val root = view.rootView
                 val titleExists = listOf("ez", "hb", "ih").any { name ->
@@ -376,8 +419,16 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
                 }
                 if (!titleExists) return
             }
-            sessions[view]?.let { if (it.adapter === adapter) { it.refreshPosition(); return } else it.dispose() }
-            val session = Session(view, parent, adapter, reset)
+            sessions[view]?.let {
+                if (it.adapter === adapter) {
+                    homepageSource?.let { source -> sources[source] = true }
+                    it.refreshPosition()
+                    return
+                }
+                it.dispose()
+            }
+            homepageSource?.let { sources[it] = true }
+            val session = Session(view, parent, adapter, reset, profile, homepageSource)
             sessions[view] = session; session.render(); if (enabled && ready) session.reload()
         }.onFailure { HLog.e("[Hchat:GroupBar] 挂载失败", it) }
     }
@@ -403,17 +454,72 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
             if (!destroyed) HLog.e("[Hchat:GroupBar] 联系人加载队列已关闭", error)
         }
     }
-    private inner class Session(view: View, parent: RelativeLayout, val adapter: Any, private val reset: Method) {
+    private inner class Session(
+        view: View,
+        parent: RelativeLayout,
+        val adapter: Any,
+        private val reset: Method,
+        private val profile: GroupBarHostProfile,
+        private val homepageSource: Any?,
+    ) {
         private val viewRef = WeakReference(view)
         private val parentRef = WeakReference(parent)
         private var nativeScrollOffset: Int? = null
         private var appliedScrollInset = 0
+        private var pendingRecyclerInsetDelta = 0
+        private var recyclerSwitchDataReady = false
+        private var recyclerStateCommitPosted = false
+        private val adapterUpdateHooks = ArrayList<XC_MethodHook.Unhook>()
         private val isNativeList = view is ListView
-        private val scrollField = KavaReflector.findFieldRecursive(view.javaClass, if (isNativeList) "s" else "v2")!!.apply { isAccessible = true }
-        private val controllerField = KavaReflector.findFieldRecursive(view.javaClass, if (isNativeList) "m" else "Z2")!!.apply { isAccessible = true }
-        private val openField = KavaReflector.findFieldRecursive(view.javaClass, if (isNativeList) "x" else "d3")!!.apply { isAccessible = true }
+        private val scrollField = KavaReflector.findFieldRecursive(
+            view.javaClass,
+            when {
+                isNativeList -> "s"
+                profile == GroupBarHostProfile.WX_8080 -> "w2"
+                else -> "v2"
+            },
+        )!!.apply { isAccessible = true }
+        private val controllerField = KavaReflector.findFieldRecursive(
+            view.javaClass,
+            when {
+                isNativeList -> "m"
+                profile == GroupBarHostProfile.WX_8080 -> "a3"
+                else -> "Z2"
+            },
+        )!!.apply { isAccessible = true }
+        private val controllerEnabledField = if (profile == GroupBarHostProfile.WX_8080 && !isNativeList) {
+            KavaReflector.findFieldRecursive(view.javaClass, "c3")!!.apply { isAccessible = true }
+        } else null
+        private val controllerOffsetField = if (profile == GroupBarHostProfile.WX_8080 && !isNativeList) {
+            KavaReflector.findFieldRecursive(controllerField.type, "n")
+                ?.takeIf { it.type == Integer.TYPE }
+                ?.apply { isAccessible = true }
+                ?: error("8.0.80 TaskBar controller has no n:int field")
+        } else null
+        private val recyclerSelectionMethod = if (profile == GroupBarHostProfile.WX_8080 && !isNativeList) {
+            KavaReflector.findMethodRecursive(view.javaClass, "setSelectionWithOffset", Integer.TYPE)
+                ?.apply { isAccessible = true }
+        } else null
+        private val recyclerChildPositionMethod = if (profile == GroupBarHostProfile.WX_8080 && !isNativeList) {
+            KavaReflector.findMethodRecursive(view.javaClass, "getChildAdapterPosition", View::class.java)
+                ?.apply { isAccessible = true }
+        } else null
+        private val recyclerItemCountMethod = if (profile == GroupBarHostProfile.WX_8080 && !isNativeList) {
+            KavaReflector.findMethodRecursive(adapter.javaClass, "getItemCount")
+                ?.takeIf { it.parameterTypes.isEmpty() && it.returnType == Integer.TYPE }
+                ?.apply { isAccessible = true }
+        } else null
+        private val openField = KavaReflector.findFieldRecursive(
+            view.javaClass,
+            when {
+                isNativeList -> "x"
+                profile == GroupBarHostProfile.WX_8080 -> "e3"
+                else -> "d3"
+            },
+        )!!.apply { isAccessible = true }
         private val reserveHeight = (44 * view.resources.displayMetrics.density + .5f).toInt()
         private var hasVisibleGroups = false
+        private var controllerFailureLogged = false
         private var nativeOffsetUpdating = false
         private var offsetAppliedDuringUpdate = false
         private var initialAlignmentPending = true
@@ -489,36 +595,174 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
         private val layoutListener = View.OnLayoutChangeListener { _, l, _, r, _, oldL, _, oldR, _ -> if (r-l != oldR-oldL) resize(r-l) }
         private var disposed = false
         private var pendingSwitchReset = false
+        private var listSwitchDataReady = false
         private var userInteracting = false
+        private var touchStartedWithHeaderOpen = false
+        private var headerTransitionDuringTouch = false
         private var reloadDeferred = false
+        private var recyclerSwitchCommitReady = false
         private val drainReload = Runnable {
             if (!disposed && !userInteracting && !nativeHeaderOpen() && reloadDeferred) {
                 reloadDeferred = false
                 reload()
             }
         }
+        private val recyclerSwitchQuietPeriod = Runnable {
+            if (!disposed && pendingSwitchReset && recyclerSwitchDataReady) {
+                recyclerSwitchCommitReady = true
+                scheduleRecyclerStateCommit()
+            }
+        }
         private val resetAfterData = Runnable {
-            if (!disposed && enabled && pendingSwitchReset && !userInteracting && !nativeHeaderOpen()) {
+            if (!disposed && enabled && pendingSwitchReset && !userInteracting && !nativeHeaderOpen() &&
+                (if (isNativeList) listSwitchDataReady else recyclerSwitchCommitReady)
+            ) {
+                val list = viewRef.get() ?: return@Runnable
+                if (!isNativeList && !recyclerDataLaidOut(list)) return@Runnable
+                // ListView h() may select internally; apply our final selection afterward.
+                if (isNativeList) runCatching {
+                    KavaReflector.findMethodRecursive(list.javaClass, "h")?.invoke(list)
+                }.onFailure { HLog.e("[Hchat:GroupBar] 切组页脚协调失败", it) }
+                if (!selectNativeTop(list)) return@Runnable
                 pendingSwitchReset = false
-                viewRef.get()?.let { list ->
-                    // Recompute the footer from NEW adapter data before the first layout.
-                    // Native h() may select internally; our final selection stays last.
-                    if (isNativeList) runCatching {
-                        KavaReflector.findMethodRecursive(list.javaClass, "h")?.invoke(list)
-                    }.onFailure { HLog.e("[Hchat:GroupBar] 切组页脚协调失败", it) }
-                    selectNativeTop(list)
-                }
+                listSwitchDataReady = false
+                recyclerSwitchDataReady = false
+                recyclerSwitchCommitReady = false
+                main.removeCallbacks(recyclerSwitchQuietPeriod)
+                pendingRecyclerInsetDelta = 0
+                initialAlignmentPending = false
             }
         }
         private val switchObserver = object : DataSetObserver() {
             override fun onChanged() {
                 if (pendingSwitchReset && !userInteracting) {
+                    listSwitchDataReady = true
                     main.removeCallbacks(resetAfterData)
                     // DataSetObservable notifies before ListView's next layout. Commit
                     // selection synchronously so a short result never draws its task header.
                     resetAfterData.run()
                 }
             }
+        }
+        private fun observeRecyclerAdapterUpdates() {
+            if (profile != GroupBarHostProfile.WX_8080 || isNativeList) return
+            val intType = Integer.TYPE
+            val specs = listOf(
+                "notifyDataSetChanged" to emptyArray<Class<*>>(),
+                "notifyItemChanged" to arrayOf(intType),
+                "notifyItemChanged" to arrayOf(intType, Any::class.java),
+                "notifyItemInserted" to arrayOf(intType),
+                "notifyItemMoved" to arrayOf(intType, intType),
+                "notifyItemRangeChanged" to arrayOf(intType, intType),
+                "notifyItemRangeChanged" to arrayOf(intType, intType, Any::class.java),
+                "notifyItemRangeInserted" to arrayOf(intType, intType),
+                "notifyItemRemoved" to arrayOf(intType),
+                "notifyItemRangeRemoved" to arrayOf(intType, intType),
+            )
+            val methods = specs.mapNotNull { (name, args) ->
+                KavaReflector.findMethodRecursive(adapter.javaClass, name, *args)
+            }.distinctBy { it.toGenericString() }
+            methods.forEach { method ->
+                runCatching {
+                    adapterUpdateHooks += HookRegistry.get().hook(method, object : XC_MethodHook() {
+                        override fun afterHookedMethod(param: MethodHookParam) {
+                            if (!disposed && param.thisObject === adapter) onRecyclerAdapterChanged()
+                        }
+                    })
+                }.onFailure { HLog.e("[Hchat:GroupBar] RecyclerView 数据通知 Hook 安装失败: ${method.name}", it) }
+            }
+        }
+        private fun onRecyclerAdapterChanged() {
+            val list = viewRef.get() ?: return
+            list.post {
+                if (disposed) return@post
+                if (pendingSwitchReset) {
+                    recyclerSwitchDataReady = true
+                    recyclerSwitchCommitReady = false
+                    // RecyclerView may emit several notifications for one
+                    // asynchronous result. Wait for a quiet interval after the
+                    // latest notification before consuming the pending reset.
+                    main.removeCallbacks(recyclerSwitchQuietPeriod)
+                    main.postDelayed(recyclerSwitchQuietPeriod, RECYCLER_SWITCH_QUIET_MS)
+                }
+                if (userInteracting || nativeHeaderOpen()) return@post
+                if (!pendingSwitchReset) applyPendingRecyclerInsetDelta()
+            }
+        }
+        private fun scheduleRecyclerStateCommit() {
+            if (profile != GroupBarHostProfile.WX_8080 || isNativeList || recyclerStateCommitPosted) return
+            if (!pendingSwitchReset && pendingRecyclerInsetDelta == 0) return
+            if (pendingSwitchReset && !recyclerSwitchCommitReady) return
+            val list = viewRef.get() ?: return
+            if (pendingSwitchReset && !recyclerDataLaidOut(list)) return
+            recyclerStateCommitPosted = true
+            list.post {
+                recyclerStateCommitPosted = false
+                if (disposed || userInteracting || nativeHeaderOpen()) return@post
+                if (pendingSwitchReset) {
+                    if (recyclerSwitchCommitReady) resetAfterData.run()
+                } else {
+                    applyPendingRecyclerInsetDelta()
+                }
+            }
+        }
+        private fun applyPendingRecyclerInsetDelta() {
+            if (disposed || userInteracting || nativeHeaderOpen() || pendingRecyclerInsetDelta == 0) return
+            val list = viewRef.get() ?: return
+            if (list.isLayoutRequested) return
+            val positionMethod = recyclerChildPositionMethod ?: return
+            val selectionMethod = recyclerSelectionMethod ?: return
+            val parent = list as? ViewGroup ?: return
+            var anchorPosition = -1
+            var anchorTop = 0
+            for (index in 0 until parent.childCount) {
+                val child = parent.getChildAt(index)
+                if (child.visibility != View.VISIBLE || child.bottom <= list.paddingTop ||
+                    child.top >= list.height - list.paddingBottom
+                ) continue
+                val position = runCatching { positionMethod.invoke(list, child) as? Int ?: -1 }.getOrDefault(-1)
+                if (position >= 0) {
+                    anchorPosition = position
+                    anchorTop = child.top - list.paddingTop
+                    break
+                }
+            }
+            if (anchorPosition < 0) return
+            val delta = pendingRecyclerInsetDelta
+            val finalOffset = scrollField.getInt(list)
+            val targetOffset = anchorTop + delta
+            var selectionSucceeded = false
+            runCatching {
+                scrollField.setInt(list, targetOffset)
+                selectionMethod.invoke(list, anchorPosition)
+            }
+                .onSuccess { selectionSucceeded = true }
+                .onFailure { HLog.e("[Hchat:GroupBar] RecyclerView 横栏偏移定位失败", it) }
+            val offsetRestored = runCatching { scrollField.setInt(list, finalOffset) }
+                .onFailure { HLog.e("[Hchat:GroupBar] RecyclerView 原生偏移恢复失败", it) }
+                .isSuccess
+            if (selectionSucceeded && offsetRestored) {
+                pendingRecyclerInsetDelta = 0
+                initialAlignmentPending = false
+            }
+        }
+        private fun recyclerDataLaidOut(list: View): Boolean {
+            if (list.isLayoutRequested) return false
+            val itemCount = recyclerItemCountMethod?.let { method ->
+                runCatching { (method.invoke(adapter) as? Number)?.toInt() }.getOrNull()
+            }
+            if (itemCount == 0) return true
+            val parent = list as? ViewGroup ?: return false
+            val positionMethod = recyclerChildPositionMethod ?: return false
+            for (index in 0 until parent.childCount) {
+                val child = parent.getChildAt(index)
+                if (child.visibility != View.VISIBLE) continue
+                val position = runCatching {
+                    positionMethod.invoke(list, child) as? Int ?: -1
+                }.getOrDefault(-1)
+                if (position >= 0 && (itemCount == null || position < itemCount)) return true
+            }
+            return false
         }
         private val detachListener = object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) {}
@@ -528,7 +772,14 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
             }
         }
         init {
+            if (controllerEnabledField?.getBoolean(view) == true) {
+                val controller = controllerField.get(view)
+                check(controller != null && controllerOffsetField?.declaringClass?.isInstance(controller) == true) {
+                    "8.0.80 active TaskBar controller or n:int field is unavailable"
+                }
+            }
             (adapter as? ListAdapter)?.registerDataSetObserver(switchObserver)
+            observeRecyclerAdapterUpdates()
             bar.addView(strip, ViewGroup.LayoutParams(-2, -1))
             parent.addView(bar, RelativeLayout.LayoutParams(-1, dp(44)))
             bar.addOnLayoutChangeListener(layoutListener); view.addOnAttachStateChangeListener(detachListener)
@@ -560,19 +811,41 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
             if (bar.visibility == View.VISIBLE) positionBar()
         }
         fun userTouchStarted() {
-            // Every touch event cancels stale programmatic positioning. We do not consume it,
-            // install an OnTouchListener, or change native taskbar/bounce state.
+            // Defer programmatic positioning while a gesture is active. A normal list
+            // gesture cancels stale positioning on release; a TaskBar header transition
+            // keeps the pending group reset until the header closes.
             userInteracting = true
-            pendingSwitchReset = false
+            touchStartedWithHeaderOpen = nativeHeaderOpen()
+            headerTransitionDuringTouch = false
+            main.removeCallbacks(recyclerSwitchQuietPeriod)
             main.removeCallbacks(resetAfterData)
         }
         fun userTouchEnded() {
             userInteracting = false
+            if (pendingSwitchReset && !touchStartedWithHeaderOpen &&
+                !headerTransitionDuringTouch && !nativeHeaderOpen()
+            ) {
+                pendingSwitchReset = false
+                listSwitchDataReady = false
+                recyclerSwitchDataReady = false
+                recyclerSwitchCommitReady = false
+            }
+            touchStartedWithHeaderOpen = false
+            headerTransitionDuringTouch = false
             // Post after native dispatch so onOpenHeader state has been committed first.
             main.removeCallbacks(drainReload); main.post(drainReload)
+            if (pendingSwitchReset && isNativeList && listSwitchDataReady && !nativeHeaderOpen()) {
+                main.removeCallbacks(resetAfterData)
+                main.post(resetAfterData)
+            }
+            scheduleRecyclerStateCommit()
         }
         fun switchGroup() {
             pendingSwitchReset = true
+            listSwitchDataReady = false
+            recyclerSwitchDataReady = false
+            recyclerSwitchCommitReady = false
+            main.removeCallbacks(recyclerSwitchQuietPeriod)
             userInteracting = false
             // Commit positioning once, with the NEW data; never force-close a header.
             // The old result must not be repositioned before the new result exists.
@@ -582,16 +855,39 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
             val list = viewRef.get() ?: return headerOpen
             return headerOpen || openField.getBoolean(list)
         }
-        private fun selectNativeTop(list: View) {
-            if (list is ListView) {
-                val first = KavaReflector.findMethodRecursive(list.javaClass, "getFirstHeaderVisible")?.invoke(list) as? Int ?: return
-                list.setSelectionFromTop(first, scrollField.getInt(list) - list.paddingTop)
+        private fun selectNativeTop(list: View): Boolean {
+            return try {
+                if (list is ListView) {
+                    val first = KavaReflector.findMethodRecursive(list.javaClass, "getFirstHeaderVisible")
+                        ?.invoke(list) as? Int ?: return false
+                    list.setSelectionFromTop(first, scrollField.getInt(list) - list.paddingTop)
+                } else {
+                    val method = KavaReflector.findMethodRecursive(
+                        list.javaClass,
+                        "setSelectionWithOffset",
+                        Int::class.javaPrimitiveType!!
+                    ) ?: return false
+                    method.invoke(list, 0)
+                }
+                true
+            } catch (error: Throwable) {
+                HLog.e("[Hchat:GroupBar] 返回原生会话顶部失败", error)
+                false
             }
-            else KavaReflector.findMethodRecursive(list.javaClass, "setSelectionWithOffset", Int::class.javaPrimitiveType!!)?.invoke(list, 0)
         }
-        fun reload() {
-            if (disposed || !enabled || !ready) return
-            if (userInteracting || nativeHeaderOpen()) { reloadDeferred = true; return }
+        fun cancelPendingSwitchReset() {
+            pendingSwitchReset = false
+            listSwitchDataReady = false
+            recyclerSwitchDataReady = false
+            recyclerSwitchCommitReady = false
+            main.removeCallbacks(recyclerSwitchQuietPeriod)
+            main.removeCallbacks(resetAfterData)
+        }
+        fun reload(force: Boolean = false) {
+            // A disabled pass must reset the adapter once without a query snapshot,
+            // replacing the old filtered rows with the full native conversation list.
+            if (disposed || (!force && (destroyed || (enabled && !ready)))) return
+            if (!force && (userInteracting || nativeHeaderOpen())) { reloadDeferred = true; return }
             reloadDeferred = false
             if (!disposed && viewRef.get()?.isAttachedToWindow == true) runCatching { reset.invoke(adapter) }
                 .onFailure { HLog.e("[Hchat:GroupBar] 原生重载失败", it) }
@@ -690,14 +986,25 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
             val previousInset = appliedScrollInset
             applyNativeOffset(visible)
             val insetDelta = appliedScrollInset - previousInset
-            if (insetDelta != 0 && !userInteracting && !nativeHeaderOpen()) {
-                if (list is ListView && list.childCount > 0 && !list.isLayoutRequested) {
+            if (insetDelta != 0) {
+                if (list is ListView && !userInteracting && !nativeHeaderOpen() &&
+                    list.childCount > 0 && !list.isLayoutRequested
+                ) {
                     val first = list.firstVisiblePosition
                     val firstTop = list.getChildAt(0).top
                     // ListView's native method uses this top verbatim (no second s addition).
                     list.setSelectionFromTop(first, firstTop - list.paddingTop + insetDelta)
                     initialAlignmentPending = false
-                } else initialAlignmentPending = true
+                } else if (profile == GroupBarHostProfile.WX_8080 && !isNativeList &&
+                    !(initialAlignmentPending && !userInteracting && !nativeHeaderOpen())
+                ) {
+                    // Defer while a TaskBar header or user gesture owns the viewport.
+                    // The correction later retains its first visible adapter row.
+                    pendingRecyclerInsetDelta += insetDelta
+                    scheduleRecyclerStateCommit()
+                } else if (!userInteracting && !nativeHeaderOpen()) {
+                    initialAlignmentPending = true
+                }
             }
             syncHeaderVisibility()
             resize(bar.width)
@@ -763,16 +1070,50 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
             if (nativeOffsetUpdating) return
             val current = scrollField.getInt(list)
             val base = nativeScrollOffset ?: current.also { nativeScrollOffset = it }
+            val mirrorRequired = controllerEnabledField?.getBoolean(list) == true
+            val mirrorEnabled = controllerEnabledField?.getBoolean(list) != false
+            val controller = if (mirrorEnabled) controllerField.get(list) else null
+            val controllerOffset = controller?.let { owner ->
+                controllerOffsetField ?: KavaReflector.findFieldRecursive(owner.javaClass, "n")
+                    ?.apply { isAccessible = true }
+            }
+            if ((mirrorRequired && controller == null) || (controller != null && controllerOffset == null)) {
+                if (!controllerFailureLogged) {
+                    controllerFailureLogged = true
+                    HLog.e("[Hchat:GroupBar] TaskBar controller n:int 不可用，跳过横栏偏移以保持原生状态")
+                }
+                val restored = runCatching {
+                    if (current != base) scrollField.setInt(list, base)
+                }.onFailure { HLog.e("[Hchat:GroupBar] controller 不可用时恢复原生列表偏移失败", it) }
+                    .isSuccess
+                if (restored) appliedScrollInset = 0
+                return
+            }
             val reserve = if (active) reserveHeight + floatingInset else 0
             // Keep the native viewport and clipping unchanged. The same offset is
             // consumed by selection, title translation and TaskBar animations.
             if (current != base + reserve) scrollField.setInt(list, base + reserve)
-            // C() copies s into TaskBarAnimController.n. Both consumers must agree.
-            val controller = controllerField.get(list)
-            if (controller != null) KavaReflector.findFieldRecursive(controller.javaClass, "n")?.apply {
-                isAccessible = true; setInt(controller, base + reserve)
-            }
+            // Track the list field as soon as it is written. Controller reflection
+            // can fail independently; after x1() must still know whether w2 includes
+            // our reserve so it can recover without adding the reserve twice.
             appliedScrollInset = reserve
+            // Keep the mirrored native animation offset aligned when its ABI is active.
+            if (mirrorEnabled && controller != null) controllerOffset?.setInt(controller, base + reserve)
+        }
+        private fun writeNativeControllerOffset(offset: Int) {
+            val list = viewRef.get() ?: return
+            if (controllerEnabledField?.getBoolean(list) == false) return
+            val controller = controllerField.get(list)
+            val controllerOffset = if (controller == null) null else controllerOffsetField
+                ?: KavaReflector.findFieldRecursive(controller.javaClass, "n")?.apply { isAccessible = true }
+            if (controller == null || controllerOffset == null) {
+                if (!controllerFailureLogged) {
+                    controllerFailureLogged = true
+                    HLog.e("[Hchat:GroupBar] TaskBar controller n:int 不可用，跳过偏移同步")
+                }
+                return
+            }
+            if (controllerOffset.getInt(controller) != offset) controllerOffset.setInt(controller, offset)
         }
         fun beforeNativeOffset() {
             // C/y1 first snapshots the PREVIOUS final offset, then overwrites s/v2
@@ -806,10 +1147,54 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
             // Native C/y1 already owns orientation/inset positioning. Never force a second
             // selection here: it can run during a pull gesture or TaskBar transition.
         }
+        fun beforeNativeOffset8080() {
+            if (profile != GroupBarHostProfile.WX_8080) return
+            val list = viewRef.get() ?: return
+            // x1() replaces w2 with an absolute native offset. Remove our previous
+            // reserve first so its old/new comparison stays entirely native.
+            val baseline = scrollField.getInt(list) - appliedScrollInset
+            nativeScrollOffset = baseline
+            if (appliedScrollInset != 0) {
+                if (scrollField.getInt(list) != baseline) scrollField.setInt(list, baseline)
+                // The list is now at its native baseline. Commit that fact before
+                // touching the separately reflected controller so the after-hook
+                // can recover correctly if controller access fails.
+                appliedScrollInset = 0
+            }
+            nativeOffsetUpdating = true
+            offsetAppliedDuringUpdate = false
+            writeNativeControllerOffset(baseline)
+        }
+        fun beforeNativeSelection8080() {
+            if (profile != GroupBarHostProfile.WX_8080 || !nativeOffsetUpdating || offsetAppliedDuringUpdate) return
+            val list = viewRef.get() ?: return
+            // x1() reaches setSelectionWithOffset(1) only after writing the fresh
+            // native baseline to w2/controller; attach the reserve to that baseline
+            // before native selection consumes the offset.
+            nativeScrollOffset = scrollField.getInt(list)
+            nativeOffsetUpdating = false
+            applyNativeOffset(enabled && hasVisibleGroups)
+            nativeOffsetUpdating = true
+            offsetAppliedDuringUpdate = true
+        }
+        fun afterNativeOffset8080() {
+            if (profile != GroupBarHostProfile.WX_8080) return
+            val list = viewRef.get() ?: return
+            nativeOffsetUpdating = false
+            // The selection hook may have already added the reserve. Record only
+            // the native baseline, then make the final offset/controller pair idempotent.
+            nativeScrollOffset = scrollField.getInt(list) - appliedScrollInset
+            applyNativeOffset(enabled && hasVisibleGroups)
+            offsetAppliedDuringUpdate = false
+        }
         fun headerState(open: Boolean) {
+            if (userInteracting && headerOpen != open) headerTransitionDuringTouch = true
             headerOpen = open
             if (open) {
-                pendingSwitchReset = false
+                // Pause a pending group switch during the native header transition.
+                // The new data may arrive while it is open; preserve readiness and
+                // commit only after the header closes.
+                main.removeCallbacks(recyclerSwitchQuietPeriod)
                 main.removeCallbacks(resetAfterData)
             }
             syncHeaderVisibility()
@@ -817,6 +1202,16 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
             if (!open) {
                 safePosition()
                 main.removeCallbacks(drainReload); main.post(drainReload)
+                if (pendingSwitchReset && isNativeList && listSwitchDataReady) {
+                    main.removeCallbacks(resetAfterData)
+                    main.post(resetAfterData)
+                } else if (pendingSwitchReset && !isNativeList && recyclerSwitchDataReady &&
+                    !recyclerSwitchCommitReady
+                ) {
+                    main.removeCallbacks(recyclerSwitchQuietPeriod)
+                    main.postDelayed(recyclerSwitchQuietPeriod, RECYCLER_SWITCH_QUIET_MS)
+                }
+                scheduleRecyclerStateCommit()
             }
         }
         fun syncHeaderVisibility() {
@@ -829,22 +1224,27 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
                 viewRef.get()?.let { list ->
                     // The title can become visible before cold-start adapter rows exist.
                     if (list is ViewGroup && list.childCount > 0 && !list.isLayoutRequested) {
-                        selectNativeTop(list)
-                        initialAlignmentPending = false
+                        if (selectNativeTop(list)) initialAlignmentPending = false
                     }
                 }
             }
             if (visible && (positionDirty || bar.visibility != View.VISIBLE)) safePosition()
             val listReady = viewRef.get()?.let { !it.isLayoutRequested } == true
-            val visibility = if (visible && stableTitleTop != null && !initialAlignmentPending && listReady) View.VISIBLE else View.INVISIBLE
+            val visibility = when {
+                !enabled || !hasVisibleGroups -> View.GONE
+                visible && stableTitleTop != null && !initialAlignmentPending && listReady -> View.VISIBLE
+                else -> View.INVISIBLE
+            }
             if (bar.visibility != visibility) {
                 bar.visibility = visibility
             }
+            if (!open && !userInteracting &&
+                (pendingSwitchReset && recyclerSwitchDataReady || pendingRecyclerInsetDelta != 0)
+            ) scheduleRecyclerStateCommit()
         }
         private fun restoreAvoidance() {
             applyNativeOffset(false)
-            nativeScrollOffset = null
-            appliedScrollInset = 0
+            if (appliedScrollInset == 0) nativeScrollOffset = null
         }
         private fun resize(width: Int) {
             if (width <= 0 || strip.childCount == 0) return
@@ -858,10 +1258,15 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
             if (disposed) return
             disposed = true
             pendingSwitchReset = false
+            recyclerSwitchDataReady = false
+            recyclerSwitchCommitReady = false
+            main.removeCallbacks(recyclerSwitchQuietPeriod)
             main.removeCallbacks(resetAfterData)
             main.removeCallbacks(drainReload)
             reloadDeferred = false
             (adapter as? ListAdapter)?.unregisterDataSetObserver(switchObserver)
+            adapterUpdateHooks.asReversed().forEach { runCatching { HookRegistry.get().unhook(it) } }
+            adapterUpdateHooks.clear()
             viewRef.get()?.let { view ->
                 view.removeOnAttachStateChangeListener(detachListener)
                 view.removeOnLayoutChangeListener(positionListener)
@@ -892,7 +1297,7 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
         hooks.toList().forEach { hook -> release { HookRegistry.get().unhook(hook) } }; hooks.clear()
         release { main.removeCallbacksAndMessages(null) }
         sessions.values.toList().forEach { session ->
-            release { session.reload() }; release { session.dispose() }
+            release { session.reload(force = true) }; release { session.dispose() }
         }
         sessions.clear(); sources.clear()
         release { worker.shutdownNow() }

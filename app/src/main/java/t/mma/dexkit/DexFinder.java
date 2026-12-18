@@ -7,6 +7,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.util.Pair;
+import t.mma.hooks.api.model.WeChatVersionInfo;
 import t.mma.hooks.api.runtime.WeChatVersionApi;
 import t.mma.preferences.HchatStorage;
 import t.mma.utils.KavaReflector;
@@ -48,6 +49,7 @@ public class DexFinder {
     private DexKitBridgeManager manager;
     private final ThreadLocal<DexKitBridge> queryBridge = new ThreadLocal<>();
     private final ClassLoader classLoader;
+    private final Context hostContext;
     private final SharedPreferences cachePrefs;
     private final SharedPreferences chatPageCachePrefs;
     private final String runtimeCacheKey;
@@ -274,6 +276,7 @@ public class DexFinder {
     public DexFinder(DexKitBridge dexKit, ClassLoader classLoader, Context hostContext) {
         this.legacyDexKit = dexKit;
         this.classLoader = classLoader;
+        this.hostContext = hostContext;
         this.chatPageCachePrefs = hostContext != null
                 ? HchatStorage.preferences(hostContext, "Hchat_chat_page_cache") : null;
         this.cachePrefs = hostContext != null
@@ -1847,7 +1850,23 @@ public class DexFinder {
                 voiceInfoQueryMethod = findVoiceInfoQueryMethod();
             }
 
-            if (voiceUploadClass == null || (voiceUploadCtor == null && voiceUploadCdnCtor == null)) {
+            // 8.0.80 has no reliable legacy uploadvoice string. Validate restored cache
+            // entries against its DEX profile before accepting or rediscovering a scene.
+            boolean verified8080VoiceUploadProfile = isVerifiedVoiceUploadFallbackHost();
+            if (verified8080VoiceUploadProfile) {
+                if (voiceUploadClass != null && !isVerifiedVoiceUploadSceneClass(voiceUploadClass)) {
+                    logDetail("丢弃缓存中未通过 8.0.80 语音上传 profile 的候选: "
+                            + voiceUploadClass.getName());
+                    voiceUploadClass = null;
+                    voiceUploadCtor = null;
+                    voiceUploadCdnCtor = null;
+                }
+                if (voiceUploadClass != null) {
+                    voiceUploadCtor = findCtorByExactTypes(voiceUploadClass, String.class, int.class);
+                    voiceUploadCdnCtor = findCtorByExactTypes(voiceUploadClass, String.class, boolean.class);
+                }
+                if (voiceUploadClass == null) resolveVoiceUploadApiFromCallback();
+            } else if (voiceUploadClass == null || (voiceUploadCtor == null && voiceUploadCdnCtor == null)) {
                 List<MethodData> methods = activeBridge().findMethod(
                         mkMethodUsingStrings("/cgi-bin/micromsg-bin/uploadvoice"));
                 for (MethodData methodData : methods) {
@@ -1879,6 +1898,128 @@ public class DexFinder {
         } catch (Throwable e) {
             HLog.e(TAG + " resolveSendVoiceApi 失败: " + e.getMessage(), e);
         }
+    }
+
+    private void resolveVoiceUploadApiFromCallback() {
+        if (!isVerifiedVoiceUploadFallbackHost()) {
+            logDetail("跳过 CDN 语音上传 callback fallback：宿主非 8.0.80/3220 或版本不可读");
+            return;
+        }
+        try {
+            List<MethodData> callbacks = activeBridge().findMethod(
+                    mkMethodUsingStrings("MicroMsg.NetSceneUploadVoice"));
+            Class<?> resolvedCandidate = null;
+            Constructor<?> resolvedNormalCtor = null;
+            Constructor<?> resolvedCdnCtor = null;
+            boolean ambiguous = false;
+            for (MethodData callbackData : callbacks) {
+                Method callback;
+                try {
+                    callback = callbackData.getMethodInstance(classLoader);
+                } catch (Throwable ignored) {
+                    continue;
+                }
+                if (!isVerifiedVoiceUploadCallback(callback)) continue;
+                Class<?> owner = callback.getDeclaringClass();
+                for (Field field : KavaReflector.declaredFields(owner)) {
+                    if (java.lang.reflect.Modifier.isStatic(field.getModifiers())) continue;
+                    Class<?> candidate = field.getType();
+                    if (!isVerifiedVoiceUploadSceneClass(candidate)) continue;
+                    Constructor<?> normal = findCtorByExactTypes(candidate, String.class, int.class);
+                    Constructor<?> cdn = findCtorByExactTypes(candidate, String.class, boolean.class);
+                    if (normal == null || cdn == null) continue;
+                    if (resolvedCandidate != null && resolvedCandidate != candidate) {
+                        ambiguous = true;
+                        continue;
+                    }
+                    resolvedCandidate = candidate;
+                    resolvedNormalCtor = normal;
+                    resolvedCdnCtor = cdn;
+                }
+            }
+            if (ambiguous || resolvedCandidate == null) {
+                logDetail("CDN 语音上传 callback fallback 未得到唯一 q71.o 候选: "
+                        + (ambiguous ? "ambiguous" : "none"));
+                return;
+            }
+            voiceUploadClass = resolvedCandidate;
+            voiceUploadCtor = resolvedNormalCtor;
+            voiceUploadCdnCtor = resolvedCdnCtor;
+            logDetail("语音发送API通过已核验的 8.0.80 CDN 回调字段定位: "
+                    + resolvedCandidate.getName());
+        } catch (Throwable e) {
+            HLog.e(TAG + " 通过 NetSceneUploadVoice 回调定位语音上传API失败: "
+                    + e.getMessage(), e);
+        }
+    }
+
+    private boolean isVerifiedVoiceUploadFallbackHost() {
+        if (hostContext == null) return false;
+        try {
+            WeChatVersionInfo version = WeChatVersionApi.build(hostContext, classLoader);
+            return "com.tencent.mm".equals(version.packageName)
+                    && "8.0.80".equals(version.versionName)
+                    && version.versionCode == 3220L;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private boolean isVerifiedVoiceUploadSceneClass(Class<?> candidate) {
+        return candidate != null
+                && "q71.o".equals(candidate.getName())
+                && isVoiceUploadSceneClass(candidate)
+                && findCtorByExactTypes(candidate, String.class, int.class) != null
+                && findCtorByExactTypes(candidate, String.class, boolean.class) != null;
+    }
+
+    private boolean isVerifiedVoiceUploadCallback(Method callback) {
+        String owner = callback.getDeclaringClass().getName();
+        String name = callback.getName();
+        return ("q71.o$$a".equals(owner) && "a".equals(name))
+                || ("q71.p".equals(owner) && "onTimerExpired".equals(name));
+    }
+
+    private boolean isVoiceUploadSceneClass(Class<?> candidate) {
+        if (candidate == null) return false;
+        boolean hasNetSceneBase = false;
+        Class<?> current = candidate;
+        while (current != null && current != Object.class) {
+            if ("com.tencent.mm.modelbase.n1".equals(current.getName())) {
+                hasNetSceneBase = true;
+                break;
+            }
+            current = current.getSuperclass();
+        }
+        if (!hasNetSceneBase) return false;
+
+        try {
+            Class<?> networkInterface = KavaReflector.loadClass(
+                    "com.tencent.mm.network.l0", classLoader);
+            if (networkInterface != null && !networkInterface.isAssignableFrom(candidate)) {
+                return false;
+            }
+        } catch (Throwable ignored) {
+            // The base-class and doScene shape below remain sufficient when the
+            // optional network interface cannot be loaded from a split loader.
+        }
+
+        current = candidate;
+        while (current != null && current != Object.class) {
+            for (Method method : KavaReflector.declaredMethods(current)) {
+                if (!"doScene".equals(method.getName()) || method.getReturnType() != int.class) {
+                    continue;
+                }
+                Class<?>[] params = method.getParameterTypes();
+                if (params.length == 2
+                        && "com.tencent.mm.network.s".equals(params[0].getName())
+                        && "com.tencent.mm.modelbase.u0".equals(params[1].getName())) {
+                    return true;
+                }
+            }
+            current = current.getSuperclass();
+        }
+        return false;
     }
 
     private void resolveVoicePlaybackApi() {

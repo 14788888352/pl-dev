@@ -684,7 +684,11 @@ public final class WeChatMessageApi implements AutoCloseable {
     }
 
     public boolean sendShareCard(String talker, String wxId) {
-        if (closed) return false;
+        return sendShareCard(talker, wxId, null);
+    }
+
+    public boolean sendShareCard(String talker, String wxId, WeChatNetworkDispatcher.SendGuard guard) {
+        if (closed || !WeChatNetworkDispatcher.isSendAllowed(guard)) return false;
         if (TextUtils.isEmpty(talker) || TextUtils.isEmpty(wxId)) {
             log("发送名片失败: talker/wxid 为空");
             return false;
@@ -700,6 +704,7 @@ public final class WeChatMessageApi implements AutoCloseable {
 
         installNetworkHook();
         try {
+            if (closed || !WeChatNetworkDispatcher.isSendAllowed(guard)) return false;
             String xml = buildContactCardXml(wxId);
             if (TextUtils.isEmpty(xml)) {
                 log("发送名片失败: 构造名片XML失败 " + wxId);
@@ -708,8 +713,9 @@ public final class WeChatMessageApi implements AutoCloseable {
             int type = xml.contains("openimappid=")
                     ? MESSAGE_TYPE_OPENIM_SHARE_CARD
                     : MESSAGE_TYPE_SHARE_CARD;
+            if (closed || !WeChatNetworkDispatcher.isSendAllowed(guard)) return false;
             Object request = newMessageRequest(talker, xml, type, SEND_FLAG_NORMAL, null);
-            boolean result = networkDispatcher.send(request);
+            boolean result = networkDispatcher.send(request, guard);
             if (result) dispatchLocalSend(talker, xml, type, null);
             log("发送名片" + (result ? "成功" : "失败") + ": " + talker + " wxid=" + wxId);
             return result;

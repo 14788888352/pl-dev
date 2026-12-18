@@ -56,6 +56,7 @@ def main() -> None:
     java, library, standard, json_jar = dependencies()
     production = [
         SOURCE / "hooks/items/quoteai/QuoteAiModels.kt",
+        SOURCE / "hooks/items/groupautomute/GroupAutoMuteSettings.kt",
         SOURCE / "preferences/HchatStorage.kt",
         SOURCE / "preferences/ConversationGroupingExclusion.kt",
         SOURCE / "ui/miuix/HchatConfigBackup.kt",
@@ -67,6 +68,26 @@ def main() -> None:
         work = Path(temporary)
         classes = work / "classes"
         classes.mkdir()
+        # Add the Editor.remove boundary needed by the real GroupAutoMuteSettings.
+        # Keep the shared fixture modules and all their regression assertions intact.
+        host_adaptations = {
+            "AndroidHost.kt": (
+                "        fun clear(): Editor\n",
+                "        fun clear(): Editor\n        fun remove(key: String): Editor\n",
+            ),
+            "FastKvHost.kt": (
+                "        override fun clear() = apply { clear = true }\n",
+                "        override fun clear() = apply { clear = true }\n        override fun remove(key: String) = apply { changes[key] = null }\n",
+            ),
+        }
+        for index, fixture in enumerate(fixtures):
+            if fixture.name in host_adaptations:
+                original, replacement = host_adaptations[fixture.name]
+                text = fixture.read_text(encoding="utf-8")
+                assert text.count(original) == 1, fixture.name
+                host = work / fixture.name
+                host.write_text(text.replace(original, replacement, 1), encoding="utf-8")
+                fixtures[index] = host
         classpath = os.pathsep.join(map(str, (standard, json_jar)))
         print("Compiling unchanged production settings/storage/backup with real org.json", flush=True)
         subprocess.run([

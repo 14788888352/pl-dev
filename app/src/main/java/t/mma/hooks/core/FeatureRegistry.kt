@@ -14,6 +14,8 @@ import t.mma.hooks.items.callmedialimit.CallMediaLimitFeature
 import t.mma.hooks.items.callmedialimit.CallRingtoneBlockFeature
 import t.mma.hooks.items.chattime.ChatTimeStyleFeature
 import t.mma.hooks.items.chattoolbar.ChatToolbarFeature
+import t.mma.hooks.items.sendcardvoice.SendCardVoiceFeature
+import t.mma.hooks.items.conversationlistbeauty.ConversationListBeautyFeature
 import t.mma.hooks.items.conversationgroup.ConversationGroupFeature
 import t.mma.hooks.items.conversationanalysis.ConversationAnalysisFeature
 import t.mma.hooks.items.homesidepanel.HomeSidePanelFeature
@@ -122,6 +124,7 @@ object FeatureRegistry {
             .register(BackgroundBeautyFeature())
             .register(t.mma.hooks.items.backgroundbeauty.MeEntryVisibilityFeature())
             .register(ChatToolbarFeature())
+            .register(SendCardVoiceFeature())
             .register(HomeSidePanelFeature())
             .register(t.mma.hooks.items.homeextension.HomeExtensionFeature())
             .register(t.mma.hooks.items.stepmultiplier.StepMultiplierFeature())
@@ -154,6 +157,7 @@ object FeatureRegistry {
             .register(ProfileIdFeature())
             .register(HideChatMenuFeature())
             .register(MessageMenuExtensionFeature())
+            .register(t.mma.hooks.items.messagemenuaggregate.MessageMenuAggregateFeature())
             .register(QuickContactEditFeature())
             .register(QuickGroupChatLabelFeature())
             .register(QuickMomentsFeature())
@@ -163,6 +167,9 @@ object FeatureRegistry {
             .register(AutoMessageForwardFeature())
             .register(ConversationGroupFeature())
             .register(t.mma.hooks.items.groupbar.GroupBarFeature())
+            .register(t.mma.hooks.items.groupautomute.GroupAutoMuteFeature())
+            .register(t.mma.hooks.items.globalprioritypin.GlobalPriorityPinFeature())
+            .register(ConversationListBeautyFeature())
             .register(ConversationAnalysisFeature())
             .register(MessageAffixFeature())
             .register(TypingReportBlockFeature())
@@ -234,5 +241,7 @@ object FeatureRegistry {
             .register(FinderMediaDownloadFeature())
             .register(HchatExtraFeature())
             .register(ScriptPluginFeature())
+            // Register after the shared script send hook owner; the handler is ready before its warmup install.
+            .register(t.mma.hooks.items.chatinputmenu.ChatInputMenuFeature())
     }
 }

@@ -12,6 +12,8 @@ import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.widget.Button
+import android.widget.ImageButton
 import android.widget.TextView
 import de.robv.android.xposed.XC_MethodHook
 import t.mma.hooks.api.core.WeChatApis
@@ -46,6 +48,7 @@ object ScriptSendButtonHook {
     private val noArgMethodCache = ConcurrentHashMap<String, Method>()
     private val oneArgMethodCache = ConcurrentHashMap<String, Method>()
     private val handlers = CopyOnWriteArrayList<RegisteredHandler>()
+    private val longPressHandlers = CopyOnWriteArrayList<RegisteredLongPressHandler>()
     private val longPressStates = Collections.synchronizedMap(
         WeakHashMap<View, SendLongPressState>()
     )
@@ -61,6 +64,15 @@ object ScriptSendButtonHook {
 
     fun interface Handler {
         fun onClick(text: String): Boolean
+    }
+
+    enum class LongPressTarget {
+        SEND,
+        PLUS
+    }
+
+    fun interface LongPressHandler {
+        fun onLongPress(target: LongPressTarget, footer: Any): Boolean
     }
 
     class Subscription internal constructor(private val unsubscribeAction: () -> Unit) {
@@ -79,6 +91,17 @@ object ScriptSendButtonHook {
         val entry = RegisteredHandler(id, handler)
         handlers += entry
         return Subscription { handlers.remove(entry) }
+    }
+
+    fun registerLongPressHandler(
+        id: String,
+        target: LongPressTarget,
+        handler: LongPressHandler
+    ): Subscription {
+        longPressHandlers.removeAll { it.id == id }
+        val entry = RegisteredLongPressHandler(id, target, handler)
+        longPressHandlers += entry
+        return Subscription { longPressHandlers.remove(entry) }
     }
 
     @Synchronized
@@ -321,16 +344,33 @@ object ScriptSendButtonHook {
         sendClickListenerClass: Class<*>
     ) {
         cancelLongPressState(view)
-        if (!ScriptPluginRuntime.hasLongSendButtonCallbacks() || !view.isEnabled || !view.isClickable) {
-            return
+        if (!view.isEnabled || !view.isClickable) return
+        val scriptFooter = if (ScriptPluginRuntime.hasLongSendButtonCallbacks()) {
+            findScriptSendFooter(view, sendClickListenerClass)
+        } else {
+            null
         }
-        val clickListener = currentClickListener(view) ?: return
-        if (!sendClickListenerClass.isInstance(clickListener) || findChatFooter(clickListener) == null) {
-            return
+        val moduleSendFooter = if (hasLongPressHandler(LongPressTarget.SEND)) {
+            verifiedFooterForButton(view, LongPressTarget.SEND)
+        } else {
+            null
+        }
+        val modulePlusFooter = if (hasLongPressHandler(LongPressTarget.PLUS)) {
+            verifiedFooterForButton(view, LongPressTarget.PLUS)
+        } else {
+            null
+        }
+        val targetAndFooter = when {
+            moduleSendFooter != null -> LongPressTarget.SEND to moduleSendFooter
+            scriptFooter != null -> LongPressTarget.SEND to scriptFooter
+            modulePlusFooter != null -> LongPressTarget.PLUS to modulePlusFooter
+            else -> return
         }
         val actionIndex = event.actionIndex
         val state = SendLongPressState(
             viewRef = WeakReference(view),
+            footerRef = WeakReference(targetAndFooter.second),
+            target = targetAndFooter.first,
             pointerId = event.getPointerId(actionIndex),
             downTime = event.downTime,
             downX = event.getX(actionIndex),
@@ -354,61 +394,145 @@ object ScriptSendButtonHook {
     ) {
         val view = state.viewRef.get() ?: return
         if (longPressState(view) !== state || !view.isAttachedToWindow || !view.isShown ||
-            !view.hasWindowFocus() || !view.isEnabled ||
-            !ScriptPluginRuntime.hasLongSendButtonCallbacks()
+            !view.hasWindowFocus() || !view.isEnabled || !view.isClickable
         ) {
             cancelLongPressState(view, state)
             return
         }
-        val clickListener = currentClickListener(view)
-        if (!sendClickListenerClass.isInstance(clickListener)) {
-            cancelLongPressState(view, state)
-            return
-        }
-        val footer = findChatFooter(clickListener)
+        val footer = state.footerRef.get()
         if (footer == null) {
             cancelLongPressState(view, state)
             return
         }
-        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-        val intercepted = runCatching {
-            lastChatFooter = WeakReference(footer)
-            rememberActivityFromFooter(footer)
-            val input = findInputView(footer)
-            trackInputView(input)
-            val inputView = input as? View
-            val talker = WeChatApis.chatPage()?.currentTalker().orEmpty()
-            val inputStart = inputView?.let { currentInputStart(it, talker) }
-            val inputDuration = inputStart
-                ?.let { (SystemClock.elapsedRealtime() - it.startedAt).coerceAtLeast(0L) }
-                ?: 0L
-            val text = readInputText(footer)
-            val handled = OutgoingTextDecoratorRegistry.withInputDuration(inputDuration) {
-                ScriptPluginRuntime.dispatchOnLongClickSendBtn(text).intercepted
-            }
-            if (handled && inputView != null) {
-                rememberPendingInputStart(inputView, inputStart, talker, text)
-                clearInputStart(inputView)
-            }
-            handled
-        }.getOrElse {
+        val verifiedModuleFooter = if (hasLongPressHandler(state.target)) {
+            verifiedFooterForButton(view, state.target)
+        } else {
+            null
+        }
+        val scriptFooter = if (state.target == LongPressTarget.SEND &&
+            ScriptPluginRuntime.hasLongSendButtonCallbacks()
+        ) {
+            findScriptSendFooter(view, sendClickListenerClass)
+        } else {
+            null
+        }
+        if (verifiedModuleFooter !== footer && scriptFooter !== footer) {
             cancelLongPressState(view, state)
-            HLog.e("$TAG 长按发送按钮分发异常: ${it.message}", it)
             return
         }
-        if (!intercepted) {
+        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        var scriptHandled = false
+        if (scriptFooter === footer && ScriptPluginRuntime.hasLongSendButtonCallbacks()) {
+            val scriptResult = runCatching {
+                lastChatFooter = WeakReference(footer)
+                rememberActivityFromFooter(footer)
+                val input = findInputView(footer)
+                trackInputView(input)
+                val inputView = input as? View
+                val talker = WeChatApis.chatPage()?.currentTalker().orEmpty()
+                val inputStart = inputView?.let { currentInputStart(it, talker) }
+                val inputDuration = inputStart
+                    ?.let { (SystemClock.elapsedRealtime() - it.startedAt).coerceAtLeast(0L) }
+                    ?: 0L
+                val text = readInputText(footer)
+                OutgoingTextDecoratorRegistry.withInputDuration(inputDuration) {
+                    ScriptPluginRuntime.dispatchOnLongClickSendBtn(text).intercepted
+                }.also { handled ->
+                    if (handled && inputView != null) {
+                        rememberPendingInputStart(inputView, inputStart, talker, text)
+                        clearInputStart(inputView)
+                    }
+                }
+            }.onFailure {
+                HLog.e("$TAG 长按发送按钮分发异常: ${it.message}", it)
+            }
+            if (scriptResult.isFailure) {
+                cancelLongPressState(view, state)
+                return
+            }
+            scriptHandled = scriptResult.getOrDefault(false)
+        }
+
+        val moduleHandled = if (!scriptHandled && verifiedModuleFooter === footer) {
+            runCatching {
+                lastChatFooter = WeakReference(footer)
+                rememberActivityFromFooter(footer)
+                dispatchLongPressHandlers(state.target, footer)
+            }.onFailure {
+                HLog.e("$TAG 长按按钮模块分发异常: ${it.message}", it)
+            }.getOrDefault(false)
+        } else {
+            false
+        }
+        if (!scriptHandled && !moduleHandled) {
             cancelLongPressState(view, state)
             return
         }
         if (longPressState(view) !== state) return
         state.consumed = true
-        runCatching { clearInputText(footer) }
-            .onFailure {
-                HLog.e("$TAG 长按发送按钮清空输入框失败: ${it.message}", it)
-            }
+        if (scriptHandled && state.target == LongPressTarget.SEND) {
+            runCatching { clearInputText(footer) }
+                .onFailure {
+                    HLog.e("$TAG 长按发送按钮清空输入框失败: ${it.message}", it)
+                }
+        }
         view.cancelLongPress()
         dispatchSyntheticCancel(view, state)
         view.isPressed = false
+    }
+
+    private fun findScriptSendFooter(view: View, sendClickListenerClass: Class<*>): Any? {
+        val clickListener = currentClickListener(view) ?: return null
+        if (!sendClickListenerClass.isInstance(clickListener)) return null
+        return findChatFooter(clickListener)
+    }
+
+    private fun verifiedFooterForButton(view: View, target: LongPressTarget): Any? {
+        val expectedType: Class<*> = when (target) {
+            LongPressTarget.SEND -> Button::class.java
+            LongPressTarget.PLUS -> ImageButton::class.java
+        }
+        val expectedField = when (target) {
+            LongPressTarget.SEND -> "n"
+            LongPressTarget.PLUS -> "B"
+        }
+        val expectedResource = when (target) {
+            LongPressTarget.SEND -> "chat_send_btn"
+            LongPressTarget.PLUS -> "chat_plus_btn"
+        }
+        if (!expectedType.isInstance(view) || !hasResourceEntryName(view, expectedResource)) return null
+        val footerClass = runCatching {
+            view.context.classLoader.loadClass(CHAT_FOOTER)
+        }.getOrNull() ?: return null
+        var current: View? = view
+        while (current != null) {
+            if (footerClass.isInstance(current) &&
+                KavaReflector.readField(current, expectedField) === view
+            ) {
+                return current
+            }
+            current = current.parent as? View
+        }
+        return null
+    }
+
+    private fun hasResourceEntryName(view: View, expected: String): Boolean = runCatching {
+        view.id != View.NO_ID && view.resources.getResourceEntryName(view.id) == expected
+    }.getOrDefault(false)
+
+    private fun hasLongPressHandler(target: LongPressTarget): Boolean =
+        longPressHandlers.any { it.target == target }
+
+    private fun dispatchLongPressHandlers(target: LongPressTarget, footer: Any): Boolean {
+        for (entry in longPressHandlers) {
+            if (entry.target != target) continue
+            try {
+                if (entry.handler.onLongPress(target, footer)) return true
+            } catch (throwable: Throwable) {
+                HLog.e("$TAG 长按按钮模块回调失败: ${entry.id} ${throwable.message}", throwable)
+            }
+        }
+        return false
     }
 
     private fun dispatchSyntheticCancel(view: View, state: SendLongPressState) {
@@ -778,6 +902,12 @@ object ScriptSendButtonHook {
 
     internal data class RegisteredHandler(val id: String, val handler: Handler)
 
+    private data class RegisteredLongPressHandler(
+        val id: String,
+        val target: LongPressTarget,
+        val handler: LongPressHandler
+    )
+
     private data class AppliedTextDecoration(
         val input: Any,
         val originalText: String,
@@ -804,6 +934,8 @@ object ScriptSendButtonHook {
 
     private class SendLongPressState(
         val viewRef: WeakReference<View>,
+        val footerRef: WeakReference<Any>,
+        val target: LongPressTarget,
         val pointerId: Int,
         val downTime: Long,
         val downX: Float,

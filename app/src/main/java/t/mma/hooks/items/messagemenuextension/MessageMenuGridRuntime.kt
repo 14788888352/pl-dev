@@ -11,6 +11,7 @@ import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.ScrollView
 import de.robv.android.xposed.XC_MethodHook
+import t.mma.hooks.api.message.SingleMessageMenuAggregateApi
 import t.mma.hooks.api.message.SingleMessageMenuLocator
 import t.mma.hooks.core.FeatureContext
 import t.mma.hooks.core.HookRegistry
@@ -31,6 +32,7 @@ internal class MessageMenuGridRuntime(private val context: FeatureContext) {
         var originalFlag: Any? = null
         var originalHeight = 0
         var originalWidth = 0
+        var aggregateFallbackLogged = false
         var undo: (() -> Unit)? = null
     }
     private val prefs = MessageMenuExtensionSettings.preferences(context.hostContext())
@@ -181,6 +183,14 @@ internal class MessageMenuGridRuntime(private val context: FeatureContext) {
     private fun reflow(frame: Frame, content: View) {
         if (frame.changed) return
         val menu = KavaReflector.readField(model, frame.owner) as? Menu ?: error("Menu model unavailable")
+        val aggregateItem = menu.findItem(SingleMessageMenuAggregateApi.GROUP_ITEM_ID)
+        if (aggregateItem != null && frame.views[aggregateItem] == null) {
+            if (!frame.aggregateFallbackLogged) {
+                frame.aggregateFallbackLogged = true
+                HLog.i("$TAG 聚合子菜单未经过原生绑定，保留微信原生菜单布局")
+            }
+            return
+        }
         val items = (0 until menu.size()).map { menu.getItem(it) }.filter { it.isVisible }
         if (items.isEmpty()) return
         val allViews = items.map { frame.views[it] ?: error("Capture incomplete: visible=${items.size} captured=${frame.views.size}") }

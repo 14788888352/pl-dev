@@ -32,6 +32,7 @@ interface SharedPreferences {
  fun interface OnSharedPreferenceChangeListener {fun onSharedPreferenceChanged(prefs:SharedPreferences,key:String?)}
  interface Editor {
  fun clear():Editor
+ fun remove(k:String):Editor
  fun putBoolean(k:String,v:Boolean):Editor
  fun putInt(k:String,v:Int):Editor
  fun putLong(k:String,v:Long):Editor
@@ -66,6 +67,7 @@ class FastKV(val name:String):SharedPreferences {
  override fun edit()=object:SharedPreferences.Editor {
  val next=values.toMutableMap()
  override fun clear()=apply{next.clear()}
+ override fun remove(k:String)=apply{next.remove(k)}
  override fun putBoolean(k:String,v:Boolean)=apply{next[k]=v}
  override fun putInt(k:String,v:Int)=apply{next[k]=v}
  override fun putLong(k:String,v:Long)=apply{next[k]=v}
@@ -596,7 +598,7 @@ with tempfile.TemporaryDirectory() as td:
  p=Path(td)
  for n,s in sources.items():(p/n).write_text(s)
  jar=p/'test.jar'
- production=[repo/'app/src/main/java/t/mma/hooks/items/screenshotforward/ScreenshotForwardSettings.kt',repo/'app/src/main/java/t/mma/hooks/items/mentionextension/MentionSelectionMemory.kt',repo/'app/src/main/java/t/mma/hooks/items/mentionextension/AvatarMentionSettings.kt',repo/'app/src/main/java/t/mma/hooks/items/automerge/AutoMergeSettings.kt',repo/'app/src/main/java/t/mma/preferences/HchatStorage.kt',repo/'app/src/main/java/t/mma/preferences/ConversationGroupingExclusion.kt',repo/'app/src/main/java/t/mma/ui/miuix/HchatConfigBackup.kt']
+ production=[repo/'app/src/main/java/t/mma/hooks/items/screenshotforward/ScreenshotForwardSettings.kt',repo/'app/src/main/java/t/mma/hooks/items/mentionextension/MentionSelectionMemory.kt',repo/'app/src/main/java/t/mma/hooks/items/mentionextension/AvatarMentionSettings.kt',repo/'app/src/main/java/t/mma/hooks/items/automerge/AutoMergeSettings.kt',repo/'app/src/main/java/t/mma/hooks/items/groupautomute/GroupAutoMuteSettings.kt',repo/'app/src/main/java/t/mma/preferences/HchatStorage.kt',repo/'app/src/main/java/t/mma/preferences/ConversationGroupingExclusion.kt',repo/'app/src/main/java/t/mma/ui/miuix/HchatConfigBackup.kt']
  if os.name == 'nt':
   # Android production uses POSIX paths; adapt separators in a temporary JVM copy.
   # Archive validation and transaction code remain otherwise unchanged.

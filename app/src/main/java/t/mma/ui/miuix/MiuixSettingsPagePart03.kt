@@ -233,6 +233,12 @@ import t.mma.hooks.items.callmedialimit.CallRingtoneBlockFeature
 import t.mma.hooks.items.chattime.ChatTimeStyleFeature
 import t.mma.hooks.items.chattime.ChatTimeStyleSettings
 import t.mma.hooks.items.chattoolbar.ChatToolbarFeature
+import t.mma.hooks.items.conversationlistbeauty.ConversationListBeautySettings
+import t.mma.hooks.items.groupautomute.GroupAutoMuteFeature
+import t.mma.hooks.items.globalprioritypin.GlobalPriorityPinSettings
+import t.mma.hooks.items.messagemenuaggregate.MessageMenuAggregateSettings
+import t.mma.hooks.items.chatinputmenu.ChatInputMenuSettings
+import t.mma.hooks.items.sendcardvoice.SendCardVoiceSettings
 import t.mma.hooks.items.homesidepanel.HomeSidePanelFeature
 import t.mma.hooks.items.monetgenerator.MonetModuleGeneratorFeature
 import t.mma.hooks.items.transparentavatar.UploadTransparentAvatarFeature
@@ -1189,6 +1195,12 @@ internal fun FeatureSettingsPage(
         HomeTextColorFeature.ID -> HomeTextColorMiuixPage(context, provider, onBack)
         ChatTimeStyleFeature.ID -> ChatTimeStyleMiuixPage(context, provider, onBack)
         ChatToolbarFeature.ID -> ChatToolbarMiuixPage(context, provider, onBack)
+        ConversationListBeautySettings.ID -> ConversationListBeautyMiuixPage(context, provider, onBack)
+        GroupAutoMuteFeature.ID -> GroupAutoMuteMiuixPage(context, provider, onBack)
+        GlobalPriorityPinSettings.ID -> GlobalPriorityPinMiuixPage(context, provider, onBack)
+        MessageMenuAggregateSettings.ID -> MessageMenuAggregateMiuixPage(context, provider, onBack)
+        ChatInputMenuSettings.ID -> ChatInputMenuMiuixPage(context, provider, onBack)
+        SendCardVoiceSettings.ID -> SendCardVoiceMiuixPage(context, provider, onBack)
         t.mma.hooks.items.autocache.AutoCacheFeature.ID -> AutoCacheMiuixPage(context, provider, onBack)
         t.mma.hooks.items.homeextension.HomeExtensionFeature.ID -> HomeExtensionMiuixPage(context, provider, onBack)
         HomeSidePanelFeature.ID -> HomeSidePanelMiuixPage(context, provider, onBack)

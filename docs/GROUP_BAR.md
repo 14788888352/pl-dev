@@ -1,6 +1,6 @@
-# 分组横栏：8.0.78 原生首页数据入口与 8.0.80 profile 审计
+# 分组横栏：8.0.78/8.0.80 原生首页数据入口与偏移协调
 
-本地功能 ID `conversation_group_bar`，配置 `Hchat_conversation_group_bar_config`，开关 `enable` 默认关闭。增强下“聊天分组”和新功能均收录。8.0.78 native 入口已接入；8.0.80 查询链已完成 profile 取证，但横栏 runtime 继续 probe-only/fail-closed，待 offset/selection 适配闭合。
+本地功能 ID `conversation_group_bar`，配置 `Hchat_conversation_group_bar_config`，开关 `enable` 默认关闭。增强下“聊天分组”和新功能均收录。8.0.78 的 ListView/RecyclerView 路径和 8.0.80/3220 的 RecyclerView 路径均有精确 profile；未知版本或结构校验失败时保持关闭。8.0.80 的真实微信进程显示、切组及手势仍需设备验收。
 
 ## 功能
 
@@ -25,7 +25,7 @@
 
 ## 开销约束
 
-没有滚动/绘制监听、逐帧扫描、getView/onBindViewHolder 筛选 Hook、共享 MVVM 数组改写。联系人集合后台读取；SQL 条件按不可变选择快照缓存，改写 SQL 有64条有界缓存。样式/透明度变化只更新横栏，不触发会话重载。查询和增量判断共享相同分类语义。关闭清除筛选并原生重载，退出移除横栏及布局约束。
+没有滚动/绘制监听、逐帧扫描、getView/onBindViewHolder 筛选 Hook、共享 MVVM 数组改写。联系人集合后台读取；SQL 条件按不可变选择快照缓存，改写 SQL 有64条有界缓存。样式/透明度变化只更新横栏，不触发会话重载。查询和增量判断共享相同分类语义。关闭清除筛选并原生重载完整会话列表，退出移除横栏及布局约束。
 
 ## 验证
 
@@ -40,7 +40,9 @@
 
 ## 验证边界
 
-代码对已核查微信8.0.78接入两种首页列表路径；8.0.80仅完成查询与数据源 profile 取证并保持 fail-closed。没有完整Gradle构建、APK安装、真机显示/点击/快速切组/新消息测试或帧率测量，不能声称已达到附件APK的真机秒显或不掉帧。SQL与调度入口具备静态证据，完整微信运行链路仍需真机复测。
+代码对已核查微信8.0.78接入两种首页列表路径，对 8.0.80/3220 接入首页 RecyclerView、精确 `ip5.l` 来源实例、查询与增量过滤、`x1()` 偏移协调和 `e3` header 状态。当前依据为静态源码与 APK/DEX；本轮未运行测试、Gradle、APK 安装或真机显示/点击/快速切组/新消息测试，也未测帧率。不能据此声称达到附件 APK 的真机秒显或不掉帧，完整微信运行链路仍需设备验收。
+
+发布前已同步 `scripts/test_groupbar_install_lifecycle.py` 的旧 probe-only 断言：保留真实 Feature 的安装/销毁/重试生命周期夹具，增加 8.0.80 精确来源、专用偏移/selection、关闭占位释放和销毁强制重载契约，并使用 15 项变异负控制防止覆盖退化；正式流水线执行结果单独核验，不把静态契约检查当作设备验收。
 
 ### 2026-10-28 运行日志修复
 
@@ -56,9 +58,11 @@ MainUI 通过列表 topMargin 留出标题区域；横栏承接该边距并让�
 
 8.0.80 的查询与首页数据源关联已有 APK/DEX 静态证据：`cp5.e.g(cp5.n0):cp5.o0` 从 storage `l4` 取行，`ip5.l.c` 同步调用该查询后包装 flow；Recycler 首页的 `ip5.v` 首屏查询和 `ConcurrentMvvmList` 使用同一个 `ip5.l` 数据源，`MainUI.u0` 再把该 adapter 安装到实际 `ConversationRecyclerView`。精确来源实例不能按类全局登记，因为 `cp5.z` 还用于 `UnreadConversationActivity` fallback。
 
-两种 WCDB raw query 路径都进入现有同步 SQL listener：new DB 的 lazy cursor 首次操作同步执行 `rawQuery`；legacy 路径同步执行 `rawQueryWithFactory`。其 `com.tencent.wcdb.Cursor` 继承 `android.database.Cursor`，现有返回类型筛选会纳入该入口。这闭合了查询侧，不代表横栏 8.0.80 runtime 已接入。
+两种 WCDB raw query 路径都进入现有同步 SQL listener：new DB 的 lazy cursor 首次操作同步执行 `rawQuery`；legacy 路径同步执行 `rawQueryWithFactory`。其 `com.tencent.wcdb.Cursor` 继承 `android.database.Cursor`，现有返回类型筛选会纳入该入口。Runtime 只在首页 adapter `ip5.v.M` 取到的 `ip5.l` 实例上启用查询改写；不按 `cp5.e` 类型全局筛选。
 
-Recycler offset 与旧版不同：字段 `w2` 由 `x1()` 按旧值加 delta，随后同步写入 TaskBar controller、调用 `TaskBarContainer.s(w2)`，变化时再执行 `setSelectionWithOffset(1)`。这和旧版 `y1()` 先建立原生基线的算法不一致；把旧 reserve 逻辑直接挂到 `x1()` 会累计偏移。当前 8.0.80 仍保持 probe-only/fail-closed，待 offset 基线、controller/container 同步及 selection 时序完成独立改写和验证后再解除。
+Recycler offset 与 8.0.78 的 `y1()` 不同：`x1()` 读取并更新 `w2`，同步 TaskBar controller 的 `n`，调用 `TaskBarContainer.s(statusBarHeight)` 更新子视图 topMargin，并在偏移变化时执行 `setSelectionWithOffset(1)`。DEX 字段表确认 `ConversationRecyclerView.Z2` 的声明类型是 `com.tencent.mm.plugin.taskbar.ui.s` 接口，`TaskBarContainer` 实现该接口；profile 校验 `a3` 的 `taskbar.ui.r` 类型继承 `taskbar.ui.b0.n:int`，Session 挂载时若 `c3` 表示 controller 启用，还会验证实际 `a3` 对象及其 `n` 字段。运行中 controller 不可用时跳过横栏偏移、尽量恢复列表到记录的 native baseline 并记录错误；controller 生命周期变化及该回退仍需设备验收。8.0.80 专用协调在每次 `x1()` 前从 `w2` 和 `n` 撤销上次横栏 reserve，让微信按原生状态计算；到原生 selection 前把 reserve 加回两者，`x1()` 返回后以最终值减 reserve 更新 baseline 并保持二者同步。`s(I)` 参数保持原生 status-bar height，不增加横栏高度。重复重算不会叠加 reserve；`e3` 是 header 打开状态，`d3` 仅表示 header 容器已创建。该状态机仍需在 8.0.80 微信进程中验收。
+
+8.0.80 切组依赖首页 Recycler adapter 发出的数据通知：Session 对当前首页 adapter 的 `notifyDataSetChanged`、条目/范围增删改和移动通知安装限定实例的 Hook，通知后投递到列表主线程；切组后收到通知会重置一个 48ms 静默窗口，连续通知只在最后一条通知后再等待窗口结束，并且没有正在进行的手势且 TaskBar header 关闭时才执行一次回到顶部。header 打开会暂停但保留待回顶状态，关闭后继续等待数据安静并完成回位；普通列表手势取消过期回位，打开或关闭 header 的手势保留待回位。横栏 reserve 变化若发生在首次冷启动对齐之外，则先累积偏移差值，避开手势和 header 过渡；状态允许后，以第一个可见 adapter 行及其当前 top 为锚点校正，保留原可见行位置。Session 销毁时注销通知 Hook。
 
 
 ### 2026-10-28 横栏挂载和最高优先级修复
@@ -189,3 +193,5 @@ SDK编译、源码契约检查、生产偏移方法的基线重算/不累加/控
 
 ### 2026-11-04 分组滚动透底回归
 用户确认问题随分组变化。已撤回三次错误方向的状态区修复，并移除 9b96f3b 引入的 ListView 额外 padding 与 selection 参数补偿，恢复 c9932b0 的原生偏移协调；横栏层级、坐标和生命周期改进保留。源码依据、静态验证与实机边界见 GROUP_BAR_BOUNCE_GEOMETRY.md 最新章节。该章节取代此前物理 padding 方案，本轮未构建或实机验收。
+
+补充源码复核确认，8.0.80 的 `setSelectionWithOffset(position)` 会读取当前 `w2` 供布局管理器定位，但不写回 `w2`；因此可见行校正需临时写入 `anchorTop + delta`，随后在成功与失败路径都恢复原 native offset。本次将恢复与切组状态提交分开，只有定位和 native offset 恢复均成功才清除待处理 inset。RecyclerView 切组回顶还会等待布局完成并确认有有效 adapter child（空结果除外）后才提交选择；TaskBar header 打开会保留待处理回顶，关闭后续跑状态机。无可见分组或功能关闭时横栏设为 `GONE` 以释放 44dp 占位；Runtime 销毁时强制请求原生 adapter 重载全量列表，即使销毁发生在手势或 header 打开期间。首次顶部定位只有在选择成功后才清除待定位标记；8.0.78 ListView 的 header 若在同一手势内关闭，触摸结束会重试已就绪的切组回顶。关闭横栏会取消过期切组重置并保留单独的 inset 补偿。仅完成源码和差异格式检查，未进行微信进程验收。

@@ -35,6 +35,7 @@ class HookRegistry {
 ''',
 'Api.kt':'''package t.mma.hooks.api.message
  object SingleMessageMenuLocator {fun menuCreateMethods(c:t.mma.hooks.core.FeatureContext,e:(String,Throwable)->Unit)=if(android.content.HostProfile.use80) listOf(zu5.Creator::class.java.getDeclaredMethod("create",android.view.Menu::class.java)) else listOf(eu5.Creator::class.java.getDeclaredMethod("create",android.view.Menu::class.java))}
+ object SingleMessageMenuAggregateApi {const val GROUP_ITEM_ID:Int=0x48434D47}
 ''',
 'Reflect.kt':'''package t.mma.utils
 object HLog {val errors=mutableListOf<String>();fun i(s:String){};fun e(s:String,t:Throwable?=null){errors+=s+":"+t}}
@@ -100,9 +101,9 @@ open class ViewGroup(context:Context=Context()):View(context){
  override fun <T:View> findViewById(n:Int):T? {super.findViewById<T>(n)?.let{return it};for(v in children)v.findViewById<T>(n)?.let{return it};return null}
 }
 interface MenuItem {val isVisible:Boolean}
-interface Menu {fun size():Int;fun getItem(i:Int):MenuItem}
+interface Menu {fun size():Int;fun getItem(i:Int):MenuItem;fun findItem(id:Int):MenuItem?}
 class Item(val key:Int,override val isVisible:Boolean=true):MenuItem
-class Items(n:Int):Menu {val items=(0 until n).map{Item(it)};override fun size()=items.size;override fun getItem(i:Int)=items[i]}
+class Items(n:Int,val unboundAggregate:Boolean=false):Menu {val items=(0 until n).map{Item(it)};override fun size()=items.size;override fun getItem(i:Int)=items[i];override fun findItem(id:Int):MenuItem?=if(unboundAggregate&&id==t.mma.hooks.api.message.SingleMessageMenuAggregateApi.GROUP_ITEM_ID)Item(id) else items.firstOrNull{it.key==id}}
 object Gravity {const val LEFT=3;const val TOP=48;const val HORIZONTAL_GRAVITY_MASK=7;const val VERTICAL_GRAVITY_MASK=112}
 ''',
 'Widgets.kt':'''package android.widget
@@ -205,7 +206,9 @@ fun main(){
   val items=active.flatMap{it.children};check(items==owner.originals);items.forEach{it.performClick()};check(owner.clicks.takeLast(n)==(0 until n).toList())
   check(scroll.layoutParams.height<=3*56+2);check(owner.m.width==-2&&owner.m.height==-2)
  }
- verify(6);verify(8,41);verify(5,17);verify(7,35);check(original.count==128)
+  verify(6);verify(8,41);verify(5,17);verify(7,35);check(original.count==128)
+  owner.x=Items(15,true);check(owner.p(100,100));check(owner.root.children.single() is LinearLayout)
+  check(owner.rows.map{it.childCount}==listOf(5,5,5));check(owner.t===original&&owner.F)
  val savedWidth=owner.m.width;val savedHeight=owner.m.height
  owner.success=false;owner.x=Items(35);check(!owner.p(100,100));check(owner.t===original&&owner.F)
  check(owner.root.children.single() is LinearLayout);check(owner.rows.map{it.childCount}==listOf(5,5,5))
@@ -230,7 +233,9 @@ fun main(){
    val items=active.flatMap{it.children};check(items==owner80.originals);items.forEach{it.performClick()};check(owner80.clicks.takeLast(n)==(0 until n).toList())
    check(scroll.layoutParams.height<=3*56+2);check(owner80.m.width==-2&&owner80.m.height==-2)
   }
-  verify80(6);verify80(8,41);verify80(5,17);verify80(7,35);check(original80.count==128)
+   verify80(6);verify80(8,41);verify80(5,17);verify80(7,35);check(original80.count==128)
+   owner80.x=Items(15,true);check(owner80.p(100,100));check(owner80.root.children.single() is LinearLayout)
+   check(owner80.rows.map{it.childCount}==listOf(5,5,5));check(owner80.t===original80&&owner80.F)
   val savedWidth80=owner80.m.width;val savedHeight80=owner80.m.height
   owner80.success=false;owner80.x=Items(35);check(!owner80.p(100,100));check(owner80.t===original80&&owner80.F)
   check(owner80.root.children.single() is LinearLayout);check(owner80.rows.map{it.childCount}==listOf(5,5,5))

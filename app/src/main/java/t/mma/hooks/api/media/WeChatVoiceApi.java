@@ -11,6 +11,7 @@ import android.text.TextUtils;
 import t.mma.dexkit.DexFinder;
 import t.mma.hooks.api.core.WeChatApis;
 import t.mma.hooks.api.net.WeChatNetworkApi;
+import t.mma.hooks.api.net.WeChatNetworkDispatcher;
 import t.mma.hooks.items.fakevoiceduration.FakeVoiceDurationFeature;
 import t.mma.utils.KavaReflector;
 import me.yun.silk.AacCodec;
@@ -129,7 +130,8 @@ public final class WeChatVoiceApi implements AutoCloseable {
 
     public boolean canSendSilently() {
         return canPrepareMassSend()
-                && dexFinder.voiceUploadClass != null;
+                && dexFinder.voiceUploadClass != null
+                && (dexFinder.voiceUploadCtor != null || dexFinder.voiceUploadCdnCtor != null);
     }
 
     public boolean canPrepareMassSend() {
@@ -140,11 +142,22 @@ public final class WeChatVoiceApi implements AutoCloseable {
     }
 
     public boolean send(String talker, String voicePath) {
+        return send(talker, voicePath, null);
+    }
+
+    public boolean send(String talker, String voicePath, WeChatNetworkDispatcher.SendGuard guard) {
+        if (!canContinueSend(guard)) return false;
         int durationMillis = TextUtils.isEmpty(voicePath) ? 0 : detectDurationMillis(voicePath);
-        return send(talker, voicePath, durationMillis);
+        return send(talker, voicePath, durationMillis, guard);
     }
 
     public boolean send(String talker, String voicePath, int durationMillis) {
+        return send(talker, voicePath, durationMillis, null);
+    }
+
+    public boolean send(String talker, String voicePath, int durationMillis,
+                        WeChatNetworkDispatcher.SendGuard guard) {
+        if (!canContinueSend(guard)) return false;
         if (TextUtils.isEmpty(talker) || TextUtils.isEmpty(voicePath)) {
             log("发送语音失败: talker/voicePath为空");
             return false;
@@ -159,15 +172,20 @@ public final class WeChatVoiceApi implements AutoCloseable {
             return false;
         }
         PreparedVoice prepared = prepareVoiceSource(rawSource);
-        if (prepared == null || !prepared.source.isFile()) {
+        if (prepared == null) {
             log("发送语音失败: 音频转换失败 " + voicePath);
             return false;
         }
         try {
-            return runOnMainThread(() -> sendPrepared(talker, prepared, durationMillis));
+            if (!prepared.source.isFile() || !canContinueSend(guard)) return false;
+            return runOnMainThread(() -> sendPrepared(talker, prepared, durationMillis, guard));
         } finally {
             prepared.deleteTemp();
         }
+    }
+
+    private boolean canContinueSend(WeChatNetworkDispatcher.SendGuard guard) {
+        return !closed && WeChatNetworkDispatcher.isSendAllowed(guard);
     }
 
     public MassSendPayload prepareMassSendPayload(String voicePath, int durationMillis) {
@@ -220,9 +238,11 @@ public final class WeChatVoiceApi implements AutoCloseable {
         return new MassSendPayload(fileName, displayVoiceDuration(durationMillis));
     }
 
-    private boolean sendPrepared(String talker, PreparedVoice prepared, int durationMillis) {
+    private boolean sendPrepared(String talker, PreparedVoice prepared, int durationMillis,
+                                 WeChatNetworkDispatcher.SendGuard guard) {
         File source = prepared.source;
         try {
+            if (!canContinueSend(guard)) return false;
             String fileName = startRecord(talker, voicePrefix(source.getAbsolutePath(), prepared.fileType));
             if (TextUtils.isEmpty(fileName)) {
                 log("发送语音失败: 创建voiceinfo失败");
@@ -239,11 +259,13 @@ public final class WeChatVoiceApi implements AutoCloseable {
             }
             int actualDuration = actualVoiceDuration(durationMillis);
             int displayDuration = displayVoiceDuration(actualDuration);
+            if (!canContinueSend(guard)) return false;
             if (!finishRecord(fileName, displayDuration, 0)) {
                 log("发送语音失败: 完成voiceinfo失败");
                 return false;
             }
             boolean useCdn = shouldUseCdn(source, actualDuration);
+            if (!canContinueSend(guard)) return false;
             Object request = newUploadRequest(fileName, useCdn);
             if (request == null) {
                 log("发送语音失败: 创建上传请求失败 uploadClass="
@@ -251,7 +273,8 @@ public final class WeChatVoiceApi implements AutoCloseable {
                 return false;
             }
             WeChatNetworkApi network = WeChatApis.network();
-            if (network == null || !network.sendRequest(request)) {
+            if (!canContinueSend(guard)) return false;
+            if (network == null || !network.sendRequest(request, guard)) {
                 log("发送语音失败: 网络发包失败");
                 return false;
             }

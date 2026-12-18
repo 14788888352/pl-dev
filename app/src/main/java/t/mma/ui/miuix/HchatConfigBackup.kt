@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.net.Uri
 import org.json.JSONArray
 import org.json.JSONObject
+import t.mma.hooks.items.groupautomute.GroupAutoMuteSettings
 import t.mma.preferences.HchatStorage
 import t.mma.utils.HLog
 import java.io.File
@@ -36,6 +37,8 @@ internal object HchatConfigBackup {
             name.startsWith("Hchat_feature_floating_chat_footer")
     private fun retiredKey(name: String, key: String): Boolean =
         name == "Hchat_global_config" && key.startsWith("floating_chat_footer_")
+    private fun runtimeKey(name: String, key: String): Boolean =
+        name == GroupAutoMuteSettings.PREFS_NAME && GroupAutoMuteSettings.isRuntimeStateKey(key)
     private val transactionLock = Any()
     data class Result(val stores: Int, val items: Int, val resources: Int) {
         fun description() = "$stores 个配置库、$items 项配置、$resources 个资源"
@@ -49,7 +52,7 @@ internal object HchatConfigBackup {
             if (retiredStore(name)) continue
             val entries = JSONObject()
             HchatStorage.preferences(context, name).all.forEach { (key, value) ->
-                if (retiredKey(name, key)) return@forEach
+                if (retiredKey(name, key) || runtimeKey(name, key)) return@forEach
                 val encoded = encodePreferenceValue(value)
                     ?: error("不支持的配置类型: $name/$key")
                 entries.put(key, encoded)
@@ -159,7 +162,7 @@ internal object HchatConfigBackup {
                 val entries = prefs.getJSONObject(name)
                 val values = linkedMapOf<String, Any>()
                 for (key in entries.keys().asSequence()) {
-                    if (retiredKey(name, key)) continue
+                    if (retiredKey(name, key) || runtimeKey(name, key)) continue
                     val obj = entries.getJSONObject(key)
                     val value = decodeStrict(obj)
                     values[key] = when (value) {
@@ -323,4 +326,3 @@ internal object HchatConfigBackup {
         return result
     }
 }
-

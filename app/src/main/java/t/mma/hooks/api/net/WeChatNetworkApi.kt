@@ -27,12 +27,14 @@ class WeChatNetworkApi(
         return true
     }
 
-    fun sendRequest(request: Any?): Boolean {
+    fun sendRequest(request: Any?): Boolean = sendRequest(request, null)
+
+    fun sendRequest(request: Any?, guard: WeChatNetworkDispatcher.SendGuard?): Boolean {
         if (dispatcher == null) {
             log("发送请求失败: dispatcher为空")
             return false
         }
-        return dispatcher.send(request)
+        return dispatcher.send(request, guard)
     }
 
     fun isReady(): Boolean = dispatcher != null && dispatcher.isReady
