@@ -147,8 +147,9 @@ jobs:
           python3 scripts/check_message_menu_grid_sdk.py
           python3 scripts/test_moments_card.py
           python3 scripts/test_home_side_panel_8080.py
-          python3 scripts/test_hidden_at_owner.py
-          python3 scripts/test_emoji_at_native_passthrough.py
+           python3 scripts/test_hidden_at_owner.py
+           python3 scripts/test_mention_highlight_capsule.py
+           python3 scripts/test_emoji_at_native_passthrough.py
           python3 scripts/test_emoji_at_choice_queue.py
           python3 scripts/test_emoji_at_cleanup.py
 

@@ -207,11 +207,16 @@ internal fun MentionExtensionMiuixPage(
                         ) {
                             // Keep partial text while editing; normalize complete picker/input values.
                             val rawHex = it.trim().removePrefix("#")
+                            val cleaned = MentionHighlightSettings.cleanCapsuleColor(it)
                             when (rawHex.length) {
-                                6 -> capsuleColorSpec = MentionHighlightSettings.withCapsuleOpacity(it, capsuleOpacity)
+                                6 -> capsuleColorSpec = if (cleaned.isNotEmpty()) {
+                                    MentionHighlightSettings.withCapsuleOpacity(cleaned, capsuleOpacity)
+                                } else it.take(9)
                                 8 -> {
-                                    capsuleColorSpec = MentionHighlightSettings.cleanCapsuleColor(it)
-                                    capsuleOpacity = MentionHighlightSettings.capsuleOpacityPercent(capsuleColorSpec)
+                                    capsuleColorSpec = cleaned.ifEmpty { it.take(9) }
+                                    if (cleaned.isNotEmpty()) {
+                                        capsuleOpacity = MentionHighlightSettings.capsuleOpacityPercent(cleaned)
+                                    }
                                 }
                                 else -> capsuleColorSpec = it.take(9)
                             }
