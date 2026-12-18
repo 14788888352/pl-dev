@@ -6,6 +6,7 @@ on:
       - main
       - dev
       - alt-entry
+      - release/6.1.9
   workflow_dispatch:
     inputs:
       notify_telegram:
@@ -22,7 +23,8 @@ permissions:
   contents: write
 
 env:
-  HCAT_SINGLE_VERSION_NAME_BASE: "5.5.6"
+  # 6.1.7 and 6.1.8 are intentionally held; this release starts at 6.1.9.
+  HCAT_SINGLE_VERSION_NAME_BASE: "6.1.8"
   HCAT_SINGLE_VERSION_CODE_BASE: "491"
 
 jobs:

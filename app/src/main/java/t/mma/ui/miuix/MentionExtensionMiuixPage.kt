@@ -6,6 +6,8 @@ import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
@@ -17,6 +19,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import t.mma.hooks.items.mentionhighlight.MentionHighlightSettings
 import t.mma.hooks.items.mentionall.MentionAllSettings
 import t.mma.hooks.items.mentionall.MentionAllCommand
@@ -24,7 +27,11 @@ import t.mma.hooks.items.mentionextension.AvatarMentionSettings
 import t.mma.hooks.items.hiddenat.HiddenAtSettings
 import t.mma.preferences.HchatStorage
 import t.mma.ui.FeatureSettingsProvider
+import top.yukonga.miuix.kmp.basic.Slider
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import kotlin.math.roundToInt
 
 @Composable
 internal fun MentionExtensionMiuixPage(
@@ -38,6 +45,19 @@ internal fun MentionExtensionMiuixPage(
             sp.getString(MentionHighlightSettings.KEY_COLOR, MentionHighlightSettings.DEFAULT_COLOR)
                 ?: MentionHighlightSettings.DEFAULT_COLOR
         )
+    }
+    var capsuleColorSpec by remember {
+        mutableStateOf(
+            MentionHighlightSettings.cleanCapsuleColor(
+                sp.getString(
+                    MentionHighlightSettings.KEY_CAPSULE_COLOR,
+                    MentionHighlightSettings.DEFAULT_CAPSULE_COLOR
+                )
+            ).ifEmpty { MentionHighlightSettings.DEFAULT_CAPSULE_COLOR }
+        )
+    }
+    var capsuleOpacity by remember {
+        mutableStateOf(MentionHighlightSettings.capsuleOpacityPercent(capsuleColorSpec))
     }
     val allPrefs = remember { MentionAllSettings.preferences(context) }
     var mentionAll by remember { mutableStateOf(allPrefs.getBoolean(MentionAllSettings.ENABLE, false)) }
@@ -98,9 +118,14 @@ internal fun MentionExtensionMiuixPage(
                     val normalized = MentionHighlightSettings.cleanColorSpec(colorSpec)
                         .ifEmpty { MentionHighlightSettings.DEFAULT_COLOR }
                     sp.edit().putString(MentionHighlightSettings.KEY_COLOR, normalized).apply()
+                    val normalizedCapsule = MentionHighlightSettings.cleanCapsuleColor(capsuleColorSpec)
+                        .ifEmpty { MentionHighlightSettings.DEFAULT_CAPSULE_COLOR }
+                    sp.edit().putString(MentionHighlightSettings.KEY_CAPSULE_COLOR, normalizedCapsule).apply()
                     noticePrefs.edit().putString(t.mma.hooks.items.mentionextension.MentionNoticeSettings.COLOR,
                         t.mma.hooks.items.antirecall.DynamicRecallGradient.parts(noticeColor).joinToString(",")).apply()
                     colorSpec = normalized
+                    capsuleColorSpec = normalizedCapsule
+                    capsuleOpacity = MentionHighlightSettings.capsuleOpacityPercent(normalizedCapsule)
                     Toast.makeText(context, "设置已保存", Toast.LENGTH_SHORT).show()
                 },
                 secondaryText = "返回",
@@ -164,6 +189,55 @@ internal fun MentionExtensionMiuixPage(
                             showSummary = false,
                             onReset = { colorSpec = MentionHighlightSettings.DEFAULT_COLOR }
                         ) { colorSpec = it.take(19) }
+                    }
+                }
+                item {
+                    SettingsCard {
+                        ColorPickerRow(
+                            "昵称胶囊背景色",
+                            "每位成员的 @昵称 单独绘制；透明度由下方调节",
+                            capsuleColorSpec,
+                            allowGradient = false,
+                            onReset = {
+                                capsuleColorSpec = MentionHighlightSettings.DEFAULT_CAPSULE_COLOR
+                                capsuleOpacity = MentionHighlightSettings.capsuleOpacityPercent(
+                                    MentionHighlightSettings.DEFAULT_CAPSULE_COLOR
+                                )
+                            }
+                        ) {
+                            // Keep partial text while editing; normalize complete picker/input values.
+                            val rawHex = it.trim().removePrefix("#")
+                            when (rawHex.length) {
+                                6 -> capsuleColorSpec = MentionHighlightSettings.withCapsuleOpacity(it, capsuleOpacity)
+                                8 -> {
+                                    capsuleColorSpec = MentionHighlightSettings.cleanCapsuleColor(it)
+                                    capsuleOpacity = MentionHighlightSettings.capsuleOpacityPercent(capsuleColorSpec)
+                                }
+                                else -> capsuleColorSpec = it.take(9)
+                            }
+                        }
+                        InsetDivider()
+                        androidx.compose.foundation.layout.Column(
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)
+                        ) {
+                            Text(
+                                "背景透明度 ${capsuleOpacity}%",
+                                color = MiuixTheme.colorScheme.onSurface,
+                                fontSize = 13.sp
+                            )
+                            Slider(
+                                value = capsuleOpacity.toFloat(),
+                                onValueChange = { value ->
+                                    capsuleOpacity = value.roundToInt().coerceIn(0, 100)
+                                    capsuleColorSpec = MentionHighlightSettings.withCapsuleOpacity(
+                                        capsuleColorSpec,
+                                        capsuleOpacity
+                                    )
+                                },
+                                valueRange = 0f..100f,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                     }
                 }
             }

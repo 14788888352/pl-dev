@@ -4,12 +4,16 @@ import t.mma.utils.HLog
 import android.app.Activity
 import android.content.ComponentName
 import android.content.Intent
+import android.graphics.Canvas
+import android.graphics.LinearGradient
+import android.graphics.Paint
 import android.text.Layout
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.TextPaint
 import android.text.style.ClickableSpan
 import android.text.style.ForegroundColorSpan
+import android.text.style.ReplacementSpan
 import android.graphics.RectF
 import android.view.MotionEvent
 import android.view.ViewConfiguration
@@ -89,6 +93,11 @@ private class MentionHighlightRuntime(private val context: FeatureContext) {
     @Synchronized
     fun install(): Boolean {
         if (installed) return true
+        val version = WeChatApis.version()
+        if (version?.versionName() != "8.0.78" || version.versionCode() != 3180L) {
+            HLog.i(TAG + " 暂停非 8.0.78/3180 的艾特高亮适配")
+            return false
+        }
         val bind = locateBindMethod() ?: run {
             HLog.e(TAG + " 聊天消息绑定方法定位失败")
             return false
@@ -170,8 +179,15 @@ private class MentionHighlightRuntime(private val context: FeatureContext) {
                 MentionHighlightSettings.KEY_COLOR,
                 MentionHighlightSettings.DEFAULT_COLOR
             ) ?: MentionHighlightSettings.DEFAULT_COLOR
-            val cacheKey = cacheKey(message, input, colorSpec)
-            val messageCacheKey = messageCacheKey(message, colorSpec)
+            val capsuleColorSpec = MentionHighlightSettings.cleanCapsuleColor(
+                prefs.getString(
+                    MentionHighlightSettings.KEY_CAPSULE_COLOR,
+                    MentionHighlightSettings.DEFAULT_CAPSULE_COLOR
+                )
+            ).ifEmpty { MentionHighlightSettings.DEFAULT_CAPSULE_COLOR }
+            val cacheSpec = "$colorSpec|$capsuleColorSpec"
+            val cacheKey = cacheKey(message, input, cacheSpec)
+            val messageCacheKey = messageCacheKey(message, cacheSpec)
             val inputCached = renderedCache.get(cacheKey)
             val messageCached = renderedByMessage.get(messageCacheKey)
             // X2C calls its final text entry again with a new/plain CharSequence
@@ -191,7 +207,14 @@ private class MentionHighlightRuntime(private val context: FeatureContext) {
                 param.args?.set(0, cached)
                 return
             }
-            val result = buildMentionText(input, message, state.effectiveAtUserList(), colorSpec)
+            val result = buildMentionText(
+                input,
+                message,
+                state.effectiveAtUserList(),
+                colorSpec,
+                MentionHighlightSettings.parseCapsuleColor(capsuleColorSpec),
+                view.resources.displayMetrics.density
+            )
             val effective = if (result.appliedCount > 0) {
                 renderedCache.put(cacheKey, result.text)
                 renderedByMessage.put(messageCacheKey, result.text)
@@ -339,7 +362,9 @@ private class MentionHighlightRuntime(private val context: FeatureContext) {
         text: CharSequence,
         message: WeChatMessage,
         ids: List<String>,
-        spec: String
+        spec: String,
+        capsuleColor: Int,
+        density: Float
     ): BuildResult {
         // Keep the wire order intact. The text ranges and atuserlist are
         // positional; distinct() would shift every later mention when the same
@@ -402,6 +427,7 @@ private class MentionHighlightRuntime(private val context: FeatureContext) {
                 builder.setSpan(ProfileSpan { view -> openProfile(view, message.talker, user) },
                     at, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 applyForegroundColors(builder, raw, at, end, colors.first, colors.second)
+                applyCapsuleBackground(builder, at, end, capsuleColor, colors.first, colors.second, density)
                 applied++
                 debugLog { TAG + " 艾特处理成功: msgId=${message.msgId} range=$at..$end user=$user source=native" }
                 cursor = end
@@ -447,12 +473,32 @@ private class MentionHighlightRuntime(private val context: FeatureContext) {
             builder.setSpan(ProfileSpan { view -> openProfile(view, message.talker, match.first) },
                 at, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             applyForegroundColors(builder, raw, at, end, colors.first, colors.second)
+            applyCapsuleBackground(builder, at, end, capsuleColor, colors.first, colors.second, density)
             applied++
             debugLog { TAG + " 艾特处理成功: msgId=${message.msgId} range=$at..$end user=${match.first} source=name" }
             cursor = end
         }
         return BuildResult(if (applied > 0) builder else text, found, applied)
     }
+
+    private fun applyCapsuleBackground(
+        builder: SpannableStringBuilder,
+        start: Int,
+        end: Int,
+        backgroundColor: Int,
+        foregroundStart: Int,
+        foregroundEnd: Int,
+        density: Float
+    ) {
+        if (android.graphics.Color.alpha(backgroundColor) == 0 || end <= start) return
+        builder.setSpan(
+            MentionCapsuleSpan(backgroundColor, foregroundStart, foregroundEnd, density),
+            start,
+            end,
+            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+        )
+    }
+
     private fun applyForegroundColors(builder: SpannableStringBuilder, raw: String, start: Int, end: Int, from: Int, to: Int) {
         val length = (end - start).coerceAtLeast(1)
         var index = start
@@ -673,6 +719,88 @@ private class MentionHighlightRuntime(private val context: FeatureContext) {
     private class ProfileSpan(private val action: (View) -> Unit) : ClickableSpan() {
         override fun onClick(widget: View) = action(widget)
         override fun updateDrawState(ds: TextPaint) { ds.isUnderlineText = false }
+    }
+
+    /** Draws one @member range as an independent rounded capsule. */
+    private class MentionCapsuleSpan(
+        private val backgroundColor: Int,
+        private val foregroundStart: Int,
+        private val foregroundEnd: Int,
+        private val density: Float
+    ) : ReplacementSpan() {
+        private val rect = android.graphics.RectF()
+
+        override fun getSize(
+            paint: Paint,
+            text: CharSequence,
+            start: Int,
+            end: Int,
+            fm: Paint.FontMetricsInt?
+        ): Int {
+            val horizontalPadding = horizontalPadding(paint)
+            val verticalPadding = verticalPadding(paint)
+            val metrics = paint.fontMetricsInt
+            fm?.let {
+                it.ascent = metrics.ascent - verticalPadding
+                it.descent = metrics.descent + verticalPadding
+                it.top = metrics.top - verticalPadding
+                it.bottom = metrics.bottom + verticalPadding
+            }
+            return (paint.measureText(text, start, end) + horizontalPadding * 2f).toInt()
+        }
+
+        override fun draw(
+            canvas: Canvas,
+            text: CharSequence,
+            start: Int,
+            end: Int,
+            x: Float,
+            top: Int,
+            y: Int,
+            bottom: Int,
+            paint: Paint
+        ) {
+            val oldColor = paint.color
+            val oldShader = paint.shader
+            val oldStyle = paint.style
+            val horizontalPadding = horizontalPadding(paint).toFloat()
+            val textWidth = paint.measureText(text, start, end)
+            val width = textWidth + horizontalPadding * 2f
+            val verticalInset = verticalInset(paint)
+            rect.set(x, top.toFloat() + verticalInset, x + width, bottom.toFloat() - verticalInset)
+
+            paint.style = Paint.Style.FILL
+            paint.shader = null
+            paint.color = backgroundColor
+            canvas.drawRoundRect(rect, rect.height() / 2f, rect.height() / 2f, paint)
+
+            val textX = x + horizontalPadding
+            paint.shader = if (foregroundStart != foregroundEnd) {
+                LinearGradient(
+                    textX,
+                    0f,
+                    textX + textWidth,
+                    0f,
+                    foregroundStart,
+                    foregroundEnd,
+                    android.graphics.Shader.TileMode.CLAMP
+                )
+            } else null
+            paint.color = foregroundStart
+            canvas.drawText(text, start, end, textX, y.toFloat(), paint)
+
+            paint.color = oldColor
+            paint.shader = oldShader
+            paint.style = oldStyle
+        }
+
+        private fun horizontalPadding(paint: Paint): Int =
+            (paint.textSize * 0.34f + density * 1.5f + 0.5f).toInt().coerceAtLeast(1)
+
+        private fun verticalPadding(paint: Paint): Int =
+            (paint.textSize * 0.12f + density * 0.5f + 0.5f).toInt().coerceAtLeast(1)
+
+        private fun verticalInset(paint: Paint): Float = density * 0.5f
     }
 
     companion object {
