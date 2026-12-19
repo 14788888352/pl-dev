@@ -6,7 +6,6 @@ import android.net.Uri
 import org.json.JSONArray
 import org.json.JSONObject
 import t.mma.preferences.HchatStorage
-import t.mma.hooks.items.groupautomute.GroupAutoMuteSettings
 import t.mma.utils.HLog
 import java.io.File
 import java.io.InputStream
@@ -37,8 +36,13 @@ internal object HchatConfigBackup {
             name.startsWith("Hchat_feature_floating_chat_footer")
     private fun retiredKey(name: String, key: String): Boolean =
         name == "Hchat_global_config" && key.startsWith("floating_chat_footer_")
+    // Legacy archive schema stays self-contained: importing a backup must not
+    // require loading a feature's runtime/settings implementation.
+    private val legacyGroupAutoMuteStateKeys = setOf(
+        "account", "baseline_groups", "processed_groups", "baseline_ready"
+    )
     private fun excludedRuntimeKey(name: String, key: String): Boolean =
-        name == GroupAutoMuteSettings.PREFS_NAME && GroupAutoMuteSettings.isRuntimeStateKey(key)
+        name == "Hchat_group_auto_mute_config" && key in legacyGroupAutoMuteStateKeys
     private val transactionLock = Any()
     data class Result(val stores: Int, val items: Int, val resources: Int) {
         fun description() = "$stores 个配置库、$items 项配置、$resources 个资源"
