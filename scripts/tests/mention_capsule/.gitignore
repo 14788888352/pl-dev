@@ -1,0 +1,7 @@
+.tmp-*/
+mention-capsule-*/
+evidence/smali/
+evidence/export-*.tsv
+*.jar
+*.class
+__pycache__/

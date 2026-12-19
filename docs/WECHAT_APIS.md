@@ -507,6 +507,8 @@ WeChatApis.contact().chatrooms().getMemberInviter(chatroomId, memberWxId);
 
 监听 `chatroom` 表变化，适合做群成员、群资料变化感知。
 
+`WeChatApis.contact().chatrooms().getChatroomIdsSnapshot()` 只查询 `rcontact.username`，返回普通群和企业群 ID 的完整基线，不加载成员或联系人详情。成功但无群时返回空列表；API 未就绪、游标失败、字段类型异常、中断或计数不完整返回 `null`，自动化调用方必须将 `null` 视为失败而不是空账号基线。新群自动免打扰使用该接口建立已有群集合，运行状态不参与配置归档。
+
 ## Runtime
 
 `WeChatApis.message().conversations()`

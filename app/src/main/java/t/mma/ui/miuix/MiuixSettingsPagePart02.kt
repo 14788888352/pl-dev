@@ -276,6 +276,8 @@ import t.mma.hooks.items.grouplabel.QuickGroupChatLabelSettings
 import t.mma.hooks.items.groupnicknamecolor.GroupNicknameColorSettings
 import t.mma.hooks.items.groupnicknamecolor.GroupNicknameColorStore
 import t.mma.hooks.items.grouprename.GroupRenameMonitorFeature
+import t.mma.hooks.items.groupautomute.GroupAutoMuteFeature
+import t.mma.hooks.items.dpioverride.DpiOverrideFeature
 import t.mma.hooks.items.grouprename.GroupRenameReplyTemplate
 import t.mma.hooks.items.grouprename.GroupRenameMonitorSettings
 import t.mma.hooks.items.grouprename.GroupRenameTemplateBinding
@@ -2005,6 +2007,12 @@ internal fun featureSubSearchTerms(featureId: String): List<String> {
         )
         ConversationGroupFeature.ID -> listOf(
             "会话分组", "聊天分组", "嵌套分组", "归拢会话", "隐藏会话", "移动会话", "分组管理"
+        )
+        GroupAutoMuteFeature.ID -> listOf(
+            "加入群聊自动免打扰", "群聊自动免打扰", "入群免打扰", "群聊勿扰", "新群免打扰", "自动设置免打扰", "自动勿扰"
+        )
+        DpiOverrideFeature.ID -> listOf(
+            "微信 DPI 修改", "DPI", "显示密度", "屏幕密度", "densityDpi", "缩放", "字体大小"
         )
         MessageAffixFeature.ID -> listOf(
             "发送文本格式", "消息格式", "消息前后缀", "消息前缀", "消息后缀", "固定文字", "发送时间", "换行"

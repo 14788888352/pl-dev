@@ -5,15 +5,14 @@ import android.app.Activity
 import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Canvas
-import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.text.Layout
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.TextPaint
+import android.text.style.CharacterStyle
 import android.text.style.ClickableSpan
 import android.text.style.ForegroundColorSpan
-import android.text.style.ReplacementSpan
 import android.graphics.RectF
 import android.view.MotionEvent
 import android.view.ViewConfiguration
@@ -70,6 +69,9 @@ private class MentionHighlightRuntime(private val context: FeatureContext) {
     }
     private val DEBUG_RENDER_LOGS = false
     private val gestures = WeakHashMap<View, Gesture>()
+    private val renderedCapsules = WeakHashMap<View, RenderedCapsuleState>()
+    private val drawDepth = ThreadLocal.withInitial { java.util.IdentityHashMap<View, Int>() }
+    @Volatile private var capsuleDrawFailureLogged = false
     private val renderedCache = LruCache<String, CharSequence>(96)
     // X2C may receive the same message again with a different CharSequence
     // representation (plain text vs. the Neat Spannable).  The original
@@ -122,6 +124,7 @@ private class MentionHighlightRuntime(private val context: FeatureContext) {
         })
         val textMethods = linkedSetOf<Method>()
         val touchMethods = linkedSetOf<Method>()
+        val drawMethods = linkedSetOf<Method>()
         // Do not hook TextView.setText globally.  The original implementation
         // only processes the message renderer's text methods; a global hook
         // also sees timestamps, labels and recycled child views.
@@ -160,8 +163,50 @@ private class MentionHighlightRuntime(private val context: FeatureContext) {
                 method.declaringClass == TextView::class.java) continue
             if (touchMethods.add(method)) HookRegistry.get().hook(method, touchHook)
         }
+        for (clazz in classes) {
+            var current: Class<*>? = clazz
+            while (current != null && current != View::class.java && current != TextView::class.java) {
+                KavaReflector.declaredMethods(current).firstOrNull {
+                    !Modifier.isStatic(it.modifiers) && !Modifier.isAbstract(it.modifiers) &&
+                        it.name == "onDraw" && it.parameterTypes.contentEquals(arrayOf(Canvas::class.java))
+                }?.let { drawMethods.add(it) }
+                current = current.superclass
+            }
+        }
+        val capsuleDrawHook = object : XC_MethodHook() {
+            override fun beforeHookedMethod(param: MethodHookParam) {
+                val view = param.thisObject as? View ?: return
+                if (!classes.any { it.isInstance(view) } || !enterCapsuleDraw(view)) return
+                val canvas = param.args?.firstOrNull() as? Canvas ?: return
+                drawMentionCapsulesSafely(view, canvas)
+            }
+
+            override fun afterHookedMethod(param: MethodHookParam) {
+                val view = param.thisObject as? View ?: return
+                if (classes.any { it.isInstance(view) }) leaveCapsuleDraw(view)
+            }
+        }
+        for (method in drawMethods) HookRegistry.get().hook(method, capsuleDrawHook)
+        val baseOnDraw = runCatching { TextView::class.java.getDeclaredMethod("onDraw", Canvas::class.java) }.getOrNull()
+        if (baseOnDraw != null) {
+            HookRegistry.get().hook(baseOnDraw, object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    val view = param.thisObject as? View ?: return
+                    if (!classes.any { it.isInstance(view) }) return
+                    if (!enterCapsuleDraw(view)) return
+                    val canvas = param.args?.firstOrNull() as? Canvas ?: return
+                    drawMentionCapsulesSafely(view, canvas)
+                }
+
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    val view = param.thisObject as? View ?: return
+                    if (!classes.any { it.isInstance(view) }) return
+                    leaveCapsuleDraw(view)
+                }
+            })
+        }
         installed = textMethods.isNotEmpty()
-        HLog.i(TAG + " 安装完成 bind=true textMethods=${textMethods.size} touchMethods=${touchMethods.size}")
+        HLog.i(TAG + " 安装完成 bind=true textMethods=${textMethods.size} touchMethods=${touchMethods.size} drawMethods=${drawMethods.size}")
         return installed
     }
 
@@ -170,11 +215,17 @@ private class MentionHighlightRuntime(private val context: FeatureContext) {
             if (reentry.get() == true) return
             val view = param.thisObject as? View ?: return
             val prefs = MentionHighlightSettings.preferences(context.hostContext())
-            if (!prefs.getBoolean(MentionHighlightSettings.KEY_ENABLE, false)) return
+            if (!prefs.getBoolean(MentionHighlightSettings.KEY_ENABLE, false)) {
+                synchronized(renderedCapsules) { renderedCapsules.remove(view) }
+                return
+            }
             val state = bindStates.get().peekLast() ?: return
             val message = state.message ?: return
             val input = param.args?.firstOrNull() as? CharSequence ?: return
-            if (!message.isGroupChat() || !state.accepts(input)) return
+            if (!message.isGroupChat() || !state.accepts(input)) {
+                synchronized(renderedCapsules) { renderedCapsules.remove(view) }
+                return
+            }
             val colorSpec = prefs.getString(
                 MentionHighlightSettings.KEY_COLOR,
                 MentionHighlightSettings.DEFAULT_COLOR
@@ -205,6 +256,9 @@ private class MentionHighlightRuntime(private val context: FeatureContext) {
             }
             if (input !is Spanned && cached != null) {
                 param.args?.set(0, cached)
+                synchronized(renderedCapsules) {
+                    renderedCapsules[view] = RenderedCapsuleState(cached.toString(), capsuleRanges(cached))
+                }
                 return
             }
             val result = buildMentionText(
@@ -221,8 +275,14 @@ private class MentionHighlightRuntime(private val context: FeatureContext) {
                 result.text
             } else cached
             debugLog { val parsedColors = MentionHighlightSettings.parseColors(colorSpec); TAG + " setText前置 msgId=${message.msgId} enabled=true class=${view.javaClass.name} colorSpec=$colorSpec colors=${parsedColors.first},${parsedColors.second} spanned=${input is Spanned} mentions=${result.mentionCount} applied=${result.appliedCount} cacheHit=${cached != null} messageCache=${messageCached != null}" }
-            if (effective == null) return
+            if (effective == null) {
+                synchronized(renderedCapsules) { renderedCapsules.remove(view) }
+                return
+            }
             param.args?.set(0, effective)
+            synchronized(renderedCapsules) {
+                renderedCapsules[view] = RenderedCapsuleState(effective.toString(), capsuleRanges(effective))
+            }
         }
     }
 
@@ -271,8 +331,7 @@ private class MentionHighlightRuntime(private val context: FeatureContext) {
     }
 
     private fun hitMention(view: View, eventX: Float, eventY: Float): ProfileSpan? {
-        // MMNeat7extView extends TextView, but its glyph hit-test is not
-        // android.text.Layout.  The Neat layout must be checked first.
+        // MMNeat7extView extends NeatTextView/View, unlike TextView-based X2C.
         if (view.javaClass.name.contains("MMNeat7extView") ||
             view.javaClass.name.contains("NeatTextView")) {
             return hitNeatMention(view, eventX, eventY)
@@ -369,9 +428,12 @@ private class MentionHighlightRuntime(private val context: FeatureContext) {
         // Keep the wire order intact. The text ranges and atuserlist are
         // positional; distinct() would shift every later mention when the same
         // member is mentioned more than once.
-        if (ids.isEmpty() || ids.size > 64 || text.length > 32768) return BuildResult(text, 0, 0)
-        if (text is Spanned && text.getSpans(0, text.length, ProfileSpan::class.java).isNotEmpty()) {
-            return BuildResult(text, 0, 0) // Nested text setter; never duplicate our spans.
+        if (ids.isEmpty() || ids.size > 64 || text.length > 32768) return BuildResult(text, 0, 0, emptyList())
+        if (text is Spanned && (
+                text.getSpans(0, text.length, ProfileSpan::class.java).isNotEmpty() ||
+                    text.getSpans(0, text.length, MentionCapsuleMarker::class.java).isNotEmpty()
+            )) {
+            return BuildResult(text, 0, 0, capsuleRanges(text)) // Nested text setter; never duplicate our spans.
         }
         val colors = MentionHighlightSettings.parseColors(spec)
         val builder = SpannableStringBuilder(text)
@@ -427,7 +489,7 @@ private class MentionHighlightRuntime(private val context: FeatureContext) {
                 builder.setSpan(ProfileSpan { view -> openProfile(view, message.talker, user) },
                     at, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 applyForegroundColors(builder, raw, at, end, colors.first, colors.second)
-                applyCapsuleBackground(builder, at, end, capsuleColor, colors.first, colors.second, density)
+                applyCapsuleBackground(builder, at, end, capsuleColor, density)
                 applied++
                 debugLog { TAG + " 艾特处理成功: msgId=${message.msgId} range=$at..$end user=$user source=native" }
                 cursor = end
@@ -473,12 +535,13 @@ private class MentionHighlightRuntime(private val context: FeatureContext) {
             builder.setSpan(ProfileSpan { view -> openProfile(view, message.talker, match.first) },
                 at, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             applyForegroundColors(builder, raw, at, end, colors.first, colors.second)
-            applyCapsuleBackground(builder, at, end, capsuleColor, colors.first, colors.second, density)
+            applyCapsuleBackground(builder, at, end, capsuleColor, density)
             applied++
             debugLog { TAG + " 艾特处理成功: msgId=${message.msgId} range=$at..$end user=${match.first} source=name" }
             cursor = end
         }
-        return BuildResult(if (applied > 0) builder else text, found, applied)
+        val output = if (applied > 0) builder else text
+        return BuildResult(output, found, applied, capsuleRanges(output))
     }
 
     private fun applyCapsuleBackground(
@@ -486,13 +549,11 @@ private class MentionHighlightRuntime(private val context: FeatureContext) {
         start: Int,
         end: Int,
         backgroundColor: Int,
-        foregroundStart: Int,
-        foregroundEnd: Int,
         density: Float
     ) {
         if (android.graphics.Color.alpha(backgroundColor) == 0 || end <= start) return
         builder.setSpan(
-            MentionCapsuleSpan(backgroundColor, foregroundStart, foregroundEnd, density),
+            MentionCapsuleMarker(backgroundColor, density),
             start,
             end,
             Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
@@ -714,93 +775,243 @@ private class MentionHighlightRuntime(private val context: FeatureContext) {
     }
     private data class Gesture(val span: ProfileSpan, val x: Float, val y: Float,
         val time: Long, var cancelled: Boolean = false)
-    private data class BuildResult(val text: CharSequence, val mentionCount: Int, val appliedCount: Int)
+    private data class CapsuleRange(val start: Int, val end: Int, val color: Int, val density: Float)
+    private data class RenderedCapsuleState(val text: String, val ranges: List<CapsuleRange>)
+    private data class BuildResult(
+        val text: CharSequence,
+        val mentionCount: Int,
+        val appliedCount: Int,
+        val capsules: List<CapsuleRange>
+    )
 
     private class ProfileSpan(private val action: (View) -> Unit) : ClickableSpan() {
         override fun onClick(widget: View) = action(widget)
         override fun updateDrawState(ds: TextPaint) { ds.isUnderlineText = false }
     }
 
-    /** Draws one @member range as an independent rounded capsule. */
-    private class MentionCapsuleSpan(
-        private val backgroundColor: Int,
-        private val foregroundStart: Int,
-        private val foregroundEnd: Int,
-        private val density: Float
-    ) : ReplacementSpan() {
-        private val rect = android.graphics.RectF()
+    private class MentionCapsuleMarker(
+        val backgroundColor: Int,
+        val density: Float
+    ) : CharacterStyle() {
+        override fun updateDrawState(ds: TextPaint) = Unit
+    }
 
-        override fun getSize(
-            paint: Paint,
-            text: CharSequence,
-            start: Int,
-            end: Int,
-            fm: Paint.FontMetricsInt?
-        ): Int {
-            val horizontalPadding = horizontalPadding(paint)
-            val verticalPadding = verticalPadding(paint)
-            val metrics = paint.fontMetricsInt
-            fm?.let {
-                it.ascent = metrics.ascent - verticalPadding
-                it.descent = metrics.descent + verticalPadding
-                it.top = metrics.top - verticalPadding
-                it.bottom = metrics.bottom + verticalPadding
+    private fun capsuleRanges(text: CharSequence): List<CapsuleRange> {
+        if (text !is Spanned || text.isEmpty()) return emptyList()
+        return text.getSpans(0, text.length, MentionCapsuleMarker::class.java)
+            .mapNotNull { marker ->
+                val start = text.getSpanStart(marker)
+                val end = text.getSpanEnd(marker)
+                if (start >= 0 && end > start) {
+                    CapsuleRange(start, end, marker.backgroundColor, marker.density)
+                } else null
             }
-            return (paint.measureText(text, start, end) + horizontalPadding * 2f).toInt()
+            .sortedWith(compareBy<CapsuleRange> { it.start }.thenBy { it.end })
+    }
+
+    private fun drawMentionCapsules(view: View, canvas: Canvas) {
+        if (!MentionHighlightSettings.preferences(context.hostContext())
+                .getBoolean(MentionHighlightSettings.KEY_ENABLE, false)) {
+            synchronized(renderedCapsules) { renderedCapsules.remove(view) }
+            return
         }
-
-        override fun draw(
-            canvas: Canvas,
-            text: CharSequence,
-            start: Int,
-            end: Int,
-            x: Float,
-            top: Int,
-            y: Int,
-            bottom: Int,
-            paint: Paint
-        ) {
-            val oldColor = paint.color
-            val oldShader = paint.shader
-            val oldStyle = paint.style
-            val horizontalPadding = horizontalPadding(paint).toFloat()
-            val textWidth = paint.measureText(text, start, end)
-            val width = textWidth + horizontalPadding * 2f
-            val verticalInset = verticalInset(paint)
-            rect.set(x, top.toFloat() + verticalInset, x + width, bottom.toFloat() - verticalInset)
-
-            paint.style = Paint.Style.FILL
-            paint.shader = null
-            paint.color = backgroundColor
-            canvas.drawRoundRect(rect, rect.height() / 2f, rect.height() / 2f, paint)
-
-            val textX = x + horizontalPadding
-            paint.shader = if (foregroundStart != foregroundEnd) {
-                LinearGradient(
-                    textX,
-                    0f,
-                    textX + textWidth,
-                    0f,
-                    foregroundStart,
-                    foregroundEnd,
-                    android.graphics.Shader.TileMode.CLAMP
-                )
-            } else null
-            paint.color = foregroundStart
-            canvas.drawText(text, start, end, textX, y.toFloat(), paint)
-
-            paint.color = oldColor
-            paint.shader = oldShader
-            paint.style = oldStyle
+        val text = (KavaReflector.invokeMethod(view, "a") as? CharSequence)?.takeIf { it.isNotEmpty() }
+            ?: (KavaReflector.readField(view, "x") as? CharSequence)?.takeIf { it.isNotEmpty() }
+            ?: (view as? TextView)?.text
+            ?: return
+        val state = synchronized(renderedCapsules) { renderedCapsules[view] }
+        val ranges = if (state != null && state.text == text.toString()) state.ranges else capsuleRanges(text)
+        if (ranges.isEmpty()) return
+        // 8.0.78 X2CTextView extends AppCompatTextView, not NeatTextView.
+        if (view is TextView) {
+            drawTextViewCapsules(view, canvas, ranges)
+        } else {
+            drawNeatCapsules(view, canvas, text, ranges)
         }
+    }
 
-        private fun horizontalPadding(paint: Paint): Int =
-            (paint.textSize * 0.34f + density * 1.5f + 0.5f).toInt().coerceAtLeast(1)
+    private fun drawMentionCapsulesSafely(view: View, canvas: Canvas) {
+        try {
+            drawMentionCapsules(view, canvas)
+        } catch (error: Throwable) {
+            if (!capsuleDrawFailureLogged) {
+                capsuleDrawFailureLogged = true
+                HLog.e(TAG + " 8.0.78/3180 昵称胶囊绘制失败 class=${view.javaClass.name}", error)
+            }
+        }
+    }
 
-        private fun verticalPadding(paint: Paint): Int =
-            (paint.textSize * 0.12f + density * 0.5f + 0.5f).toInt().coerceAtLeast(1)
+    private fun enterCapsuleDraw(view: View): Boolean {
+        val depths = drawDepth.get()
+        val previous = depths[view] ?: 0
+        depths[view] = previous + 1
+        return previous == 0
+    }
 
-        private fun verticalInset(paint: Paint): Float = density * 0.5f
+    private fun leaveCapsuleDraw(view: View) {
+        val depths = drawDepth.get()
+        val remaining = (depths[view] ?: return) - 1
+        if (remaining <= 0) depths.remove(view) else depths[view] = remaining
+        if (depths.isEmpty()) drawDepth.remove()
+    }
+
+    private fun drawNeatCapsules(
+        view: View,
+        canvas: Canvas,
+        text: CharSequence,
+        ranges: List<CapsuleRange>
+    ) {
+        // Neat's Android fallback draws its wrapped Layout instead of visual records.
+        if (KavaReflector.readField(view, "e") == true) {
+            val wrapped = KavaReflector.invokeMethod(view, "getWrappedTextView") as? TextView ?: return
+            val layout = wrapped.layout ?: return
+            drawAndroidLayoutCapsules(canvas, layout, ranges, capsulePaint(view),
+                view.paddingLeft.toFloat(), view.paddingTop.toFloat())
+            return
+        }
+        val layout = KavaReflector.invokeMethod(view, "getLayout") ?: return
+        val visual = KavaReflector.invokeMethod(layout, "m") as? Iterable<*> ?: return
+        // Native onDraw translates by paddingLeft, not getHorizontalOffset().
+        val offsetX = view.paddingLeft.toFloat()
+        val offsetY = (KavaReflector.invokeMethod(view, "getVerticalOffset") as? Number)?.toFloat() ?: 0f
+        val paint = capsulePaint(view)
+        for (range in ranges) {
+            val matchedRects = ArrayList<RectF>()
+            for (entry in visual) {
+                if (entry == null) continue
+                val span = KavaReflector.readField(entry, "g") as? ProfileSpan ?: continue
+                val entryStart = (KavaReflector.readField(entry, "e") as? Number)?.toInt() ?: continue
+                val entryEnd = (KavaReflector.readField(entry, "f") as? Number)?.toInt() ?: continue
+                if (entryStart < 0 || entryEnd <= entryStart ||
+                    entryEnd > text.length ||
+                    maxOf(range.start, entryStart) >= minOf(range.end, entryEnd)) continue
+                // d16.c initializes d lazily in its native draw. Our before-hook
+                // runs earlier, so initialize with the same e16.c.j line list.
+                if (KavaReflector.readField(entry, "d") == null) {
+                    val nativeLayout = KavaReflector.readField(view, "d") ?: continue
+                    val lines = KavaReflector.readField(nativeLayout, "j") as? List<*> ?: continue
+                    KavaReflector.invokeMethod(entry, "a", lines)
+                }
+                (KavaReflector.readField(entry, "d") as? Iterable<*>)
+                    ?.mapNotNull { it as? RectF }
+                    ?.forEach { rect ->
+                        if (matchedRects.none { existing ->
+                                kotlin.math.abs(existing.left - rect.left) < 0.5f &&
+                                    kotlin.math.abs(existing.top - rect.top) < 0.5f &&
+                                    kotlin.math.abs(existing.right - rect.right) < 0.5f &&
+                                    kotlin.math.abs(existing.bottom - rect.bottom) < 0.5f
+                            }) matchedRects.add(RectF(rect))
+                    }
+            }
+            drawGroupedNeatRects(canvas, matchedRects, range, offsetX, offsetY, paint)
+        }
+    }
+
+    private fun drawGroupedNeatRects(
+        canvas: Canvas,
+        rects: List<RectF>,
+        range: CapsuleRange,
+        offsetX: Float,
+        offsetY: Float,
+        paint: Paint
+    ) {
+        val groups = ArrayList<RectF>()
+        for (source in rects) {
+            val current = groups.firstOrNull {
+                kotlin.math.abs(it.top - source.top) <= 2f && kotlin.math.abs(it.bottom - source.bottom) <= 2f
+            }
+            if (current == null) {
+                groups.add(RectF(source))
+            } else {
+                current.left = minOf(current.left, source.left)
+                current.right = maxOf(current.right, source.right)
+                current.top = minOf(current.top, source.top)
+                current.bottom = maxOf(current.bottom, source.bottom)
+            }
+        }
+        groups.forEach { rect ->
+            drawCapsuleRect(
+                canvas,
+                RectF(rect.left + offsetX, rect.top + offsetY, rect.right + offsetX, rect.bottom + offsetY),
+                range,
+                paint
+            )
+        }
+    }
+
+    private fun drawTextViewCapsules(view: TextView, canvas: Canvas, ranges: List<CapsuleRange>) {
+        val layout = view.layout ?: return
+        drawAndroidLayoutCapsules(canvas, layout, ranges, capsulePaint(view),
+            (view.totalPaddingLeft - view.scrollX).toFloat(),
+            (view.getExtendedPaddingTop() - view.scrollY).toFloat())
+    }
+
+    private fun drawAndroidLayoutCapsules(
+        canvas: Canvas,
+        layout: Layout,
+        ranges: List<CapsuleRange>,
+        paint: Paint,
+        offsetX: Float,
+        offsetY: Float
+    ) {
+        if (layout.lineCount == 0) return
+        val saveCount = canvas.save()
+        try {
+            canvas.translate(offsetX, offsetY)
+            for (range in ranges) {
+                val firstLine = layout.getLineForOffset(range.start.coerceIn(0, layout.text.length))
+                val lastOffset = (range.end - 1).coerceAtLeast(range.start).coerceIn(0, layout.text.length)
+                val lastLine = layout.getLineForOffset(lastOffset)
+                for (line in firstLine..lastLine) {
+                    val lineStart = maxOf(range.start, layout.getLineStart(line))
+                    val lineEnd = minOf(range.end, layout.getLineEnd(line))
+                    if (lineEnd <= lineStart) continue
+                    val selectionPath = android.graphics.Path()
+                    layout.getSelectionPath(lineStart, lineEnd, selectionPath)
+                    val bounds = RectF()
+                    selectionPath.computeBounds(bounds, true)
+                    if (bounds.isEmpty) continue
+                    drawCapsuleRect(
+                        canvas,
+                        RectF(
+                            bounds.left,
+                            layout.getLineTop(line).toFloat(),
+                            bounds.right,
+                            layout.getLineBottom(line).toFloat()
+                        ),
+                        range,
+                        paint
+                    )
+                }
+            }
+        } finally {
+            canvas.restoreToCount(saveCount)
+        }
+    }
+
+    private fun capsulePaint(view: View): Paint {
+        val source = (view as? TextView)?.paint ?: KavaReflector.readField(view, "h") as? Paint
+        return Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = source?.textSize ?: (14f * view.resources.displayMetrics.scaledDensity)
+            typeface = source?.typeface
+        }
+    }
+
+    private fun drawCapsuleRect(canvas: Canvas, source: RectF, range: CapsuleRange, paint: Paint) {
+        val horizontalPadding = (paint.textSize * 0.34f + range.density * 1.5f + 0.5f)
+            .coerceAtLeast(1f)
+        val verticalInset = range.density * 0.5f
+        val rect = RectF(
+            source.left - horizontalPadding,
+            source.top + verticalInset,
+            source.right + horizontalPadding,
+            source.bottom - verticalInset
+        )
+        if (rect.right <= rect.left || rect.bottom <= rect.top) return
+        paint.style = Paint.Style.FILL
+        paint.shader = null
+        paint.color = range.color
+        canvas.drawRoundRect(rect, rect.height() / 2f, rect.height() / 2f, paint)
     }
 
     companion object {

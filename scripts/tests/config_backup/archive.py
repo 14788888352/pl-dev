@@ -31,7 +31,8 @@ interface SharedPreferences {
  fun registerOnSharedPreferenceChangeListener(listener:OnSharedPreferenceChangeListener){}
  fun interface OnSharedPreferenceChangeListener {fun onSharedPreferenceChanged(prefs:SharedPreferences,key:String?)}
  interface Editor {
- fun clear():Editor
+  fun clear():Editor
+  fun remove(k:String):Editor
  fun putBoolean(k:String,v:Boolean):Editor
  fun putInt(k:String,v:Int):Editor
  fun putLong(k:String,v:Long):Editor
@@ -65,7 +66,8 @@ class FastKV(val name:String):SharedPreferences {
  }}
  override fun edit()=object:SharedPreferences.Editor {
  val next=values.toMutableMap()
- override fun clear()=apply{next.clear()}
+  override fun clear()=apply{next.clear()}
+  override fun remove(k:String)=apply{next.remove(k)}
  override fun putBoolean(k:String,v:Boolean)=apply{next[k]=v}
  override fun putInt(k:String,v:Int)=apply{next[k]=v}
  override fun putLong(k:String,v:Long)=apply{next[k]=v}
@@ -569,7 +571,39 @@ fun main(args:Array<String>){
    check(restored.getString("color",null)=="#112233,#445566,#778899")
   }
  }
- println("PASS profile real-name enabled/off, empty/custom/default prefix, three colors archive round trip; runtime excluded")
+  println("PASS profile real-name enabled/off, empty/custom/default prefix, three colors archive round trip; runtime excluded")
+  // New enhance settings round-trip; legacy and current account baselines never do.
+  val enhance=Context(File(base,"enhance"),"com.enhance")
+  val enhanceOut=Context(File(base,"enhance-out"),"com.enhance.out")
+  val autoMuteName="Hchat_group_auto_mute_config"
+  val autoMuteRuntime="Hchat_group_auto_mute_runtime"
+   Store.preferences(enhance,autoMuteName).edit().putBoolean("enable",true)
+    .putString("account","old-account").putString("baseline_groups",JSONArray().put("old@chatroom").toString())
+    .putString("processed_groups",JSONArray().put("new@chatroom").toString()).putBoolean("baseline_ready",true).commit()
+  Store.runtimePreferences(enhance,autoMuteRuntime).edit().putString("account","runtime-account").commit()
+  val dpiName="Hchat_dpi_override_config"
+  Store.preferences(enhance,dpiName).edit().putBoolean("dpi_override_enable",true).putInt("dpi_override_value",333).commit()
+  val enhanceZip=File(base,"enhance.zip");HchatConfigBackup.exportToUri(enhance,Uri(enhanceZip))
+  java.util.zip.ZipFile(enhanceZip).use { archive ->
+   val prefs=JSONObject(archive.getInputStream(archive.getEntry("config.json")).bufferedReader().readText()).getJSONObject("prefs")
+   check(!prefs.has(autoMuteRuntime))
+   val mute=prefs.getJSONObject(autoMuteName)
+   check(mute.length()==1 && mute.has("enable"))
+   check(prefs.getJSONObject(dpiName).getJSONObject("dpi_override_value").getInt("value")==333)
+  }
+  HchatConfigBackup.importFromUri(enhanceOut,Uri(enhanceZip))
+  check(Store.preferences(enhanceOut,autoMuteName).getBoolean("enable",false))
+  check(Store.preferences(enhanceOut,autoMuteName).all.keys==setOf("enable"))
+  check(Store.preferences(enhanceOut,dpiName).getInt("dpi_override_value",0)==333)
+  check(Store.preferences(enhanceOut,dpiName).getBoolean("dpi_override_enable",false))
+  val oldMute=JSONObject().put("enable",JSONObject().put("type","boolean").put("value",false))
+   .put("account",JSONObject().put("type","string").put("value","foreign-account"))
+   .put("baseline_ready",JSONObject().put("type","boolean").put("value",true))
+  val oldMuteFile=File(base,"old-mute.json").apply{writeText(JSONObject().put("format","HchatConfigBackup").put("version",1).put("prefs",JSONObject().put(autoMuteName,oldMute)).toString())}
+  HchatConfigBackup.importFromUri(enhanceOut,Uri(oldMuteFile))
+  check(Store.preferences(enhanceOut,autoMuteName).all.keys==setOf("enable"))
+  check(!Store.preferences(enhanceOut,autoMuteName).getBoolean("enable",true))
+  println("PASS enhance DPI/custom value and auto-mute settings round trip; current/legacy runtime baseline excluded")
  // Commit failure after resource replacement must restore both preferences and resource.
  val target=File(Store.resourceDirectory(b,"future"),"image.png");target.writeText("before")
  out.edit().putInt("i",99).commit();FastKV.failName="Hchat_brand_new_feature";FastKV.failOnce=true
@@ -592,11 +626,11 @@ fun main(args:Array<String>){
  println("PASS: automatic new/unopened stores; runtime exclusion; all value types; resources; path relocation; legacy JSON; validation; commit rollback; traversal")
 }
 '''}
-with tempfile.TemporaryDirectory() as td:
+with tempfile.TemporaryDirectory(prefix='.tmp-archive-',dir=Path(__file__).resolve().parent) as td:
  p=Path(td)
  for n,s in sources.items():(p/n).write_text(s)
  jar=p/'test.jar'
- production=[repo/'app/src/main/java/t/mma/hooks/items/screenshotforward/ScreenshotForwardSettings.kt',repo/'app/src/main/java/t/mma/hooks/items/mentionextension/MentionSelectionMemory.kt',repo/'app/src/main/java/t/mma/hooks/items/mentionextension/AvatarMentionSettings.kt',repo/'app/src/main/java/t/mma/hooks/items/automerge/AutoMergeSettings.kt',repo/'app/src/main/java/t/mma/preferences/HchatStorage.kt',repo/'app/src/main/java/t/mma/preferences/ConversationGroupingExclusion.kt',repo/'app/src/main/java/t/mma/ui/miuix/HchatConfigBackup.kt']
+ production=[repo/'app/src/main/java/t/mma/hooks/items/screenshotforward/ScreenshotForwardSettings.kt',repo/'app/src/main/java/t/mma/hooks/items/mentionextension/MentionSelectionMemory.kt',repo/'app/src/main/java/t/mma/hooks/items/mentionextension/AvatarMentionSettings.kt',repo/'app/src/main/java/t/mma/hooks/items/automerge/AutoMergeSettings.kt',repo/'app/src/main/java/t/mma/hooks/items/groupautomute/GroupAutoMuteSettings.kt',repo/'app/src/main/java/t/mma/preferences/HchatStorage.kt',repo/'app/src/main/java/t/mma/preferences/ConversationGroupingExclusion.kt',repo/'app/src/main/java/t/mma/ui/miuix/HchatConfigBackup.kt']
  if os.name == 'nt':
   # Android production uses POSIX paths; adapt separators in a temporary JVM copy.
   # Archive validation and transaction code remain otherwise unchanged.

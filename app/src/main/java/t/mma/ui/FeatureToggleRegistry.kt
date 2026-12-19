@@ -4,6 +4,10 @@ import android.content.Context
 import t.mma.hooks.items.conversationgroup.ConversationGroupStore
 import t.mma.hooks.items.conversationanalysis.ConversationAnalysisFeature
 import t.mma.hooks.items.conversationanalysis.ConversationAnalysisSettings
+import t.mma.hooks.items.groupautomute.GroupAutoMuteFeature
+import t.mma.hooks.items.groupautomute.GroupAutoMuteSettings
+import t.mma.hooks.items.dpioverride.DpiOverrideFeature
+import t.mma.hooks.items.dpioverride.DpiOverrideSettings
 
 import t.mma.hooks.items.hchatextra.HchatExtraSettings
 import t.mma.hooks.items.momentsfake.MomentsFakeInteractionSettings
@@ -113,7 +117,17 @@ object FeatureToggleRegistry {
         "zombie_check" to Toggle("Hchat_zombie_check_config", "zombie_check_enable"),
         "auto_redpacket" to Toggle("Hchat_redpacket_config", "hb_auto_enable"),
         "fake_wallet_balance" to Toggle("Hchat_fake_wallet_balance_config", "fake_wallet_balance_enable"),
-        "auto_transfer" to Toggle("Hchat_transfer_config", "transfer_auto_enable")
+        "auto_transfer" to Toggle("Hchat_transfer_config", "transfer_auto_enable"),
+        GroupAutoMuteFeature.ID to Toggle(
+            GroupAutoMuteSettings.PREFS_NAME,
+            GroupAutoMuteSettings.KEY_ENABLE,
+            GroupAutoMuteSettings.DEFAULT_ENABLE
+        ),
+        DpiOverrideFeature.ID to Toggle(
+            DpiOverrideSettings.PREFS_NAME,
+            DpiOverrideSettings.KEY_ENABLE,
+            DpiOverrideSettings.DEFAULT_ENABLE
+        )
     )
 
     fun isEnabled(context: Context, featureId: String): Boolean {
@@ -139,6 +153,7 @@ object FeatureToggleRegistry {
             }
             "conversation_group" -> boolean(context, ConversationGroupStore.PREFS_NAME, ConversationGroupStore.KEY_ENABLE, ConversationGroupStore.DEFAULT_ENABLE)
             ConversationAnalysisFeature.ID -> ConversationAnalysisSettings.isEnabled(context)
+            DpiOverrideFeature.ID -> DpiOverrideSettings.isEnabled(context)
             QuoteAiFeature.ID -> QuoteAiSettings.isEnabled(context)
             ScreenshotForwardFeature.ID -> ScreenshotForwardSettings.isEnabled(context)
             "group_chat_label" -> boolean(context, "Hchat_group_chat_labels", "enabled")

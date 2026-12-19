@@ -281,6 +281,8 @@ import t.mma.hooks.items.grouplabel.QuickGroupChatLabelSettings
 import t.mma.hooks.items.groupnicknamecolor.GroupNicknameColorSettings
 import t.mma.hooks.items.groupnicknamecolor.GroupNicknameColorStore
 import t.mma.hooks.items.grouprename.GroupRenameMonitorFeature
+import t.mma.hooks.items.groupautomute.GroupAutoMuteFeature
+import t.mma.hooks.items.dpioverride.DpiOverrideFeature
 import t.mma.hooks.items.grouprename.GroupRenameReplyTemplate
 import t.mma.hooks.items.grouprename.GroupRenameMonitorSettings
 import t.mma.hooks.items.grouprename.GroupRenameTemplateBinding
@@ -1204,6 +1206,8 @@ internal fun FeatureSettingsPage(
         GroupChatLabelFeature.ID -> GroupChatLabelMiuixPage(context, provider, onBack)
         GroupLeaveMonitorFeature.ID -> GroupLeaveMonitorMiuixPage(context, provider, onBack)
         GroupRenameMonitorFeature.ID -> GroupRenameMonitorMiuixPage(context, provider, onBack)
+        GroupAutoMuteFeature.ID -> GroupAutoMuteMiuixPage(context, provider, onBack)
+        DpiOverrideFeature.ID -> DpiOverrideMiuixPage(context, provider, onBack)
         MomentsAutoLikeFeature.ID -> MomentsAutoLikeMiuixPage(context, provider, onBack)
         MomentsAutoCommentFeature.ID -> MomentsAutoCommentPage(context, provider, onBack)
         MomentsAutoForwardFeature.ID -> MomentsAutoForwardMiuixPage(context, provider, onBack)

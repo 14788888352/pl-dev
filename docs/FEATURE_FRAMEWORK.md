@@ -594,6 +594,11 @@ String avatar = getAvatarUrl("wxid_xxx", true);
 - 原生二级列表入口在 8.0.49 至 8.0.76 均为 `ConvBoxServiceConversationUI`，内部 Fragment 为 `ConvBoxServiceConversationFmUI`；其 `onActivityCreated(Bundle)` 通过 `FragmentActivitySupport#getStringExtra(String)` 读取 `Contact_User`，该方法在 Fragment 尚未被标记为当前 Activity 时会忽略 Activity Intent，因此模块仅对虚拟分组 Fragment 的 `Contact_User` 读取回灌所属 Activity Intent 中的虚拟 wxid。折叠适配器刷新方法内部固定查询 `conversationboxservice`；适配器刷新与四参数查询在 8.0.49 为 `u0#H`/`v4#t`，8.0.58 为 `v0#q`/`a5#s`，8.0.66/8.0.68 为 `s0#r`/`n3#s`，8.0.72 为 `t0#r`/`m4#s`，8.0.74 为 `t0#q`/`m4#s`，8.0.76 为 `t0#p`/`l4#s`。运行时不硬编码混淆名，而是使用 `conversationboxservice` 与适配器 `(Context,String,callback)` 构造特征定位并缓存刷新方法，通过弱引用记录虚拟页面与适配器的对应关系；只有该适配器同步刷新期间，才把四参数查询的父级替换为虚拟 wxid 并将类型参数改为 `0`。虚拟页面刷新后读取原生适配器数量，并精确调用 `BaseConversationFmUI#setMMTitle(String)` 显示为 `分组名 (会话数)`，避免误选同名 `CharSequence` 重载而保留微信固定的“折叠的群聊/折叠的聊天”标题。二级列表点击方法使用 `MicroMsg.ConvBoxServiceConversationFmUI`、`user should not be null. position:%d, size:%d`、`specific_chat_from_scene` 与 `chat_from_scene_for_group_chats` 唯一定位，虚拟子分组由模块拦截，普通会话复用各版本稳定存在的 `BaseConversationUI#startChatting(String,Bundle,boolean)`。退出页调用的 `(String):boolean` 会话已读入口通过 `update conversation failed` 与 `updateUnreadByTalker %s` 定位并缓存，仅拒绝虚拟分组 wxid；折叠页对 `@placeholder_foldgroup` 的进入状态上报也仅在虚拟页面生命周期内短路，`onResume()` 完成后再把页面未读数恢复为当前虚拟分组的聚合值，避免显示真实折叠聊天的全局未读数。
 - 分组二级页的 `不显示该聊天` 与 `删除该聊天` 保留微信原生菜单、确认弹窗和消息删除流程。微信 8.0.72、8.0.74、8.0.76 的隐藏助手只接受微信内置折叠父级，遇到 `wxid_hchat_group_*` 会仅上报错误码 `3800` 而不再删除 `rconversation` 行；模块通过七版共有的 `hidden_conv_parent` 和静态 `(String):void` 签名定位该助手，仅在目标为虚拟分组下的真实会话时改走公共原生会话删除 API。操作不会移除手动分组配置或自动归拢规则，后续新消息重建会话行后仍按原配置重新归拢；普通会话、微信原生折叠会话和虚拟分组入口保持微信原逻辑。
 
+新增增强功能与艾特胶囊修复：
+
+- `加入群聊自动免打扰` 和 `微信 DPI 修改` 均位于 `实用 → 增强`，默认关闭。自动免打扰首次启用只记录已有群；DPI 范围为 120–640，0 跟随系统，不修改系统显示设置。设置统一接入 Miuix 路由、搜索、启用状态和配置归档。
+- 艾特昵称胶囊从 ReplacementSpan 改为 Neat / Android Layout 独立背景绘制，保留原生点击范围与文字度量。本轮以微信 8.0.78/3180 为目标，8.0.80 继续暂停；实现依据与专项回归见 [功能与验证说明](CHAT_CAPSULE_AND_ENHANCE_20261219.md)。
+
 消息自动转发：
 
 - `消息自动转发` 属于增强功能，设置页放在 `增强` 分组，总开关默认关闭。支持创建多条独立规则，每条规则可单独启停、单独控制是否转发自己发送的消息、是否跟随原消息撤回，并选择多个监听会话、多个转发会话和消息类型；“转发自己发送的消息”和“跟随原消息撤回”均默认关闭，旧规则也保持关闭。监听会话支持好友、群聊、公众号和微信 Clawbot，转发目标支持好友、群聊和微信 Clawbot；所有复用通用联系人选择器的名单页也会显示并保存 Clawbot。每条规则可从已选监听群聊中继续多选指定群成员；未选择成员时监听整个会话，选择后只转发精确匹配“群聊 + 发送者”的消息，不影响私聊或该成员在其它群聊中的消息。取消监听群聊时同步清理该群的成员选择。规则列表支持搜索、单条删除、选择多条规则、全选当前搜索结果并确认后批量删除。

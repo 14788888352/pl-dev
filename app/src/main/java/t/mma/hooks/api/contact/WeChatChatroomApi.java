@@ -101,6 +101,49 @@ public final class WeChatChatroomApi {
         return result;
     }
 
+    /**
+     * Reads the complete group-id baseline without loading contact or member details.
+     * An empty list is a successful empty snapshot; null means unavailable, cancelled,
+     * or incomplete. Automation must not treat null as an empty account baseline.
+     */
+    public List<String> getChatroomIdsSnapshot() {
+        if (databaseApi == null || !databaseApi.isAvailable()) return null;
+        try (Cursor cursor = databaseApi.rawQuery(
+                "SELECT username FROM rcontact WHERE username LIKE ? OR username LIKE ?",
+                new String[]{"%@chatroom", "%@im.chatroom"})) {
+            if (cursor == null) {
+                log("读取群ID快照失败: 查询未返回游标");
+                return null;
+            }
+            int usernameIndex = cursor.getColumnIndexOrThrow("username");
+            int expectedCount = cursor.getCount();
+            if (expectedCount < 0) throw new IllegalStateException("群ID快照行数无效");
+            List<String> result = new ArrayList<>();
+            cursor.moveToPosition(-1);
+            while (cursor.moveToNext()) {
+                if (Thread.currentThread().isInterrupted()) {
+                    throw new IllegalStateException("群ID快照读取已取消");
+                }
+                if (cursor.getType(usernameIndex) != Cursor.FIELD_TYPE_STRING) {
+                    throw new IllegalStateException("群ID快照 username 类型不匹配");
+                }
+                String groupId = cursor.getString(usernameIndex);
+                if (groupId == null ||
+                        !(groupId.endsWith("@chatroom") || groupId.endsWith("@im.chatroom"))) {
+                    throw new IllegalStateException("群ID快照包含无效 username");
+                }
+                result.add(groupId);
+            }
+            if (Thread.currentThread().isInterrupted() || result.size() != expectedCount) {
+                throw new IllegalStateException("群ID快照读取未完成");
+            }
+            return result;
+        } catch (Throwable error) {
+            HLog.e("[Hchat:WeChatChatroomApi] 读取群ID快照失败", error);
+            return null;
+        }
+    }
+
     public String getChatroomName(String chatroomId) {
         if (TextUtils.isEmpty(chatroomId)) return "";
         String name = contactApi != null ? contactApi.getDisplayName(chatroomId) : "";

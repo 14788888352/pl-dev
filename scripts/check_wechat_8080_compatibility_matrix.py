@@ -9,10 +9,10 @@ audit = (ROOT / "docs/WECHAT_8080_COMPATIBILITY_AUDIT.md").read_text(encoding="u
 factory = registry.split("fun createDefaultManager()", 1)[1]
 registered = len(re.findall(r"\.register\(", factory))
 rows = [int(value) for value in re.findall(r"^\| (\d+) ", audit, re.MULTILINE)]
-assert registered == 117, f"FeatureRegistry count changed: {registered}; review and update audit"
+assert registered == 119, f"FeatureRegistry count changed: {registered}; review and update audit"
 assert rows == list(range(1, registered + 1)), f"audit rows do not match registry: {rows}"
 
-table = audit.split("## 117 项注册映射", 1)[1].split("## 优先级与限制", 1)[0]
+table = audit.split("## 119 项注册映射", 1)[1].split("## 优先级与限制", 1)[0]
 for row in table.splitlines():
     if not re.match(r"^\| \d+ `", row):
         continue

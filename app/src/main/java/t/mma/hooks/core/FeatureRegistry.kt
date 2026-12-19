@@ -39,6 +39,8 @@ import t.mma.hooks.items.groupleave.GroupLeaveMonitorFeature
 import t.mma.hooks.items.grouplabel.GroupChatLabelFeature
 import t.mma.hooks.items.grouplabel.QuickGroupChatLabelFeature
 import t.mma.hooks.items.grouprename.GroupRenameMonitorFeature
+import t.mma.hooks.items.groupautomute.GroupAutoMuteFeature
+import t.mma.hooks.items.dpioverride.DpiOverrideFeature
 import t.mma.hooks.items.hideavatar.HideChatAvatarFeature
 import t.mma.hooks.items.hidemenu.HideChatMenuFeature
 import t.mma.hooks.items.messagemenuextension.MessageMenuExtensionFeature
@@ -234,5 +236,7 @@ object FeatureRegistry {
             .register(FinderMediaDownloadFeature())
             .register(HchatExtraFeature())
             .register(ScriptPluginFeature())
+            .register(GroupAutoMuteFeature())
+            .register(DpiOverrideFeature())
     }
 }
