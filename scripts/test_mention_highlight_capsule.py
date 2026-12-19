@@ -1,5 +1,6 @@
 """Compile actual mention capsule settings helpers and verify render wiring without Gradle."""
 from pathlib import Path
+import os
 import subprocess
 import tempfile
 
@@ -9,14 +10,22 @@ FEATURE = ROOT / "app/src/main/java/t/mma/hooks/items/mentionhighlight/MentionHi
 PAGE = ROOT / "app/src/main/java/t/mma/ui/miuix/MentionExtensionMiuixPage.kt"
 WORKFLOW = ROOT / ".github/workflows/android-single.yml"
 TOOLCHAIN = ROOT.parent / ".toolchain"
-ANDROID_JAR = TOOLCHAIN / "android-sdk/platforms/android-36/android.jar"
-compiler = next(TOOLCHAIN.glob("**/kotlin-compiler-embeddable-2.4.0.jar"))
-stdlib = next(TOOLCHAIN.glob("**/kotlin-stdlib-2.4.0.jar"))
-reflect = next(TOOLCHAIN.glob("**/kotlin-reflect-1.6.10.jar"))
-annotations = next(TOOLCHAIN.glob("**/annotations-13.0.jar"))
-trove = next(TOOLCHAIN.glob("**/trove4j-*.jar"))
-coroutines = next(TOOLCHAIN.glob("**/kotlinx-coroutines-core-jvm-1.10.2.jar"))
-compiler_cp = ";".join(map(str, (compiler, stdlib, reflect, annotations, trove, coroutines)))
+KOTLIN_LIBS = Path(os.environ.get("KOTLIN_LIB_DIR", ""))
+search_roots = [root for root in (KOTLIN_LIBS, TOOLCHAIN) if str(root) not in ("", ".") and root.exists()]
+ANDROID_JAR = Path(os.environ.get(
+    "ANDROID_JAR", str(TOOLCHAIN / "android-sdk/platforms/android-36/android.jar")
+))
+
+def find_jar(pattern: str) -> Path:
+    return next(path for root in search_roots for path in root.rglob(pattern))
+
+compiler = find_jar("kotlin-compiler-embeddable-*.jar")
+stdlib = find_jar("kotlin-stdlib-[0-9]*.jar")
+reflect = find_jar("kotlin-reflect-*.jar")
+annotations = find_jar("annotations-*.jar")
+trove = find_jar("trove4j-*.jar")
+coroutines = find_jar("kotlinx-coroutines-core-jvm-*.jar")
+compiler_cp = os.pathsep.join(map(str, (compiler, stdlib, reflect, annotations, trove, coroutines)))
 
 feature = FEATURE.read_text(encoding="utf-8")
 page = PAGE.read_text(encoding="utf-8")
@@ -81,7 +90,7 @@ fun main() {
         check=True,
         timeout=90,
     )
-    subprocess.run(["java", "-cp", f"{classes};{stdlib}", "MainKt"], check=True, timeout=15)
+    subprocess.run(["java", "-cp", os.pathsep.join((str(classes), str(stdlib))), "MainKt"], check=True, timeout=15)
 
     capsule_start = feature.index("    private class MentionCapsuleSpan(")
     capsule_end = feature.index("\n    companion object {", capsule_start)
@@ -97,7 +106,7 @@ class CapsuleHarness {
     capsule_classes.mkdir()
     subprocess.run(
         ["java", "-cp", compiler_cp, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
-         "-no-stdlib", "-no-reflect", "-classpath", f"{ANDROID_JAR};{stdlib}",
+         "-no-stdlib", "-no-reflect", "-classpath", os.pathsep.join((str(ANDROID_JAR), str(stdlib))),
          "-d", str(capsule_classes), str(temp / "Capsule.kt")],
         check=True,
         timeout=90,

@@ -69,6 +69,7 @@ jobs:
             org/jetbrains/kotlin/kotlin-daemon-embeddable/2.4.0/kotlin-daemon-embeddable-2.4.0.jar
             org/jetbrains/kotlinx/kotlinx-coroutines-core-jvm/1.8.0/kotlinx-coroutines-core-jvm-1.8.0.jar
             org/jetbrains/annotations/13.0/annotations-13.0.jar
+            org/jetbrains/intellij/deps/trove4j/1.0.20200330/trove4j-1.0.20200330.jar
           )
           for artifact in "${artifacts[@]}"; do
             curl --fail --silent --show-error --location --retry 3 \
