@@ -1,69 +1,25 @@
 #!/bin/sh
-set -e
+set -eu
 
-REPO="ljh520134/Hchat"
-OUT_DIR="dist"
-TAG="${1:-}"
-CHANNEL="${2:-${HCAT_RELEASE_CHANNEL:-}}"
-MAIN_APK_NAME="Hchat-release-signed.apk"
-ALT_APK_NAME="Hchat-alt-entry-release-signed.apk"
+# One signed APK per release. Keep the old "main" alias for latest.
+repo="14788888352/pl-dev"
+apk="Hchat-release-signed.apk"
+case "${1:-}" in
+  ''|main|latest) tag="" ;;
+  v[0-9]*) tag="$1" ;;
+  *) printf '用法: %s [v版本号]\n' "$0" >&2; exit 2 ;;
+esac
+if [ "$#" -gt 1 ]; then
+  printf '用法: %s [v版本号]\n' "$0" >&2
+  exit 2
+fi
 
 cd "$(dirname "$0")/.."
-mkdir -p "$OUT_DIR"
-
-if [ "$TAG" = "main" ] || [ "$TAG" = "alt-entry" ] || [ "$TAG" = "all" ]; then
-  CHANNEL="$TAG"
-  TAG=""
+mkdir -p dist
+if [ -z "$tag" ]; then
+  tag="$(gh release view --repo "$repo" --json tagName --jq .tagName)"
+  test -n "$tag"
 fi
-
-if [ -z "$CHANNEL" ]; then
-  CHANNEL="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || printf 'main')"
-fi
-
-if [ "$CHANNEL" = "all" ]; then
-  APK_NAMES="$MAIN_APK_NAME $ALT_APK_NAME"
-elif [ -n "${HCAT_APK_NAME:-}" ]; then
-  APK_NAME="$HCAT_APK_NAME"
-elif [ "$CHANNEL" = "alt-entry" ]; then
-  APK_NAME="$ALT_APK_NAME"
-else
-  APK_NAME="$MAIN_APK_NAME"
-fi
-if [ -z "${APK_NAMES:-}" ]; then
-  APK_NAMES="$APK_NAME"
-fi
-
-if [ -z "$TAG" ]; then
-  for candidate in $(gh release list --repo "$REPO" --limit 100 --json tagName --jq '.[].tagName'); do
-    case "$candidate" in
-      v*) ;;
-      *) continue ;;
-    esac
-    assets="$(gh release view "$candidate" --repo "$REPO" --json assets --jq '.assets[].name')"
-    found=true
-    for name in $APK_NAMES; do
-      if ! printf '%s\n' "$assets" | grep -Fxq "$name"; then
-        found=false
-        break
-      fi
-    done
-    if [ "$found" = "true" ]; then
-      TAG="$candidate"
-      break
-    fi
-  done
-fi
-
-if [ -z "$TAG" ]; then
-  printf '未找到包含 %s 的发行版\n' "$APK_NAME" >&2
-  exit 1
-fi
-
-for name in $APK_NAMES; do
-  gh release download "$TAG" \
-    --repo "$REPO" \
-    --pattern "$name" \
-    --dir "$OUT_DIR" \
-    --clobber
-  printf '已下载: %s/%s\n来源: %s\n' "$OUT_DIR" "$name" "$TAG"
-done
+gh release download "$tag" --repo "$repo" --pattern "$apk" --dir dist --clobber
+test -s "dist/$apk"
+printf '已下载: dist/%s\n来源: %s %s\n' "$apk" "$repo" "$tag"

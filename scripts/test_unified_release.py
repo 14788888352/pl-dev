@@ -1,0 +1,84 @@
+"""Guard the single main release and the settings shared by both host versions."""
+from pathlib import Path
+import re
+
+ROOT = Path(__file__).resolve().parents[1]
+SRC = ROOT / "app/src/main/java/t/mma"
+WORKFLOWS = ROOT / ".github/workflows"
+APK = "Hchat-release-signed.apk"
+
+
+def read(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def once(text: str, pattern: str) -> str:
+    matches = list(re.finditer(pattern, text, re.MULTILINE))
+    assert len(matches) == 1, f"expected one match for {pattern!r}, got {len(matches)}"
+    return matches[0].group()
+
+
+workflow = read(WORKFLOWS / "android-single.yml")
+once(workflow, r"^  push:\n    branches:\n      - main\n(?=  workflow_dispatch:)")
+once(workflow, r"^  build:\n    if: github\.ref == 'refs/heads/main'$")
+once(workflow, r"^  group: android-single-release\n  cancel-in-progress: false$")
+once(workflow, r":app:assembleRelease\b")
+once(workflow, r'gh release create "\$tag"')
+once(workflow, r'"\$\{apk_path\}#\$\{HCAT_APK_NAME\}"')
+assert re.findall(r'^\s*apk_name="([^"]+)"', workflow, re.MULTILINE) == [APK]
+assert "github.event_name == 'workflow_dispatch' && inputs.notify_telegram" in workflow
+assert 'Hchat-release-mapping-${GITHUB_SHA}.txt.gz' in workflow
+for path in WORKFLOWS.glob("*.y*ml"):
+    if path.name != "android-single.yml":
+        other = read(path)
+        assert "gh release create" not in other, path
+        if re.search(r"^  push:", other, re.MULTILINE):
+            assert ":app:assembleRelease" not in other, path
+
+for suite in (
+    "test_quote_ai_panel", "test_quote_ai_runtime", "test_quote_ai_xiaowei_feature",
+    "test_quote_ai_xiaowei_settings", "test_group_auto_mute", "test_dpi_override",
+    "test_mention_highlight_capsule", "tests/config_backup/archive",
+    "check_wechat_8080_compatibility_matrix", "test_unified_release",
+):
+    script = f"scripts/{suite}.py"
+    assert (ROOT / script).is_file(), script
+    once(workflow, rf"^ +python3 {re.escape(script)}$")
+
+download = read(ROOT / "scripts/download_release_apk.sh")
+assert 'repo="14788888352/pl-dev"' in download and f'apk="{APK}"' in download
+once(download, r'gh release download "\$tag" --repo "\$repo" --pattern "\$apk"')
+assert "alt-entry" not in workflow + download and "release/6.1.9" not in workflow + download
+print("PASS single main build, release, download and required regression steps")
+
+registry = read(SRC / "hooks/core/FeatureRegistry.kt")
+for feature in (
+    "DpiOverride", "GroupAutoMute", "QuoteAi", "MentionHighlight", "GroupBar",
+    "MessageMenuAggregate", "ChatInputMenu", "ConversationListBeauty", "GlobalPriorityPin",
+    "SendCardVoice", "HchatExtra", "FinderMediaDownload", "ScriptPlugin",
+):
+    once(registry, rf"\.register\((?:\w+\.)*{feature}Feature\(\)\)")
+
+extra = read(SRC / "hooks/items/hchatextra/HchatExtraFeature.kt")
+for provider in ("MessageDetails", "GroupMemberHistory", "RedPacketDetails", "SkipWebRisk"):
+    once(extra, rf"registerSettingsProvider\({provider}SettingsProvider\(\)\)")
+
+search = read(SRC / "ui/miuix/MiuixSettingsPagePart02.kt")
+routes = read(SRC / "ui/miuix/MiuixSettingsPagePart03.kt")
+for feature, page, terms in (
+    ("DpiOverrideFeature", "DpiOverride", ("微信 DPI 修改", "显示密度")),
+    ("GroupAutoMuteFeature", "GroupAutoMute", ("入群免打扰",)),
+    ("QuoteAiFeature", "QuoteAi", ("小微接管", "问小微", "回填回答")),
+    ("MentionExtensionSettingsProvider", "MentionExtension", ("昵称胶囊", "艾特高亮")),
+):
+    once(routes, rf"\b{feature}\.ID -> {page}MiuixPage\(context, provider, onBack\)")
+    assert (SRC / f"ui/miuix/{page}MiuixPage.kt").is_file(), page
+    keywords = once(search, rf"\b{feature}\.ID -> listOf\([^)]*\)")
+    assert all(f'"{term}"' in keywords for term in terms), keywords
+
+toggles = read(SRC / "ui/FeatureToggleRegistry.kt")
+for name in ("GroupAutoMute", "DpiOverride"):
+    once(toggles, rf"{name}Feature\.ID to Toggle\({name}Settings\.PREFS_NAME, {name}Settings\.KEY_ENABLE,")
+for name in ("QuoteAi", "DpiOverride"):
+    once(toggles, rf"{name}Feature\.ID -> {name}Settings\.isEnabled\(context\)")
+print("PASS unified feature registration, settings pages, search and toggles")

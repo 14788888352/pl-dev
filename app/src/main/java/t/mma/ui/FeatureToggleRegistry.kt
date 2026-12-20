@@ -6,6 +6,8 @@ import t.mma.hooks.items.conversationanalysis.ConversationAnalysisFeature
 import t.mma.hooks.items.conversationanalysis.ConversationAnalysisSettings
 import t.mma.hooks.items.chattoolbar.ChatToolbarSettings
 import t.mma.hooks.items.conversationlistbeauty.ConversationListBeautySettings
+import t.mma.hooks.items.dpioverride.DpiOverrideFeature
+import t.mma.hooks.items.dpioverride.DpiOverrideSettings
 import t.mma.hooks.items.groupautomute.GroupAutoMuteFeature
 import t.mma.hooks.items.groupautomute.GroupAutoMuteSettings
 import t.mma.hooks.items.globalprioritypin.GlobalPriorityPinSettings
@@ -38,6 +40,7 @@ object FeatureToggleRegistry {
         "conversation_group_bar" to Toggle("Hchat_conversation_group_bar_config", "enable"),
         ConversationListBeautySettings.ID to Toggle(ConversationListBeautySettings.PREFS_NAME, ConversationListBeautySettings.KEY_ENABLE, ConversationListBeautySettings.DEFAULT_ENABLE),
         GroupAutoMuteFeature.ID to Toggle(GroupAutoMuteSettings.PREFS_NAME, GroupAutoMuteSettings.KEY_ENABLE, GroupAutoMuteSettings.DEFAULT_ENABLE),
+        DpiOverrideFeature.ID to Toggle(DpiOverrideSettings.PREFS_NAME, DpiOverrideSettings.KEY_ENABLE, DpiOverrideSettings.DEFAULT_ENABLE),
         MessageMenuAggregateSettings.ID to Toggle(MessageMenuAggregateSettings.PREFS_NAME, MessageMenuAggregateSettings.KEY_ENABLE, MessageMenuAggregateSettings.DEFAULT_ENABLE),
         ChatInputMenuSettings.ID to Toggle(ChatInputMenuSettings.PREFS_NAME, ChatInputMenuSettings.KEY_ENABLE, ChatInputMenuSettings.DEFAULT_ENABLE),
         SendCardVoiceSettings.ID to Toggle(SendCardVoiceSettings.PREFS_NAME, SendCardVoiceSettings.KEY_ENABLE, SendCardVoiceSettings.DEFAULT_ENABLE),
@@ -164,6 +167,7 @@ object FeatureToggleRegistry {
                 ChatToolbarSettings.DEFAULT_ENABLE
             )
             ConversationAnalysisFeature.ID -> ConversationAnalysisSettings.isEnabled(context)
+            DpiOverrideFeature.ID -> DpiOverrideSettings.isEnabled(context)
             QuoteAiFeature.ID -> QuoteAiSettings.isEnabled(context)
             ScreenshotForwardFeature.ID -> ScreenshotForwardSettings.isEnabled(context)
             "group_chat_label" -> boolean(context, "Hchat_group_chat_labels", "enabled")

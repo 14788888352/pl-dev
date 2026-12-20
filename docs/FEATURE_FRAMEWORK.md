@@ -29,13 +29,17 @@
 ## 资料页显示设置
 群成员进群时间与邀请人设置统一位于“界面 → 资料页显示”，独立开关下方按需显示三色渐变编辑；旧群组入口及专用页面已删除。配置兼容、实现及验证边界见 [迁移记录](PROFILE_DISPLAY_SETTINGS_MIGRATION.md)。
 
+## 同一安装包内的增强与宿主适配
+
+微信 DPI 修改、加入群聊自动免打扰与引用问 AI 共用“实用 → 增强”入口。DPI 只调整微信资源，0 跟随系统；群免打扰保留旧版本集合并精确识别 8.0.78/3180 和 8.0.80/3220，只处理启用后加入的群。艾特扩展的昵称胶囊绘制只在 8.0.78/3180 启用，其他版本沿用原文字着色和点击路径。详见 [增强功能与验证范围](CHAT_CAPSULE_AND_ENHANCE_20261219.md) 和 [小微交接](QUOTE_AI_XIAOWEI.md)。
+
 ## 协作与发布规则
 
 ### 本仓库更新默认构建发布（2026-12-13）
 
-`14788888352/pl-dev` 每次更新完成并通过回归后，默认提交、推送并构建发布新版，无需再次确认是否出包；用户当次明确要求仅源码或暂不发布时才例外。当前正式入口为 `.github/workflows/android-single.yml`，推送实际存在的发布分支会触发，手动触发可用于补发此前仅同步的源码。版本由流水线根据现有 Release/tag 与运行号递增，不在业务源码中手填版本。
+`14788888352/pl-dev` 每次更新完成并通过回归后，默认提交并只推送 `main` 一次；用户明确要求仅源码或暂不发布时例外。正式入口 `.github/workflows/android-single.yml` 只接受主线发布，推送后跟踪同一 SHA，不再重复手动触发。历史分支保留作参考，旧文档中的分包和同步要求已废止。
 
-每次发布保留正式签名、R8、资源压缩和 ARM 64/32 ABI，将 APK 与同一提交的 `Hchat-release-mapping-<SHA>.txt.gz` 同时上传 GitHub Release。只有构建、签名/版本校验、Release 资产和 tag/提交对应检查通过，才记为交付完成；失败先检查日志并修复后继续。构建结束后下载正式资产核验 SHA-256、压缩完整性和签名连续性。发布分支以远端实际存在的分支为准，不为出包凭空创建历史频道。
+每次发布保留正式签名、R8、资源压缩和 ARM 64/32 ABI，将唯一的 `Hchat-release-signed.apk` 与同一提交的 `Hchat-release-mapping-<SHA>.txt.gz` 同时上传 GitHub Release。下载后核验版本、SHA-256、签名连续性、压缩完整性、Release 资产及 tag/提交对应关系。失败先检查日志并修复后继续。
 
 推送默认只发布仓库产物；Telegram 通知须用户明确要求，并使用手动构建的 `notify_telegram=true`，默认值为 false。此次发布还将五套方案、缓存、水印 HTTP 与整页交互回归加入正式构建前置检查。长期约定入口见仓库根目录 `AGENTS.md` 与项目协作规则。
 
@@ -52,27 +56,25 @@ APK、正式签名、R8 与自动版本计算保持 6.0.2 规则；基线专项�
 - 本地默认只负责修改代码、文档和配置；除非明确允许，否则一律不在本地执行 Gradle。
 - 明确允许“本地编译”或“编译检查”时，可以执行 `:app:compileReleaseKotlin` / `:app:compileReleaseJavaWithJavac` 这类只编译不出包的任务。
 - 每次代码修改完成后都提交并推送到 GitHub，保持远程仓库同步。
-- 项目维护两个发布频道：`main` 主线和 `alt-entry` 分支。功能、接口、逆向适配、脚本插件、文档和发布流程改动默认必须同步到 `main` 与 `alt-entry`，但 `alt-entry` 保留频道差异：`消息显示时间`、`历史发言记录`、`红包显示详情`、`跳过网页风险` 与 `视频号媒体下载` 是分支专属入口，分别放在聊天、界面、红包转账和杂项分组，不需要同步到 `main`。
-- 普通双分支改动先落到 `main` 并推送，再用 rebase 或 cherry-pick 线性同步到 `alt-entry` 并推送；禁止用默认 merge 生成 `Merge remote-tracking branch ...` 这类提交，保持分支提交列表干净。只有用户明确要求单频道改动，或改动属于上述 `alt-entry` 频道差异时，才只改一个分支。
+- 功能、接口、适配、脚本插件和文档在 `main` 统一维护。消息显示时间、历史发言记录、红包显示详情、跳过网页风险与视频号媒体下载也保留在主线各自的设置分组。
+- 对照历史分支时只取缺失的功能和修复，保留主线已有入口、配置与适配；无需推送第二分支。
 - 只要改动会影响功能行为、对外接口、脚本插件调用方式、UI 入口、文件路径、构建/发布流程或逆向依据，就必须同步更新相关文档、项目内的 `skills/hchat-project/SKILL.md`，以及 Codex 已安装的 `/data/data/com.termux/files/home/.codex/skills/hchat-project/SKILL.md`。
 - 新增脚本插件接口时必须优先对齐 WA 同款调用方式：方法名、参数顺序、参数类型和返回值都按 WA 文档或现有 WA 插件实现；不要额外要求脚本传 `pluginDir`、`context` 等宿主参数。底层暂时拿不到完整返回值时，也要保持 WA 签名，用 `null`、空列表或空字符串等兼容返回兜底。
 - 新增脚本插件接口时必须一个接口一个提交；不要把多个新增接口混在同一个 commit 里，方便逐个验证和回滚。
 - 只要脚本插件接口发生新增、删除、参数变化、返回值变化或行为变化，必须同步更新面向插件作者的 `docs/SCRIPT_PLUGIN_API.md`。
 - 插件 Agent 只能把接口文档、内置开发指南及当前运行时/工具结果明确确认的内容当作事实；能力、可用性或限制没有明确依据时，必须说明未知或需要运行时验证，不得猜测。
 - APK 默认交给 GitHub Actions 构建；明确允许“本地构建”时，才可以按本文档的本地 release 构建命令执行并生成 APK。
-- 本地项目保持 `compileSdk 34` / `targetSdk 34`；GitHub Actions 构建时临时覆盖为 `compileSdk 37` / `targetSdk 37`。
+- 正式构建沿用 `app/build.gradle.kts` 的 `compileSdk 37` / `targetSdk 37`。部分定向回归单独使用 Android 36 的 `android.jar`，不改变 APK 的目标版本。
 - 当前单频道工作流支持推送与手动触发；本仓库更新默认走正式构建发布，提交不能默认带 `[skip ci]`。用户当次明确只要源码时才跳过自动构建。
 - 修改完成并验证后提交推送，跟踪对应提交的构建、Release 与下载产物；补发此前源码时可手动触发，避免同一提交重复启动多次发布。
-- 工作流每次构建都会同时拉取 `main` 和 `alt-entry` 两个分支，使用同一个 `versionName/versionCode` 分别构建主线包和 `alt-entry` 包，然后按当前最高 `v*` tag 创建下一个 Release。版本名三段都按 0-9 进位，`patch` 超过 9 进到 `minor`，`minor` 超过 9 进到 `major`，避免生成 `1.10.x` 这类未归一化版本。Release 标题只显示模块版本号并标记为 GitHub Latest；资产里同时包含 `Hchat-release-signed.apk` 和 `Hchat-alt-entry-release-signed.apk`。APK `versionCode` 使用 GitHub Actions 构建编号。
-- 除了双频道工作流 `.github/workflows/android.yml` 外，还提供单频道工作流 `.github/workflows/android-single.yml`。单频道工作流只拉取当前触发分支并只构建当前频道 APK：`main` 产物是 `Hchat-release-signed.apk`，`alt-entry` 产物是 `Hchat-alt-entry-release-signed.apk`。单频道版本以本地已使用的 `5.5.6 (490)` 和该工作流运行号 `294` 为对齐锚点；计算 `versionName` 时会把 `5.5.6` 与现有 Release/tag 一并取最高版本后递增，`versionCode` 按锚点后的单频道运行次数递增，因此下一次单频道构建为 `5.5.7 (491)`。签名、Release notes 和 Telegram 推送规则保持不变；双频道与无 R8 测试工作流的版本计算不受此锚点影响。
-- 日常安装验证使用 `.github/workflows/android-test.yml` 的“安卓测试构建（无 R8）”。它只构建当前触发分支，临时关闭 release build type 的代码压缩混淆和资源压缩，并跳过 release lint，因此不会执行 R8；测试包仍使用正式证书签名，并使用 GitHub Actions 构建编号作为 `versionCode`。`main` 产物是 `Hchat-test-signed.apk`，`alt-entry` 产物是 `Hchat-alt-entry-test-signed.apk`。测试工作流只上传 Actions Artifact，不创建 tag、GitHub Release 或 Telegram 消息；正式发布仍必须使用保留 R8 的单频道或双频道构建工作流。
-- GitHub Actions 工作流通过 `gradle/actions/setup-gradle` 复用 Gradle 用户目录与 build cache；手动触发的 `main` 和 `alt-entry` 均允许写入缓存，且因仓库现有 wrapper JAR 不在 action 已知哈希清单中而关闭该 action 的重复 wrapper 校验，并以 `--build-cache --parallel` 执行构建；双频道工作流在同一 runner 中并行执行主线和 `alt-entry` 的 assemble，完成后再统一发布。首次运行需要填充缓存，后续运行通常收益更明显。
+- 正式工作流只检出触发提交，校验 `HEAD` 与 `GITHUB_SHA` 一致，只执行一次 `:app:assembleRelease`。仓库级 `android-single-release` 并发组覆盖版本选择到发布全过程。
+- `versionName` 从 `5.5.6`、全仓 Release 和版本 tag 取最高值后递增，patch/minor 超过 9 时向上进位；`versionCode = 491 + GITHUB_RUN_NUMBER`，已取消的运行号不再复用。发布标题仅显示版本号并标记为 Latest。
+- `android-verify.yml` 仅供手动验证，不负责发布。正式构建使用 `gradle/actions/setup-gradle`、`--build-cache --parallel`，保留主线全部回归和签名、双 ABI 验证。
 - Release notes 只列出上一个发行版之后的提交标题列表，不显示模块版本、版本 Code、构建提交、构建编号或提交哈希；模块关于页和脚本变量 `moduleVer` 只显示 `versionName`，不主动拼接 `versionCode`。
 - 首次打开模块设置页必须弹出使用协议与免责声明，确认按钮显示 30 秒倒计时，倒计时结束且用户输入“我同意”后才写入同意状态；取消只关闭配置页，不写入同意状态，下次打开仍需弹出协议。未同意前普通功能不安装，只保留设置入口，避免用户绕过协议直接启用模块。协议状态必须同步提交并立即回读；如果用户在微信进程存活期间从外部删除 FastKV 配置文件，确认时要关闭旧映射、重建配置实例后再写入，不能只更新已脱离磁盘文件的内存实例。协议内容变更需要提升 `TermsGate.TERMS_VERSION`，让旧用户重新确认。
 - 设置页关于区域除版本、宿主、作者外，还应在其后显示“配置”分组，提供模块配置导入/导出；再显示“群组”分组，包含可点击跳转的 Telegram Channel `Hchat_ci` 和 Telegram Group `Hchat_Group`；并显示“致谢”分组，只列出实际依赖或明确参考的项目：KavaRef、DexKit、FastKV、WeChat Pad、LSPosed、Miuix、BeanShell-Android、Silk Codec。
-- Release notes 在工作流准备构建配置阶段只生成一次，必须先 fetch 全部 `v*` tag，再按当前构建分支 `HEAD` 可达的最近版本 tag 计算 `tag..HEAD`，写入 `HCAT_CHANGE_LOG`。版本号递增可以继续使用全仓库最高版本 tag，但更新说明不能用不可达的其它频道 tag 做范围，否则单频道/双频道交替构建时会把历史提交全列出来。Release 发布和 Telegram 推送共用同一份内容，避免 Release 创建后重新查询 tag 导致更新说明为空。
-- GitHub Actions 构建成功后，用 `scripts/download_release_apk.sh` 将当前 Latest Release 的 APK 下载到本地 `dist/` 目录。主线产物文件名是 `Hchat-release-signed.apk`，`alt-entry` 产物文件名是 `Hchat-alt-entry-release-signed.apk`，避免两个频道下载时互相覆盖。
-- 仓库配置 `TG_BOT_TOKEN`、`TG_CHAT_ID` 两个 Actions Secret 后，工作流会在发布成功后向该 Telegram 私聊推送一组文件消息：第一个 APK 的 caption 仅展示版本号和更新说明，组内同时附带主线包与 `alt-entry` 包；不发送失败通知。由于 Telegram `caption` 最长 `1024` 字符，更新说明超长时会自动截断。
+- Release notes 在准备构建配置阶段生成一次。获取全部 `v*` tag 后，只按 `HEAD` 可达的最近版本计算 `tag..HEAD` 并写入 `HCAT_CHANGE_LOG`；不可达的历史标签只参与版本递增，不用作变更范围。
+- 构建成功后用 `scripts/download_release_apk.sh` 下载并核验唯一的正式安装包。只有用户明确要求并选择手动通知时才发送同一个 APK，说明限 1024 字符。
 - 不要把 keystore、`local.properties`、构建缓存、APK 产物或临时文件提交到仓库。
 - 启动期不要并发创建或查询共享 `DexKitBridge`，也不要使用 `DexKitBridge.create(classLoader, true)` 初始化微信 ClassLoader；当前通过 `DexInstallScheduler.runDexKitTask(...)` 统一串行执行 bridge 创建、DexKit 查询及关联 Hook 安装，解析出的 Method/Class 再用运行时 ClassLoader 实例化，避免 DexKit native 与 Hook JNI 并发进入 ART 状态切换。
 - 普通功能不要为了等 DexKit 全量解析而阻塞微信启动。`DexInstallScheduler` 把 DexKit 可用拆成三段：`Stage.EARLY` 表示共享 `DexKitBridge` 已创建后即可排队，只给必须抢在微信 UI 构建前安装且确认适合调度器的 Hook 使用；`Stage.BRIDGE` 表示共享 `DexKitBridge` 与运行时 ClassLoader 已可用，单功能 DexKit 定位可以立即排队重建缓存；`Stage.WARMUP` 表示 `DexFinder.resolveAll()` 公共预热已完成，并会发布 sticky `Events.DexReady`。依赖自身字符串/方法定位的普通功能默认用 `BRIDGE`，依赖公共 `DexFinder` 全量字段或 `WeChatApis` 观察器完整可用的功能必须显式用 `WARMUP`。
@@ -86,9 +88,6 @@ APK、正式签名、R8 与自动版本计算保持 6.0.2 规则；基线专项�
 ```sh
 # main
 /data/data/com.termux/files/home/Hchat
-
-# alt-entry
-/data/data/com.termux/files/home/Hchat-alt-entry
 ```
 
 常用命令路径（Termux 环境）：
@@ -142,17 +141,15 @@ git status --short
 git diff --check
 git add path/to/file
 git commit -m "中文提交信息"
-git push
+git push origin HEAD:main
 ```
 
 GitHub Actions：
 
 ```sh
-gh workflow list --repo ljh520134/Hchat
-gh workflow run 295394193 --repo ljh520134/Hchat --ref main
-gh run list --repo ljh520134/Hchat --workflow 295394193 --limit 1
-gh run view <run_id> --repo ljh520134/Hchat --json status,conclusion,url,headSha
-gh run watch <run_id> --repo ljh520134/Hchat --exit-status
+gh run list --repo 14788888352/pl-dev --workflow android-single.yml --commit "$(git rev-parse HEAD)"
+gh run view <run_id> --repo 14788888352/pl-dev --json status,conclusion,url,headSha
+gh run watch <run_id> --repo 14788888352/pl-dev --exit-status
 ```
 
 下载 APK：
@@ -160,19 +157,13 @@ gh run watch <run_id> --repo ljh520134/Hchat --exit-status
 ```sh
 sh scripts/download_release_apk.sh
 sh scripts/download_release_apk.sh <tag>
-sh scripts/download_release_apk.sh <tag> alt-entry
-sh scripts/download_release_apk.sh all
-sh scripts/download_release_apk.sh <tag> all
 ```
 
-下载后的目标路径按频道区分：
+不传 tag 下载 Latest，验收指定版本时传入该构建的 tag，输出固定为：
 
 ```text
 dist/Hchat-release-signed.apk
-dist/Hchat-alt-entry-release-signed.apk
 ```
-
-下载脚本默认按当前 Git 分支选择文件名，也可以用第二个参数显式指定 `main` 或 `alt-entry`；传 `all` 时会一次下载同一发行版里的主线和 `alt-entry` 两个 APK。不传 tag 时会查找最新 `v*` Release，并在同一个发行版资产里下载对应 APK。如果使用 `gh run download`，GitHub CLI 会按 artifact 名额外创建子目录；整理产物时也必须保留对应频道文件名，不要让最终 APK 留在 `dist/Hchat-release/` 这类子目录里。
 
 本地编译与构建：
 
@@ -188,9 +179,6 @@ dist/Hchat-alt-entry-release-signed.apk
 ```sh
 cd /data/data/com.termux/files/home/Hchat
 sh ./gradlew :app:compileReleaseKotlin :app:compileReleaseJavaWithJavac
-
-cd /data/data/com.termux/files/home/Hchat-alt-entry
-sh ./gradlew :app:compileReleaseKotlin :app:compileReleaseJavaWithJavac
 ```
 
 本地 release 构建命令仅在用户明确允许“本地构建”时使用：
@@ -199,11 +187,6 @@ sh ./gradlew :app:compileReleaseKotlin :app:compileReleaseJavaWithJavac
 cd /data/data/com.termux/files/home/Hchat
 git checkout main
 git pull --ff-only origin main
-sh ./gradlew :app:assembleRelease --no-daemon --no-watch-fs -x lintVitalAnalyzeRelease
-
-cd /data/data/com.termux/files/home/Hchat-alt-entry
-git checkout alt-entry
-git pull --ff-only origin alt-entry
 sh ./gradlew :app:assembleRelease --no-daemon --no-watch-fs -x lintVitalAnalyzeRelease
 ```
 
@@ -1032,7 +1015,7 @@ Agent 生成请求使用 OpenAI 兼容的 SSE 流式响应，聊天页会实时�
 为什么有本地兼容层：
 
 - 官方 `kavaref-android:1.1.0` 要求 `compileSdk 37`。
-- 本地项目使用 `compileSdk 34` / `targetSdk 34` 和 AGP `9.0.1`，GitHub Actions 构建时临时覆盖为 `compileSdk 37` / `targetSdk 37`。
+- 项目现已统一使用 `compileSdk 37` / `targetSdk 37`，工作流不再临时改写 SDK 版本。
 - 为了保持 release 构建稳定，项目在 `h/Hchat/compat/kavaref/**` 提供 `kavaref-core` 需要的少量 platform/runtime 类。
 - 不要修改这些文件里的 `package com.highcapable.kavaref...`。目录是为了项目结构好看，包名是 KavaRef 的运行时约定。
 
@@ -1391,12 +1374,6 @@ sh ./gradlew :app:assembleRelease -x :app:checkReleaseAarMetadata \
 
 ```text
 dist/Hchat-release-signed.apk
-```
-
-如果构建环境设置了 `HCAT_APK_NAME=Hchat-alt-entry-release-signed.apk`，输出会改为：
-
-```text
-dist/Hchat-alt-entry-release-signed.apk
 ```
 
 构建后验证 APK 文件、SHA-256 和签名：
@@ -2066,8 +2043,7 @@ NativeLibraryLoader 只记录同一模块 ClassLoader 下已经成功加载的�
 自动缓存、首页侧边栏入口及悬浮底栏透明度的行为、保存路径和逆向验证范围见 [AUTO_CACHE.md](AUTO_CACHE.md)。
 
 ## 单频道产物发布顺序与配额处理
-单频道工作流先将签名 APK 和以提交 SHA 命名的 mapping 文本上传至 GitHub Release，再执行可选的 Actions Artifact 备份。两个 upload-artifact 步骤均设置 continue-on-error，配额满或上传失败不阻断 Release 和后续现有步骤；Release 创建失败仍判作失败。发布前检查 APK 非空并复制真实 mapping，Release tag 精确指向本次 github.sha，避免构建期间分支前进导致产物与 tag 不一致。
-Release 附件中的 APK 保持 Hchat-release-signed.apk / Hchat-alt-entry-release-signed.apk 原命名，mapping 为 Hchat-release-mapping-<提交SHA>.txt。用户可直接进入仓库 Releases 的 Assets 下载，不依赖 Actions Artifact 存储配额。此变更不改变签名、版本生成或既有 Telegram 配置。
+正式工作流先将 `Hchat-release-signed.apk` 和压缩映射 `Hchat-release-mapping-<提交SHA>.txt.gz` 上传至 GitHub Release，校验 tag 对应本次 `github.sha`，再执行可选的 Actions Artifact 备份。两个备份步骤均设置 `continue-on-error`，配额已满不影响直接从 Release 下载；Release 创建失败仍判作失败。
 
 ## 沉浸式背景滚动热路径优化
 实机反馈开启背景后列表滑动卡顿；运行日志持续出现 touch-down/pull-start/pull-release/pull-next-frame/pull-settled 的 WXCOVER 反射诊断。移除仅用于此诊断的 LauncherUI.dispatchTouchEvent Hook，窗口覆盖/层级诊断默认关闭；原生渐变绘制抑制、任务栏保护和背景恢复保持运行。WXPROBE 在反射和收集节点前退出，保留该 Hook 后置回调中的业务保护。

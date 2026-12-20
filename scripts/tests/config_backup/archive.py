@@ -572,6 +572,46 @@ fun main(args:Array<String>){
   }
  }
  println("PASS profile real-name enabled/off, empty/custom/default prefix, three colors archive round trip; runtime excluded")
+ // Import settings, never account baselines from either archive generation.
+ val enhance=Context(File(base,"enhance"),"com.enhance")
+ val enhanceOut=Context(File(base,"enhance-out"),"com.enhance.out")
+ val autoMuteName="Hchat_group_auto_mute_config"
+ val autoMuteRuntime="Hchat_group_auto_mute_runtime"
+ Store.preferences(enhance,autoMuteName).edit().putBoolean("enable",true)
+  .putString("account","old-account").putString("baseline_groups",JSONArray().put("old@chatroom").toString())
+  .putString("processed_groups",JSONArray().put("new@chatroom").toString()).putBoolean("baseline_ready",true).commit()
+ Store.runtimePreferences(enhance,autoMuteRuntime).edit().putString("account","runtime-account").commit()
+ Store.runtimePreferences(enhanceOut,autoMuteRuntime).edit().putString("account","local-account").commit()
+ val dpiName="Hchat_dpi_override_config"
+ Store.preferences(enhance,dpiName).edit().putBoolean("dpi_override_enable",true).putInt("dpi_override_value",333).commit()
+ val highlightName="Hchat_mention_highlight_config"
+ Store.preferences(enhance,highlightName).edit().putString("mention_highlight_capsule_color","#80112233").commit()
+ val enhanceZip=File(base,"enhance.zip");HchatConfigBackup.exportToUri(enhance,Uri(enhanceZip))
+ java.util.zip.ZipFile(enhanceZip).use { archive ->
+  val prefs=JSONObject(archive.getInputStream(archive.getEntry("config.json")).bufferedReader().readText()).getJSONObject("prefs")
+  check(!prefs.has(autoMuteRuntime))
+  val mute=prefs.getJSONObject(autoMuteName)
+  check(mute.length()==1 && mute.has("enable"))
+  check(prefs.getJSONObject(dpiName).getJSONObject("dpi_override_value").getInt("value")==333)
+ }
+ HchatConfigBackup.importFromUri(enhanceOut,Uri(enhanceZip))
+ check(Store.preferences(enhanceOut,autoMuteName).getBoolean("enable",false))
+ check(Store.preferences(enhanceOut,autoMuteName).all.keys==setOf("enable"))
+ check(Store.preferences(enhanceOut,dpiName).getInt("dpi_override_value",0)==333)
+ check(Store.preferences(enhanceOut,dpiName).getBoolean("dpi_override_enable",false))
+ check(Store.preferences(enhanceOut,highlightName).getString("mention_highlight_capsule_color",null)=="#80112233")
+ val oldMute=JSONObject().put("enable",JSONObject().put("type","boolean").put("value",false))
+  .put("account",JSONObject().put("type","string").put("value","foreign-account"))
+  .put("baseline_ready",JSONObject().put("type","boolean").put("value",true))
+ for (key in listOf("baseline_groups","processed_groups")) {
+  oldMute.put(key,JSONObject().put("type","string").put("value","foreign-groups"))
+ }
+ val oldMuteFile=File(base,"old-mute.json").apply{writeText(JSONObject().put("format","HchatConfigBackup").put("version",1).put("prefs",JSONObject().put(autoMuteName,oldMute)).toString())}
+ HchatConfigBackup.importFromUri(enhanceOut,Uri(oldMuteFile))
+ check(Store.preferences(enhanceOut,autoMuteName).all.keys==setOf("enable"))
+ check(!Store.preferences(enhanceOut,autoMuteName).getBoolean("enable",true))
+ check(Store.runtimePreferences(enhanceOut,autoMuteRuntime).getString("account",null)=="local-account")
+ println("PASS DPI, mention capsule and auto-mute config round trip; current/legacy runtime excluded, local account unchanged")
  // Commit failure after resource replacement must restore both preferences and resource.
  val target=File(Store.resourceDirectory(b,"future"),"image.png");target.writeText("before")
  out.edit().putInt("i",99).commit();FastKV.failName="Hchat_brand_new_feature";FastKV.failOnce=true

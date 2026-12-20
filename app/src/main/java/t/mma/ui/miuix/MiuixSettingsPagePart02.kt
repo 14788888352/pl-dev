@@ -241,6 +241,7 @@ import t.mma.hooks.items.conversationgroup.ConversationGroupRuntime
 import t.mma.hooks.items.conversationgroup.ConversationGroupStore
 import t.mma.hooks.items.conversationlistbeauty.ConversationListBeautySettings
 import t.mma.hooks.items.groupautomute.GroupAutoMuteFeature
+import t.mma.hooks.items.dpioverride.DpiOverrideFeature
 import t.mma.hooks.items.globalprioritypin.GlobalPriorityPinSettings
 import t.mma.hooks.items.messagemenuaggregate.MessageMenuAggregateSettings
 import t.mma.hooks.items.chatinputmenu.ChatInputMenuSettings
@@ -1992,6 +1993,7 @@ internal fun featureSubSearchTerms(featureId: String): List<String> {
         "conversation_group_bar" -> listOf("分组横栏", "顶部聊天分组", "标准分组", "悬浮分组", "管理分组")
         ConversationListBeautySettings.ID -> listOf("会话列表美化", "对话列表美化", "聊天列表美化", "岛式布局", "未读突出", "未读高亮", "会话分隔线", "分隔线")
         GroupAutoMuteFeature.ID -> listOf("加入群聊自动免打扰", "群聊自动免打扰", "入群免打扰", "群聊勿扰", "新群免打扰", "自动设置免打扰", "自动勿扰")
+        DpiOverrideFeature.ID -> listOf("微信 DPI 修改", "DPI", "显示密度", "屏幕密度", "densityDpi", "缩放", "字体大小")
         GlobalPriorityPinSettings.ID -> listOf("全局会话置顶", "超级对话置顶", "全局优先级", "超级置顶", "优先级置顶", "会话优先级", "置顶排序", "跨分组置顶", "会话顺序")
         MessageMenuAggregateSettings.ID -> listOf("消息长按菜单聚合", "消息长按菜单项合并展示", "长按菜单合并", "菜单项合并", "操作收纳", "长按消息", "Hchat操作", "菜单子菜单", "消息菜单整理")
         ChatInputMenuSettings.ID -> listOf("输入栏长按菜单", "聊天输入栏菜单", "加号菜单", "发送按钮菜单", "卡片消息", "长按发送按钮", "长按加号", "发送名片", "发送语音文件")
@@ -2044,6 +2046,7 @@ internal fun featureSubSearchTerms(featureId: String): List<String> {
         GroupMemberHistorySettingsProvider.FEATURE_ID -> listOf("历史发言记录", "群成员历史发言", "群成员资料")
         AtAllNotificationBlockFeature.ID -> listOf("屏蔽艾特所有人", "屏蔽@所有人", "艾特全体", "通知拦截")
         QuoteAiFeature.ID -> listOf(
+            "小微接管", "问小微", "复制问题", "回填回答",
             "引用问AI", "引用问 AI", "引用消息", "#豆包", "#豆饱", "聊天触发关键词", "图片触发关键词", "触发关键词", "问题", "改图要求", "生图", "图片编辑", "识图",
             "API站点", "API密钥", "聊天协议", "聊天模型", "图片协议", "图片模型", "系统提示词", "请求超时",
             "OpenAI", "Responses", "Anthropic", "Gemini"
@@ -2124,7 +2127,7 @@ internal fun featureSubSearchTerms(featureId: String): List<String> {
         RemoveMomentsAdsFeature.ID -> listOf("去除朋友圈广告", "朋友圈广告", "广告屏蔽")
         MessageBubbleFeature.ID -> listOf("消息气泡", "聊天气泡", "自定义气泡", "左侧气泡", "右侧气泡", "红包气泡", "转账气泡", "系统消息气泡", "浅色模式", "深色模式", "NinePatch", "九宫格")
         MessageTextColorFeature.ID -> listOf("消息文本颜色", "文字颜色", "聊天气泡文字", "取色器", "浅色模式", "深色模式")
-        t.mma.hooks.items.mentionextension.MentionExtensionSettingsProvider.ID -> listOf("艾特扩展", "艾特全体", "触发指令", "隐藏艾特", "文本隐藏艾特", "文本艾特", "互斥", "表情艾特", "艾特高亮", "艾特提醒", "头像提醒", "头像位置", "红色提醒", "艾特", "@我", "@所有人", "点击资料页", "群聊艾特", "高亮颜色")
+        t.mma.hooks.items.mentionextension.MentionExtensionSettingsProvider.ID -> listOf("艾特扩展", "艾特全体", "触发指令", "隐藏艾特", "文本隐藏艾特", "文本艾特", "互斥", "表情艾特", "艾特高亮", "昵称胶囊", "胶囊背景", "背景透明度", "艾特提醒", "头像提醒", "头像位置", "红色提醒", "艾特", "@我", "@所有人", "点击资料页", "群聊艾特", "高亮颜色")
         HomeTextColorFeature.ID -> listOf("首页文字颜色", "标题颜色", "副标题颜色", "渐变文字", "微信首页", "通讯录", "发现", "我")
         SpecialMessageFeature.ID -> listOf("特殊消息", "安全消息", "文本", "链接", "表情", "生效名单")
         ChatTimeStyleFeature.ID -> listOf("会话时间样式", "聊天时间", "微信时间", "自定义时间", "隐藏时间", "时间格式")

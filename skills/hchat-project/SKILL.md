@@ -1,24 +1,18 @@
 ---
 name: hchat-project
-description: Hchat 项目协作硬规则、分支同步、逆向验证、DexKit 缓存和构建约定。
+description: Hchat 项目协作硬规则、主线单包发布、逆向验证、DexKit 缓存和构建约定。
 ---
 
 # Hchat 项目协作 Skill
 
 ## 适用范围
 
-用于 `/data/data/com.termux/files/home/Hchat` 项目开发，以及 `alt-entry` 分支同步。
+用于 `14788888352/pl-dev` 的 Hchat 开发和 `main` 正式发布。
 
 工作目录：
 
 ```sh
 cd /data/data/com.termux/files/home/Hchat
-```
-
-`alt-entry` 分支：
-
-```sh
-cd /data/data/com.termux/files/home/Hchat-alt-entry
 ```
 
 ## 必读
@@ -42,7 +36,7 @@ cd /data/data/com.termux/files/home/Hchat-alt-entry
 - 不要回退用户已有改动；只提交本次任务相关文件。
 - 除非用户明确允许，否则不要在本地执行 Gradle。
 - 只有用户明确允许“本地编译”或“本地构建”时才运行 Gradle；本地构建默认跳过 AAR metadata 检测并使用低内存参数。
-- 本地项目保持 `compileSdk 34` / `targetSdk 34`；GitHub Actions 构建时临时覆盖为 `compileSdk 37` / `targetSdk 37`。
+- APK 构建沿用 `app/build.gradle.kts` 的 `compileSdk 37` / `targetSdk 37`，与定向回归使用的 Android 36 SDK 区分。
 - APK native ABI 只维护 ARM 64/32：`arm64-v8a` 与 `armeabi-v7a`。新增或替换 native 库必须同时覆盖这两套 ABI，不能只放 64 位库。
 - 不要提交 keystore、`local.properties`、构建缓存、APK 产物、临时文件，或只服务本地构建的 Gradle 兜底配置。
 - 影响功能行为、对外接口、脚本接口、UI 入口、文件路径、构建发布流程或逆向依据的改动，只同步更新对应文档；只有长期项目规则本身发生变化时，才更新仓库内和已安装的 skill。
@@ -55,11 +49,8 @@ cd /data/data/com.termux/files/home/Hchat-alt-entry
 
 ## 分支规则
 
-- 项目长期维护 `main` 和 `alt-entry` 两个分支。
-- 功能、接口、文档、构建流程默认同步到两个分支。
-- `alt-entry` 保留频道差异：`消息显示时间`、`历史发言记录`、`红包显示详情`、`跳过网页风险` 与 `视频号媒体下载` 是分支专属入口，分别放在聊天、界面、红包转账和杂项分组；不能恢复为统一的“实用功能集合”，也不需要同步到 `main`。
-- 普通双分支改动先推 `main`，再用 `rebase` 或 `cherry-pick` 线性同步到 `alt-entry`；禁止默认 merge。
-- 只有用户明确说明“只改主线”或“只改 alt-entry”，或改动属于上述 `alt-entry` 频道差异时，才允许单分支改动。
+- `main` 是唯一正式发布分支。功能、接口、文档和构建流程集中维护；每轮更新只推送 `main` 一次，不另推历史分支、不重复触发同一提交。
+- 宿主差异在同一 APK 内按功能和具体构建号判断。合入历史修复时保留主线入口和已有适配；历史分支和标签只作为比对依据，不覆盖或删除。
 
 ## 逆向与验证
 
@@ -148,10 +139,8 @@ test -f "$WECHAT_APK" && ls -lh "$WECHAT_APK"
 - 发布必须保留 R8 和 ARM 双 ABI，打包上传正式 APK 及同一构建提交的压缩映射包，并核验 Release、tag、APK 版本、签名与产物 SHA-256；不能把只提交源码当作完成发布。
 - 默认 APK 走 GitHub Actions 构建，本地 Gradle 仍须用户明确要求本地编译或本地构建。
 - Telegram 等外部消息只在用户明确要求时发送；正式构建默认只发布仓库产物。
-- 主线与 `alt-entry` 产物文件名固定为 `Hchat-release-signed.apk` 和 `Hchat-alt-entry-release-signed.apk`。
-- GitHub Actions 使用 `gradle/actions/setup-gradle`、Gradle build cache 和并行任务；两个受信任分支均允许写缓存，setup action 不校验仓库现有 wrapper JAR；双频道工作流并行构建两个工作区后统一发布，不要恢复为串行构建或关闭缓存。
-- 日常安装验证可使用 `.github/workflows/android-test.yml` 构建当前频道的无 R8 测试包；该工作流临时关闭 minify 和资源压缩、跳过 release lint，只上传 Actions Artifact，不得创建 tag、Release 或 Telegram 消息。正式发布仍使用保留 R8 的单频道或双频道工作流。
-- 双频道正式工作流与无 R8 测试工作流直接使用各自的 GitHub Actions 构建编号作为 `versionCode`；单频道正式工作流按文档记录的本地版本与历史运行号锚点换算，保持后续单频道版本连续递增。
+- `.github/workflows/android-single.yml` 只在 `main` 发布，每个 Release 仅含一个 `Hchat-release-signed.apk` 和同一提交的压缩映射。推送后跟踪对应 SHA 的运行，不再手工补触发。`android-verify.yml` 仅作手动验证。
+- 保留 `gradle/actions/setup-gradle`、构建缓存、并行任务及仓库级发布并发组。正式 `versionCode` 按 `491 + GITHUB_RUN_NUMBER` 递增，版本名取全仓正式版本与标签的最高值进位，更新说明只取当前提交可达的最近版本以来的变更。
 - GitHub Actions 生成 `versionName` 时三段都按 0-9 进位，`minor` 超过 9 必须进到 `major`，不要生成 `1.10.x` 这类未归一化版本。
 - 常用命令：
 
@@ -160,18 +149,15 @@ git status --short
 git diff --check
 git add <file>
 git commit -m "中文提交信息"
-git push
-gh workflow run 295394193 --repo ljh520134/Hchat --ref main
+git push origin HEAD:main
+gh run list --repo 14788888352/pl-dev --workflow android-single.yml --commit "$(git rev-parse HEAD)"
 sh scripts/download_release_apk.sh
 ```
 
-- 本地编译检查：
+- 仅在用户明确要求时进行本地编译检查：
 
 ```sh
 cd /data/data/com.termux/files/home/Hchat
-sh ./gradlew :app:compileReleaseKotlin :app:compileReleaseJavaWithJavac
-
-cd /data/data/com.termux/files/home/Hchat-alt-entry
 sh ./gradlew :app:compileReleaseKotlin :app:compileReleaseJavaWithJavac
 ```
 
@@ -181,10 +167,5 @@ sh ./gradlew :app:compileReleaseKotlin :app:compileReleaseJavaWithJavac
 cd /data/data/com.termux/files/home/Hchat
 git checkout main
 git pull --ff-only origin main
-sh ./gradlew :app:assembleRelease --no-daemon --no-watch-fs -x lintVitalAnalyzeRelease
-
-cd /data/data/com.termux/files/home/Hchat-alt-entry
-git checkout alt-entry
-git pull --ff-only origin alt-entry
 sh ./gradlew :app:assembleRelease --no-daemon --no-watch-fs -x lintVitalAnalyzeRelease
 ```

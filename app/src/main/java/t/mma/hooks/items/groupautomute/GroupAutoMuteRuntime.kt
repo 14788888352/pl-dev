@@ -19,16 +19,22 @@ import java.util.concurrent.Executors
  * captured once per enabled runtime; after subscription, a serialized catch-up scan closes
  * the gap between that snapshot and listener registration.
  */
-class GroupAutoMuteRuntime(
+class GroupAutoMuteRuntime internal constructor(
     context: FeatureContext,
-    private val logger: (String, Throwable?) -> Unit
+    private val logger: (String, Throwable?) -> Unit,
+    private val executor: ExecutorService
 ) {
+    constructor(context: FeatureContext, logger: (String, Throwable?) -> Unit) : this(
+        context,
+        logger,
+        Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "Hchat-GroupAutoMute").apply { isDaemon = true }
+        }
+    )
+
     private val hostContext = context.hostContext()
     private val preferences: SharedPreferences =
         GroupAutoMuteSettings.statePreferences(hostContext)
-    private val executor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "Hchat-GroupAutoMute").apply { isDaemon = true }
-    }
 
     @Volatile private var closed = false
     private var subscription: WeChatChatroomChangeApi.Subscription? = null
@@ -55,17 +61,22 @@ class GroupAutoMuteRuntime(
             return false
         }
         if (!apiReady()) {
+            // A shared listener can miss writes while its upstream database API
+            // is temporarily unavailable. Keep the same activation baseline,
+            // but request a catch-up when API-ready/lifecycle retries install.
+            if (subscription != null) subscriptionCatchUpPending = true
             logger("群聊自动免打扰 API/群聊变更事件尚未就绪", null)
             return false
         }
 
         val currentAccount = currentAccountId()
         if (currentAccount.isBlank()) {
+            if (subscription != null) subscriptionCatchUpPending = true
             logger("群聊自动免打扰等待当前微信账号就绪", null)
             return false
         }
         val generation = observeAccount(currentAccount)
-        if (subscription != null && subscriptionAccountId == currentAccount &&
+        if (subscription?.isActive() == true && subscriptionAccountId == currentAccount &&
             subscriptionGeneration == generation
         ) {
             scheduleSubscriptionCatchUp(currentAccount, generation)
@@ -96,7 +107,14 @@ class GroupAutoMuteRuntime(
                 runCatching {
                     executor.execute {
                         runCatching { handleChatroomChange(change, subscribedAccount, subscribedGeneration) }
-                            .onFailure { logger("处理群聊变更失败", it) }
+                            .onFailure {
+                                synchronized(this@GroupAutoMuteRuntime) {
+                                    if (subscriptionAccountId == subscribedAccount &&
+                                        subscriptionGeneration == subscribedGeneration
+                                    ) subscriptionCatchUpPending = true
+                                }
+                                logger("处理群聊变更失败", it)
+                            }
                     }
                 }.onFailure {
                     if (!closed) logger("提交群聊变更任务失败", it)
@@ -310,9 +328,17 @@ class GroupAutoMuteRuntime(
         eventAccount: String,
         eventGeneration: Long
     ) {
-        if (closed || !GroupAutoMuteSettings.isEnabled(hostContext)) return
+        if (closed || !GroupAutoMuteSettings.isEnabled(hostContext) ||
+            change.operation().equals("delete", ignoreCase = true)) return
         val currentAccount = currentAccountId()
-        if (currentAccount.isBlank()) return
+        if (currentAccount.isBlank()) {
+            synchronized(this) {
+                if (subscriptionAccountId == eventAccount && subscriptionGeneration == eventGeneration) {
+                    subscriptionCatchUpPending = true
+                }
+            }
+            return
+        }
         if (currentAccount != eventAccount) {
             // The API event has no account field. Rebind to the current account,
             // but never apply this ambiguous event across accounts.
@@ -327,7 +353,11 @@ class GroupAutoMuteRuntime(
             if (!ensureAccountState(eventAccount, seedCurrentGroups = false)) return
             if (closed || currentAccountId() != eventAccount || accountGeneration != eventGeneration) return
             val groupId = change.chatroomId().trim()
-            muteNewGroupLocked(groupId, eventAccount, eventGeneration)
+            if (!muteNewGroupLocked(groupId, eventAccount, eventGeneration)) {
+                // A failed event may never be followed by another member update.
+                // The next lifecycle/API-ready install call must catch it up too.
+                subscriptionCatchUpPending = true
+            }
         }
     }
 
@@ -342,9 +372,8 @@ class GroupAutoMuteRuntime(
             return true
         }
         val conversations = WeChatApis.message().conversations() ?: return false
-        // RoomSDK's notifyMsg=0 setter is idempotent.  Submit it directly
-        // instead of gating on rcontact.lvbuff, whose 8.0.80 encoding has
-        // not been independently confirmed.
+        // The native notifyMsg=0 setter is idempotent. Submit it directly;
+        // rcontact.lvbuff is not needed to decide whether to mute a new room.
         if (closed || !GroupAutoMuteSettings.isEnabled(hostContext) ||
             currentAccountId() != eventAccount || accountGeneration != eventGeneration
         ) {
@@ -356,7 +385,7 @@ class GroupAutoMuteRuntime(
             logger("已为新加入群聊开启微信原生免打扰: $groupId", null)
             return true
         }
-        logger("新群聊免打扰设置失败，将等待后续群聊变更重试: $groupId", null)
+        logger("新群聊免打扰设置失败，将在后续群聊变更或页面恢复时重试: $groupId", null)
         return false
     }
 
@@ -383,17 +412,19 @@ class GroupAutoMuteRuntime(
     }
 
     companion object {
-        /** Older RoomSDK paths were cross-checked through 8.0.76. */
+        /** Older profiles use version names; the two newer builds require exact matches. */
         private val VERIFIED_VERSION_NAMES = setOf(
             "8.0.49", "8.0.58", "8.0.66", "8.0.68",
             "8.0.72", "8.0.74", "8.0.76"
         )
+        private const val WX_8078_VERSION_CODE = 3180L
         private const val WX_8080_VERSION_CODE = 3220L
 
         @JvmStatic
         fun isHostSupported(version: WeChatVersionInfo?): Boolean {
             if (version == null) return false
             return version.versionName in VERIFIED_VERSION_NAMES ||
+                (version.versionName == "8.0.78" && version.versionCode == WX_8078_VERSION_CODE) ||
                 (version.versionName == "8.0.80" && version.versionCode == WX_8080_VERSION_CODE)
         }
 
@@ -401,6 +432,9 @@ class GroupAutoMuteRuntime(
         fun hostStatus(version: WeChatVersionInfo?): String {
             if (version == null) return "宿主版本未知，功能保持关闭"
             if (isHostSupported(version)) return "已核验微信 ${version.displayVersion()}"
+            if (version.versionName == "8.0.78") {
+                return "微信 8.0.78 版本号不匹配已核验的 3180，功能保持关闭"
+            }
             if (version.versionName == "8.0.80") {
                 return "微信 8.0.80 版本号不匹配已核验的 3220，功能保持关闭"
             }

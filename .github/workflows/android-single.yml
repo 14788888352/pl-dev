@@ -4,8 +4,6 @@ on:
   push:
     branches:
       - main
-      - dev
-      - alt-entry
   workflow_dispatch:
     inputs:
       notify_telegram:
@@ -27,6 +25,7 @@ env:
 
 jobs:
   build:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
 
     steps:
@@ -67,6 +66,7 @@ jobs:
             org/jetbrains/kotlin/kotlin-daemon-embeddable/2.4.0/kotlin-daemon-embeddable-2.4.0.jar
             org/jetbrains/kotlinx/kotlinx-coroutines-core-jvm/1.8.0/kotlinx-coroutines-core-jvm-1.8.0.jar
             org/jetbrains/annotations/13.0/annotations-13.0.jar
+            org/jetbrains/intellij/deps/trove4j/1.0.20200330/trove4j-1.0.20200330.jar
           )
           for artifact in "${artifacts[@]}"; do
             curl --fail --silent --show-error --location --retry 3 \
@@ -123,10 +123,12 @@ jobs:
           python3 scripts/check_folded_header_sdk.py
           python3 scripts/test_contact_header_runtime_reset.py
           python3 scripts/check_wechat_8080_compatibility_matrix.py
+          python3 scripts/test_unified_release.py
           python3 scripts/tests/config_backup/archive.py
 
       - name: 回归微信双版本 ABI 与生命周期
         env:
+          JSON_JAR: /tmp/hchat-voice-json.jar
           KOTLIN_LIB_DIR: /tmp/hchat-voice-regression
           PL_KOTLIN_LIBS: /tmp/hchat-voice-regression
           HCHAT_KOTLIN_LIBS: /tmp/hchat-voice-regression
@@ -153,6 +155,9 @@ jobs:
           python3 scripts/test_moments_card.py
           python3 scripts/test_home_side_panel_8080.py
           python3 scripts/test_hidden_at_owner.py
+          python3 scripts/test_mention_highlight_capsule.py
+          python3 scripts/test_group_auto_mute.py
+          python3 scripts/test_dpi_override.py
           python3 scripts/test_emoji_at_native_passthrough.py
           python3 scripts/test_emoji_at_choice_queue.py
           python3 scripts/test_emoji_at_cleanup.py
@@ -203,12 +208,7 @@ jobs:
             exit 1
           fi
 
-          current_branch="${GITHUB_REF_NAME}"
-          if [ "$current_branch" = "alt-entry" ]; then
-            apk_name="Hchat-alt-entry-release-signed.apk"
-          else
-            apk_name="Hchat-release-signed.apk"
-          fi
+          apk_name="Hchat-release-signed.apk"
 
           latest_semver="$(
             {

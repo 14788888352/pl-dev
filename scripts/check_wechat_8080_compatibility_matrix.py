@@ -9,7 +9,7 @@ audit = (ROOT / "docs/WECHAT_8080_COMPATIBILITY_AUDIT.md").read_text(encoding="u
 factory = registry.split("fun createDefaultManager()", 1)[1]
 registered = len(re.findall(r"\.register\(", factory))
 rows = [int(value) for value in re.findall(r"^\| (\d+) ", audit, re.MULTILINE)]
-assert registered == 123, f"FeatureRegistry count changed: {registered}; review and update audit"
+assert registered == 124, f"FeatureRegistry count changed: {registered}; review and update audit"
 assert rows == list(range(1, registered + 1)), f"audit rows do not match registry: {rows}"
 
 heading = re.search(r"^## (\d+) 项注册映射.*$", audit, re.MULTILINE)
@@ -31,6 +31,7 @@ new_features = {
     121: "chatinputmenu/ChatInputMenuFeature",
     122: "globalprioritypin/GlobalPriorityPinFeature",
     123: "sendcardvoice/SendCardVoiceFeature",
+    124: "dpioverride/DpiOverrideFeature",
 }
 for number, feature in new_features.items():
     feature_class = feature.rsplit("/", 1)[1]

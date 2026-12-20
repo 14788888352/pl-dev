@@ -168,6 +168,7 @@ object FeatureRegistry {
             .register(ConversationGroupFeature())
             .register(t.mma.hooks.items.groupbar.GroupBarFeature())
             .register(t.mma.hooks.items.groupautomute.GroupAutoMuteFeature())
+            .register(t.mma.hooks.items.dpioverride.DpiOverrideFeature())
             .register(t.mma.hooks.items.globalprioritypin.GlobalPriorityPinFeature())
             .register(ConversationListBeautyFeature())
             .register(ConversationAnalysisFeature())

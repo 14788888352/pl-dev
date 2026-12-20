@@ -235,6 +235,7 @@ import t.mma.hooks.items.chattime.ChatTimeStyleSettings
 import t.mma.hooks.items.chattoolbar.ChatToolbarFeature
 import t.mma.hooks.items.conversationlistbeauty.ConversationListBeautySettings
 import t.mma.hooks.items.groupautomute.GroupAutoMuteFeature
+import t.mma.hooks.items.dpioverride.DpiOverrideFeature
 import t.mma.hooks.items.globalprioritypin.GlobalPriorityPinSettings
 import t.mma.hooks.items.messagemenuaggregate.MessageMenuAggregateSettings
 import t.mma.hooks.items.chatinputmenu.ChatInputMenuSettings
@@ -1197,6 +1198,7 @@ internal fun FeatureSettingsPage(
         ChatToolbarFeature.ID -> ChatToolbarMiuixPage(context, provider, onBack)
         ConversationListBeautySettings.ID -> ConversationListBeautyMiuixPage(context, provider, onBack)
         GroupAutoMuteFeature.ID -> GroupAutoMuteMiuixPage(context, provider, onBack)
+        DpiOverrideFeature.ID -> DpiOverrideMiuixPage(context, provider, onBack)
         GlobalPriorityPinSettings.ID -> GlobalPriorityPinMiuixPage(context, provider, onBack)
         MessageMenuAggregateSettings.ID -> MessageMenuAggregateMiuixPage(context, provider, onBack)
         ChatInputMenuSettings.ID -> ChatInputMenuMiuixPage(context, provider, onBack)

@@ -38,6 +38,10 @@ object HchatStorage {
     "Highlight.kt": '''package t.mma.hooks.items.mentionhighlight
 object MentionHighlightSettings {
  const val PREFS_NAME="highlight";const val KEY_COLOR="color";const val DEFAULT_COLOR="#ffffff";const val KEY_ENABLE="enable"
+ const val KEY_CAPSULE_COLOR="capsule";const val DEFAULT_CAPSULE_COLOR="#22FF0000"
+ fun cleanCapsuleColor(value:String?)=value.orEmpty()
+ fun capsuleOpacityPercent(value:String?)=13
+ fun withCapsuleOpacity(value:String?,percent:Int)=value.orEmpty()
  fun preferences(c:android.content.Context)=t.mma.preferences.HchatStorage.preferences(c,PREFS_NAME)
  fun cleanColorSpec(value:String)=value
 }
@@ -54,6 +58,7 @@ object EmojiAtSettings {const val ENABLE="enable";fun preferences(c:android.cont
 ''',
     "Extensions.kt": '''package t.mma.hooks.items.mentionextension
 object AvatarMentionSettings {
+ const val BACKGROUND_COLOR="background";const val DEFAULT_BACKGROUND_COLOR="#22000000"
  const val ENABLE="enable";const val POSITION="position";const val ABOVE="above";const val BELOW="below";const val COLOR="color";const val DEFAULT_COLOR="#ffffff"
  fun preferences(c:android.content.Context)=t.mma.preferences.HchatStorage.preferences(c,"avatar")
  fun position(value:String?)=if(value==BELOW)BELOW else ABOVE
@@ -72,6 +77,9 @@ interface FeatureSettingsProvider {fun title():String}
 }
 
 CONTROLLED = {
+    "Layout.kt": '''package androidx.compose.foundation.layout
+fun Column(modifier:t.mma.ui.miuix.Modifier,content:()->Unit){content()}
+''',
     "Android.kt": '''package android.content
 class Context
 interface SharedPreferences {
@@ -158,6 +166,12 @@ class Composition {
 }
 interface Modifier {companion object:Modifier}
 fun Modifier.fillMaxSize()=this
+fun Modifier.fillMaxWidth()=this
+fun Modifier.padding(horizontal:Dp,vertical:Dp)=this
+val Int.sp get()=this
+object MiuixTheme {object colorScheme {const val onSurface=0}}
+fun Text(text:String,color:Int,fontSize:Int){}
+fun Slider(value:Float,onValueChange:(Float)->Unit,valueRange:ClosedFloatingPointRange<Float>,modifier:Modifier){}
 fun Modifier.nestedScroll(connection:Any)=this
 class Dp(val value:Int){operator fun plus(other:Dp)=Dp(value+other.value)}
 val Int.dp get()=Dp(this)
@@ -172,7 +186,7 @@ fun BottomActionBar(primaryText:String,onPrimaryClick:()->Unit,secondaryText:Str
 fun SettingsCard(content:()->Unit){content()}
 fun SwitchRow(checked:Boolean,title:String,summary:String,onCheckedChanged:(Boolean)->Unit){Current.composition.switches+=Switch(checked,title,summary,onCheckedChanged)}
 fun InputRow(title:String,summary:String,value:String,onValueChange:(String)->Unit){}
-fun ColorPickerRow(title:String,summary:String,value:String,threeColorGradient:Boolean=false,showSummary:Boolean=true,onReset:()->Unit,onValueChange:(String)->Unit){}
+fun ColorPickerRow(title:String,summary:String,value:String,threeColorGradient:Boolean=false,showSummary:Boolean=true,allowGradient:Boolean=true,onReset:()->Unit,onValueChange:(String)->Unit){}
 data class PopupChoice(val title:String,val value:String)
 fun PopupChoiceRow(title:String,summary:String,choices:List<PopupChoice>,selected:String,onValueChanged:(String)->Unit){}
 fun InsetDivider(){}
@@ -374,6 +388,7 @@ def main() -> None:
         "fun nativeEnabled(context:NativeFeatureContext):Boolean = (" + registration_closure + ")()\n",
         encoding="utf-8")
     imports = '''package t.mma.ui.miuix
+import kotlin.math.roundToInt
 import android.content.*
 import android.widget.Toast
 import t.mma.hooks.items.mentionhighlight.MentionHighlightSettings
@@ -385,7 +400,8 @@ import t.mma.preferences.HchatStorage
 import t.mma.ui.FeatureSettingsProvider
 '''
     (controlled / PAGE.name).write_text(imports + page + "\n", encoding="utf-8")
-    toolchain = sdk.discover_toolchain()
+    toolchain = (Path(os.environ["HCHAT_TOOLCHAIN"]).resolve()
+                 if os.environ.get("HCHAT_TOOLCHAIN") else sdk.discover_toolchain())
     java = toolchain / "jdk-21.0.13+9/bin" / ("java.exe" if os.name == "nt" else "java")
     lib = Path(os.environ["KOTLIN_LIB_DIR"]) if os.environ.get("KOTLIN_LIB_DIR") else toolchain / "folded-kotlin"
     stdlib = next(lib.glob("kotlin-stdlib-[0-9]*.jar"))
