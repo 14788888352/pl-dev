@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.widget.Toast
 import t.mma.hooks.api.core.WeChatApis
 import t.mma.hooks.api.contact.WeChatAccountApi
 import t.mma.hooks.api.model.WeChatMessage
@@ -19,6 +20,7 @@ import java.util.concurrent.FutureTask
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 /** A generated answer belongs to a review session; only its Send action uses WeChat. */
 internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
@@ -30,9 +32,14 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
     private val accountLock = Any()
     private var observedAccount: String? = null
     private var accountGeneration = 0L
+    private val menuEpoch = AtomicLong()
+    private var draft: Draft? = null // UI thread only; a draft has no client, worker or cache directory.
     @Volatile private var closed = false
     private val lifecycle = WeChatApis.lifecycle()?.subscribe { event ->
-        if (event.isDestroy()) sessions.values.filter { it.activity.get() === event.activity }.forEach(::cancel)
+        if (event.isDestroy()) {
+            sessions.values.filter { it.activity.get() === event.activity }.forEach(::cancel)
+            main.post { if (draft?.activity?.get() === event.activity) dismissDraft() }
+        }
     }
 
     fun onMessage(message: WeChatMessage?) {
@@ -55,29 +62,91 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
                 notifyFailure(task, "聊天已切换，请回到原会话重试")
                 return@post
             }
-            if (sessions.size >= 4) { notifyFailure(task, "任务面板已满，请先完成或取消现有任务"); return@post }
-            val generate = command.generateImage
-            val quote = message.getQuoteMsg() ?: return@post
-            val state = QuoteAiTaskState(QuoteAiTaskSnapshot(
-                id = UUID.randomUUID().toString(), description = command.question,
-                imageTask = generate || command.editImage && (quote.type and 0xffff) in setOf(3, 47),
-                generationMode = generate
-            ))
-            val session = Session(task, WeakReference(activity), state)
-            sessions[state.snapshot().id] = session
-            val panel = QuoteAiTaskPanel.show(activity, state.snapshot(), object : QuoteAiTaskPanel.Actions {
-                override fun cancel() = cancel(session)
-                override fun send(text: String, imageIndex: Int) = send(session, text, imageIndex)
-                override fun generate(prompt: String) = generate(session, prompt)
-            })
-            session.panel = panel
-            if (panel == null) {
-                cancel(session)
-                notifyFailure(task, "任务面板打开失败，请重试")
-                return@post
-            }
-            request(session, initial = true)
+            start(activity, task)
         }
+    }
+
+    /** The menu passes the verified row, not a synthetic outgoing quote or a keyword. */
+    fun onLongPress(activity: Activity, message: WeChatMessage) {
+        val epoch = menuEpoch.get()
+        if (closed || message.msgId <= 0 || message.talker.isBlank() || message.selfWxId.isBlank()) return
+        main.post {
+            if (!canAsk(activity, message, epoch)) return@post
+            val image = message.isImage()
+            val emoji = message.isEmoji()
+            val label = when {
+                image -> "[图片]"
+                emoji -> "[表情]"
+                message.isText() -> message.bodyContent()
+                message.isApp() && message.isQuote() -> message.quoteTitle().orEmpty()
+                else -> return@post
+            }.trim().take(80)
+            if (label.isBlank()) return@post
+            val account = accountSnapshot()
+            if (message.selfWxId != account.wxid) return@post
+            dismissDraft()
+            val pending = Draft(WeakReference(activity), epoch)
+            draft = pending
+            pending.handle = QuoteAiTaskPanel.prompt(activity, label, image, emoji) submit@ { text, mode ->
+                if (draft !== pending) return@submit
+                draft = null
+                val owner = pending.activity.get() ?: return@submit
+                if (!canAsk(owner, message, epoch) || accountSnapshot() != account) return@submit
+                val question = text.trim()
+                val edit = mode == QuoteAiTaskPanel.Mode.EDIT
+                if (question.isEmpty() || edit && !image && !emoji || emoji && mode == QuoteAiTaskPanel.Mode.CHAT) return@submit
+                val command = QuoteAiTrigger.Command(question, edit, mode == QuoteAiTaskPanel.Mode.GENERATE)
+                start(owner, Task(account.wxid, account.generation, message.talker, message, command,
+                    QuoteAiSettings.load(context), epoch))
+            }
+            if (pending.handle == null && draft === pending) {
+                draft = null
+                Toast.makeText(activity, "提问面板打开失败，请重试", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun canAsk(activity: Activity, source: WeChatMessage, epoch: Long): Boolean =
+        !closed && epoch == menuEpoch.get() && QuoteAiSettings.isEnabled(context) && QuoteAiSettings.longPressEnabled(context) &&
+            usable(activity) && WeChatApis.currentActivity()?.currentActivity() === activity &&
+            WeChatApis.chatPage()?.currentTalker() == source.talker
+
+    private fun dismissDraft() {
+        val pending = draft ?: return
+        draft = null
+        pending.handle?.close()
+    }
+
+    fun cancelLongPress() {
+        val epoch = menuEpoch.incrementAndGet()
+        main.post { if ((draft?.epoch ?: epoch) < epoch) dismissDraft() }
+        sessions.values.filter { (it.task.menuEpoch ?: epoch) < epoch }.forEach(::cancel)
+    }
+
+    private fun start(activity: Activity, task: Task) {
+        fun failed(reason: String) {
+            if (task.manual) Toast.makeText(activity, reason, Toast.LENGTH_SHORT).show()
+            else notifyFailure(task, reason)
+        }
+        if (sessions.size >= 4) return failed("任务面板已满，请先完成或取消现有任务")
+        val command = task.command
+        val state = QuoteAiTaskState(QuoteAiTaskSnapshot(
+            id = UUID.randomUUID().toString(), description = command.question,
+            imageTask = command.generateImage || command.editImage && task.sourceType in setOf(3, 47),
+            generationMode = command.generateImage
+        ))
+        val session = Session(task, WeakReference(activity), state)
+        sessions[state.snapshot().id] = session
+        session.panel = QuoteAiTaskPanel.show(activity, state.snapshot(), object : QuoteAiTaskPanel.Actions {
+            override fun cancel() = cancel(session)
+            override fun send(text: String, imageIndex: Int) = send(session, text, imageIndex)
+            override fun generate(prompt: String) = generate(session, prompt)
+        })
+        if (session.panel == null) {
+            cancel(session)
+            return failed("任务面板打开失败，请重试")
+        }
+        request(session, initial = true)
     }
 
     private fun request(session: Session, initial: Boolean) {
@@ -100,13 +169,13 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
                 } else null
                 var quotedText = if (image != null) "[引用图片]" else ""
                 if (initial && !snapshot.generationMode) {
-                    val quote = session.task.source.getQuoteMsg() ?: error("引用消息解析失败")
-                    val original = original(session.task, quote)
+                    val quote = session.task.quote
+                    val original = if (quote == null) session.task.source else original(session.task, quote)
                     // The selected reference owns these paths; the command's appmsg cover does not.
-                    val quotedImageContent = quote.imageMetadata
+                    val quotedImageContent = quote?.imageMetadata.orEmpty()
                     val imageSource = when {
                         original?.isImage() == true -> original
-                        quote.type and 0xffff == 3 -> WeChatMessage.fromTransient(
+                        quote != null && quote.type and 0xffff == 3 -> WeChatMessage.fromTransient(
                             session.task.talker, quote.sendTalker, quotedImageContent, session.task.source.createTime,
                             false, 3, quote.svrId, quote.msgSource, session.task.account, quote.imagePath
                         )
@@ -114,10 +183,10 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
                     }
                     if (session.emojiSource) {
                         // Only this new edit branch reads emoji assets; chat and image paths stay unchanged.
-                        val emoji = original?.takeIf { it.isEmoji() } ?: WeChatMessage.fromTransient(
-                            session.task.talker, quote.sendTalker, quotedEmojiContent(quote), session.task.source.createTime,
-                            false, 47, quote.svrId, quote.msgSource, session.task.account, quote.imagePath
-                        )
+                        val emoji = original?.takeIf { it.isEmoji() } ?: requireNotNull(quote).let {
+                            WeChatMessage.fromTransient(session.task.talker, it.sendTalker, quotedEmojiContent(it),
+                                session.task.source.createTime, false, 47, it.svrId, it.msgSource, session.task.account, it.imagePath)
+                        }
                         publishProgress(session, revision, "读取引用原表情")
                         image = QuoteAiEmojiSource.prepare(emoji, taskDirectory) { progress ->
                             publishProgress(session, revision, progress)
@@ -136,8 +205,8 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
                     quotedText = when {
                         image != null -> "[引用图片]"
                         original?.isText() == true -> original.bodyContent()
-                        original?.isQuote() == true -> original.getQuoteMsg()?.title.orEmpty()
-                        else -> quote.content.ifBlank { error("引用消息内容为空") }
+                        original?.isQuote() == true -> original.quoteTitle().orEmpty()
+                        else -> quote?.content.orEmpty().ifBlank { error("引用消息内容为空") }
                     }.take(60_000)
                 }
                 if (!validOrCancel(session, revision)) return@submit
@@ -263,7 +332,9 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
         ?.getSelfProfileField(WeChatAccountApi.FIELD_WXID).orEmpty().trim()
 
     private fun valid(session: Session, revision: Long): Boolean = !closed && !session.ended &&
-        session.state.accepts(revision) && QuoteAiSettings.isEnabled(context) && accountMatches(session.task)
+        session.state.accepts(revision) && QuoteAiSettings.isEnabled(context) &&
+        (!session.task.manual || session.task.menuEpoch == menuEpoch.get() && QuoteAiSettings.longPressEnabled(context) &&
+            WeChatApis.chatPage()?.currentTalker() == session.task.talker) && accountMatches(session.task)
 
     private fun validOrCancel(session: Session, revision: Long): Boolean {
         if (valid(session, revision)) return true
@@ -276,6 +347,7 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
     }
 
     private fun notifyFailure(task: Task, reason: String, stillValid: () -> Boolean = { true }) {
+        if (task.manual) return // A local prompt must never post a failure message into the chat.
         try {
             failures.execute {
                 if (stillValid() && !closed && QuoteAiSettings.isEnabled(context) && accountMatches(task) &&
@@ -314,13 +386,20 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
         if (closed) return
         closed = true
         lifecycle?.unsubscribe()
+        main.post { dismissDraft() }
         sessions.values.toList().forEach(::cancel)
         worker.shutdownNow()
         failures.shutdownNow()
     }
 
-    private data class Task(val account: String, val accountGeneration: Long, val talker: String,
-        val source: WeChatMessage, val command: QuoteAiTrigger.Command, val config: QuoteAiConfig)
+    private class Draft(val activity: WeakReference<Activity>, val epoch: Long, var handle: AutoCloseable? = null)
+
+    private class Task(val account: String, val accountGeneration: Long, val talker: String,
+        val source: WeChatMessage, val command: QuoteAiTrigger.Command, val config: QuoteAiConfig, val menuEpoch: Long? = null) {
+        val manual = menuEpoch != null
+        val quote = if (manual) null else requireNotNull(source.getQuoteMsg())
+        val sourceType = (quote?.type ?: source.type) and 0xffff
+    }
 
     private data class AccountSnapshot(val wxid: String, val generation: Long)
 
@@ -383,7 +462,7 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
     private class DirectoryLease(val revision: Long, val directory: File, var retained: Boolean)
 
     private class Session(val task: Task, val activity: WeakReference<Activity>, val state: QuoteAiTaskState) {
-        val emojiSource = task.command.editImage && task.source.getQuoteMsg()?.type?.and(0xffff) == 47
+        val emojiSource = task.command.editImage && task.sourceType == 47
         @Volatile var ended = false
         @Volatile var panel: QuoteAiTaskPanel? = null
         var client: QuoteAiClient? = null

@@ -238,7 +238,6 @@ import t.mma.hooks.items.groupautomute.GroupAutoMuteFeature
 import t.mma.hooks.items.dpioverride.DpiOverrideFeature
 import t.mma.hooks.items.globalprioritypin.GlobalPriorityPinSettings
 import t.mma.hooks.items.messagemenuaggregate.MessageMenuAggregateSettings
-import t.mma.hooks.items.askxiaowei.AskXiaoweiSettings
 import t.mma.hooks.items.chatinputmenu.ChatInputMenuSettings
 import t.mma.hooks.items.sendcardvoice.SendCardVoiceSettings
 import t.mma.hooks.items.homesidepanel.HomeSidePanelFeature
@@ -1202,7 +1201,6 @@ internal fun FeatureSettingsPage(
         DpiOverrideFeature.ID -> DpiOverrideMiuixPage(context, provider, onBack)
         GlobalPriorityPinSettings.ID -> GlobalPriorityPinMiuixPage(context, provider, onBack)
         MessageMenuAggregateSettings.ID -> MessageMenuAggregateMiuixPage(context, provider, onBack)
-        AskXiaoweiSettings.ID -> AskXiaoweiMiuixPage(context, provider, onBack)
         ChatInputMenuSettings.ID -> ChatInputMenuMiuixPage(context, provider, onBack)
         SendCardVoiceSettings.ID -> SendCardVoiceMiuixPage(context, provider, onBack)
         t.mma.hooks.items.autocache.AutoCacheFeature.ID -> AutoCacheMiuixPage(context, provider, onBack)

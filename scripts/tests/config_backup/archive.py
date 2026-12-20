@@ -82,51 +82,43 @@ class FastKV(val name:String):SharedPreferences {
 import android.content.Context
 import android.net.Uri
 import t.mma.preferences.HchatStorage as Store
-import t.mma.hooks.items.askxiaowei.AskXiaoweiSettings
-import t.mma.hooks.items.askxiaowei.AskXiaoweiSettingsProvider
+import t.mma.hooks.items.quoteai.QuoteAiSettings
 import t.mma.hooks.items.mentionextension.MentionSelectionMemory as Memory
-import t.mma.ui.FeatureSettingsProvider
 import io.fastkv.FastKV
 import java.io.File
 import java.util.zip.*
 import org.json.*
-private fun checkAskXiaowei(base:File){
- val source=Context(File(base,"ask"),"com.ask")
- val target=Context(File(base,"ask-out"),"com.ask.out")
- val provider=AskXiaoweiSettingsProvider()
- check(provider.featureId()=="ask_xiaowei" && provider.title()=="长按问小微")
- check(provider.category()==FeatureSettingsProvider.CATEGORY_ENHANCE && provider.isNewFeature())
- val quote=Store.preferences(target,"Hchat_quote_ai_config")
- check(quote.edit().putBoolean("enabled",true).putString("keyword","#独立").commit())
- val quoteBefore=quote.all
- val quoteOnly=File(base,"quote-only.zip")
- HchatConfigBackup.exportToUri(target,Uri(quoteOnly))
- check(!AskXiaoweiSettings.isEnabled(source) && !AskXiaoweiSettings.isEnabled(target))
- FastKV.failName=AskXiaoweiSettings.PREFS_NAME;FastKV.failOnce=true
- check(!AskXiaoweiSettings.setEnabled(source,true) && !AskXiaoweiSettings.isEnabled(source))
- val zip=File(base,"ask.zip")
- for(enabled in listOf(true,false)){
-  check(AskXiaoweiSettings.setEnabled(source,enabled) && AskXiaoweiSettings.isEnabled(source)==enabled)
-  check(HchatConfigBackup.exportToUri(source,Uri(zip)).items==1)
+private fun checkQuoteLongPress(base:File){
+ val source=Context(File(base,"quote"),"com.quote")
+ val target=Context(File(base,"quote-out"),"com.quote.out")
+ val quote=Store.preferences(source,QuoteAiSettings.PREFS_NAME)
+ val restored=Store.preferences(target,QuoteAiSettings.PREFS_NAME)
+ check(quote.edit().putBoolean("enabled",true).putString("keyword","#旧助手").commit())
+ val oldQuote=quote.all
+ val oldZip=File(base,"quote-old.zip")
+ check(!QuoteAiSettings.longPressEnabled(source) && quote.all==oldQuote)
+ check(HchatConfigBackup.exportToUri(source,Uri(oldZip)).items==2)
+ val zip=File(base,"quote.zip")
+ for(master in listOf(true,false))for(longPress in listOf(false,true)){
+  check(quote.edit().putBoolean(QuoteAiSettings.KEY_ENABLE,master).commit())
+  QuoteAiSettings.setLongPressEnabled(source,longPress)
+  val result=HchatConfigBackup.exportToUri(source,Uri(zip))
+  check(result.stores==1 && result.items==3)
   ZipFile(zip).use { archive ->
    val prefs=JSONObject(archive.getInputStream(archive.getEntry("config.json")).bufferedReader().readText()).getJSONObject("prefs")
-   check(!prefs.has("Hchat_quote_ai_config"))
-   val ask=prefs.getJSONObject("Hchat_ask_xiaowei_config")
-   val toggle=ask.getJSONObject("ask_xiaowei_enable")
-   check(ask.length()==1 && toggle.getString("type")=="boolean" && toggle.getBoolean("value")==enabled)
+   val toggle=prefs.getJSONObject("Hchat_quote_ai_config").getJSONObject("quote_ai_long_press")
+   check(toggle.getString("type")=="boolean" && toggle.getBoolean("value")==longPress)
   }
-  check(AskXiaoweiSettings.isEnabled(target)!=enabled)
   HchatConfigBackup.importFromUri(target,Uri(zip))
-  check(AskXiaoweiSettings.isEnabled(target)==enabled && quote.all==quoteBefore)
-  // A backup created before this switch existed must leave its current state intact.
-  HchatConfigBackup.importFromUri(target,Uri(quoteOnly))
-  check(AskXiaoweiSettings.isEnabled(target)==enabled && quote.all==quoteBefore)
+  check(restored.all==quote.all && QuoteAiSettings.isEnabled(target)==master && QuoteAiSettings.longPressEnabled(target)==longPress)
  }
- println("PASS ask Xiaowei independent provider/default off, failed commit, enabled and disabled ZIP round trips, quote-only backup preserves toggle, quote-AI settings unchanged")
+ HchatConfigBackup.importFromUri(target,Uri(oldZip))
+ check(restored.all==oldQuote && QuoteAiSettings.isEnabled(target) && !QuoteAiSettings.longPressEnabled(target))
+ println("PASS quote AI: all four master/long-press switch combinations in a single store, legacy ZIP defaults long press off")
 }
 fun main(args:Array<String>){
  val base=File(args[0]);val a=Context(File(base,"a"));val b=Context(File(base,"b"),"com.test.b")
- checkAskXiaowei(base)
+ checkQuoteLongPress(base)
  val mentionAll=Store.preferences(a,"Hchat_mention_all_config")
  mentionAll.edit().putBoolean("enable",true).putString("command","#notify").commit()
  val p=Store.preferences(a,"Hchat_brand_new_feature")
@@ -566,17 +558,21 @@ fun main(args:Array<String>){
  val retired=Context(File(base,"retired"),"com.retired")
  Store.preferences(retired,"Hchat_global_config").edit().putBoolean("floating_chat_header_enabled",true).putInt("floating_chat_header_transparency",23).putBoolean("floating_chat_footer_enabled",true).putInt("floating_chat_footer_transparency",80).commit()
  Store.preferences(retired,"Hchat_feature_floating_chat_footer").edit().putBoolean("enabled",true).commit()
+ val oldAssistant="Hchat_ask_xiaowei_config"
+ Store.preferences(retired,oldAssistant).edit().putBoolean("ask_xiaowei_enable",true).commit()
  val retiredZip=File(base,"retired.zip");HchatConfigBackup.exportToUri(retired,Uri(retiredZip))
  java.util.zip.ZipFile(retiredZip).use { archive ->
   val manifest=JSONObject(archive.getInputStream(archive.getEntry("config.json")).bufferedReader().readText())
   val exported=manifest.getJSONObject("prefs")
   check(!exported.has("Hchat_feature_floating_chat_footer"))
+  check(!exported.has(oldAssistant))
   val global=exported.getJSONObject("Hchat_global_config")
   check(!global.has("floating_chat_footer_enabled")&&!global.has("floating_chat_footer_transparency"))
   check(global.has("floating_chat_header_enabled")&&global.has("floating_chat_header_transparency"))
  }
  val oldGlobal=JSONObject().put("floating_chat_footer_enabled",JSONObject().put("type","boolean").put("value",true)).put("floating_chat_footer_transparency",JSONObject().put("type","int").put("value",80)).put("floating_chat_header_enabled",JSONObject().put("type","boolean").put("value",true))
  val oldPrefs=JSONObject().put("Hchat_global_config",oldGlobal).put("Hchat_feature_floating_chat_footer",JSONObject().put("enabled",JSONObject().put("type","boolean").put("value",true)))
+ oldPrefs.put(oldAssistant,JSONObject().put("ask_xiaowei_enable",JSONObject().put("type","boolean").put("value",true)))
  val oldFile=File(base,"retired-old.json");oldFile.writeText(JSONObject().put("format","HchatConfigBackup").put("version",1).put("prefs",oldPrefs).toString())
  val retiredOut=Context(File(base,"retired-out"),"com.retired.out")
  HchatConfigBackup.importFromUri(retiredOut,Uri(oldFile))
@@ -584,6 +580,8 @@ fun main(args:Array<String>){
  check(importedGlobal.getBoolean("floating_chat_header_enabled",false))
  check(!importedGlobal.contains("floating_chat_footer_enabled")&&!importedGlobal.contains("floating_chat_footer_transparency"))
  check(Store.preferences(retiredOut,"Hchat_feature_floating_chat_footer").all.isEmpty())
+ check(Store.preferences(retiredOut,oldAssistant).all.isEmpty() && !QuoteAiSettings.longPressEnabled(retiredOut))
+ println("PASS retired assistant store skipped on export and legacy import; no implicit activation of quote AI long press")
  println("PASS removed input settings excluded from export/legacy import; header settings preserved")
  // Profile real-name settings use the production archive.
  val tail=Context(File(base,"profile-tail"),"com.tail")
@@ -682,8 +680,7 @@ with tempfile.TemporaryDirectory() as td:
   'hooks/items/mentionextension/AvatarMentionSettings.kt',
   'hooks/items/automerge/AutoMergeSettings.kt',
   'hooks/items/groupautomute/GroupAutoMuteSettings.kt',
-  'hooks/items/askxiaowei/AskXiaoweiSettings.kt',
-  'ui/FeatureSettingsProvider.kt','ui/SimpleFeatureSettingsProvider.kt',
+  'hooks/items/quoteai/QuoteAiModels.kt',
   'preferences/HchatStorage.kt','preferences/ConversationGroupingExclusion.kt',
   'ui/miuix/HchatConfigBackup.kt',
  )]

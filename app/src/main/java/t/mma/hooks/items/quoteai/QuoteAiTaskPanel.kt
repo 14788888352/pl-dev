@@ -11,8 +11,10 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
+import android.os.Looper
 import android.text.Editable
 import android.text.InputType
+import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
@@ -28,54 +30,77 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import t.mma.utils.HLog
+import java.lang.ref.WeakReference
+import java.util.concurrent.atomic.AtomicReference
 
 /** Native, bounded task surface. All entry points are called on the main thread by the runtime. */
 internal class QuoteAiTaskPanel private constructor(
     private val activity: Activity,
-    initial: QuoteAiTaskSnapshot,
-    private val actions: Actions
+    private val review: Review? = null
 ) {
+    enum class Mode { CHAT, EDIT, GENERATE }
+
     interface Actions {
         fun cancel()
         fun send(text: String, imageIndex: Int)
         fun generate(prompt: String)
     }
 
+    private class Review(val state: QuoteAiPanelState, val actions: Actions)
+
+    /** Closing from any thread revokes submission before the UI-thread dismiss. */
+    private class PromptHandle(panel: QuoteAiTaskPanel) : AutoCloseable {
+        private val target = AtomicReference<WeakReference<QuoteAiTaskPanel>?>(WeakReference(panel))
+        fun take(): QuoteAiTaskPanel? = target.getAndSet(null)?.get()
+        override fun close() {
+            val panel = take() ?: return
+            panel.activity.runOnUiThread { panel.close() }
+        }
+    }
+
+    // Opening a draft must not allocate the result editor, image preview or worker queues.
+    private fun <T> resultOnly(create: () -> T) = lazy(LazyThreadSafetyMode.NONE, create)
+
     private val dark = activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
     private val panelTextColor = if (dark) 0xfff3f5fa.toInt() else 0xff202636.toInt()
     private val secondary = if (dark) 0xffb6becf.toInt() else 0xff58647b.toInt()
     private val fieldColor = if (dark) 0x3c080b13 else 0x96ffffff.toInt()
     private val neutralColor = if (dark) 0x2effffff else 0x24506487
-    private val state = QuoteAiPanelState(initial)
+    private val state get() = checkNotNull(review).state
+    private val promptHandle = if (review == null) PromptHandle(this) else null
     private val dialog = Dialog(activity, android.R.style.Theme_Material_Light_Dialog_NoActionBar)
     private val content = PreviewContent(activity)
     private val scroll = BoundedScroll(activity)
     private val title = label("引用问 AI", 21f, true)
     private val description = label("", 15f)
-    private val progressRow = LinearLayout(activity)
-    private val progress = label("准备中", 14f)
-    private val busyIndicator = ProgressBar(activity, null, android.R.attr.progressBarStyleSmall).apply {
-        isIndeterminate = true
-        setPadding(dp(3), dp(3), dp(3), dp(3))
-        indeterminateTintList = ColorStateList.valueOf(if (dark) 0xffb2c8ed.toInt() else 0xff5378ad.toInt())
-        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    private val progressRow by resultOnly { LinearLayout(activity) }
+    private val progress by resultOnly { label("准备中", 14f) }
+    private val busyIndicator by resultOnly {
+        ProgressBar(activity, null, android.R.attr.progressBarStyleSmall).apply {
+            isIndeterminate = true
+            setPadding(dp(3), dp(3), dp(3), dp(3))
+            indeterminateTintList = ColorStateList.valueOf(if (dark) 0xffb2c8ed.toInt() else 0xff5378ad.toInt())
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
     }
-    private val errorText = label("", 14f)
-    private val resultEditor = editor("AI 结果，可编辑后发送", 4)
-    private val promptBox = LinearLayout(activity)
+    private val errorText by resultOnly { label("", 14f) }
+    private val resultEditor by resultOnly { editor("AI 结果，可编辑后发送", 4) }
+    private val promptBox by resultOnly { LinearLayout(activity) }
     private val promptInput = editor("描述想生成的新图", 2)
-    private val generateToggle = pill("描述生新图", 0xc7bc3949.toInt()).apply { setTextColor(Color.WHITE) }
-    private val generateButton = pill("生图", 0xc7bc3949.toInt()).apply { setTextColor(Color.WHITE) }
-    private val imageSection = LinearLayout(activity)
-    private val compare = QuoteAiCompareView(activity)
-    private val imageHint = label("左拖看原图 · 右拖看新图", 12f)
-    private val imagePager = LinearLayout(activity)
-    private val previous = pill("上一张", neutralColor)
-    private val next = pill("下一张", neutralColor)
-    private val imageCount = label("", 13f)
-    private val saveButton = pill("保存到相册", 0x754d8fdb)
-    private val album = QuoteAiAlbum(activity.applicationContext) {
-        if (!disposed) { updateSaveButton(); updateBounds() }
+    private val generateToggle by resultOnly { pill("描述生新图", 0xc7bc3949.toInt()).apply { setTextColor(Color.WHITE) } }
+    private val generateButton by resultOnly { pill("生图", 0xc7bc3949.toInt()).apply { setTextColor(Color.WHITE) } }
+    private val imageSection = LinearLayout(activity).apply { visibility = View.GONE }
+    private val compare by resultOnly { QuoteAiCompareView(activity) }
+    private val imageHint by resultOnly { label("左拖看原图 · 右拖看新图", 12f) }
+    private val imagePager by resultOnly { LinearLayout(activity) }
+    private val previous by resultOnly { pill("上一张", neutralColor) }
+    private val next by resultOnly { pill("下一张", neutralColor) }
+    private val imageCount by resultOnly { label("", 13f) }
+    private val saveButton by resultOnly { pill("保存到相册", 0x754d8fdb) }
+    private val album by resultOnly {
+        QuoteAiAlbum(activity.applicationContext) {
+            if (!disposed) { updateSaveButton(); updateBounds() }
+        }
     }
     private val bottom = LinearLayout(activity)
     private val cancelButton = pill("取消", neutralColor)
@@ -87,13 +112,15 @@ internal class QuoteAiTaskPanel private constructor(
     private var lastWidth = 0
     private var lastMaxHeight = 0
     private val frame = Rect()
-    private val bitmaps = QuoteAiPanelBitmaps { original, bitmap ->
-        if (disposed) bitmap?.let { if (!it.isRecycled) it.recycle() }
-        else {
-            if (original) compare.setOriginal(bitmap) else compare.setResult(bitmap)
-            updateSendButton()
-            updateSaveButton()
-            updateBounds()
+    private val bitmaps by resultOnly {
+        QuoteAiPanelBitmaps { original, bitmap ->
+            if (disposed) bitmap?.let { if (!it.isRecycled) it.recycle() }
+            else {
+                if (original) compare.setOriginal(bitmap) else compare.setResult(bitmap)
+                updateSendButton()
+                updateSaveButton()
+                updateBounds()
+            }
         }
     }
     private val geometryListener = ViewTreeObserver.OnGlobalLayoutListener { updateBounds() }
@@ -121,6 +148,10 @@ internal class QuoteAiTaskPanel private constructor(
         description.setTextColor(if (dark) 0xffd6d9e3.toInt() else panelTextColor)
         description.setLineSpacing(dp(3).toFloat(), 1f)
         content.addView(description, row(top = 9))
+        if (review != null) addReview(review.actions)
+    }
+
+    private fun addReview(actions: Actions) {
         progress.setTextColor(if (dark) 0xffb2c8ed.toInt() else 0xff426899.toInt())
         progress.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         progress.setHorizontallyScrolling(false)
@@ -194,11 +225,6 @@ internal class QuoteAiTaskPanel private constructor(
                 updateSaveButton()
             }
         }
-        bottom.gravity = Gravity.CENTER_VERTICAL
-        bottom.addView(cancelButton, LinearLayout.LayoutParams(0, -2, 1f))
-        bottom.addView(sendButton, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(12) })
-        content.addView(bottom, row(top = 18))
-        cancelButton.setOnClickListener { close() }
         sendButton.setOnClickListener {
             if (state.beginSend(selectedImageExists())) {
                 hideKeyboard()
@@ -212,16 +238,91 @@ internal class QuoteAiTaskPanel private constructor(
                 }
             }
         }
+    }
+
+    private fun addPrompt(sourceLabel: String, image: Boolean, emoji: Boolean, onSubmit: (String, Mode) -> Unit) {
+        val handle = checkNotNull(promptHandle)
+        title.text = "问豆包"
+        description.text = sourceLabel
+        description.maxLines = 2
+        description.ellipsize = TextUtils.TruncateAt.END
+        description.visibility = if (sourceLabel.isBlank()) View.GONE else View.VISIBLE
+        val modes = when {
+            emoji -> listOf(Mode.EDIT, Mode.GENERATE)
+            image -> listOf(Mode.CHAT, Mode.EDIT, Mode.GENERATE)
+            else -> listOf(Mode.CHAT, Mode.GENERATE)
+        }
+        val modeRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+        val buttons = modes.associateWith { mode ->
+            val label = when (mode) {
+                Mode.CHAT -> if (image) "识图" else "提问"
+                Mode.EDIT -> "改图"
+                Mode.GENERATE -> "生图"
+            }
+            pill(label, neutralColor).apply {
+                setPadding(dp(6), dp(12), dp(6), dp(12))
+                modeRow.addView(this, LinearLayout.LayoutParams(0, -2, 1f).apply {
+                    if (mode != modes.first()) marginStart = dp(8)
+                })
+            }
+        }
+        var selected = modes.first()
+        fun select(mode: Mode) {
+            selected = mode
+            for ((key, button) in buttons) {
+                button.isSelected = key == mode
+                button.background = rounded(if (button.isSelected) 0x754d8fdb else neutralColor, 80, 0x27ffffff)
+            }
+            promptInput.hint = when (mode) {
+                Mode.CHAT -> if (image) "想了解这张图片的什么？" else "输入你的问题"
+                Mode.EDIT -> "描述想怎么修改这张图"
+                Mode.GENERATE -> "只按描述生成新图"
+            }
+            promptInput.contentDescription = promptInput.hint
+        }
+        for ((mode, button) in buttons) button.setOnClickListener { select(mode) }
+        select(selected)
+        content.addView(modeRow, row(top = 16))
+        content.addView(promptInput, row(top = 12))
+        sendButton.text = "开始"
+        sendButton.contentDescription = "开始"
+        fun updateSubmit() {
+            sendButton.isEnabled = promptInput.text.isNotBlank()
+            sendButton.alpha = if (sendButton.isEnabled) 1f else .4f
+        }
+        promptInput.addTextChangedListener(watcher { updateSubmit() })
+        updateSubmit()
+        sendButton.setOnClickListener {
+            if (disposed || !ownerStarted || !dialog.isShowing) return@setOnClickListener
+            if (!isUsable(activity)) { close(); return@setOnClickListener }
+            val text = promptInput.text.toString().trim()
+            if (text.isEmpty() || handle.take() !== this) return@setOnClickListener
+            val mode = selected
+            close()
+            if (!dialog.isShowing && isUsable(activity)) {
+                try { onSubmit(text, mode) } catch (error: Exception) { report("启动问豆包", error) }
+            }
+        }
+    }
+
+    private fun installContent() {
+        bottom.gravity = Gravity.CENTER_VERTICAL
+        bottom.addView(cancelButton, LinearLayout.LayoutParams(0, -2, 1f))
+        bottom.addView(sendButton, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(12) })
+        content.addView(bottom, row(top = 18))
+        cancelButton.setOnClickListener { close() }
         scroll.addView(content, ViewGroup.LayoutParams(-1, -2))
         dialog.setContentView(scroll)
         dialog.window?.apply {
             setBackgroundDrawableResource(android.R.color.transparent)
-            setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
+            val keyboard = if (review == null) WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE
+                else WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
+            setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or keyboard)
             addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
             setDimAmount(.35f)
             setWindowAnimations(0)
         }
-        bindCurrent()
+        if (review == null) promptInput.requestFocus() else bindCurrent()
     }
 
     fun render(snapshot: QuoteAiTaskSnapshot) {
@@ -242,6 +343,7 @@ internal class QuoteAiTaskPanel private constructor(
     private fun open(): Boolean {
         if (!isUsable(activity)) { dispose(); return false }
         return try {
+            installContent()
             // No OEM blur before show: some PhoneWindow implementations require an installed decor.
             dialog.show()
             dialog.window?.apply {
@@ -330,7 +432,7 @@ internal class QuoteAiTaskPanel private constructor(
 
     private fun setOwnerStarted(started: Boolean) {
         ownerStarted = started
-        updateBusyIndicator()
+        if (review != null) updateBusyIndicator()
     }
 
     private fun updateSendButton() {
@@ -369,8 +471,10 @@ internal class QuoteAiTaskPanel private constructor(
     private fun dispose() {
         if (disposed) return
         disposed = true
-        updateBusyIndicator()
-        val cancel = state.dismissShouldCancel()
+        promptHandle?.take()
+        sendButton.setOnClickListener(null)
+        if (review != null) updateBusyIndicator()
+        val cancel = review?.state?.dismissShouldCancel() == true
         if (scroll.viewTreeObserver.isAlive) scroll.viewTreeObserver.removeOnGlobalLayoutListener(geometryListener)
         dialog.window?.decorView?.setOnApplyWindowInsetsListener(null)
         if (registeredLifecycle) {
@@ -378,10 +482,11 @@ internal class QuoteAiTaskPanel private constructor(
             registeredLifecycle = false
         }
         hideKeyboard()
+        if (review == null) return
         album.close()
         bitmaps.close()
         compare.release()
-        if (cancel) try { actions.cancel() } catch (error: Exception) { report("取消任务", error) }
+        if (cancel) try { review.actions.cancel() } catch (error: Exception) { report("取消任务", error) }
     }
 
     private fun hideKeyboard() {
@@ -530,11 +635,26 @@ internal class QuoteAiTaskPanel private constructor(
             return if (task.originalImage != null && task.sourceInfo.isNotBlank()) "$hint\n${task.sourceInfo}" else hint
         }
 
+        fun prompt(activity: Activity, sourceLabel: String, image: Boolean, emoji: Boolean,
+                   onSubmit: (String, Mode) -> Unit): AutoCloseable? {
+            if (Looper.myLooper() !== Looper.getMainLooper() || !isUsable(activity)) return null
+            var panel: QuoteAiTaskPanel? = null
+            return try {
+                panel = QuoteAiTaskPanel(activity)
+                panel.addPrompt(sourceLabel, image, emoji, onSubmit)
+                if (panel.open()) panel.promptHandle else null
+            } catch (error: Exception) {
+                report("创建问豆包输入面板", error)
+                panel?.close()
+                null
+            }
+        }
+
         fun show(activity: Activity, initial: QuoteAiTaskSnapshot, actions: Actions): QuoteAiTaskPanel? {
             if (!isUsable(activity)) return null
             var panel: QuoteAiTaskPanel? = null
             return try {
-                panel = QuoteAiTaskPanel(activity, initial, actions)
+                panel = QuoteAiTaskPanel(activity, Review(QuoteAiPanelState(initial), actions))
                 panel.takeIf { it.open() }
             } catch (error: Exception) {
                 report("创建任务面板", error)

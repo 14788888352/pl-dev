@@ -54,6 +54,15 @@ class Decor { var isAttachedToWindow=true; var windowToken:Any?=Any() }
 class Window { var decorView:Decor?=Decor() }
 open class Activity { var isFinishing=false;var isDestroyed=false;var window:Window?=Window() }
 ''',
+    "Toast.kt": '''package android.widget
+class Toast(private val message:String) {
+ fun show(){shown+=message}
+ companion object {
+  const val LENGTH_SHORT=0;val shown=mutableListOf<String>()
+  fun makeText(activity:android.app.Activity,message:String,duration:Int)=Toast(message)
+ }
+}
+''',
     "Handler.kt": '''package android.os
 class Looper private constructor() { companion object {private val main=Looper();fun getMainLooper()=main} }
 class Handler(looper:Looper) {
@@ -132,6 +141,9 @@ object QuoteAiSettings {
  const val DEFAULT_KEYWORD="#豆包"
  const val DEFAULT_IMAGE_KEYWORD="#豆饱"
  @Volatile var enabled=true
+ @Volatile var longPress=false
+ @Volatile var config=QuoteAiConfig()
+ fun longPressEnabled(c:Context)=longPress
  @Volatile var chatValue=DEFAULT_KEYWORD
  @Volatile var imageValue=DEFAULT_IMAGE_KEYWORD
  fun isEnabled(c:Context)=enabled
@@ -149,13 +161,14 @@ object QuoteAiSettings {
   }
   return if(overlaps(chat,image)||overlaps(image,chat))"ambiguous keywords" else null
  }
- fun load(c:Context)=QuoteAiConfig()
+ fun load(c:Context)=config
 }
 class Plan(val gated:Boolean=false,val ignoreInterrupt:Boolean=false,
  val error:Exception?=null,val result:(File)->QuoteAiResult={QuoteAiResult("AI answer")}) {
  val entered=CountDownLatch(1);val release=CountDownLatch(if(gated)1 else 0);val returned=CountDownLatch(1)
  val interruptions=AtomicInteger();@Volatile var progress:((String)->Unit)?=null
  @Volatile var input:QuoteAiInput?=null;@Volatile var directory:File?=null;@Volatile var client:QuoteAiClient?=null
+ @Volatile var config:QuoteAiConfig?=null
  fun emit(text:String){progress?.invoke(text)}
 }
 class QuoteAiClient {
@@ -163,7 +176,7 @@ class QuoteAiClient {
  fun cancel(){cancellations.incrementAndGet()}
  fun execute(config:QuoteAiConfig,input:QuoteAiInput,dir:File,onProgress:(String)->Unit):QuoteAiResult {
   val plan=plans.poll()?:error("No configured client plan")
-  calls+=plan;plan.client=this;plan.input=input;plan.directory=dir;plan.progress=onProgress;plan.entered.countDown()
+  calls+=plan;plan.client=this;plan.config=config;plan.input=input;plan.directory=dir;plan.progress=onProgress;plan.entered.countDown()
   try {
    while(true){try{plan.release.await();break}catch(error:InterruptedException){plan.interruptions.incrementAndGet();if(!plan.ignoreInterrupt)throw error}}
    plan.error?.let{throw it};return plan.result(dir)
@@ -199,6 +212,13 @@ object QuoteAiImageSource {
     "Panel.kt": '''package t.mma.hooks.items.quoteai
 import android.app.Activity
 internal class QuoteAiTaskPanel private constructor(val activity:Activity,initial:QuoteAiTaskSnapshot,val actions:Actions) {
+ enum class Mode {CHAT,EDIT,GENERATE}
+ class Prompt(val label:String,val image:Boolean,val emoji:Boolean,private val callback:(String,Mode)->Unit):AutoCloseable {
+  var closed=false
+  // Production closes before dispatch. Still allow forged late callbacks to probe the runtime guard.
+  fun submit(text:String,mode:Mode){close();callback(text,mode)}
+  override fun close(){closed=true}
+ }
  interface Actions {fun cancel();fun send(text:String,imageIndex:Int);fun generate(prompt:String)}
  val snapshots=java.util.concurrent.CopyOnWriteArrayList<QuoteAiTaskSnapshot>().also{it+=initial}
  @Volatile var closed=false
@@ -207,6 +227,11 @@ internal class QuoteAiTaskPanel private constructor(val activity:Activity,initia
  fun latest()=snapshots.last()
  companion object {
   val shown=java.util.concurrent.CopyOnWriteArrayList<QuoteAiTaskPanel>();var reject=false
+  val prompts=mutableListOf<Prompt>();var rejectPrompt=false
+  fun prompt(activity:Activity,sourceLabel:String,image:Boolean,emoji:Boolean,onSubmit:(String,Mode)->Unit):AutoCloseable? {
+   if(rejectPrompt)return null
+   return Prompt(sourceLabel,image,emoji,onSubmit).also{prompts+=it}
+  }
   fun show(activity:Activity,snapshot:QuoteAiTaskSnapshot,actions:Actions):QuoteAiTaskPanel? {
    if(reject)return null
    return QuoteAiTaskPanel(activity,snapshot,actions).also{shown+=it}
@@ -218,6 +243,8 @@ internal class QuoteAiTaskPanel private constructor(val activity:Activity,initia
 import android.app.Activity
 import android.content.Context
 import android.os.Handler
+import android.widget.Toast
+import t.mma.hooks.items.quoteai.QuoteAiTaskPanel.Mode
 import t.mma.hooks.api.core.WeChatApis
 import t.mma.hooks.api.model.WeChatMessage
 import java.io.File
@@ -282,6 +309,8 @@ private fun withRuntime(name:String,action:(QuoteAiRuntime,Context)->Unit){
  group=name;Handler.drain();sender.sent.clear();sender.accepted=true;sender.hook=null;images.sent.clear();images.accepted=true
  WeChatApis.accountApi.id="account-a";WeChatApis.accountApi.fields.clear();WeChatApis.messages.storeApi.original=null;WeChatApis.messages.storeApi.requests.clear()
  WeChatApis.activityApi.value=Activity();WeChatApis.chatApi.talker="source-chat";QuoteAiSettings.enabled=true
+ QuoteAiSettings.longPress=false;QuoteAiSettings.config=QuoteAiConfig()
+ QuoteAiTaskPanel.prompts.clear();QuoteAiTaskPanel.rejectPrompt=false;Toast.shown.clear()
  QuoteAiSettings.chatValue=QuoteAiSettings.DEFAULT_KEYWORD;QuoteAiSettings.imageValue=QuoteAiSettings.DEFAULT_IMAGE_KEYWORD
  QuoteAiTaskPanel.shown.clear();QuoteAiTaskPanel.reject=false;QuoteAiClient.plans.clear();QuoteAiClient.calls.clear();QuoteAiImageSource.prepared.clear();QuoteAiImageSource.quotedContents.clear()
  QuoteAiImageSource.expectedAccounts.clear();QuoteAiImageSource.beforeAccess=null
@@ -903,8 +932,110 @@ fun testFiles(){
   exception("256MiB cache cap enforced"){QuoteAiFiles.create(context)}
   expect(huge.delete(),"quota fixture released")
 }
+private fun draft(runtime:QuoteAiRuntime,source:WeChatMessage=original()):QuoteAiTaskPanel.Prompt {
+ val before=QuoteAiTaskPanel.prompts.size;val calls=QuoteAiClient.calls.size
+ runtime.onLongPress(WeChatApis.activityApi.value!!,source);Handler.drain()
+ expect(QuoteAiTaskPanel.prompts.size==before+1&&QuoteAiClient.calls.size==calls,"prompt before model invocation")
+ return QuoteAiTaskPanel.prompts.last()
+}
+private fun testLongPressText()=withRuntime("long-press-text"){runtime,ctx ->
+ val activity=WeChatApis.activityApi.value!!
+ runtime.onLongPress(activity,original());Handler.drain()
+ expect(QuoteAiTaskPanel.prompts.isEmpty(),"default off")
+ QuoteAiSettings.longPress=true;QuoteAiSettings.enabled=false;runtime.onLongPress(activity,original());Handler.drain()
+ QuoteAiSettings.enabled=true
+ for(msg in listOf(original(type=34),original(type=49),original(id=0),original(account=""),original(account="other"),original(talker="elsewhere")))runtime.onLongPress(activity,msg)
+ runtime.onLongPress(Activity(),original());Handler.drain()
+ expect(QuoteAiTaskPanel.prompts.isEmpty(),"master, type, row, live account, talker and visible owner required")
+ val msg=WeChatMessage(777,88,1,1,0,1L,"group@chatroom","wxid_member:\n"+"长消息".repeat(50),"","","",0,"","account-a")
+ WeChatApis.chatApi.talker=msg.talker
+ val d=draft(runtime,msg);idle(runtime)
+ expect(d.label=="长消息".repeat(50).take(80)&&!d.image&&!d.emoji,"short preview strips group sender")
+ expect(QuoteAiClient.calls.isEmpty()&&sessions(runtime).isEmpty()&&ctx.cacheDir.listFiles().orEmpty().isEmpty(),"draft allocates no model, session or cache")
+ val preset=QuoteAiConfig("active-chat","active-image");QuoteAiSettings.config=preset
+ val task=plan();d.submit("  #豆饱 画一张是什么意思？  ",Mode.CHAT);d.submit("double",Mode.CHAT)
+ val ui=QuoteAiTaskPanel.shown.single();ready(runtime,ui)
+ expect(task.config===preset&&task.input==QuoteAiInput("#豆饱 画一张是什么意思？","长消息".repeat(50)),"active preset at submit, complete historical text and explicit mode")
+ expect(sender.sent.isEmpty()&&images.sent.isEmpty()&&QuoteAiClient.calls.size==1,"no command message, no automatic answer and no double submit")
+ ui.actions.send("审核后的回答",0);idle(runtime)
+ expect(sender.sent.toList()==listOf(msg.talker to "审核后的回答")&&ui.closed,"only edited approved answer posted to original group")
+ WeChatApis.chatApi.talker="source-chat";WeChatApis.messages.storeApi.original=original(type=3)
+ val outgoing=quote(time=1,title="我写的回复",type=3,quoteContent="nested secret")
+ repeat(2){
+  val p=plan();val prompt=draft(runtime,outgoing);expect(prompt.label=="我写的回复","selected reply preview")
+  prompt.submit("换一种说法",Mode.CHAT);val review=QuoteAiTaskPanel.shown.last();ready(runtime,review)
+  expect(p.input==QuoteAiInput("换一种说法","我写的回复")&&WeChatApis.messages.storeApi.requests.isEmpty(),"outgoing reply uses visible title, not nested source; can ask twice")
+  review.actions.cancel();Handler.drain()
+ }
+}
+private fun testLongPressMedia()=withRuntime("long-press-media"){runtime,_ ->
+ QuoteAiSettings.longPress=true
+ val image=original(type=3);val emoji=original(type=47,out=1)
+ fun imagePlan()=plan(Plan{dir->QuoteAiResult(images=listOf(output(dir,"one"),output(dir,"two")))})
+ val vision=plan();val prompt=draft(runtime,image)
+ expect(prompt.image&&!prompt.emoji&&prompt.label=="[图片]"&&QuoteAiImageSource.prepared.isEmpty(),"draft does not request the original")
+ prompt.submit("识别图上的字",Mode.CHAT);val review=QuoteAiTaskPanel.shown.single();ready(runtime,review)
+ expect(QuoteAiImageSource.prepared.single()===image&&QuoteAiImageSource.quotedContents.single().isEmpty(),"selected image handed to original preparation with no quote cover")
+ expect(vision.input==QuoteAiInput("识别图上的字","[引用图片]",review.latest().originalImage)&&!review.latest().imageTask,"image recognition uses chat")
+ expect(review.latest().sourceInfo==QuoteAiImageSource.sourceInfo,"source details go to existing review panel")
+ review.actions.cancel();Handler.drain()
+ for(src in listOf(image,emoji)){
+  val p=imagePlan();val d=draft(runtime,src)
+  expect(d.emoji==src.isEmoji()&&d.image==src.isImage(),"distinct media options")
+  d.submit("生成新图这个字样改成蓝色",Mode.EDIT);val edit=QuoteAiTaskPanel.shown.last();ready(runtime,edit)
+  val file=edit.latest().originalImage!!
+  expect(p.config===QuoteAiSettings.config&&p.input==QuoteAiInput("生成新图这个字样改成蓝色","[引用图片]",file,true,false,src.isEmoji()),"explicit edit uses original and shared config")
+  expect(edit.latest().imageTask&&!edit.latest().generationMode&&images.sent.size==if(src.isEmoji())1 else 0,"no media sent on READY")
+  val again=imagePlan();edit.actions.generate("再改一次");ready(runtime,edit)
+  expect(again.input?.imageFile==file&&again.input?.editImage==true&&again.input?.emojiSource==src.isEmoji(),"revision edits same immutable source")
+  val selected=edit.latest().resultImages[1];edit.actions.send("ignored",1);idle(runtime)
+  expect(images.sent.last()==(src.talker to selected.absolutePath)&&edit.closed,"only reviewed image selection sent as original")
+ }
+ for(src in listOf(original(),image,emoji)){
+  val p=imagePlan();draft(runtime,src).submit("按描述画日落",Mode.GENERATE);val ui=QuoteAiTaskPanel.shown.last();ready(runtime,ui)
+  expect(p.input==QuoteAiInput("按描述画日落","",generateImage=true)&&ui.latest().generationMode,"generation uses description only")
+  ui.actions.cancel();Handler.drain()
+ }
+ expect(QuoteAiImageSource.prepared.toList()==listOf(image,image)&&QuoteAiEmojiSource.prepared.single()===emoji,"recognition, edit and sticker read only their sources")
+ expect(sender.sent.isEmpty()&&images.sent.size==2&&WeChatApis.messages.storeApi.requests.isEmpty(),"no keyword or second reference lookup")
+}
+private fun testLongPressLifetime()=withRuntime("long-press-lifetime"){runtime,_ ->
+ QuoteAiSettings.longPress=true;val a=WeChatApis.activityApi.value!!
+ val old=draft(runtime);val active=draft(runtime);old.submit("stale",Mode.CHAT);active.submit("  \n",Mode.CHAT)
+ expect(old.closed,"replaced draft dismissed")
+ draft(runtime).submit("edit text",Mode.EDIT);draft(runtime,original(type=47)).submit("read sticker",Mode.CHAT)
+ val changed=draft(runtime);WeChatApis.accountApi.id="other";changed.submit("stale",Mode.CHAT);WeChatApis.accountApi.id="account-a"
+ val moved=draft(runtime);WeChatApis.chatApi.talker="elsewhere";moved.submit("stale",Mode.CHAT);WeChatApis.chatApi.talker="source-chat"
+ val paused=draft(runtime);WeChatApis.activityApi.value=null;paused.submit("stale",Mode.CHAT);WeChatApis.activityApi.value=a
+ val dead=draft(runtime);WeChatApis.lifecycleApi.event(a);Handler.drain();dead.submit("late",Mode.CHAT);expect(dead.closed,"destroyed owner revokes draft")
+ val retired=draft(runtime);runtime.cancelLongPress();Handler.drain();expect(retired.closed,"switch closes a pending draft")
+ val disabled=draft(runtime);runtime.cancelLongPress();disabled.submit("late",Mode.CHAT);Handler.drain()
+ expect(QuoteAiTaskPanel.shown.isEmpty(),"old epoch revoked even before handler closes")
+ val count=QuoteAiTaskPanel.prompts.size;runtime.onLongPress(a,original());runtime.cancelLongPress();idle(runtime)
+ expect(QuoteAiTaskPanel.prompts.size==count&&QuoteAiClient.calls.isEmpty()&&QuoteAiTaskPanel.shown.isEmpty(),"stale or invalid submissions never run")
+ QuoteAiTaskPanel.rejectPrompt=true;runtime.onLongPress(a,original());Handler.drain();QuoteAiTaskPanel.rejectPrompt=false
+ QuoteAiTaskPanel.reject=true;draft(runtime).submit("question",Mode.CHAT);QuoteAiTaskPanel.reject=false;idle(runtime)
+ expect(Toast.shown.size==2&&sender.sent.isEmpty()&&sessions(runtime).isEmpty(),"both window failures stay local")
+ plan(Plan(error=IllegalStateException("model failed")));draft(runtime).submit("private question",Mode.CHAT);idle(runtime)
+ val failed=QuoteAiTaskPanel.shown.last();expect(failed.latest().error=="model failed"&&sender.sent.isEmpty(),"manual request failure remains in local review")
+ failed.actions.cancel();Handler.drain()
+ plan();val auto=panel(runtime);ready(runtime,auto)
+ val slow=plan(Plan(gated=true));draft(runtime).submit("question",Mode.CHAT);entered(slow);val busy=QuoteAiTaskPanel.shown.last()
+ runtime.cancelLongPress();idle(runtime)
+ expect(busy.closed&&slow.client!!.cancellations.get()==1&&!auto.closed&&sessions(runtime).size==1,"switch cancels manual requests but keeps keyword reviews")
+ auto.actions.cancel();Handler.drain()
+ plan();draft(runtime).submit("question",Mode.CHAT);val ui=QuoteAiTaskPanel.shown.last();ready(runtime,ui)
+ WeChatApis.chatApi.talker="elsewhere";ui.actions.send("must not send",0);idle(runtime)
+ expect(ui.closed&&sender.sent.isEmpty()&&images.sent.isEmpty(),"changed conversation discards manual review")
+ WeChatApis.chatApi.talker="source-chat";plan();draft(runtime).submit("question",Mode.CHAT);val multi=QuoteAiTaskPanel.shown.last();ready(runtime,multi)
+ sender.hook={_,_->WeChatApis.accountApi.id="switched";true};multi.actions.send("a".repeat(3100),0);idle(runtime)
+ expect(sender.sent.single().second.length==3000&&multi.closed,"live account checked for every send part")
+ WeChatApis.accountApi.id="account-a";val last=draft(runtime);runtime.close();Handler.drain();last.submit("late",Mode.CHAT)
+ expect(last.closed&&sessions(runtime).isEmpty(),"close revokes pending input")
+}
 fun main(args:Array<String>){
  root=File(args[0]).also{it.mkdirs()}
+ testLongPressText();testLongPressMedia();testLongPressLifetime()
  testTrigger();testState();testReview();testFilterAndOriginal();testImages();testSourceQuality();testReceivedImageRouting();testImagePreparationGate();testMissingReferenceMetadata();testEmojiEdits();testEmojiIsolation();testCancel();testRegenerate();testReadyRegenerate()
  testRepeatedQuotedEdit();testMissingQuotedEdit();testInitialGeneration();testKeywordRouting();testCustomKeywords();testInvalidKeywords();testFailures();testSendFailure();testAccountAndLifecycle();testClose();testHostAdmission()
  testCapacityAndRejection();testQueuedFailureInvalidation();testFiles()
@@ -943,11 +1074,12 @@ def main() -> None:
                             "t.mma.hooks.items.quoteai.MainKt", str(temp / "cache")], check=True, timeout=90)
         feature = (BASE / "QuoteAiFeature.kt").read_text(encoding="utf-8")
         assert "changes.subscribe" in feature and "change.isInsert()" in feature
-        assert "message().observe()" not in feature and "MessageMenu" not in feature
+        assert "message().observe()" not in feature and feature.count("changes.subscribe") == 1
+        assert "QuoteAiMenu(context, ::enabled)" in feature and "owner.onLongPress(activity, message)" in feature
         assert "DexInstallScheduler.Stage.WARMUP" in feature and "installNativeDownload(context)" in feature
         assert "subscription != null && imagesReady" in feature
         assert "if (subscription != null) return@install imagesReady" in feature
-        print("PASS one insert-only observation source, no message menu")
+        print("PASS one insert-only observation source plus independent opt-in menu using the same runtime")
     finally:
         after = source_hashes(checked)
         changed = [name for name in before if before[name] != after[name]]

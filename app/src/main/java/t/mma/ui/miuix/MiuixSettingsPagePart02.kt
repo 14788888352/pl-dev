@@ -244,7 +244,6 @@ import t.mma.hooks.items.groupautomute.GroupAutoMuteFeature
 import t.mma.hooks.items.dpioverride.DpiOverrideFeature
 import t.mma.hooks.items.globalprioritypin.GlobalPriorityPinSettings
 import t.mma.hooks.items.messagemenuaggregate.MessageMenuAggregateSettings
-import t.mma.hooks.items.askxiaowei.AskXiaoweiSettings
 import t.mma.hooks.items.chatinputmenu.ChatInputMenuSettings
 import t.mma.hooks.items.sendcardvoice.SendCardVoiceSettings
 import t.mma.hooks.items.custombottombar.CustomBottomBarFeature
@@ -1997,7 +1996,6 @@ internal fun featureSubSearchTerms(featureId: String): List<String> {
         DpiOverrideFeature.ID -> listOf("微信 DPI 修改", "DPI", "显示密度", "屏幕密度", "densityDpi", "缩放", "字体大小")
         GlobalPriorityPinSettings.ID -> listOf("全局会话置顶", "超级对话置顶", "全局优先级", "超级置顶", "优先级置顶", "会话优先级", "置顶排序", "跨分组置顶", "会话顺序")
         MessageMenuAggregateSettings.ID -> listOf("消息长按菜单聚合", "消息长按菜单项合并展示", "长按菜单合并", "菜单项合并", "操作收纳", "长按消息", "Hchat操作", "菜单子菜单", "消息菜单整理")
-        AskXiaoweiSettings.ID -> listOf("长按问小微", "问小微", "问小微＋", "问小微+", "微信小微", "长按消息", "长按文字消息", "小微提问", "小微生图", "文生图", "画面描述")
         ChatInputMenuSettings.ID -> listOf("输入栏长按菜单", "聊天输入栏菜单", "加号菜单", "发送按钮菜单", "卡片消息", "长按发送按钮", "长按加号", "发送名片", "发送语音文件")
         SendCardVoiceSettings.ID -> listOf("发送联系人名片", "发送卡片消息", "发送卡片", "名片消息", "本地音频", "发送名片", "发送本地语音", "语音文件", "聊天工具栏", "工具栏发送")
         "group_nickname_width" -> listOf("解除群成员昵称长度限制", "群昵称宽度", "长昵称", "昵称截断", "240dp")
@@ -2048,6 +2046,7 @@ internal fun featureSubSearchTerms(featureId: String): List<String> {
         GroupMemberHistorySettingsProvider.FEATURE_ID -> listOf("历史发言记录", "群成员历史发言", "群成员资料")
         AtAllNotificationBlockFeature.ID -> listOf("屏蔽艾特所有人", "屏蔽@所有人", "艾特全体", "通知拦截")
         QuoteAiFeature.ID -> listOf(
+            "长按问豆包", "问豆包", "长按消息", "长按文字", "长按图片", "长按表情", "长按菜单", "改图", "文生图",
             "引用问AI", "引用问 AI", "引用消息", "#豆包", "#豆饱", "聊天触发关键词", "图片触发关键词", "触发关键词", "问题", "改图要求", "生图", "图片编辑", "识图",
             "API站点", "API密钥", "聊天协议", "聊天模型", "图片协议", "图片模型", "系统提示词", "请求超时",
             "OpenAI", "Responses", "Anthropic", "Gemini"

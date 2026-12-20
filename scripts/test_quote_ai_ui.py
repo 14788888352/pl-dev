@@ -337,10 +337,10 @@ def static_wiring_checks() -> None:
     assert "QuoteAiFeature.ID -> QuoteAiMiuixPage(context, provider, onBack)" in page3
     assert 'FeatureGroupEntry(title = "增强", providers = enhanceProviders)' in page2
     terms = re.search(r"QuoteAiFeature\.ID -> listOf\((.*?)\n        \)", page2, re.S).group(1)
-    for term in ("#豆包", "触发关键词", "API密钥", "图片协议", "改图要求", "Gemini"):
-        assert term in terms
+    for term in ("#豆包", "触发关键词", "API密钥", "图片协议", "改图要求", "Gemini",
+                 "长按问豆包", "问豆包", "长按文字", "长按图片", "长按表情"):
+        assert f'"{term}"' in terms
     assert "QuoteAiSettings.isEnabled(context)" in (ROOT / "ui/FeatureToggleRegistry.kt").read_text(encoding="utf-8")
-    assert "长按" not in ui and "消息菜单" not in ui
     assert "padding.calculateBottomPadding() + 12.dp" in ui
     assert "nestedScroll(scrollBehavior.nestedScrollConnection)" in ui
     for message in ("读取方案失败", "切换方案失败", "删除方案失败", "保存设置失败"):
@@ -405,7 +405,7 @@ fun main(args:Array<String>)=runBlocking {
  val prefs=Store.preferences(context,QuoteAiSettings.PREFS_NAME)
  val provider=QuoteAiSettingsProvider()
  check(provider.featureId()=="quote_ai" && provider.category()==FeatureSettingsProvider.CATEGORY_ENHANCE)
- check(provider.isNewFeature() && "#豆包" in provider.subtitle())
+ check(provider.isNewFeature() && "#豆包" in provider.subtitle() && "长按问豆包" in provider.subtitle())
  check(!QuoteAiSettings.isEnabled(context) && QuoteAiSettings.keyword(context)=="#豆包" && QuoteAiSettings.imageKeyword(context)=="#豆饱")
  check(!FeatureToggleRegistry.isEnabled(context,QuoteAiFeature.ID))
  check(t.mma.hooks.core.FeatureRegistry.createDefaultManager().features.count{it is QuoteAiFeature}==1)
@@ -425,7 +425,11 @@ fun main(args:Array<String>)=runBlocking {
  check(QuoteAiSettings.isEnabled(context) && FeatureToggleRegistry.isEnabled(context,QuoteAiFeature.ID))
  check(refreshedFeatureGroup(enabledGroup).providers.single()===provider && enabledFeatureProviders(listOf(provider,provider)).size==1)
  render();check(Ui.masked==mapOf("聊天 API 密钥" to true,"图片 API 密钥" to true))
- check(Ui.switches.keys==setOf("引用问 AI","显示聊天密钥","显示图片密钥","生成图片去水印") && Ui.checked.getValue("引用问 AI"))
+ check(Ui.switches.keys==setOf("引用问 AI","长按问豆包","显示聊天密钥","显示图片密钥","生成图片去水印") && Ui.checked.getValue("引用问 AI"))
+ check(!Ui.checked.getValue("长按问豆包") && !prefs.contains(QuoteAiSettings.KEY_LONG_PRESS))
+ check(Ui.summaries.getValue("长按问豆包").let{summary->
+  listOf("长按文字、图片或表情","点“问豆包”","输入问题或要求","不用发关键词","当前方案","提问、识图用聊天模型","改图、生图用图片模型").all{it in summary}
+ })
  check(Ui.values.getValue("聊天触发关键词")=="#豆包" && Ui.values.getValue("图片触发关键词")=="#豆饱")
  check("触发关键词" !in Ui.inputs && "触发方式" !in Ui.titles)
  check(Ui.cards.single{"聊天触发关键词" in it}.first()=="聊天触发关键词")
@@ -608,10 +612,12 @@ fun main(args:Array<String>)=runBlocking {
   check(manifest.getJSONObject("prefs").has(QuoteAiSettings.PREFS_NAME) && !manifest.getJSONObject("prefs").has(runtimeName))
   val entries=manifest.getJSONObject("prefs").getJSONObject(QuoteAiSettings.PREFS_NAME)
   check(entries.has("image_base_url") && entries.has("image_api_key") && entries.has("image_model") && entries.has("image_keyword"))
+  check(!entries.has(QuoteAiSettings.KEY_LONG_PRESS))
  }
  val restored=Context(File(base,"restored"),"com.quote.restored")
  HchatConfigBackup.importFromUri(restored,Uri(archive))
  check(QuoteAiSettings.load(restored)==expected && QuoteAiSettings.keyword(restored)=="#测试" && QuoteAiSettings.imageKeyword(restored)=="#画图" && QuoteAiSettings.isEnabled(restored))
+ check(!QuoteAiSettings.longPressEnabled(restored))
  Ui.switches.getValue("引用问 AI")(false);check(!QuoteAiSettings.isEnabled(context))
  check(!FeatureToggleRegistry.isEnabled(context,QuoteAiFeature.ID) && refreshedFeatureGroup(enabledGroup).providers.isEmpty())
  render();check(Ui.inputs.isEmpty() && Ui.choices.isEmpty() && Ui.primary==null && QuoteAiSettings.load(context)==expected)

@@ -29,7 +29,7 @@ object SingleMessageMenuAggregateApi {
         0x48434544, // EditMessageFeature
         0x4843414E, // ConversationAnalysisMessageMenuRuntime
         0x48435456, // TextVoiceRuntime
-        0x48435857, // AskXiaoweiFeature
+        0x48435141, // QuoteAiMenu
         0x48435650, // VoicePreviewFeature, when present on this shared menu entry
         0x48435646, // VoiceForwardFeature chat action, when present on this shared menu entry
         0x48435653  // VoiceForwardFeature chat action, when present on this shared menu entry

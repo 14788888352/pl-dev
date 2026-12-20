@@ -207,11 +207,21 @@ class QuoteAiClient {
 """,
     "Panel.kt": """package t.mma.hooks.items.quoteai
 import android.app.Activity
+import t.mma.hooks.api.model.WeChatMessage
+import t.mma.hooks.core.FeatureContext
+internal class QuoteAiMenu(context:FeatureContext,enabled:()->Boolean,onAsk:(Activity,WeChatMessage)->Unit):AutoCloseable {
+ fun install():Boolean=true
+ override fun close(){}
+}
 internal class QuoteAiTaskPanel {
+ enum class Mode { CHAT, EDIT, GENERATE }
  interface Actions {fun cancel();fun send(text:String,imageIndex:Int);fun generate(prompt:String)}
  fun render(snapshot:QuoteAiTaskSnapshot){}
  fun close(){}
- companion object {fun show(activity:Activity,snapshot:QuoteAiTaskSnapshot,actions:Actions):QuoteAiTaskPanel?=null}
+ companion object {
+  fun prompt(activity:Activity,sourceLabel:String,image:Boolean,emoji:Boolean,onSubmit:(String,Mode)->Unit):AutoCloseable?=null
+  fun show(activity:Activity,snapshot:QuoteAiTaskSnapshot,actions:Actions):QuoteAiTaskPanel?=null
+ }
 }
 """,
     "Storage.kt": """package t.mma.preferences

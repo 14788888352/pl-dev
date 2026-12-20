@@ -31,9 +31,10 @@ internal object HchatConfigBackup {
     private val resourceRoots = setOf("resources", "background_beauty", "side_panel",
         "home_profile", "custom_friend_avatars", "custom_bottom_bar_icons",
         "message_bubbles", "FloatingShortcut/icons")
-    // Legacy backups must not restore the removed input feature.
+    // Exclude retired settings on both export and restore; never reuse them for another feature.
     private fun retiredStore(name: String): Boolean =
-        name.startsWith("Hchat_floating_chat_footer") ||
+        name == "Hchat_ask_xiaowei_config" ||
+            name.startsWith("Hchat_floating_chat_footer") ||
             name.startsWith("Hchat_feature_floating_chat_footer")
     private fun retiredKey(name: String, key: String): Boolean =
         name == "Hchat_global_config" && key.startsWith("floating_chat_footer_")

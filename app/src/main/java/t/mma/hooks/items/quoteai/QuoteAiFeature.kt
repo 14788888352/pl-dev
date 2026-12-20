@@ -9,7 +9,7 @@ import t.mma.hooks.core.DexInstallScheduler
 import t.mma.hooks.core.FeatureContext
 import t.mma.preferences.HchatStorage
 
-/** One authoritative source: new, locally sent quote records from the public DB API. */
+/** Automatic quotes and the optional menu share one model runtime, but install independently. */
 class QuoteAiFeature : BaseFeature() {
     private var runtime: QuoteAiRuntime? = null
     private var subscription: WeChatMessageChangeApi.Subscription? = null
@@ -25,6 +25,7 @@ class QuoteAiFeature : BaseFeature() {
     override fun onFeatureInstall(context: FeatureContext) {
         val prefs = HchatStorage.preferences(context.hostContext(), QuoteAiSettings.PREFS_NAME)
         val ticket = DexInstallScheduler.installation(ID, "引用问AI", DexInstallScheduler.Stage.WARMUP)
+        var menu: MenuBinding? = null
         var alive = true
         fun schedule() {
             ticket.schedule install@ {
@@ -52,9 +53,20 @@ class QuoteAiFeature : BaseFeature() {
         fun refresh() {
             synchronized(this) {
                 if (!alive) return
-                if (QuoteAiSettings.isEnabled(context.hostContext())) {
-                    if (runtime == null) runtime = QuoteAiRuntime(context.hostContext())
+                val host = context.hostContext()
+                val enabled = QuoteAiSettings.isEnabled(host)
+                val longPress = enabled && QuoteAiSettings.longPressEnabled(host)
+                if (!longPress) {
+                    menu?.close()
+                    menu = null
+                }
+                if (enabled) {
+                    val owner = runtime ?: QuoteAiRuntime(host).also { runtime = it }
                     schedule()
+                    if (longPress) {
+                        val binding = menu ?: MenuBinding(context, owner).also { menu = it }
+                        binding.schedule()
+                    }
                 } else {
                     runtime?.close()
                     runtime = null
@@ -62,13 +74,15 @@ class QuoteAiFeature : BaseFeature() {
             }
         }
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == null || key == QuoteAiSettings.KEY_ENABLE) refresh()
+            if (key == null || key == QuoteAiSettings.KEY_ENABLE || key == QuoteAiSettings.KEY_LONG_PRESS) refresh()
         }
         prefs.registerOnSharedPreferenceChangeListener(listener)
         trackResource {
             synchronized(this) {
                 alive = false
                 prefs.unregisterOnSharedPreferenceChangeListener(listener)
+                menu?.close()
+                menu = null
                 ticket.close()
                 subscription?.unsubscribe()
                 subscription = null
@@ -78,6 +92,26 @@ class QuoteAiFeature : BaseFeature() {
         }
         subscribe(Events.DexReady::class.java) { refresh() }
         refresh()
+    }
+
+    private class MenuBinding(context: FeatureContext, private val owner: QuoteAiRuntime) : AutoCloseable {
+        private val host = context.hostContext()
+        @Volatile private var closed = false
+        private val ticket = DexInstallScheduler.installation("${ID}_menu", "长按问豆包", DexInstallScheduler.Stage.WARMUP)
+        private val menu = QuoteAiMenu(context, ::enabled) { activity, message ->
+            if (enabled()) owner.onLongPress(activity, message)
+        }
+
+        private fun enabled() = !closed && QuoteAiSettings.isEnabled(host) && QuoteAiSettings.longPressEnabled(host)
+
+        fun schedule() = ticket.schedule { closed || menu.install() }
+
+        override fun close() {
+            closed = true
+            ticket.close()
+            owner.cancelLongPress()
+            menu.close()
+        }
     }
 
     companion object { const val ID = "quote_ai" }

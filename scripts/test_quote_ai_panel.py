@@ -207,6 +207,7 @@ private class TextDouble {var text=""}
 private class IndicatorDouble {var visibility=View.GONE}
 private class ProgressHarness(initial:QuoteAiTaskSnapshot) {
  val state=QuoteAiPanelState(initial)
+ private val review=state // These scenarios bind the result surface, not the no-task draft.
  private val progress=TextDouble()
  private val busyIndicator=IndicatorDouble()
  private var ownerStarted=true
@@ -467,7 +468,7 @@ def source_contracts() -> None:
     assert "generateToggle.visibility = if (state.canDescribeNewImage) View.VISIBLE else View.GONE" in panel
     assert "compare.clearPreviews()" not in panel
     assert panel.index("content.addView(saveButton") < panel.index("content.addView(bottom")
-    assert 'saveButton = pill("保存到相册", 0x754d8fdb)' in panel
+    assert 'saveButton by resultOnly { pill("保存到相册", 0x754d8fdb) }' in panel
     assert "album.save(selected)" in panel and "album.close()" in panel
     assert "state.canSave(selectedImageFileExists())" in panel
     assert "state.canGenerate(promptInput.text.toString())" in panel

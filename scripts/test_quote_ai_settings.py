@@ -38,7 +38,7 @@ fun main(args:Array<String>)=runBlocking {
  val expected=QuoteAiConfig(baseUrl="https://chat.example/v1",apiKey="chat-secret",model="saved-chat",
   imageBaseUrl="https://image.example/v1",imageApiKey="image-secret",imageModel="saved-image",timeoutSeconds=123)
  fun checkSaved(context:Context) {
-  check(QuoteAiSettings.isEnabled(context) && QuoteAiSettings.load(context)==expected)
+  check(QuoteAiSettings.isEnabled(context) && QuoteAiSettings.longPressEnabled(context) && QuoteAiSettings.load(context)==expected)
   check(QuoteAiSettings.keyword(context)=="#问" && QuoteAiSettings.imageKeyword(context)=="#画")
   val state=QuoteAiSettings.loadPresets(context)
   check(state.presets.size==5 && state.activeId==state.presets.first().id && state.presets.first().config==expected)
@@ -46,17 +46,19 @@ fun main(args:Array<String>)=runBlocking {
  if(args.getOrNull(1)=="restart") {
   checkSaved(source);checkSaved(restored)
   check(QuoteAiSettings.loadPresets(source)==QuoteAiSettings.loadPresets(restored))
-  println("PASS settings restart: active plan, all five presets, main switch and dual keywords persisted in both stores")
+  println("PASS settings restart: active plan, all five presets, both switches and dual keywords persisted in both stores")
   return@runBlocking
  }
  val sourcePrefs=Store.preferences(source,QuoteAiSettings.PREFS_NAME)
- check(!QuoteAiSettings.isEnabled(source) && sourcePrefs.all.isEmpty())
+ check(!QuoteAiSettings.isEnabled(source) && !QuoteAiSettings.longPressEnabled(source) && sourcePrefs.all.isEmpty())
  QuoteAiSettings.saveKeywords(source,"#问","#画")
  check(sourcePrefs.edit().putBoolean(QuoteAiSettings.KEY_ENABLE,true).commit())
+ QuoteAiSettings.setLongPressEnabled(source,true)
  repeat(5){index->QuoteAiSettings.savePreset(source,null,"方案 ${index+1}",expected.copy(model="model-$index"))}
  QuoteAiSettings.selectPreset(source,QuoteAiSettings.loadPresets(source).presets.first().id)
  QuoteAiSettings.save(source,expected)
  val plans=requireNotNull(sourcePrefs.getString(QuoteAiSettings.KEY_PRESETS,null))
+ check(QuoteAiSettings.longPressEnabled(source) && QuoteAiSettings.KEY_LONG_PRESS !in plans)
  val archive=File(base,"settings.zip")
  val exported=HchatConfigBackup.exportToUri(source,Uri(archive))
  check(exported.items==sourcePrefs.all.size && exported.stores==1)
@@ -90,6 +92,20 @@ fun main(args:Array<String>)=runBlocking {
  }
  render()
  check(Ui.values.getValue("方案名称")=="方案 1")
+ check(Ui.checked.getValue("长按问豆包"))
+ val withLongPress=restoredPrefs.all
+ for(fault in listOf("false-clean","false-mutated","throw-mutated")){
+  FastKV.fault=fault;switch("长按问豆包",false)
+  check(Toast.shown.last().contains("长按问豆包开关保存失败") && Ui.checked.getValue("长按问豆包"))
+  check(restoredPrefs.all==withLongPress)
+ }
+ switch("长按问豆包",false)
+ check(!Ui.checked.getValue("长按问豆包") && !QuoteAiSettings.longPressEnabled(restored))
+ check(restoredPrefs.all==withLongPress+(QuoteAiSettings.KEY_LONG_PRESS to false))
+ action("方案 2");check(!Ui.checked.getValue("长按问豆包") && !QuoteAiSettings.longPressEnabled(restored))
+ action("方案 1");check(!QuoteAiSettings.longPressEnabled(restored))
+ switch("长按问豆包",true);check(restoredPrefs.all==withLongPress)
+ val staleLongPress=Ui.switches.getValue("长按问豆包")
  val draft=expected.copy(baseUrl="https://draft.example/v1",model="draft-chat",imageModel="draft-image")
  input("聊天 API 站点",draft.baseUrl);input("聊天模型",draft.model);input("图片模型",draft.imageModel)
  switch("显示聊天密钥",true);switch("显示图片密钥",true)
@@ -112,12 +128,13 @@ fun main(args:Array<String>)=runBlocking {
  check(committedBeforeCancel && pending.all{it.client.cancelled} && !QuoteAiSettings.isEnabled(pageContext))
  val stopped=QuoteAiClient.calls.size
  staleRequests.forEach{it()};staleSelect();staleInput("stale");staleKeyword("#旧");staleSave()
+ staleLongPress(false);check(QuoteAiSettings.longPressEnabled(restored))
  gates.forEach{it.release.countDown()};QuoteAiClient.gates.clear();render()
  check(Ui.inputs.isEmpty() && Ui.choices.isEmpty() && Ui.icons.isEmpty() && Ui.primary==null)
  check(Ui.switches.keys==setOf("引用问 AI") && "本地缓存" in Ui.titles)
  delay(800);check(QuoteAiClient.calls.size==stopped)
  switch("引用问 AI",true)
- check(restoredPrefs.all==before && "确认删除整套方案" !in Ui.actions)
+ check(Ui.checked.getValue("长按问豆包") && restoredPrefs.all==before && "确认删除整套方案" !in Ui.actions)
  check(Ui.masked.values.all{it} && Ui.values.getValue("聊天模型")==draft.model && Ui.values.getValue("图片模型")==draft.imageModel)
  until("both cancelled fetches retried"){QuoteAiClient.calls.size==stopped+2}
  check(QuoteAiClient.calls.drop(stopped).all{it.operation=="models" && it.config==draft})
@@ -128,6 +145,8 @@ fun main(args:Array<String>)=runBlocking {
  retiredChoice("retired");retiredReload();render();yield()
  check(Ui.values.getValue("聊天模型")==draft.model && QuoteAiClient.calls.size==stopped+2)
  Memory.reset();render()
+ check(Ui.checked.getValue("长按问豆包"))
+ println("PASS long-press switch: independent write, commit rollback, preset changes, stale callback, master off/on and reopening")
  check(Ui.values.getValue("聊天模型")==expected.model && Ui.values.getValue("聊天 API 站点")==expected.baseUrl)
  println("PASS main switch: failed write leaves requests running; successful shutdown cancels all four before render, hides keys, retires callbacks and retries only interrupted fetches")
 

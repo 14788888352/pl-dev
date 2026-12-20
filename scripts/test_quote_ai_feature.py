@@ -30,6 +30,7 @@ import android.content.Context
 import android.content.SharedPreferences
 class MemoryPrefs:SharedPreferences {
  var enabled=false
+ var longPress=false
  val listeners=linkedSetOf<SharedPreferences.OnSharedPreferenceChangeListener>()
  override fun registerOnSharedPreferenceChangeListener(listener:SharedPreferences.OnSharedPreferenceChangeListener){check(listeners.add(listener))}
  override fun unregisterOnSharedPreferenceChangeListener(listener:SharedPreferences.OnSharedPreferenceChangeListener){check(listeners.remove(listener))}
@@ -68,7 +69,10 @@ object DexInstallScheduler {
   fun close(){closed=true}
  }
  val tickets=mutableListOf<Ticket>()
- fun installation(id:String,name:String,stage:Stage):Ticket {check(id=="quote_ai"&&name=="引用问AI"&&stage==Stage.WARMUP);return Ticket().also{tickets+=it}}
+  fun installation(id:String,name:String,stage:Stage):Ticket {
+   check(stage==Stage.WARMUP && (id=="quote_ai"&&name=="引用问AI" || id=="quote_ai_menu"&&name=="长按问豆包"))
+   return Ticket().also{tickets+=it}
+  }
 }
 ''',
     "Messages.kt": '''package t.mma.hooks.api.message
@@ -100,13 +104,25 @@ import android.content.Context
 import t.mma.preferences.HchatStorage
 object QuoteAiSettings {
  const val PREFS_NAME="Hchat_quote_ai_config";const val KEY_ENABLE="enabled"
+ const val KEY_LONG_PRESS="quote_ai_long_press"
  fun isEnabled(context:Context)=HchatStorage.prefs.enabled
+ fun longPressEnabled(context:Context)=HchatStorage.prefs.longPress
 }
 class QuoteAiSettingsProvider
+internal class QuoteAiMenu(context:t.mma.hooks.core.FeatureContext,val enabled:()->Boolean,val click:(String,String)->Unit) {
+ var closed=false;var ready=true;var installs=0
+ init {created+=this}
+ fun install():Boolean {check(!closed);installs++;return ready}
+ fun close(){check(!closed);closed=true}
+ companion object {val created=mutableListOf<QuoteAiMenu>()}
+}
 internal class QuoteAiRuntime(context:Context) {
  var closed=false;var closes=0;val messages=mutableListOf<String>()
+ var cancellations=0;val prompts=mutableListOf<Pair<String,String>>()
  init {created+=this}
  fun onMessage(message:String){check(!closed);messages+=message}
+ fun onLongPress(activity:String,message:String){check(!closed);prompts+=activity to message}
+ fun cancelLongPress(){check(!closed);cancellations++}
  fun close(){check(!closed);closed=true;closes++}
  companion object {val created=mutableListOf<QuoteAiRuntime>()}
 }
@@ -196,7 +212,35 @@ private fun ownership(){
  expect(secondLive.messages==listOf("second-object insert"),"retired first-object callback never crosses into live second object")
  second.dispose();expect(prefs.listeners.isEmpty()&&changes.listeners.isEmpty()&&secondLive.closed,"all instance-owned resources released")
 }
-fun main(){lifecycle();supplementation();ownership();println("PASS real QuoteAiFeature lifecycle: $checks checks");println("Boundary: deterministic preference/Dex scheduler/host/Runtime fixtures; real Feature compiled and executed; no Android/native/network/Gradle")}
+private fun longPress(){
+ reset();val prefs=HchatStorage.prefs;val feature=QuoteAiFeature();prefs.longPress=true
+ feature.onFeatureInstall(FeatureContext());val base=DexInstallScheduler.tickets.single();val db=WeChatApis.messages.api!!
+ expect(QuoteAiMenu.created.isEmpty()&&base.schedules==0,"master off suppresses even a restored child switch")
+ prefs.enabled=true;prefs.emit(QuoteAiSettings.KEY_ENABLE)
+ val owner=QuoteAiRuntime.created.single();val menu=QuoteAiMenu.created.single();val ticket=DexInstallScheduler.tickets.last()
+ expect(base!==ticket&&menu.enabled(),"two independent scheduler keys")
+ db.isAvailable=false;WeChatApis.image.ready=false
+ expect(!base.run()&&ticket.run(),"pending insert and image locators never block manual questions")
+ menu.click("chat","historical");expect(owner.prompts==listOf("chat" to "historical")&&owner.messages.isEmpty(),"menu submits to same runtime, never inserts")
+ db.isAvailable=true;WeChatApis.image.ready=true;feature.emit(Events.DexReady());prefs.emit(null)
+ expect(base.run()&&db.listeners.size==1&&QuoteAiMenu.created.size==1,"DexReady and import retain menu and DB owner")
+ prefs.longPress=false;expect(!menu.enabled(),"preference disables click even before refresh")
+ prefs.emit(QuoteAiSettings.KEY_LONG_PRESS)
+ expect(ticket.closed&&menu.closed&&!owner.closed&&owner.cancellations==1,"child off removes only its menu and drafts")
+ db.emit("keyword");expect(owner.messages==listOf("keyword"),"ordinary quotes continue when menu off")
+ prefs.longPress=true;prefs.emit(null);val next=QuoteAiMenu.created.last();val second=DexInstallScheduler.tickets.last()
+ expect(next!==menu&&second!==ticket&&next.enabled()&&!menu.enabled(),"re-enable uses a fresh menu binding")
+ val installs=menu.installs;menu.click("stale","previous");expect(ticket.installer!!()&&menu.installs==installs&&owner.prompts.size==1,"retired callbacks cannot restart")
+ next.ready=false;expect(!second.run()&&db.listeners.size==1,"menu installation failure does not tear down quote listener")
+ next.ready=true;feature.emit(Events.DexReady());expect(second.run()&&QuoteAiRuntime.created.single()===owner,"retry reuses original runtime")
+ prefs.enabled=false;prefs.emit(QuoteAiSettings.KEY_ENABLE);next.click("late","old")
+ expect(next.closed&&second.closed&&owner.closed&&owner.cancellations==2&&owner.prompts.size==1,"master off closes both paths")
+ prefs.enabled=true;prefs.emit(null);val revived=QuoteAiMenu.created.last();val replacement=QuoteAiRuntime.created.last()
+ expect(DexInstallScheduler.tickets.last().run()&&revived.enabled()&&replacement!==owner,"master restore respects retained child flag")
+ revived.click("page","selected");feature.dispose();revived.click("late","retired")
+ expect(revived.closed&&replacement.closed&&replacement.prompts==listOf("page" to "selected")&&DexInstallScheduler.tickets.all{it.closed},"dispose retires both installations")
+}
+fun main(){lifecycle();supplementation();ownership();longPress();println("PASS real QuoteAiFeature lifecycle: $checks checks");println("Boundary: deterministic preference/Dex scheduler/host/Runtime fixtures; real Feature compiled and executed; no Android/native/network/Gradle")}
 ''',
 }
 

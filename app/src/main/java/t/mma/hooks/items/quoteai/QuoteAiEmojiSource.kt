@@ -14,10 +14,9 @@ internal object QuoteAiEmojiSource {
     private const val LIMIT = 20L * 1024 * 1024
     private val MD5 = Regex("[0-9a-fA-F]{32}")
 
-    fun prepare(message: WeChatMessage, directory: File, onProgress: (String) -> Unit = {}): File {
-        active()
-        require(message.isEmoji()) { "引用消息不是微信表情" }
-        check(directory.isDirectory || directory.mkdirs()) { "表情缓存目录创建失败" }
+    /** Menu identity checks and preparation must select exactly the same sticker, without reading a file. */
+    fun identity(message: WeChatMessage): String {
+        if (!message.isEmoji()) return ""
         val path = message.imagePath.trim()
         // Lock the native message's identity. A failed native decode must not switch to another
         // quote/cover md5, URL, or thumbnail. WXAM-decoded bytes legitimately have a different md5.
@@ -26,12 +25,20 @@ internal object QuoteAiEmojiSource {
         val emojiTag = Regex("<emoji\\b[^>]*>", RegexOption.IGNORE_CASE)
             .find(selectedContent)?.value.orEmpty()
         val contentMd5 = WeChatMessage.xmlAttr(emojiTag, "md5").trim().takeIf(MD5::matches).orEmpty()
-        val identity = when {
+        return when {
             message.msgId > 0 && MD5.matches(path) -> path
             contentMd5.isNotBlank() -> contentMd5
             message.msgId > 0 && readableToken(path) -> path
-            else -> throw IOException("引用表情缺少原文件标识，请在微信加载原表情后重试")
+            else -> ""
         }
+    }
+
+    fun prepare(message: WeChatMessage, directory: File, onProgress: (String) -> Unit = {}): File {
+        active()
+        require(message.isEmoji()) { "引用消息不是微信表情" }
+        check(directory.isDirectory || directory.mkdirs()) { "表情缓存目录创建失败" }
+        val path = message.imagePath.trim()
+        val identity = identity(message).ifBlank { throw IOException("引用表情缺少原文件标识，请在微信加载原表情后重试") }
         val api = WeChatApis.media()?.emojis()
         val resolved = api?.resolvePath(identity).orEmpty()
         active()

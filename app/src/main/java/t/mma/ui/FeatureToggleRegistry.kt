@@ -1,7 +1,6 @@
 package t.mma.ui
 
 import android.content.Context
-import t.mma.hooks.items.askxiaowei.AskXiaoweiSettings
 import t.mma.hooks.items.conversationgroup.ConversationGroupStore
 import t.mma.hooks.items.conversationanalysis.ConversationAnalysisFeature
 import t.mma.hooks.items.conversationanalysis.ConversationAnalysisSettings
@@ -169,7 +168,6 @@ object FeatureToggleRegistry {
             )
             ConversationAnalysisFeature.ID -> ConversationAnalysisSettings.isEnabled(context)
             DpiOverrideFeature.ID -> DpiOverrideSettings.isEnabled(context)
-            AskXiaoweiSettings.ID -> AskXiaoweiSettings.isEnabled(context)
             QuoteAiFeature.ID -> QuoteAiSettings.isEnabled(context)
             ScreenshotForwardFeature.ID -> ScreenshotForwardSettings.isEnabled(context)
             "group_chat_label" -> boolean(context, "Hchat_group_chat_labels", "enabled")

@@ -68,6 +68,7 @@ object QuoteAiProtocols {
 object QuoteAiSettings {
     const val PREFS_NAME = "Hchat_quote_ai_config"
     const val KEY_ENABLE = "enabled"
+    const val KEY_LONG_PRESS = "quote_ai_long_press"
     const val KEY_KEYWORD = "keyword"
     const val DEFAULT_KEYWORD = "#豆包"
     const val KEY_IMAGE_KEYWORD = "image_keyword"
@@ -135,6 +136,16 @@ object QuoteAiSettings {
 
     @JvmStatic
     fun isEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_ENABLE, false)
+
+    /** Stored independently of the master switch and model presets; runtime checks both switches. */
+    @JvmStatic
+    fun longPressEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_LONG_PRESS, false)
+
+    @JvmStatic
+    @Synchronized
+    fun setLongPressEnabled(context: Context, enabled: Boolean) {
+        transaction(context, mapOf(KEY_LONG_PRESS to enabled))
+    }
 
     @JvmStatic
     @Synchronized
@@ -304,7 +315,7 @@ object QuoteAiSettings {
         val p = prefs(context)
         fun readValue(key: String): Any? = if (!p.contains(key)) null else when (key) {
             KEY_TIMEOUT_SECONDS -> p.getInt(key, 120)
-            KEY_IMAGE_REMOVE_WATERMARK -> p.getBoolean(key, false)
+            KEY_IMAGE_REMOVE_WATERMARK, KEY_LONG_PRESS -> p.getBoolean(key, false)
             else -> p.getString(key, null)
         }
         fun writeValues(values: Map<String, Any?>): Boolean {

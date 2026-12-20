@@ -267,6 +267,7 @@ internal class QuoteAiConnectionUiState(initialKey: QuoteAiConnectionKey) {
 internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvider, onBack: () -> Unit) {
     val prefs = remember(context) { HchatStorage.preferences(context, QuoteAiSettings.PREFS_NAME) }
     var enabled by remember(context) { mutableStateOf(QuoteAiSettings.isEnabled(context)) }
+    var longPressEnabled by remember(context) { mutableStateOf(QuoteAiSettings.longPressEnabled(context)) }
     var keyword by remember(context) { mutableStateOf(QuoteAiSettings.keyword(context)) }
     var imageKeyword by remember(context) { mutableStateOf(QuoteAiSettings.imageKeyword(context)) }
     val initialPresets = remember(context) { runCatching { QuoteAiSettings.loadPresets(context) } }
@@ -461,7 +462,7 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
             check(QuoteAiSettings.keyword(context) == keyword.trim() && QuoteAiSettings.imageKeyword(context) == imageKeyword.trim())
             keyword = keyword.trim()
             imageKeyword = imageKeyword.trim()
-            Toast.makeText(context, "设置已保存，下次引用提问生效", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "设置已保存，下次提问生效", Toast.LENGTH_SHORT).show()
         } catch (error: Throwable) {
             HLog.e("[Hchat:QuoteAi] 保存设置失败")
             validationError = "保存失败，请重试"
@@ -518,6 +519,21 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
                                 } catch (error: Throwable) {
                                     HLog.e("[Hchat:QuoteAi] 保存开关失败", error)
                                     Toast.makeText(context, "开关保存失败，请重试", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                            if (enabled) {
+                                InsetDivider()
+                                SwitchRow(longPressEnabled, "长按问豆包",
+                                    "长按文字、图片或表情，点“问豆包”后输入问题或要求，不用发关键词。" +
+                                        "使用当前方案：提问、识图用聊天模型，改图、生图用图片模型。") { checked ->
+                                    if (!enabled) return@SwitchRow
+                                    try {
+                                        QuoteAiSettings.setLongPressEnabled(context, checked)
+                                        longPressEnabled = checked
+                                    } catch (error: Exception) {
+                                        HLog.e("[Hchat:QuoteAi] 保存长按问豆包开关失败")
+                                        Toast.makeText(context, "长按问豆包开关保存失败，请重试", Toast.LENGTH_SHORT).show()
+                                    }
                                 }
                             }
                         }
