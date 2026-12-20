@@ -206,7 +206,7 @@ object QuoteAiImageSource {
     "Panel.kt": '''package t.mma.hooks.items.quoteai
 import android.app.Activity
 internal class QuoteAiTaskPanel private constructor(val activity:Activity,initial:QuoteAiTaskSnapshot,val actions:Actions) {
- interface Actions {fun cancel();fun send(text:String,imageIndex:Int);fun generate(prompt:String)}
+ interface Actions {fun cancel();fun send(text:String,imageIndex:Int);fun generate(prompt:String);fun handoffChat():String?;fun review(question:String,answer:String)}
  val snapshots=java.util.concurrent.CopyOnWriteArrayList<QuoteAiTaskSnapshot>().also{it+=initial}
  @Volatile var closed=false
  fun render(snapshot:QuoteAiTaskSnapshot){check(!closed){"Render after panel close"};snapshots+=snapshot}
@@ -843,18 +843,52 @@ fun testNativeSuspension(){withRuntime("native-suspension",takeover=true) {runti
  expect(runtime.xiaoweiTakeover,"runtime snapshots native backend ownership")
   for((title,type) in listOf("#豆包 总结" to 1,"#豆包 解释图片" to 3,"#豆饱 改成蓝色" to 3,"#豆饱 修改表情" to 47,"#豆饱 生新图 星空" to 3)){
   val ui=panel(runtime,quote(title=title,type=type));idle(runtime)
-  expect(ui.latest().phase==QuoteAiTaskPhase.FAILED&&ui.latest().error.contains("小微回答回传接口尚未就绪"),"unverified native answer contract is explicit, never a fabricated success")
+  val draft=checkNotNull(ui.latest().handoff)
+  expect(ui.latest().phase==QuoteAiTaskPhase.HANDOFF&&ui.latest().resultText.isEmpty()&&ui.latest().error.isEmpty(),"handoff is neither a failure nor an answer")
+  expect(ui.latest().description==title.substringAfter(' ')&&draft.reference==(if(type==1)"quoted text" else ""),"only the question and optional quoted text reach the editor")
+  expect(draft.needsMedia==(type!=1&&!title.contains("生新图"))&&!ui.latest().imageTask,"manual media selection, no synthetic image preview")
+  expect(ui.actions.handoffChat()=="source-chat"&&WeChatApis.messages.storeApi.requests.isEmpty(),"owner checked without reading message history")
   expect(QuoteAiSettings.modelLoads.get()==0&&QuoteAiClient.created.get()==0&&QuoteAiClient.calls.isEmpty(),"native mode neither reads suspended model settings nor constructs external client")
   expect(QuoteAiImageSource.prepared.isEmpty()&&QuoteAiEmojiSource.prepared.isEmpty(),"unready native bridge never downloads or prepares quoted source")
   val revision=ui.latest().revision;ui.actions.send("fake answer",0);ui.actions.generate("重试");idle(runtime)
-  expect(ui.latest().revision==revision+1&&ui.latest().phase==QuoteAiTaskPhase.FAILED,"retry stays in native mode")
+  expect(ui.latest().revision==revision&&ui.latest().phase==QuoteAiTaskPhase.HANDOFF,"send and image regeneration blocked during handoff")
   expect(sender.sent.isEmpty()&&images.sent.isEmpty()&&QuoteAiClient.created.get()==0,"unready native mode has no chat side effect or external fallback")
   ui.actions.cancel();Handler.drain()
  }
+ for((type,body) in listOf(49 to "card",47 to "emoji",1 to "<msg><img/></msg>",1 to "wxid_test:\nbody",1 to "a".repeat(60001))){
+  expect(QuoteAiHandoff.from(type,body,false).reference.isEmpty(),"no metadata or oversized text in optional reference")
+ }
+ val manual=panel(runtime,quote(title="#豆包："));expect(manual.latest().description.isEmpty(),"allow composing after bare keyword")
+ val state=QuoteAiTaskState(manual.latest());expect(!state.progress(0,"连接")&&!state.complete(0,QuoteAiResult(text="out of band")),"backend cannot complete handoff")
+ expect(!state.reviewHandoff(1,"question","stale")&&!state.beginSend("test",0),"wrong revision cannot promote draft")
+ manual.actions.review("新问题","  ");Handler.drain();expect(manual.latest().phase==QuoteAiTaskPhase.HANDOFF,"blank paste rejected")
+ manual.actions.review(" 新问题 "," 手动回填 ");manual.actions.review("bad","overwrite");ready(runtime,manual)
+ expect(manual.latest().description=="新问题"&&manual.latest().resultText=="手动回填"&&sender.sent.isEmpty(),"one manual review only; no send at paste")
+ manual.actions.generate("生图");manual.actions.send("审核后发送",0);manual.actions.send("duplicate",0);idle(runtime)
+ expect(manual.closed&&sender.sent.toList()==listOf("source-chat" to "审核后发送")&&images.sent.isEmpty(),"explicit edited send once to original chat")
+ sender.sent.clear()
+ for(change in listOf("account","chat","activity","destroy","reviewed chat","cancel","disabled")){
+  val p=panel(runtime);val owner=p.activity
+  if(change=="reviewed chat"){p.actions.review("问题","答案");ready(runtime,p)}
+  when(change){
+   "account" -> WeChatApis.accountApi.id="account-b"
+   "chat","reviewed chat" -> WeChatApis.chatApi.talker="other"
+   "activity" -> WeChatApis.activityApi.value=Activity()
+   "destroy" -> WeChatApis.lifecycleApi.event(owner)
+   "cancel" -> p.actions.cancel()
+   "disabled" -> QuoteAiSettings.enabled=false
+  }
+  expect(p.actions.handoffChat()==null,"handoff owner revoked: $change")
+  p.actions.review("test","stale");p.actions.send("stale",0);idle(runtime)
+  expect(p.closed&&sender.sent.isEmpty()&&sessions(runtime).isEmpty(),"no stale reply or notice: $change")
+  WeChatApis.accountApi.id="account-a";WeChatApis.chatApi.talker="source-chat";WeChatApis.activityApi.value=owner;QuoteAiSettings.enabled=true
+ }
+ val switched=panel(runtime)
  val panels=QuoteAiTaskPanel.shown.size
  QuoteAiSettings.xiaowei=false
+ expect(switched.actions.handoffChat()==null,"takeover switch revokes clipboard/return action")
  runtime.onMessage(quote());idle(runtime)
- expect(QuoteAiTaskPanel.shown.size==panels&&QuoteAiSettings.modelLoads.get()==0,"native owner cannot resume models after flag changes")
+ expect(switched.closed&&QuoteAiTaskPanel.shown.size==panels&&QuoteAiSettings.modelLoads.get()==0,"native owner cannot resume models after flag changes")
  runtime.close();Handler.drain()
  QuoteAiSettings.rejectModelLoad=false
  val resumed=QuoteAiRuntime(context)

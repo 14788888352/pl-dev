@@ -477,7 +477,7 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
             check(QuoteAiSettings.keyword(context) == keyword.trim() && QuoteAiSettings.imageKeyword(context) == imageKeyword.trim())
             keyword = keyword.trim()
             imageKeyword = imageKeyword.trim()
-            Toast.makeText(context, if (xiaoweiTakeover) "关键词已保存；外部模型已暂停，回答回传尚未就绪" else "设置已保存，下次引用提问生效", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, if (xiaoweiTakeover) "关键词已保存，引用后可复制问题并手动回填小微回答" else "设置已保存，下次引用提问生效", Toast.LENGTH_SHORT).show()
         } catch (error: Throwable) {
             HLog.e("[Hchat:QuoteAi] 保存设置失败")
             validationError = "保存失败，请重试"
@@ -518,7 +518,7 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
                     item { SmallTitle(text = "功能开关") }
                     item {
                         SettingsCard {
-                            SwitchRow(enabled, "引用问 AI", if (xiaoweiTakeover) "小微接管模式：保留 ${QuoteAiSettings.keyword(context)} 与 ${QuoteAiSettings.imageKeyword(context)}；外部模型已暂停，回答回传尚未就绪"
+                            SwitchRow(enabled, "引用问 AI", if (xiaoweiTakeover) "${QuoteAiSettings.keyword(context)} 与 ${QuoteAiSettings.imageKeyword(context)} 进入小微手动提问；外部模型已暂停，自动回答回传尚未就绪"
                                 else "引用消息后，${QuoteAiSettings.keyword(context)} 用于文字回答/识图，${QuoteAiSettings.imageKeyword(context)} 用于生图/改图；开关立即生效") { checked ->
                                 try {
                                     check(prefs.edit().putBoolean(QuoteAiSettings.KEY_ENABLE, checked).commit())
@@ -537,7 +537,7 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
                                 }
                             }
                             InsetDivider()
-                            SwitchRow(xiaoweiTakeover, "小微接管", "用于微信小微接管引用提问；当前回答回传尚未就绪。开启后暂停外部模型并折叠方案与请求设置，关闭恢复原方案与本页草稿", enabled = enabled) { checked ->
+                            SwitchRow(xiaoweiTakeover, "小微接管", "复制问题到微信小微，手动回填文字后确认发送。自动回答回传尚未就绪。开启后暂停外部模型，关闭恢复原方案和本页草稿", enabled = enabled) { checked ->
                                 if (enabled && checked != xiaoweiTakeover) {
                                     try {
                                         QuoteAiSettings.setXiaoweiTakeover(context, checked)
@@ -571,7 +571,7 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
                                 InputRow("聊天触发关键词", "默认 ${QuoteAiSettings.DEFAULT_KEYWORD}；有效组合立即保存", keyword) { saveKeywords(it, forImage = false) }
                                 InsetDivider()
                                 InputRow("图片触发关键词", "默认 ${QuoteAiSettings.DEFAULT_IMAGE_KEYWORD}；两组关键词需独立", imageKeyword) { saveKeywords(it, forImage = true) }
-                                QuoteAiNote("接管模式沿用这两组关键词；当前回答回传尚未就绪，外部模型已暂停。模型方案、聊天与图片连接、请求参数均已折叠；本页未保存草稿暂存，关闭后原样恢复，重新进入页面则从已保存方案恢复。")
+                                QuoteAiNote("复制后从聊天「＋ → 问小微」或微信主页右滑进入，也可长按支持的文字消息问小微。图片需在微信中另选。回到原聊天，点「回填回答」粘贴文字并审核。自动回答回传尚未就绪，外部模型已暂停。\n本页未保存草稿暂存，关闭接管后恢复；重新进入页面则读取已保存方案。")
                             }
                         }
                     }

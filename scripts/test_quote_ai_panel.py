@@ -29,6 +29,7 @@ data class QuoteAiResult(val text:String="",val images:List<File> = emptyList())
 LOG = """package t.mma.utils
 object HLog {fun e(message:String,error:Throwable?=null){}}
 """
+HANDOFF = runpy.run_path(str(Path(__file__).with_name("quote_ai_handoff_fixture.py")))
 
 LOGIC_MAIN = r'''package t.mma.hooks.items.quoteai
 import java.io.File
@@ -235,6 +236,7 @@ fun main(args:Array<String>){
   QuoteAiTaskPhase.WORKING,QuoteAiTaskPhase.DOWNLOADING,QuoteAiTaskPhase.SENDING)
  val fallbacks=mapOf(QuoteAiTaskPhase.PREPARING to "准备中",QuoteAiTaskPhase.CONNECTING to "正在连接 AI",
   QuoteAiTaskPhase.WORKING to "处理中",QuoteAiTaskPhase.DOWNLOADING to "正在下载结果",
+  QuoteAiTaskPhase.HANDOFF to "等待手动提问或回填",
   QuoteAiTaskPhase.READY to "已完成，可编辑或发送",QuoteAiTaskPhase.SENDING to "正在发送",
   QuoteAiTaskPhase.FAILED to "任务失败",QuoteAiTaskPhase.CANCELLED to "已取消",QuoteAiTaskPhase.SENT to "已发送")
  for((mode,snapshot) in modes)for(phase in QuoteAiTaskPhase.entries){
@@ -282,7 +284,7 @@ fun main(args:Array<String>){
   progressText="任务完成，可确认后发送")),"completion accepted while backgrounded");ui.bind()
  expect(ui.visibility==View.GONE,"background completion clears waiting slot")
  ui.owner(true);expect(ui.visibility==View.GONE,"return to completed task stays idle")
- println("PASS extracted production progress binding: $checks assertions; 4 task modes x all 9 phases; snapshot text/fallback; busy visibility; owner stop/start; dispose guard; optimistic send; redraw/retry; stale revision and background completion")
+ println("PASS extracted production progress binding: $checks assertions; 4 task modes x all ${QuoteAiTaskPhase.entries.size} phases; snapshot text/fallback; busy visibility; owner stop/start; dispose guard; optimistic send; redraw/retry; stale revision and background completion")
  println("Boundary: text/visibility commands executed verbatim with minimal doubles; native ProgressBar attach/detach/window animation frames require Android runtime, not simulated here")
 }
 '''
@@ -478,6 +480,14 @@ def source_contracts() -> None:
     assert '"原图预览 · 等待新图"' not in panel
     assert "inJustDecodeBounds = true" in decoder and "slot.ticket != ticket" in decoder
     assert "worker.shutdownNow()" in decoder and "main.removeCallbacksAndMessages(null)" in decoder
+    form = panel[panel.index("    private inner class HandoffForm"):panel.index("    private fun visibleSize()")]
+    assert "getPrimaryClip" not in panel and ".primaryClip" not in panel
+    assert form.count(".setPrimaryClip(") == 1 and "actions.send(" not in form
+    assert form.index("actions.handoffChat()") < form.index("if (copyQuestion) {") < form.index(".setPrimaryClip(") < form.index("dialog.hide()") < form.index("QuoteAiChatPlus.expand(")
+    assert "actions.review(ask.text.toString(), answer)" in form and "handoff?.detach()" in disposal
+    assert "handoff?.box?.visibility = if (waiting) View.VISIBLE else View.GONE" in binding
+    assert "if (handoff != null && !handoff.checkChat())" in panel
+    assert "task.phase == QuoteAiTaskPhase.READY || task.phase == QuoteAiTaskPhase.SENDING || state.sendRequested" in panel
 
 
 def run_regression() -> None:
@@ -504,10 +514,16 @@ def run_regression() -> None:
                                  DECODER_STUBS | {"Result.kt": RESULT, "Log.kt": LOG, "Main.kt": DECODER_MAIN})
         subprocess.run([java, "-cp", os.pathsep.join(map(str, [decoder, std])), "t.mma.hooks.items.quoteai.MainKt",
                         str(temp / "decode-data")], check=True, timeout=25)
+        handoff = compile_kotlin(java, lib, std, temp / "handoff", [state, BASE / "QuoteAiChatPlus.kt"],
+                                 HANDOFF["fixtures"](BASE / "QuoteAiTaskPanel.kt") | {"Result.kt": RESULT, "Log.kt": LOG})
+        subprocess.run([java, "-Dfile.encoding=UTF-8", "-cp", os.pathsep.join(map(str, [handoff, std])),
+                        "t.mma.hooks.items.quoteai.MainKt"], check=True, timeout=25)
         sdk = compile_kotlin(java, lib, std, temp / "sdk", [state, policy, BASE / "QuoteAiPanelBitmaps.kt",
-                             BASE / "QuoteAiCompareView.kt", BASE / "QuoteAiTaskPanel.kt", BASE / "QuoteAiAlbum.kt"],
-                             {"Result.kt": RESULT, "Log.kt": LOG, "QualityMain.kt": PANEL_HINT_MAIN}, android)
-        for name in ("QuoteAiTaskPanel", "QuoteAiCompareView", "QuoteAiPanelBitmaps", "QuoteAiPanelState", "QuoteAiAlbum"):
+                             BASE / "QuoteAiCompareView.kt", BASE / "QuoteAiTaskPanel.kt", BASE / "QuoteAiAlbum.kt",
+                             BASE / "QuoteAiChatPlus.kt"],
+                             {"Result.kt": RESULT, "Log.kt": LOG, "QualityMain.kt": PANEL_HINT_MAIN,
+                              "Version.kt": HANDOFF["HOST_VERSION"], "Reflector.kt": HANDOFF["REFLECTOR"]}, android)
+        for name in ("QuoteAiTaskPanel", "QuoteAiCompareView", "QuoteAiPanelBitmaps", "QuoteAiPanelState", "QuoteAiAlbum", "QuoteAiChatPlus"):
             assert (sdk / "t/mma/hooks/items/quoteai" / (name + ".class")).is_file(), name
         subprocess.run([java, "-Dfile.encoding=UTF-8", "-cp", os.pathsep.join(map(str, [sdk, std, android])),
                         "t.mma.hooks.items.quoteai.QualityMainKt", str(temp / "quality-data")], check=True, timeout=25)
@@ -517,7 +533,7 @@ def run_regression() -> None:
 
 def main() -> None:
     checked = [BASE / name for name in ("QuoteAiTaskState.kt", "QuoteAiPanelLogic.kt", "QuoteAiPanelBitmaps.kt",
-                                       "QuoteAiCompareView.kt", "QuoteAiTaskPanel.kt", "QuoteAiAlbum.kt")]
+                                       "QuoteAiCompareView.kt", "QuoteAiTaskPanel.kt", "QuoteAiAlbum.kt", "QuoteAiChatPlus.kt")]
     hashes = lambda: {str(path.relative_to(REPO)): hashlib.sha256(path.read_bytes()).hexdigest() for path in checked}
     before = hashes()
     try:

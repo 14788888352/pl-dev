@@ -115,6 +115,7 @@ fun main(args:Array<String>)=runBlocking {
   check(Ui.summaries.getValue("引用问 AI").let{"外部模型已暂停" in it && "回答回传尚未就绪" in it})
   check(Ui.summaries.getValue("小微接管").contains("回答回传尚未就绪"))
   check(Ui.texts.any{"回答回传尚未就绪" in it && "外部模型已暂停" in it})
+  check(Ui.texts.any{"＋ → 问小微" in it && "主页右滑" in it && "长按" in it && "回填回答" in it})
  }
  render()
  check(Ui.switches.keys.toList()==listOf("引用问 AI","小微接管"))

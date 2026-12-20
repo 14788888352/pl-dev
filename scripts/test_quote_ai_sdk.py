@@ -208,7 +208,7 @@ class QuoteAiClient {
     "Panel.kt": """package t.mma.hooks.items.quoteai
 import android.app.Activity
 internal class QuoteAiTaskPanel {
- interface Actions {fun cancel();fun send(text:String,imageIndex:Int);fun generate(prompt:String)}
+ interface Actions {fun cancel();fun send(text:String,imageIndex:Int);fun generate(prompt:String);fun handoffChat():String?;fun review(question:String,answer:String)}
  fun render(snapshot:QuoteAiTaskSnapshot){}
  fun close(){}
  companion object {fun show(activity:Activity,snapshot:QuoteAiTaskSnapshot,actions:Actions):QuoteAiTaskPanel?=null}
