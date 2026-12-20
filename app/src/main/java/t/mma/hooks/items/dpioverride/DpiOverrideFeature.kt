@@ -1,44 +1,48 @@
 package t.mma.hooks.items.dpioverride
 
-import android.app.Activity
-import android.app.Instrumentation
 import android.content.Context
-import android.content.res.Configuration
-import android.content.res.Resources
-import android.os.Bundle
+import android.content.SharedPreferences
 import android.util.DisplayMetrics
 import de.robv.android.xposed.XC_MethodHook
-import t.mma.hooks.api.core.WeChatApis
+import org.luckypray.dexkit.query.FindMethod
+import org.luckypray.dexkit.query.matchers.ClassMatcher
+import org.luckypray.dexkit.query.matchers.MethodMatcher
+import t.mma.dexkit.DexMethodCache
 import t.mma.hooks.core.BaseFeature
+import t.mma.hooks.core.DexInstallScheduler
 import t.mma.hooks.core.FeatureContext
-import t.mma.hooks.core.HookRegistry
+import t.mma.hooks.core.OwnedHooks
 import t.mma.hooks.core.PreferenceRuntimeOwner
 import t.mma.preferences.HchatStorage
 import t.mma.ui.FeatureSettingsProvider
 import t.mma.ui.SimpleFeatureSettingsProvider
+import t.mma.utils.HLog
+import t.mma.utils.KavaReflector
 import java.lang.reflect.Method
-import java.util.Collections
-import java.util.WeakHashMap
+import java.lang.reflect.Modifier
+import java.util.concurrent.atomic.AtomicInteger
 
 object DpiOverrideSettings {
     const val PREFS_NAME = "Hchat_dpi_override_config"
     const val KEY_ENABLE = "dpi_override_enable"
     const val KEY_DPI = "dpi_override_value"
     const val DEFAULT_ENABLE = false
-    const val DEFAULT_DPI = 0
-    const val MIN_DPI = 120
-    const val MAX_DPI = 640
+    const val DEFAULT_DPI = 360
 
     fun preferences(context: Context) = HchatStorage.preferences(context, PREFS_NAME)
 
-    fun isEnabled(context: Context): Boolean {
-        val prefs = preferences(context)
-        return prefs.getBoolean(KEY_ENABLE, DEFAULT_ENABLE) &&
-            normalizeDpi(prefs.getInt(KEY_DPI, DEFAULT_DPI)) > 0
-    }
+    // An explicit zero is the old “follow system” option, not a missing value.
+    fun activeDpi(prefs: SharedPreferences): Int =
+        if (prefs.getBoolean(KEY_ENABLE, DEFAULT_ENABLE)) prefs.getInt(KEY_DPI, DEFAULT_DPI) else 0
 
-    fun normalizeDpi(value: Int): Int =
-        if (value == DEFAULT_DPI) DEFAULT_DPI else value.coerceIn(MIN_DPI, MAX_DPI)
+    fun isEnabled(context: Context): Boolean = activeDpi(preferences(context)) > 0
+
+    fun save(prefs: SharedPreferences, enabled: Boolean, input: String): Boolean {
+        if (!input.all { it.isDigit() }) return false
+        val dpi = input.toIntOrNull()?.takeIf { it > 0 } ?: return false
+        prefs.edit().putBoolean(KEY_ENABLE, enabled).putInt(KEY_DPI, dpi).apply()
+        return true
+    }
 }
 
 class DpiOverrideSettingsProvider : SimpleFeatureSettingsProvider(
@@ -59,196 +63,178 @@ class DpiOverrideFeature : BaseFeature() {
     }
 
     override fun onFeatureInstall(context: FeatureContext) {
+        val prefs = DpiOverrideSettings.preferences(context.hostContext())
+        val loader = context.hostClassLoader()
         val owner = PreferenceRuntimeOwner(
-            prefs = DpiOverrideSettings.preferences(context.hostContext()),
+            prefs = prefs,
             keys = setOf(DpiOverrideSettings.KEY_ENABLE, DpiOverrideSettings.KEY_DPI),
-            enabled = { DpiOverrideSettings.isEnabled(context.hostContext()) },
+            enabled = { DpiOverrideSettings.activeDpi(prefs) > 0 },
             create = { resources ->
-                val runtime = DpiOverrideRuntime(context.hostContext(), ::logError)
-                resources.register { runtime.destroy() }
-                runtime.install()
+                val runtime = takeEarly(loader) ?: DpiOverrideRuntime(context.hostContext(), loader)
+                resources.register { runtime.close() }
+                if (!runtime.installCached()) {
+                    val ticket = DexInstallScheduler.installation(ID, name(), DexInstallScheduler.Stage.EARLY)
+                    resources.register { ticket.close() }
+                    ticket.schedule { runtime.resolveAndInstall(context) }
+                }
             },
-            onError = { logError("微信 DPI 修改启停失败", it) },
-            restartOnChange = true
+            onError = { logError("微信 DPI 修改启停失败", it) }
         )
+        synchronized(Companion) { managed = true }
+        trackResource { synchronized(Companion) { managed = false } }
         trackResource { owner.close() }
-        owner.start()
+        try {
+            owner.start()
+        } finally {
+            // A disabled setting or a failed listener registration must not leave early hooks behind.
+            destroyEarlyRuntimes()
+        }
     }
 
     companion object {
         const val ID = "dpi_override"
-    }
-}
+        private var early: DpiOverrideRuntime? = null
+        private var managed = false
 
-/** Only density-related fields are changed; orientation, locale and font scale remain native. */
-internal object DpiOverrideGeometry {
-    fun configuration(source: Configuration, dpi: Int): Configuration = Configuration(source).apply {
-        val oldDpi = source.densityDpi
-        densityDpi = dpi
-        screenWidthDp = rescale(source.screenWidthDp, oldDpi, dpi)
-        screenHeightDp = rescale(source.screenHeightDp, oldDpi, dpi)
-        smallestScreenWidthDp = rescale(source.smallestScreenWidthDp, oldDpi, dpi)
-    }
-
-    fun metrics(source: DisplayMetrics, dpi: Int, fontScale: Float): DisplayMetrics =
-        DisplayMetrics().also { result ->
-            result.setTo(source)
-            result.densityDpi = dpi
-            result.density = dpi / 160f
-            val scale = if (source.density > 0f && source.scaledDensity > 0f) {
-                source.scaledDensity / source.density
-            } else fontScale.takeIf { it > 0f } ?: 1f
-            result.scaledDensity = result.density * scale
-            // xdpi/ydpi describe physical pixels, not UI density.
+        /** Attach runs on the host startup thread. Never open a bridge or scan dex here. */
+        @JvmStatic
+        @Synchronized
+        fun installEarly(context: Context, classLoader: ClassLoader?): Boolean {
+            if (managed || classLoader == null) return false
+            if (!DpiOverrideSettings.isEnabled(context)) {
+                destroyEarlyRuntimes()
+                return false
+            }
+            val runtime = takeEarly(classLoader) ?: DpiOverrideRuntime(context, classLoader)
+            early = runtime
+            return runtime.installCached()
         }
 
-    private fun rescale(dp: Int, oldDpi: Int, newDpi: Int): Int =
-        if (dp > 0 && oldDpi > 0) ((dp.toLong() * oldDpi + newDpi / 2) / newDpi).toInt()
-            .coerceAtLeast(1) else dp
+        @Synchronized
+        private fun takeEarly(loader: ClassLoader): DpiOverrideRuntime? {
+            val runtime = early ?: return null
+            early = null
+            if (runtime.loader === loader) return runtime
+            runtime.close()
+            return null
+        }
+
+        @JvmStatic
+        @Synchronized
+        fun destroyEarlyRuntimes() {
+            early?.close()
+            early = null
+        }
+    }
 }
 
-/** Feature-local Resources ownership, Android public ABI hooks, no system settings write. */
-internal class DpiOverrideRuntime(
-    private val hostContext: Context,
-    private val logger: (String, Throwable?) -> Unit
-) {
-    private val lock = Any()
-    private val owned = Collections.newSetFromMap(WeakHashMap<Resources, Boolean>())
-    private val hooks = ArrayList<XC_MethodHook.Unhook>()
-    private val updateDepth = ThreadLocal.withInitial { 0 }
-    private val targetDpi = DpiOverrideSettings.normalizeDpi(
-        DpiOverrideSettings.preferences(hostContext).getInt(
-            DpiOverrideSettings.KEY_DPI, DpiOverrideSettings.DEFAULT_DPI
-        )
-    )
-    @Volatile private var closed = false
-    private var installed = false
-    private var failures = 0
+private class DpiOverrideRuntime(private val context: Context, val loader: ClassLoader) : AutoCloseable {
+    private val prefs = DpiOverrideSettings.preferences(context)
+    private val cache = DexMethodCache.prefs(context, "Hchat_dpi_override_method_cache")
+    private fun runtimeKey() = DexMethodCache.runtimeKey(context, loader)
+    private val failures = AtomicInteger()
+    private val hooks = OwnedHooks { report("Hook 注册或释放", it) }
+    private var densityInstalled = false
+    private var tabInstalled = false
 
-    @Synchronized
-    fun install() {
-        if (closed || installed) return
-        check(targetDpi > 0) { "目标 DPI 未设置" }
-        installed = true
-        try {
-        // Hook exact public SDK methods. The depth guard handles overload delegation.
-        ownHook(Resources::class.java.getMethod(
-            "updateConfiguration", Configuration::class.java, DisplayMetrics::class.java
-        ), object : XC_MethodHook() {
-            override fun beforeHookedMethod(param: MethodHookParam) {
-                if (closed || (updateDepth.get() ?: 0) > 0) return
-                val resource = param.thisObject as? Resources ?: return
-                if (!synchronized(lock) { resource in owned }) return
-                val source = param.args.getOrNull(0) as? Configuration ?: return
-                val metrics = param.args.getOrNull(1) as? DisplayMetrics ?: resource.displayMetrics
-                if (source.densityDpi > 0 && source.densityDpi != targetDpi) {
-                    rememberOriginal(resource, source.densityDpi)
+    override fun close() = hooks.close()
+
+    fun installCached(): Boolean {
+        if (hooks.isClosed()) return false
+        if (!densityInstalled) {
+            val method = DexMethodCache.load(cache, runtimeKey(), loader, CACHE_METRICS)
+                ?.takeIf { isMetricsMethod(it) } ?: return false
+            densityInstalled = hookDensity(method)
+        }
+        return installTabIfNeeded()
+    }
+
+    fun resolveAndInstall(context: FeatureContext): Boolean {
+        if (hooks.isClosed()) return false
+        if (!densityInstalled) {
+            val scanKey = runtimeKey()
+            val method = runCatching {
+                context.dexKitManager().withCurrentBridge { bridge ->
+                    val matches = bridge.findMethod(FindMethod().apply {
+                        matcher(MethodMatcher().apply {
+                            declaredClass(ClassMatcher().apply {
+                                usingEqStrings("MicroMsg.MMDensityManager", "screenResolution_target_field")
+                            })
+                            modifiers = Modifier.PUBLIC
+                            returnType = DisplayMetrics::class.java.name
+                            paramCount = 0
+                            addInvoke(MethodMatcher().apply { returnType = "boolean" })
+                        })
+                    })
+                    check(matches.size == 1) { "候选数量=${matches.size}" }
+                    matches.single().getMethodInstance(loader).also { check(isMetricsMethod(it)) }
                 }
-                param.args[0] = DpiOverrideGeometry.configuration(source, targetDpi)
-                param.args[1] = DpiOverrideGeometry.metrics(metrics, targetDpi, source.fontScale)
+            }.getOrElse {
+                report("DexKit 定位 MMDensityManager.()DisplayMetrics", it)
+                return false
             }
+            // A hot patch may have replaced the host while the background scan was running.
+            if (hooks.isClosed() || runtimeKey() != scanKey) return false
+            DexMethodCache.save(cache, scanKey, CACHE_METRICS, method)
+            densityInstalled = hookDensity(method)
+        }
+        return installTabIfNeeded()
+    }
 
-            override fun afterHookedMethod(param: MethodHookParam) {
-                if (closed || (updateDepth.get() ?: 0) > 0) return
-                val resource = param.thisObject as? Resources ?: return
-                if (!synchronized(lock) { resource in owned }) return
-                applySafely(resource)
-            }
-        })
-        val beforeCreate = object : XC_MethodHook() {
+    private fun isMetricsMethod(method: Method): Boolean = KavaReflector.isPublic(method) &&
+        method.parameterCount == 0 && method.returnType == DisplayMetrics::class.java
+
+    private fun hookDensity(method: Method): Boolean = hooks.hook(method, object : XC_MethodHook() {
+        @Suppress("DEPRECATION")
+        override fun afterHookedMethod(param: MethodHookParam) {
+            if (hooks.isClosed()) return
+            val metrics = param.result as? DisplayMetrics ?: return
+            val dpi = DpiOverrideSettings.activeDpi(prefs)
+            if (dpi <= 0) return
+            val fontScale = metrics.scaledDensity / metrics.density
+            metrics.density = dpi / 160f
+            metrics.densityDpi = dpi
+            metrics.scaledDensity = metrics.density * fontScale
+        }
+    }) != null
+
+    private fun installTabIfNeeded(): Boolean {
+        if (!densityInstalled || hooks.isClosed()) return false
+        if (tabInstalled) return true
+        val tab = KavaReflector.loadClass(TAB_ICON, loader)
+        val method = KavaReflector.declaredMethods(tab).firstOrNull {
+            it.parameterTypes.contentEquals(arrayOf(Int::class.javaPrimitiveType, Int::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType, Boolean::class.javaPrimitiveType))
+        }
+        val scale = KavaReflector.declaredFields(tab).firstOrNull {
+            !KavaReflector.isStatic(it) && it.type == Float::class.javaPrimitiveType
+        }
+        if (method == null || scale == null) {
+            report("定位 $TAB_ICON.(int,int,int,boolean) 或实例 float 字段", null)
+            return false
+        }
+        tabInstalled = hooks.hook(method, object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
-                val activity = param.args.getOrNull(0) as? Activity ?: return
-                if (activity.packageName != hostContext.packageName) return
-                applySafely(activity.resources)
+                if (hooks.isClosed()) return
+                val dpi = DpiOverrideSettings.activeDpi(prefs)
+                if (dpi <= 0) return
+                if (!KavaReflector.writeField(scale, param.thisObject, dpi * 1.1666666f / 400.0f)) {
+                    report("写入 $TAB_ICON.${scale.name}", null)
+                }
             }
-        }
-        Instrumentation::class.java.declaredMethods.filter {
-            it.name == "callActivityOnCreate" && it.parameterTypes.size in 2..3 &&
-                it.parameterTypes[0] == Activity::class.java && it.parameterTypes[1] == Bundle::class.java
-        }.forEach { ownHook(it, beforeCreate) }
-        // Existing pages are refreshed on resume as well as new pages before onCreate.
-        ownHook(Activity::class.java.getDeclaredMethod("onResume"), object : XC_MethodHook() {
-            override fun beforeHookedMethod(param: MethodHookParam) {
-                val activity = param.thisObject as? Activity ?: return
-                if (activity.packageName == hostContext.packageName) applySafely(activity.resources)
-            }
-        })
-        apply(hostContext.resources)
-        WeChatApis.currentActivity()?.currentActivity()?.let { activity ->
-            if (activity.packageName == hostContext.packageName) apply(activity.resources)
-        }
-        } catch (error: Throwable) {
-            destroy()
-            throw error
-        }
+        }) != null
+        return tabInstalled
     }
 
-    @Synchronized
-    fun destroy() {
-        if (closed) return
-        closed = true
-        installed = false
-        hooks.asReversed().forEach { hook ->
-            runCatching { HookRegistry.get().unhook(hook) }
-                .onFailure { report("释放微信 DPI Hook 失败", it) }
+    private fun report(stage: String, error: Throwable?) {
+        val count = failures.incrementAndGet()
+        if (count <= 3 || count % 50 == 0) {
+            HLog.e("[Hchat:dpi_override] $stage 失败，宿主=${runtimeKey()}，次数=$count", error)
         }
-        hooks.clear()
-        val snapshot = synchronized(lock) { owned.toList().also { owned.clear() } }
-        for (resource in snapshot) {
-            // Keep the original on failure; a subsequent enable/disable can retry.
-            val original = synchronized(ORIGINALS) { ORIGINALS[resource] } ?: continue
-            runCatching { update(resource, original) }
-                .onSuccess { synchronized(ORIGINALS) { ORIGINALS.remove(resource) } }
-                .onFailure { report("恢复微信原始 DPI 失败", it) }
-        }
-    }
-
-    private fun ownHook(method: Method, callback: XC_MethodHook) {
-        hooks.add(HookRegistry.get().hook(method, callback))
-    }
-
-    private fun applySafely(resource: Resources) {
-        if (closed) return
-        runCatching { apply(resource) }.onFailure { report("应用微信 DPI 修改失败", it) }
-    }
-
-    private fun apply(resource: Resources) = synchronized(lock) {
-        if (closed || resource === Resources.getSystem()) return@synchronized
-        owned.add(resource)
-        synchronized(ORIGINALS) {
-            if (!ORIGINALS.containsKey(resource)) {
-                val currentDpi = resource.configuration.densityDpi
-                ORIGINALS[resource] = currentDpi.takeIf { it > 0 && it != targetDpi }
-                    ?: Resources.getSystem().displayMetrics.densityDpi
-            }
-        }
-        if (resource.configuration.densityDpi != targetDpi ||
-            resource.displayMetrics.densityDpi != targetDpi) update(resource, targetDpi)
-    }
-
-    private fun rememberOriginal(resource: Resources, dpi: Int) = synchronized(ORIGINALS) {
-        ORIGINALS[resource] = dpi
-    }
-
-    @Suppress("DEPRECATION")
-    private fun update(resource: Resources, dpi: Int) {
-        val depth = updateDepth.get() ?: 0
-        updateDepth.set(depth + 1)
-        try {
-            val configuration = DpiOverrideGeometry.configuration(resource.configuration, dpi)
-            val metrics = DpiOverrideGeometry.metrics(resource.displayMetrics, dpi, configuration.fontScale)
-            resource.updateConfiguration(configuration, metrics)
-        } finally {
-            if (depth == 0) updateDepth.remove() else updateDepth.set(depth)
-        }
-    }
-
-    private fun report(message: String, error: Throwable) {
-        failures += 1
-        if (failures <= 3 || failures % 50 == 0) logger("$message（第 $failures 次）", error)
     }
 
     private companion object {
-        val ORIGINALS = WeakHashMap<Resources, Int>()
+        const val CACHE_METRICS = "mm_density_metrics_v1"
+        const val TAB_ICON = "com.tencent.mm.ui.TabIconView"
     }
 }

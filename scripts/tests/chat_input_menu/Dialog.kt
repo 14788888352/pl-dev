@@ -1,0 +1,36 @@
+package t.mma.ui.miuix
+
+import android.app.Activity
+import t.mma.hooks.items.chatinputmenu.ChatInputAction
+
+internal fun ChatInputMenuIcon(action:ChatInputAction) { VoiceForwardMiuixDialog.icons.add(action.title) }
+
+object VoiceForwardMiuixDialog {
+    enum class DialogPosition { CENTER }
+    class DialogHandle(val dismissed:()->Unit,val cancelled:()->Unit) {
+        var open=true
+        fun isShowing()=open
+        fun close() { if (open) { open=false; dismissed(); cancelled() } }
+        fun select() { check(open); open=false; dismissed() }
+    }
+    val icons=mutableListOf<String>()
+    lateinit var handle:DialogHandle
+    lateinit var select:(Int)->Unit
+    lateinit var confirm:(Int)->Unit
+    fun showListChoices(activity:Activity,title:String,summary:String,position:DialogPosition,
+                        choices:List<Pair<String,String>>,emptyText:String,dismissText:String,
+                        leadingIcon:(Int)->Unit,onCancel:()->Unit,onSelected:(Int)->Unit,onDismiss:()->Unit):DialogHandle {
+        check(title=="聊天功能" && emptyText.isNotBlank() && dismissText=="关闭")
+        icons.clear(); choices.indices.forEach(leadingIcon); check(icons==choices.map { it.first })
+        val h=DialogHandle(onDismiss,onCancel); handle=h
+        select={ h.select(); onSelected(it) }
+        return h
+    }
+    fun showNumberInput(activity:Activity,title:String,label:String,initialValue:Int,minValue:Int,invalidText:String,
+                        onDismiss:()->Unit,onCancel:()->Unit,onConfirm:(Int)->Unit):DialogHandle {
+        check(initialValue==3141 && minValue==1 && "毫秒" in label)
+        val h=DialogHandle(onDismiss,onCancel); handle=h
+        confirm={ h.select(); onConfirm(it) }
+        return h
+    }
+}

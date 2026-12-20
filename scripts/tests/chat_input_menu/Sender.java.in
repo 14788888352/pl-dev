@@ -1,0 +1,62 @@
+package fixture;
+
+import java.io.*;
+import java.lang.reflect.Method;
+import java.util.function.BooleanSupplier;
+
+/** Replace only host reflection, codecs, and network I/O. */
+public final class Sender {
+    public boolean closed, success = true, convertFails;
+    public static int cardCalls;
+    public static String cardXml;
+    public int voiceCalls, conversions, millis, type;
+    public File converted;
+    public Runnable beforeInvoke = () -> {};
+    public static class WeChatNetworkDispatcher {
+        public interface SendGuard { boolean allowed(); }
+        static boolean isSendAllowed(SendGuard guard) { return guard == null || guard.allowed(); }
+    }
+    static class TextUtils { static boolean isEmpty(String s) { return s == null || s.isEmpty(); } }
+    record Pair<A,B>(A first,B second) {}
+    private static final int FILE_TYPE_UNKNOWN=0, FILE_TYPE_SILK=1, MESSAGE_TYPE_APP_XML=49;
+    private final Sender dexFinder = this;
+    private Method sendXmlAppMsgMethod;
+    public boolean isAvailable() { return !closed; }
+    private boolean canSendXml() { return true; }
+    private boolean canSendSilently() { return true; }
+    private String explicitAppMsgMethodName() { return "O"; }
+    private String extractMsgSource(String xml) { return ""; }
+    private void log(String m) {}
+    private String pairToString(Object pair) { return String.valueOf(pair); }
+    private void dispatchLocalSend(String to,String xml,int type,String src) {}
+    private Method explicitAppMsgMethod(Method method, String msgSource) throws Exception {
+        return getClass().getMethod("hostSend",String.class,boolean.class);
+    }
+    private Object parseAppMessage(Class<?> clazz,String xml) { beforeInvoke.run(); return xml; }
+    private Object[] buildSendAppMsgArgs(Method m,Object msg,String to,String xml,String src) {
+        if (!to.equals("alice")) throw new AssertionError(to);
+        return new Object[]{msg, success};
+    }
+    static class KavaReflector {
+        static Object invokeOrThrow(Method m,Object receiver,Object... args) throws Exception { return m.invoke(receiver,args); }
+    }
+    public static Object hostSend(String xml,boolean ok) {
+        cardCalls++; cardXml=xml; return new Pair<>(ok ? 0 : -1, 42L);
+    }
+    public int detectDurationMillis(String path) { return 3141; }
+    private PreparedVoice convertVoiceSource(File file) {
+        conversions++;
+        if (convertFails) return null;
+        try {
+            converted=File.createTempFile("converted-", ".silk", file.getParentFile());
+            beforeInvoke.run();
+            return new PreparedVoice(converted,FILE_TYPE_SILK,converted);
+        } catch (IOException e) { throw new AssertionError(e); }
+    }
+    private boolean runOnMainThread(BooleanSupplier work) { return work.getAsBoolean(); }
+    private boolean sendPrepared(String to,PreparedVoice p,int ms,WeChatNetworkDispatcher.SendGuard guard) {
+        if (!p.source.isFile() || !to.equals("alice")) throw new AssertionError(to);
+        voiceCalls++; millis=ms; type=p.fileType; return success;
+    }
+    /* production */
+}

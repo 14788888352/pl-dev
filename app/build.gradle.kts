@@ -166,6 +166,9 @@ dependencies {
     implementation("androidx.savedstate:savedstate:1.2.1")
     implementation("androidx.navigationevent:navigationevent:1.0.2")
     implementation("androidx.navigationevent:navigationevent-compose:1.0.2")
+    // Material Kolor 5.0.0 uses the same palette utilities as 5.0.1, on Compose 1.11.
+    implementation("com.materialkolor:material-kolor:5.0.0")
+    implementation("org.jetbrains.compose.material3:material3:1.11.0-alpha07")
     implementation("top.yukonga.miuix.kmp:miuix:0.8.8")
     implementation(files("libs/miuix-blur-android-0.9.2-patched.aar"))
     implementation(files("libs/miuix-shader-android-0.9.2-patched.aar"))

@@ -38,7 +38,7 @@ for path in WORKFLOWS.glob("*.y*ml"):
 for suite in (
     "test_quote_ai_panel", "test_quote_ai_runtime", "test_quote_ai_feature",
     "test_quote_ai_settings", "test_group_auto_mute", "test_dpi_override",
-    "test_quote_ai_menu", "test_quote_ai_prompt",
+    "test_quote_ai_menu", "test_quote_ai_prompt", "test_chat_input_menu",
     "test_mention_highlight_capsule", "tests/config_backup/archive",
     "check_wechat_8080_compatibility_matrix", "test_unified_release",
 ):
@@ -56,7 +56,7 @@ registry = read(SRC / "hooks/core/FeatureRegistry.kt")
 for feature in (
     "DpiOverride", "GroupAutoMute", "QuoteAi", "MentionHighlight", "GroupBar",
     "MessageMenuAggregate", "ChatInputMenu", "ConversationListBeauty", "GlobalPriorityPin",
-    "SendCardVoice", "HchatExtra", "FinderMediaDownload", "ScriptPlugin",
+    "SendCardVoice", "HchatExtra", "FinderMediaDownload", "ScriptPlugin", "MonetEngine", "MonetModuleGenerator",
 ):
     once(registry, rf"\.register\((?:\w+\.)*{feature}Feature\(\)\)")
 
@@ -69,6 +69,9 @@ routes = read(SRC / "ui/miuix/MiuixSettingsPagePart03.kt")
 for feature, page, terms in (
     ("DpiOverrideFeature", "DpiOverride", ("微信 DPI 修改", "显示密度")),
     ("GroupAutoMuteFeature", "GroupAutoMute", ("入群免打扰",)),
+    ("MonetEngineFeature", "MonetEngine", ("莫奈引擎", "壁纸取色", "种子颜色")),
+    ("MessageMenuAggregateSettings", "MessageMenuAggregate", ("消息长按菜单项合并展示", "菜单对话框")),
+    ("ChatInputMenuSettings", "ChatInputMenu", ("发送卡片消息", "发送语音文件", "加号菜单", "发送按钮菜单")),
     ("QuoteAiFeature", "QuoteAi", ("引用问 AI", "聊天触发关键词", "图片触发关键词", "长按问豆包", "问豆包")),
     ("MentionExtensionSettingsProvider", "MentionExtension", ("昵称胶囊", "艾特高亮")),
 ):
@@ -81,6 +84,6 @@ toggles = read(SRC / "ui/FeatureToggleRegistry.kt")
 assert "AskXiaowei" not in registry + routes + search + toggles
 for name in ("GroupAutoMute", "DpiOverride"):
     once(toggles, rf"{name}Feature\.ID to Toggle\({name}Settings\.PREFS_NAME, {name}Settings\.KEY_ENABLE,")
-for name in ("QuoteAi", "DpiOverride"):
+for name in ("QuoteAi", "DpiOverride", "MonetEngine"):
     once(toggles, rf"{name}Feature\.ID -> {name}Settings\.isEnabled\(context\)")
 print("PASS unified feature registration, settings pages, search and toggles")

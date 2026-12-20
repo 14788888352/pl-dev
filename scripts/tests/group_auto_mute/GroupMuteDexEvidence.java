@@ -16,7 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** Optional static 8.0.78 evidence; this does not exercise a WeChat process. */
+/** Static WeChat APK evidence; this does not exercise a WeChat process. */
 public final class GroupMuteDexEvidence {
     private static final String ANCHOR = "ChatroomMuteRefine OpModChatRoomNotify roomId = %s, notifyMsg = %d, defaultNeedPushFlag=%d";
 
@@ -27,10 +27,26 @@ public final class GroupMuteDexEvidence {
         return result.append(')').append(method.getReturnType()).toString();
     }
 
+    private static boolean objectParam(CharSequence type) {
+        return type.length() > 1 && !type.equals("Ljava/lang/String;");
+    }
+
+    private static boolean syncSignature(Method method) {
+        List<? extends CharSequence> p = method.getParameterTypes();
+        return method.getReturnType().equals("Z") && (p.size() == 10 || p.size() == 11) &&
+                p.get(0).equals("Ljava/lang/String;") && p.get(1).equals("Ljava/lang/String;") &&
+                objectParam(p.get(2)) && p.get(3).equals("I") && p.get(4).equals("I") &&
+                p.get(5).equals("I") && p.get(6).equals("Ljava/lang/String;") && objectParam(p.get(7)) &&
+                p.get(8).equals("Z") && p.get(9).equals("Z") && (p.size() == 10 || p.get(10).equals("I"));
+    }
+
     public static void main(String[] args) throws Exception {
         if (args.length != 1) throw new IllegalArgumentException("expected APK path");
         MultiDexContainer<?> container = DexFileFactory.loadDexContainer(new File(args[0]), Opcodes.getDefault());
         List<Method> entries = new ArrayList<>();
+        List<String> sync = new ArrayList<>();
+        boolean hasVersion = false;
+        boolean hasMembers = false;
         Map<String, Method> nativeMethods = new LinkedHashMap<>();
         for (String dexName : container.getDexEntryNames()) {
             for (ClassDef type : container.getEntry(dexName).getDexFile().getClasses()) {
@@ -40,18 +56,27 @@ public final class GroupMuteDexEvidence {
                     }
                     MethodImplementation implementation = method.getImplementation();
                     if (implementation == null) continue;
+                    boolean tag = false;
+                    boolean operation = false;
                     for (Instruction instruction : implementation.getInstructions()) {
-                        if (!(instruction instanceof ReferenceInstruction)) continue;
-                        Reference reference = ((ReferenceInstruction) instruction).getReference();
-                        if (reference instanceof StringReference && ANCHOR.equals(((StringReference) reference).getString())) {
+                        if (!instruction.getOpcode().name.startsWith("const-string")) continue;
+                        String value = ((StringReference) ((ReferenceInstruction) instruction).getReference()).getString();
+                        tag |= value.contains("MicroMsg.ChatroomMembersLogic");
+                        operation |= value.contains("SyncAddChatroomMember");
+                        hasVersion |= value.equals("chatroomVersion");
+                        hasMembers |= value.equals("memberlist");
+                        if (ANCHOR.equals(value)) {
                             entries.add(method);
                             System.out.println("ENTRY " + dexName + " " + descriptor(method));
-                            break;
                         }
                     }
+                    if (tag && operation && syncSignature(method)) sync.add(dexName + " " + descriptor(method));
                 }
             }
         }
+        if (sync.size() != 1) throw new AssertionError("ambiguous or missing member sync: " + sync);
+        System.out.println("SYNC " + sync.get(0));
+        if (!hasMembers || !hasVersion) throw new AssertionError("missing memberlist/chatroomVersion constants");
         if (entries.isEmpty()) throw new AssertionError("native group mute anchor absent");
         int closed = 0;
         for (Method entry : entries) {

@@ -3,6 +3,7 @@ package t.mma.hooks.items.chatinputmenu
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.media.MediaMetadataRetriever
 import android.os.Handler
 import android.os.Looper
 import android.view.View
@@ -10,7 +11,6 @@ import android.widget.Toast
 import java.io.File
 import java.io.FileOutputStream
 import java.lang.ref.WeakReference
-import java.util.Locale
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
@@ -22,6 +22,8 @@ import t.mma.hooks.api.ui.WeChatChatPageApi
 import t.mma.hooks.api.ui.WeChatLifecycleApi
 import t.mma.hooks.items.conversationgroup.ConversationGroupSendPicker
 import t.mma.hooks.items.script.ScriptSendButtonHook
+import t.mma.hooks.items.voicepreview.VoicePanelAudioHeaders
+import t.mma.ui.miuix.ChatInputMenuIcon
 import t.mma.ui.miuix.VoiceForwardMiuixDialog
 
 internal class ChatInputMenuRuntime(
@@ -47,10 +49,18 @@ internal class ChatInputMenuRuntime(
     private var activeDialog: VoiceForwardMiuixDialog.DialogHandle? = null
     private var dialogRequest: MenuRequest? = null
 
-    private class MenuRequest(activity: Activity, val talker: String) {
+    private class MenuRequest(activity: Activity, val talker: String, footer: View) {
         val activity = WeakReference(activity)
+        val footer = WeakReference(footer)
         val pendingVoice = AtomicReference<ConversationGroupSendPicker.PickedFile?>()
         val awaitingVoiceResult = AtomicBoolean(false)
+        val staged = AtomicReference<File?>()
+
+        fun discard() {
+            pendingVoice.set(null)
+            awaitingVoiceResult.set(false)
+            staged.getAndSet(null)?.delete()
+        }
     }
 
     fun install() {
@@ -109,10 +119,7 @@ internal class ChatInputMenuRuntime(
         lifecycleSubscription = null
         runCatching { chatPageSubscription?.unsubscribe() }
         chatPageSubscription = null
-        activeRequest.getAndSet(null)?.let { request ->
-            request.pendingVoice.set(null)
-            request.awaitingVoiceResult.set(false)
-        }
+        activeRequest.getAndSet(null)?.discard()
         worker.shutdownNow()
         main.removeCallbacksAndMessages(null)
         runOnMain {
@@ -140,10 +147,13 @@ internal class ChatInputMenuRuntime(
     private fun isRequestActive(request: MenuRequest): Boolean =
         isRequestOwned(request) && isCurrentTalker(request.talker)
 
+    fun cancelOpenMenu() {
+        activeRequest.get()?.let(::cancelRequest)
+    }
+
     private fun cancelRequest(request: MenuRequest) {
         if (!activeRequest.compareAndSet(request, null)) return
-        request.pendingVoice.set(null)
-        request.awaitingVoiceResult.set(false)
+        request.discard()
         runOnMain {
             if (dialogRequest === request) {
                 val dialog = activeDialog
@@ -157,43 +167,45 @@ internal class ChatInputMenuRuntime(
 
     private fun onLongPress(footer: Any): Boolean {
         if (!enabled() || !isSupportedHost()) return false
-        val activity = activityFromContext((footer as? View)?.context) ?: return false
+        if (footer !is View) return false
+        val activity = activityFromContext(footer.context) ?: return false
         if (!isAlive(activity)) return false
         val talker = currentTalker()
         if (talker.isBlank()) return false
-        if (Looper.myLooper() == Looper.getMainLooper()) return showMenu(activity, talker)
+        if (Looper.myLooper() == Looper.getMainLooper()) return showMenu(activity, talker, footer)
         return main.post {
-            if (enabled() && isAlive(activity)) showMenu(activity, talker)
+            if (enabled() && isAlive(activity)) showMenu(activity, talker, footer)
         }
     }
 
-    private fun showMenu(activity: Activity, talker: String): Boolean {
+    private fun showMenu(activity: Activity, talker: String, footer: View): Boolean {
         if (!enabled() || !isAlive(activity) || !isSupportedHost() || !isCurrentTalker(talker)) return false
         if (runCatching { activeDialog?.isShowing() == true }.getOrDefault(false)) return false
         activeRequest.get()?.let(::cancelRequest)
-        val request = MenuRequest(activity, talker)
+        val request = MenuRequest(activity, talker, footer)
         activeRequest.set(request)
-        val voiceReady = voiceAvailable()
         if (!isRequestActive(request)) {
             cancelRequest(request)
             return false
         }
-        val choices = buildList {
-            add("联系人名片" to "选择一位联系人并发送名片")
-            if (voiceReady) add("语音文件" to "从系统文件选择器发送本地音频")
-        }
+        val actions = ChatInputMenuSettings.actions(preferences)
         var created: VoiceForwardMiuixDialog.DialogHandle? = null
         return runCatching {
             val handle = VoiceForwardMiuixDialog.showListChoices(
                 activity = activity,
-                title = "输入栏快捷菜单",
-                summary = "选择要发送的内容",
-                choices = choices,
+                title = "聊天功能",
+                summary = "",
+                position = VoiceForwardMiuixDialog.DialogPosition.CENTER,
+                choices = actions.map { it.title to "" },
+                emptyText = "没有可用的聊天输入栏功能。",
+                dismissText = "关闭",
+                leadingIcon = { index -> ChatInputMenuIcon(actions[index]) },
+                onCancel = { cancelRequest(request) },
                 onSelected = { index ->
-                    if (!isRequestActive(request)) return@showListChoices
-                    when (index) {
-                        0 -> loadContacts(activity, talker, request)
-                        1 -> if (voiceReady) pickVoiceFile(activity, talker, request)
+                    if (!isRequestActive(request)) return@showListChoices cancelRequest(request)
+                    when (actions[index]) {
+                        ChatInputAction.CARD -> sendCard(activity, request)
+                        ChatInputAction.VOICE -> pickVoiceFile(activity, request)
                     }
                 },
                 onDismiss = {
@@ -203,6 +215,10 @@ internal class ChatInputMenuRuntime(
                     }
                 }
             )
+            if (!handle.isShowing()) {
+                cancelRequest(request)
+                return false
+            }
             created = handle
             activeDialog = handle
             dialogRequest = request
@@ -213,116 +229,47 @@ internal class ChatInputMenuRuntime(
         }.getOrDefault(false)
     }
 
-    private fun loadContacts(activity: Activity, talker: String, request: MenuRequest) {
-        val accepted = submitWorker("读取联系人名片", request) {
-            val result = runCatching {
-                WeChatApis.contact().contacts()?.getPickerContacts().orEmpty()
-                    .mapNotNull { contact ->
-                        val id = contact.wxId.trim()
-                        if (id.isEmpty()) return@mapNotNull null
-                        VoiceForwardMiuixDialog.ContactItem(
-                            id = id,
-                            label = contact.displayName(),
-                            group = false,
-                            avatarUrl = contact.avatarUrl,
-                            avatarBackupUrl = contact.avatarBackupUrl,
-                            official = contact.isOfficialAccount(),
-                            searchAliases = listOf(
-                                contact.nickname,
-                                contact.remarkName,
-                                contact.customWxId
-                            ).filter(String::isNotBlank)
-                        )
-                    }
-                    .distinctBy { it.id }
-                    .sortedBy { it.label.lowercase(Locale.ROOT) }
-            }
-            main.post {
-                if (!isRequestActive(request)) return@post
-                result.onSuccess { contacts ->
-                    if (contacts.isEmpty()) {
-                        toast(activity, "没有可发送的联系人名片")
-                    } else {
-                        showContacts(activity, talker, request, contacts)
-                    }
-                }.onFailure {
-                    logger("读取联系人名片失败", it)
-                    toast(activity, "读取联系人名片失败")
-                }
-            }
-        }
-        if (!accepted && isRequestActive(request)) toast(activity, "输入栏菜单正在处理其他任务")
-    }
-
-    private fun showContacts(
-        activity: Activity,
-        talker: String,
-        request: MenuRequest,
-        contacts: List<VoiceForwardMiuixDialog.ContactItem>
-    ) {
-        if (!isRequestActive(request)) return
-        var created: VoiceForwardMiuixDialog.DialogHandle? = null
-        runCatching {
-            val handle = VoiceForwardMiuixDialog.showContacts(
-                activity = activity,
-                contacts = contacts,
-                title = "选择联系人名片",
-                confirmText = "发送",
-                showGroupFilter = false,
-                singleSelection = true,
-                onConfirm = { selected ->
-                    if (!isRequestActive(request)) return@showContacts
-                    val contact = selected.singleOrNull() ?: return@showContacts
-                    sendCard(activity, talker, contact.id, request)
-                },
-                onDismiss = {
-                    if (activeDialog === created) {
-                        activeDialog = null
-                        dialogRequest = null
-                    }
-                }
-            )
-            created = handle
-            activeDialog = handle
-            dialogRequest = request
-        }.onFailure {
-            cancelRequest(request)
-            logger("显示联系人名片选择器失败", it)
-            toast(activity, "打开联系人名片选择器失败")
-        }
-    }
-
-    private fun sendCard(activity: Activity, talker: String, wxId: String, request: MenuRequest) {
-        if (!isRequestActive(request) || wxId.isBlank()) return
-        val accepted = submitWorker("发送联系人名片", request) {
+    private fun sendCard(activity: Activity, request: MenuRequest) {
+        val footer = request.footer.get()?.takeIf { it.isAttachedToWindow } ?: return cancelRequest(request)
+        val input = (ScriptSendButtonHook.findInputView(footer) as? View)?.takeIf { it.isAttachedToWindow }
+            ?: return finish(activity, request, "未找到当前聊天输入框")
+        val xml = ScriptSendButtonHook.readInputText(footer)
+        if (xml.isBlank()) return finish(activity, request, "输入内容为空！")
+        val accepted = submitWorker("发送卡片消息", request) {
             val sent = runCatching {
                 val sender = WeChatApis.message().sender()
-                if (!isRequestActive(request)) return@submitWorker
-                sender?.sendShareCard(talker, wxId) { isRequestCurrent(request) } == true
+                isRequestActive(request) && sender?.sendCardXml(request.talker, xml) { isRequestCurrent(request) } == true
             }.onFailure {
-                logger("发送联系人名片失败", it)
+                logger("发送卡片消息失败", it)
             }.getOrDefault(false)
-            postToast(activity, if (sent) "名片已发送" else "名片发送失败", request)
+            main.post {
+                if (!isRequestActive(request)) return@post cancelRequest(request)
+                if (!sent) return@post finish(activity, request, "发送卡片消息失败，请检查格式")
+                // The host can replace its input view or the user can continue typing during the send.
+                runCatching {
+                    if (footer.isAttachedToWindow && input.isAttachedToWindow && request.footer.get() === footer &&
+                        ScriptSendButtonHook.findInputView(footer) === input &&
+                        ScriptSendButtonHook.readInputText(footer) == xml
+                    ) ScriptSendButtonHook.clearInputText(footer)
+                }.onFailure { logger("清空卡片原文失败", it) }
+                cancelRequest(request)
+            }
         }
-        if (!accepted && isRequestActive(request)) toast(activity, "输入栏菜单正在处理其他任务")
+        if (!accepted) finish(activity, request, "输入栏菜单正在处理其他任务")
     }
 
-    private fun pickVoiceFile(activity: Activity, talker: String, request: MenuRequest) {
-        if (!isRequestActive(request)) return
-        if (!voiceAvailable()) {
-            toast(activity, "语音发送 API 未就绪")
-            return
-        }
+    private fun pickVoiceFile(activity: Activity, request: MenuRequest) {
+        if (!voiceAvailable()) return finish(activity, request, "语音发送 API 未就绪")
         runCatching {
             request.awaitingVoiceResult.set(true)
             ConversationGroupSendPicker.launch(
                 activity = activity,
-                mimeType = "audio/*",
+                mimeType = "*/*",
                 chooserTitle = "选择语音文件",
                 persistReadPermission = false
             ) { picked ->
                 if (picked == null) {
-                    request.awaitingVoiceResult.set(false)
+                    cancelRequest(request)
                     return@launch
                 }
                 if (!isRequestOwned(request)) return@launch
@@ -334,7 +281,7 @@ internal class ChatInputMenuRuntime(
         }.onFailure {
             request.awaitingVoiceResult.set(false)
             logger("打开语音文件选择器失败", it)
-            toast(activity, "打开语音文件选择器失败")
+            finish(activity, request, "打开语音文件选择器失败")
         }
     }
 
@@ -351,39 +298,81 @@ internal class ChatInputMenuRuntime(
         if (currentActivity !== activity || !isRequestActive(request)) return
         val picked = request.pendingVoice.getAndSet(null) ?: return
         request.awaitingVoiceResult.set(false)
-        val accepted = submitWorker("发送语音文件", request) {
-            sendVoice(activity, request.talker, picked, request)
-        }
-        if (!accepted && isRequestActive(request)) {
-            toast(activity, "输入栏菜单正在处理其他任务")
-        }
+        val accepted = submitWorker("读取语音文件", request) { prepareVoice(activity, picked, request) }
+        if (!accepted) finish(activity, request, "输入栏菜单正在处理其他任务")
     }
 
-    private fun sendVoice(
+    private fun prepareVoice(
         activity: Activity,
-        talker: String,
         picked: ConversationGroupSendPicker.PickedFile,
         request: MenuRequest
     ) {
-        var materialized: File? = null
+        val file = materializeVoice(picked, request)
+        var staged = false
         try {
-            if (!isRequestActive(request)) return
-            if (!voiceAvailable()) {
-                postToast(activity, "语音发送 API 未就绪", request)
-                return
-            }
-            materialized = materializeVoice(picked, request)
-            val voices = WeChatApis.media()?.voices()
-            if (!isRequestActive(request)) return
-            val sent = voices?.send(talker, materialized.absolutePath) { isRequestCurrent(request) } == true
-            postToast(activity, if (sent) "语音文件已发送" else "语音文件发送失败", request)
-        } catch (error: Throwable) {
-            if (isRequestActive(request)) {
-                logger("发送语音文件失败", error)
-                postToast(activity, "语音文件处理失败", request)
+            val format = VoicePanelAudioHeaders.detect(file)
+            if (format == "未知格式" || !VoicePanelAudioHeaders.hasPayload(file, format) ||
+                (format == "M4A/MP4" && !hasAudioTrack(file))
+            ) return finish(activity, request, "请选择有效的音频文件")
+            val voices = WeChatApis.media()?.voices() ?: return finish(activity, request, "语音发送 API 未就绪")
+            val duration = voices.detectDurationMillis(file.absolutePath)
+            if (!isRequestActive(request)) return cancelRequest(request)
+            request.staged.set(file)
+            staged = true
+            // Cancellation can race the hand-off, including shutdownNow() clearing the queued callbacks.
+            if (!isRequestCurrent(request) || !main.post { confirmVoice(activity, request, format, duration) }) {
+                request.discard()
+                cancelRequest(request)
             }
         } finally {
-            runCatching { materialized?.delete() }
+            if (!staged) file.delete()
+        }
+    }
+
+    private fun hasAudioTrack(file: File): Boolean = runCatching {
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(file.absolutePath)
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == "yes"
+        } finally {
+            retriever.release()
+        }
+    }.getOrDefault(false)
+
+    private fun confirmVoice(activity: Activity, request: MenuRequest, format: String, duration: Int) {
+        if (!isRequestActive(request)) return cancelRequest(request)
+        runCatching {
+            val handle = VoiceForwardMiuixDialog.showNumberInput(
+                activity = activity, title = "发送语音文件", label = "语音时长（毫秒）",
+                initialValue = duration, minValue = 1, invalidText = "时长格式不正确",
+                onDismiss = {
+                    if (dialogRequest === request) {
+                        activeDialog = null
+                        dialogRequest = null
+                    }
+                },
+                onCancel = { cancelRequest(request) },
+                onConfirm = { millis ->
+                    val accepted = submitWorker("发送语音文件", request) {
+                        val file = request.staged.getAndSet(null) ?: return@submitWorker
+                        try {
+                            val sent = isRequestActive(request) && WeChatApis.media()?.voices()?.sendPickedVoice(
+                                request.talker, file, format, millis
+                            ) { isRequestCurrent(request) } == true
+                            finish(activity, request, if (sent) "语音文件已发送" else "语音文件发送失败")
+                        } finally {
+                            file.delete()
+                        }
+                    }
+                    if (!accepted) finish(activity, request, "输入栏菜单正在处理其他任务")
+                }
+            )
+            if (!handle.isShowing()) return cancelRequest(request)
+            activeDialog = handle
+            dialogRequest = request
+        }.onFailure {
+            logger("显示语音确认框失败", it)
+            finish(activity, request, "打开语音确认框失败")
         }
     }
 
@@ -396,12 +385,7 @@ internal class ChatInputMenuRuntime(
         val root = File(appContext.cacheDir, VOICE_CACHE_DIR)
         check((root.isDirectory || root.mkdirs()) && root.isDirectory) { "无法创建语音临时目录" }
         cleanupStaleVoiceFiles(root)
-        val extension = picked.displayName.substringAfterLast('.', "")
-            .filter(Char::isLetterOrDigit)
-            .take(8)
-            .lowercase(Locale.ROOT)
-            .ifBlank { "audio" }
-        val target = File.createTempFile("hchat_voice_", ".$extension", root)
+        val target = File.createTempFile(VOICE_FILE_PREFIX, ".bin", root)
         var copied = false
         try {
             check(isRequestActive(request) && !Thread.currentThread().isInterrupted) { "发送任务已取消" }
@@ -445,8 +429,11 @@ internal class ChatInputMenuRuntime(
         if (!isRequestActive(request)) return false
         return try {
             worker.execute {
-                if (!isRequestActive(request)) return@execute
-                runCatching { task() }.onFailure { logger("$label 失败", it) }
+                if (!isRequestActive(request)) return@execute cancelRequest(request)
+                runCatching { task() }.onFailure {
+                    logger("$label 失败", it)
+                    request.activity.get()?.let { host -> finish(host, request, "${label}失败") } ?: cancelRequest(request)
+                }
             }
             true
         } catch (error: RejectedExecutionException) {
@@ -461,9 +448,10 @@ internal class ChatInputMenuRuntime(
     private fun isCurrentTalker(talker: String): Boolean =
         talker.isNotBlank() && currentTalker() == talker
 
-    private fun postToast(activity: Activity, message: String, request: MenuRequest) {
-        main.post {
+    private fun finish(activity: Activity, request: MenuRequest, message: String) {
+        runOnMain {
             if (isRequestActive(request)) toast(activity, message)
+            cancelRequest(request)
         }
     }
 
@@ -496,18 +484,13 @@ internal class ChatInputMenuRuntime(
 
     companion object {
         private const val HOST_PACKAGE = "com.tencent.mm"
-        private const val HOST_VERSION_NAME = "8.0.80"
-        private const val HOST_VERSION_CODE = 3220L
         private const val VOICE_CACHE_DIR = "hchat_chat_input_menu_voice"
         private const val VOICE_FILE_PREFIX = "hchat_voice_"
         private const val CACHE_MAX_AGE_MS = 24L * 60L * 60L * 1000L
 
         fun isSupportedHost(): Boolean = runCatching {
-            WeChatApis.version()?.let { version ->
-                version.packageName() == HOST_PACKAGE &&
-                    version.versionName() == HOST_VERSION_NAME &&
-                    version.versionCode() == HOST_VERSION_CODE
-            } == true
+            // ScriptSendButtonHook verifies the actual ChatFooter controls before dispatch.
+            WeChatApis.version()?.packageName() == HOST_PACKAGE
         }.getOrDefault(false)
     }
 }

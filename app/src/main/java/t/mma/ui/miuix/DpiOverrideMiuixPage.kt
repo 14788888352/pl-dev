@@ -1,24 +1,37 @@
 package t.mma.ui.miuix
 
 import android.content.Context
-import android.content.res.Resources
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import t.mma.hooks.items.dpioverride.DpiOverrideSettings
 import t.mma.ui.FeatureSettingsProvider
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.SmallTitle
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
 internal fun DpiOverrideMiuixPage(
@@ -26,34 +39,14 @@ internal fun DpiOverrideMiuixPage(
     provider: FeatureSettingsProvider,
     onBack: () -> Unit
 ) {
-    val preferences = remember { DpiOverrideSettings.preferences(context) }
-    var enabled by remember {
-        mutableStateOf(
-            preferences.getBoolean(
-                DpiOverrideSettings.KEY_ENABLE,
-                DpiOverrideSettings.DEFAULT_ENABLE
-            )
-        )
-    }
-    var dpi by remember {
-        mutableStateOf(
-            DpiOverrideSettings.normalizeDpi(
-                preferences.getInt(DpiOverrideSettings.KEY_DPI, DpiOverrideSettings.DEFAULT_DPI)
-            )
-        )
+    val preferences = remember(context) { DpiOverrideSettings.preferences(context) }
+    var enabled by remember(preferences) { mutableStateOf(DpiOverrideSettings.isEnabled(context)) }
+    var dpi by remember(preferences) {
+        val saved = preferences.getInt(DpiOverrideSettings.KEY_DPI, DpiOverrideSettings.DEFAULT_DPI)
+        mutableStateOf((saved.takeIf { it > 0 } ?: DpiOverrideSettings.DEFAULT_DPI).toString())
     }
     val listState = rememberLazyListState()
     val scrollBehavior = MiuixScrollBehavior()
-    val systemDpi = Resources.getSystem().displayMetrics.densityDpi
-    val options = remember(systemDpi, dpi) {
-        buildList {
-            add(OptionItem("跟随系统（${systemDpi} DPI）", DpiOverrideSettings.DEFAULT_DPI))
-            for (value in DpiOverrideSettings.MIN_DPI..DpiOverrideSettings.MAX_DPI step 20) {
-                add(OptionItem("${value} DPI", value))
-            }
-            if (dpi > 0 && none { it.value == dpi }) add(OptionItem("${dpi} DPI（自定义值）", dpi))
-        }
-    }
 
     PageScaffold(
         title = provider.title(),
@@ -63,22 +56,18 @@ internal fun DpiOverrideMiuixPage(
         bottomBar = {
             BottomActionBar(
                 primaryText = "保存",
-                onPrimaryClick = {
-                    val nextDpi = DpiOverrideSettings.normalizeDpi(dpi)
-                    preferences.edit()
-                        .putBoolean(DpiOverrideSettings.KEY_ENABLE, enabled)
-                        .putInt(DpiOverrideSettings.KEY_DPI, nextDpi)
-                        .apply()
-                    android.widget.Toast.makeText(context, "微信 DPI 设置已保存，重启微信后完整生效", android.widget.Toast.LENGTH_SHORT).show()
+                onPrimaryClick = save@{
+                    if (!DpiOverrideSettings.save(preferences, enabled, dpi)) {
+                        Toast.makeText(context, "请输入有效的正整数", Toast.LENGTH_SHORT).show()
+                        return@save
+                    }
+                    Toast.makeText(context, "微信 DPI 设置已保存，重启微信后完整生效", Toast.LENGTH_SHORT).show()
+                    onBack()
                 },
                 secondaryText = "重置",
                 onSecondaryClick = {
                     enabled = DpiOverrideSettings.DEFAULT_ENABLE
-                    dpi = DpiOverrideSettings.DEFAULT_DPI
-                    preferences.edit()
-                        .putBoolean(DpiOverrideSettings.KEY_ENABLE, DpiOverrideSettings.DEFAULT_ENABLE)
-                        .putInt(DpiOverrideSettings.KEY_DPI, DpiOverrideSettings.DEFAULT_DPI)
-                        .apply()
+                    dpi = DpiOverrideSettings.DEFAULT_DPI.toString()
                 },
                 middleText = "取消",
                 onMiddleClick = onBack
@@ -103,22 +92,25 @@ internal fun DpiOverrideMiuixPage(
                         onCheckedChange = { enabled = it }
                     )
                     InsetDivider()
-                    PopupOptionRow(
-                        title = "目标 DPI",
-                        summary = if (dpi == DpiOverrideSettings.DEFAULT_DPI) {
-                            "跟随系统（${systemDpi} DPI）"
-                        } else {
-                            "${dpi} DPI"
-                        },
-                        options = options,
-                        currentValue = dpi,
-                        enabled = enabled,
-                        onValueChanged = { dpi = it }
-                    )
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
+                        Text(text = "显示宽度（dp）", color = MiuixTheme.colorScheme.onSurface)
+                        BasicTextField(
+                            value = dpi,
+                            onValueChange = { dpi = it.filter { ch -> ch.isDigit() } },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            textStyle = TextStyle(color = MiuixTheme.colorScheme.onSurface, fontSize = 16.sp),
+                            cursorBrush = SolidColor(MiuixTheme.colorScheme.primary),
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MiuixTheme.colorScheme.secondaryVariant)
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                        )
+                    }
                     InsetDivider()
                     InfoRow(
                         label = "应用方式",
-                        value = "微信资源在启用时与新页面创建前应用，重启微信后完整生效"
+                        value = "默认 360，关闭后跟随微信原有设置。重启微信后完整生效。"
                     )
                 }
             }

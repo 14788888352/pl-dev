@@ -211,6 +211,7 @@ boolean rawOk = WeChatApis.message().sender().sendRaw(talker, xml, 49);
 - `sendXml(talker, xml)` 对 `<msg><appmsg>...</appmsg></msg>` 先调用微信内部 AppMessage 解析器，再走 AppMsgLogic 的 raw AppMsg 发送链路。
 - AppMsg 发送链路会插入 `message` 和 `appmsg` 记录，并创建微信自己的发送任务；不要用 `NetSceneSendMsg type=49` 硬发 AppMsg，否则部分小程序/卡片 XML 会一直转圈。
 - `sendXml()` 不替调用方生成业务 XML，也不包装 XML；微信解析后会按 AppMessage 模型重新生成本地 content。
+- 聊天输入栏的“发送卡片消息”使用 `WeChatApis.message().sender().sendCardXml(talker, xml, guard)`。标准化后完整解析 XML，要求根为 `msg` 且恰有一个直接子元素 `appmsg`，拒绝 `DOCTYPE` 和格式错误的文档；仅提交 AppMsg，不回退到普通 XML 或文本。调用方仅在成功且会话、输入控件和原文仍一致时清空输入框。
 - XML 卡片的缩略图使用内存缓存；缓存未命中时后台预取，当前发送不会同步等待网络，因此首次发送可能没有缩略图，后续发送可复用缓存。
 - `sendRaw(talker, content, type)` 只保留给明确知道消息类型和 NetSceneSendMsg 行为的低层调试场景。
 - 如果 XML 本身格式不符合微信某类 AppMsg 的要求，微信可能发送失败或接收端无法正确展示；API 不替调用者生成业务 XML。
@@ -491,7 +492,7 @@ WeChatApis.contact().chatrooms().getMemberInviter(chatroomId, memberWxId);
 
 `getChatroomIdsSnapshot()` 仅从 `rcontact.username` 读取普通群和企业群 ID，不逐群加载成员、显示名或头像。返回空列表表示查询完整完成且没有匹配群；返回 `null` 表示数据库未就绪、查询失败、读取中断、字段类型异常或实际读取行数与游标声明行数不一致。调用方必须保留失败与空结果的区别，不能将 `null` 转为空基线；该接口是同步数据库读取，批量自动化应安排在后台执行。完整性校验只说明本次数据库结果读取完整，不代表微信已完成账号数据同步或群成员服务端状态验收。
 
-群聊自动免打扰的基线和订阅后补扫均使用此接口，在读取前后复核实时账号。订阅失活时重建，API 暂不可用或同一账号代次处理失败时保留补扫请求，后续恢复时重试；补扫不会扩张已有基线或沿用其他账号的已处理记录。8.0.78/3180 与 8.0.80/3220 共用该逻辑。
+“加入群聊自动免打扰”不使用全量快照。`GroupAutoMuteRuntime` 在同一次成员同步前后读取该群 `memberlist`，仅当实时账号由缺席变为在群时，复核账号代次、已有状态，再经 `WeChatApis.message().conversations().setWechatDoNotDisturb(room, true)` 提交。无记录表示空成员集，查询失败表示未知，不能把读取失败当作首次加入。
 
 内部群成员资料页的进群时间索引按群批量读取消息分表中的入群系统消息，并以成员 wxid 映射最早的 `createTime`。该索引必须在后台线程建立；资料页绑定阶段只读取已完成的内存缓存，未完成时不能同步扫描消息表或阻塞资料页。
 
@@ -664,6 +665,8 @@ WeChatApis.runtime().tasks().runThrottled("send:" + talker, 3000, () -> {
 `WeChatApis.interaction().media()`
 
 媒体发送能力。
+
+输入栏选择语音文件时，调用方先把临时授权的内容复制到缓存，校验文件头和有效负载，再用 `WeChatApis.media().voices().detectDurationMillis(path)` 预填毫秒时长。确认后调用 `sendPickedVoice(talker, source, format, durationMillis, guard)`：时长须大于零，SILK、AMR、AMR-WB 直接准备，其他支持的格式先转码。调用方负责清理所选缓存文件，API 负责清理转码临时文件。`SendGuard` 只读本地请求状态，不在网络准入锁内查询会话或访问界面。
 
 ```java
 boolean ok = WeChatApis.interaction().media().images().send(talker, imagePath);

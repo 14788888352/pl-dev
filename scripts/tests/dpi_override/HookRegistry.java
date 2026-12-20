@@ -8,6 +8,8 @@ import java.util.List;
 public final class HookRegistry {
     private static final HookRegistry INSTANCE = new HookRegistry();
     private final List<Record> records = new ArrayList<>();
+    public Member failNext;
+    public int installed;
     public static HookRegistry get() { return INSTANCE; }
 
     private static class Record {
@@ -17,6 +19,11 @@ public final class HookRegistry {
     }
 
     public XC_MethodHook.Unhook hook(Member method, XC_MethodHook callback) {
+        if (method.equals(failNext)) {
+            failNext = null;
+            throw new IllegalStateException("injected hook failure");
+        }
+        installed++;
         Record record = new Record();
         record.method = method;
         record.callback = callback;
@@ -31,8 +38,8 @@ public final class HookRegistry {
         for (Record record : new ArrayList<>(records)) record.handle.unhook();
     }
 
-    public interface Body { void run() throws Throwable; }
-    public static void dispatch(Member method, Object receiver, Object[] args, Body body) {
+    public interface Body { Object run() throws Throwable; }
+    public static Object dispatch(Member method, Object receiver, Object[] args, Body body) {
         XC_MethodHook.MethodHookParam param = new XC_MethodHook.MethodHookParam();
         param.thisObject = receiver;
         param.args = args;
@@ -44,7 +51,7 @@ public final class HookRegistry {
                     invoked.add(record);
                 }
             }
-            body.run();
+            param.result = body.run();
         } catch (Throwable error) {
             param.throwable = error;
         } finally {
@@ -58,5 +65,6 @@ public final class HookRegistry {
             if (param.throwable instanceof Error) throw (Error) param.throwable;
             throw new RuntimeException(param.throwable);
         }
+        return param.result;
     }
 }

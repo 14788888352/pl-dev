@@ -60,8 +60,8 @@ internal fun MessageMenuAggregateMiuixPage(
             item {
                 SwitchRow(
                     enabled,
-                    "聚合 Hchat 消息操作",
-                    "将单条消息长按菜单中已出现的 Hchat 操作收纳到“${t.mma.hooks.api.message.SingleMessageMenuAggregateApi.GROUP_TITLE}”子菜单；关闭后恢复原有菜单布局。",
+                    "合并展示 Hchat 菜单项",
+                    "长按消息后，点“${t.mma.hooks.api.message.SingleMessageMenuAggregateApi.GROUP_TITLE}”即可在弹窗中选择操作。微信原有菜单项保持原样，关闭后模块操作也会直接显示。",
                     onCheckedChange = { enabled = it }
                 )
             }

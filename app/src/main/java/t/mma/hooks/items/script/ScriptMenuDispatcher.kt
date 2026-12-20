@@ -395,6 +395,12 @@ object ScriptMenuDispatcher {
             .onFailure { logError("脚本加号菜单回调失败: ${entry.title}", it) }
     }
 
+    // A high item ID alone does not make a WeChat or third-party item ours.
+    internal fun ownsMessageMenuItem(item: MenuItem): Boolean =
+        messageBindingsById.containsKey(item.itemId) &&
+            synchronized(messageBindings) { messageBindings.keys.any { it === item } } &&
+            messageEntries.values.any { it.itemId == item.itemId }
+
     private fun addMessageMenus(param: XC_MethodHook.MethodHookParam) {
         clearMessageBindings()
         val active = messageEntries.values.sortedWith(

@@ -1,8 +1,8 @@
 """Compile and execute production group-auto-mute state/lifecycle code, without Gradle.
 
-JAVA_HOME/KOTLIN_LIB_DIR/JSON_JAR can select an existing local toolchain.
-Android is stubbed for JVM state tests; ANDROID_JAR is not required here.
-Optionally pass --apk PATH to verify the native RoomSDK chain in the inspected APK.
+JAVA_HOME/KOTLIN_LIB_DIR can select an existing local toolchain.
+Compile the production modern callback adapter and hook registry; fake the host APIs.
+Pass --apk PATH to verify both the member sync and native RoomSDK chain.
 """
 from pathlib import Path
 import argparse
@@ -38,14 +38,7 @@ stdlib = find_jar("kotlin-stdlib-[0-9]*.jar")
 compiler_jars = [compiler, stdlib, find_jar("kotlin-reflect-*.jar"),
                  find_jar("annotations-*.jar"), find_jar("trove4j-*.jar"),
                  find_jar("kotlinx-coroutines-core-jvm-*.jar")]
-json_configured = os.environ.get("JSON_JAR")
-json_candidates = ([Path(json_configured)] if json_configured else []) + [
-    ROOT.parent / "quote-ai-keywords-work/deps/json-20240303.jar",
-    ROOT.parent / "hc-text-hidden-at/deps/json-20240303.jar",
-]
-json_jar = next(path for path in json_candidates if path.is_file())
 java = executable("java")
-classpath = os.pathsep.join(map(str, [stdlib, json_jar]))
 production = ROOT / "app/src/main/java/t/mma"
 sources = sorted(FIXTURES.glob("*.kt")) + [
     production / "hooks/items/groupautomute/GroupAutoMuteRuntime.kt",
@@ -54,16 +47,20 @@ sources = sorted(FIXTURES.glob("*.kt")) + [
     production / "hooks/items/groupautomute/GroupAutoMuteSettingsProvider.kt",
     production / "hooks/core/PreferenceRuntimeOwner.kt",
     production / "hooks/core/FeatureResourceScope.kt",
+    production / "hooks/core/HookRegistry.kt",
 ]
 with tempfile.TemporaryDirectory(prefix=".jvm-", dir=FIXTURES) as temp:
     classes = Path(temp) / "classes"
     classes.mkdir()
+    callback = ROOT / "app/src/modern/java/de/robv/android/xposed/XC_MethodHook.java"
+    subprocess.run([executable("javac"), "-d", str(classes), str(callback)], check=True, timeout=30)
+    classpath = os.pathsep.join(map(str, [classes, stdlib]))
     subprocess.run([
         java, "-cp", os.pathsep.join(map(str, compiler_jars)),
         "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-no-stdlib", "-no-reflect",
         "-classpath", classpath, "-d", str(classes), *map(str, sources),
     ], check=True, timeout=120)
-    subprocess.run([java, "-cp", os.pathsep.join([str(classes), classpath]),
+    subprocess.run([java, "-cp", classpath,
                     "t.mma.hooks.items.groupautomute.MainKt"], check=True, timeout=30)
     if args.apk:
         dexlib = find_jar("smali-dexlib2-3.0.3.jar")

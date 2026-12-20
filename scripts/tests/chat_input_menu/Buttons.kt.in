@@ -1,0 +1,29 @@
+package t.mma.hooks.items.script
+
+import android.view.View
+import android.widget.*
+import java.lang.reflect.*
+import java.util.concurrent.ConcurrentHashMap
+
+private object KavaReflector {
+    fun loadClass(name:String,loader:ClassLoader) = Class.forName(name,false,loader)
+    fun readField(receiver:Any,name:String) = runCatching { receiver.javaClass.getField(name).get(receiver) }.getOrNull()
+    fun readField(field:Field,receiver:Any) = field.get(receiver)
+    fun declaredFields(type:Class<*>) = type.declaredFields.toList()
+    fun declaredMethods(type:Class<*>) = type.declaredMethods.toList()
+    fun <T:AccessibleObject> accessible(member:T) = member.apply { isAccessible=true }
+    fun invoke(method:Method, receiver:Any, vararg args:Any) = method.invoke(receiver,*args)
+}
+
+object ScriptSendButtonHook {
+    /* production */
+    val registered = mutableMapOf<LongPressTarget,LongPressHandler>()
+    fun registerLongPressHandler(id:String,target:LongPressTarget,handler:LongPressHandler):Subscription {
+        registered[target]=handler
+        return Subscription { registered.remove(target) }
+    }
+    fun press(button:View,target:LongPressTarget):Boolean {
+        val footer=verifiedFooterForButton(button,target) ?: return false
+        return registered[target]?.onLongPress(target,footer) == true
+    }
+}

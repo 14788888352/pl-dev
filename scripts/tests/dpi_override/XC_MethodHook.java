@@ -8,6 +8,7 @@ public abstract class XC_MethodHook {
         public Object thisObject;
         public Object[] args;
         public Throwable throwable;
+        public Object result;
     }
 
     public final void before(MethodHookParam param) throws Throwable { beforeHookedMethod(param); }

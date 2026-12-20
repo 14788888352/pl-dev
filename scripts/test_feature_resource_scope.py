@@ -1,8 +1,8 @@
 """Compile production lifecycle classes with host fixtures, without Gradle."""
 from pathlib import Path
-import subprocess, tempfile
+import os, subprocess, tempfile
 r=Path(__file__).resolve().parents[1]
-libs=Path('/tmp/pl-kotlin-libs');std=next(libs.glob('kotlin-stdlib-[0-9]*.jar'))
+libs=Path(os.environ.get('KOTLIN_LIB_DIR','/tmp/pl-kotlin-libs'));std=next(libs.glob('kotlin-stdlib-[0-9]*.jar'))
 fixtures={
 'Log.kt': '''package t.mma.utils
 object HLog {var fail=false;fun d(s:String){};fun i(s:String){if(fail)error("log")};fun w(s:String){};fun e(s:String,t:Throwable?){if(fail)error("log")}}
@@ -19,7 +19,20 @@ class UIRegistry {var count=0;fun registerProvider(p:FeatureSettingsProvider,c:(
 'Terms.kt': 'package t.mma.preferences\nobject TermsGate {fun isAccepted(c:Any)=true}',
 'HchatStorage.kt': 'package t.mma.preferences\nobject HchatStorage {fun preferences(c:Any,n:String)=t.mma.hooks.items.musicorder.QQMusicOrderSettings.prefs}',
 'MusicSettings.kt': 'package t.mma.hooks.items.musicorder\nimport android.content.SharedPreferences\nobject QQMusicOrderSettings {const val PREFS_NAME=\"fixture\";const val KEY_ENABLE=\"qq_music_order_enable\";const val DEFAULT_ENABLE=false;val prefs=t.mma.hooks.items.chattoolbar.Prefs()}',
-'Core.kt': 'package t.mma.hooks.core\nobject DexInstallScheduler {enum class Stage{WARMUP};class Installation {var closed=false;fun schedule(task:()->Boolean){if(!closed)task()};fun close(){closed=true}};fun installation(k:String,l:String)=Installation();fun markDexBridgeReady(){};fun schedule(k:String,l:String,stage:Stage,installer:()->Boolean){}}\nclass HookRegistry {fun unhookAll(){};companion object {fun get()=HookRegistry()}}',
+'Core.kt': '''package t.mma.hooks.core
+object DexInstallScheduler {
+ enum class Stage{WARMUP}
+ val tickets=mutableListOf<Installation>()
+ class Installation {
+  var closed=false;var installed=false
+  fun schedule(task:()->Boolean){if(!closed&&!installed)installed=task()}
+  fun close(){closed=true}
+ }
+ fun installation(k:String,l:String)=Installation().also{tickets+=it}
+ fun markDexBridgeReady(){}
+ fun schedule(k:String,l:String,stage:Stage,installer:()->Boolean){}
+}
+class HookRegistry {fun unhookAll(){};companion object {fun get()=HookRegistry()}}''',
 'Events.kt': 'package t.mma.event\nobject Events {class FeatureInstalled(s:String);class DexReady}',
 'Context.kt': '''package t.mma.hooks.core
 class Config {fun getGlobalBoolean(k:String,d:Boolean)=d;fun getBoolean(f:String,k:String,d:Boolean)=d;fun getInt(f:String,k:String,d:Int)=d;fun getString(f:String,k:String,d:String)=d}
@@ -58,7 +71,7 @@ object WeChatApis{val events=Lifecycle();val chats=Lifecycle();fun lifecycle()=e
 'Home.kt': '''package t.mma.hooks.items.homesidepanel
 object HomeSidePanelSettings{const val KEY_ENABLE="enable";const val DEFAULT_ENABLE=false;val prefs=t.mma.hooks.items.chattoolbar.Prefs();fun preferences(c:Any)=prefs}
 object HomeState{var created=0;var destroyed=0;var fail=false}
-class HomeSidePanelRuntime(c:Any){init{HomeState.created++};fun install(){if(HomeState.fail)error("home install")};fun destroy(){HomeState.destroyed++};fun onActivityEvent(e:Any){};fun onChatPageChanged(e:Any){};fun attach(a:Any){}}
+class HomeSidePanelRuntime(c:Any){init{HomeState.created++};fun install():Boolean{if(HomeState.fail)error("home install");return true};fun destroy(){HomeState.destroyed++};fun onActivityEvent(e:Any){};fun onChatPageChanged(e:Any){};fun attach(a:Any){}}
 ''',
 'QuickRead.kt': 'package t.mma.hooks.items.quickread\nobject QuickMarkReadRuntime{fun install(c:Any){}}',
 'Test.kt': '''package t.mma.hooks.core
@@ -117,8 +130,12 @@ fun main(){
  }
  m.register(enabled).register(disabledFeature);m.installAll(c);m.installAll(c)
  check(enabled.installs==1 && disabledFeature.inits==1 && c.ui.count==1)
+ val dpi=t.mma.hooks.items.dpioverride.DpiOverrideFeature
+ val dpiBefore=dpi.releases
  m.destroyAll(c);check(enabled.destroys==1&&disabledFeature.ends==1&&c.ui.count==0&&c.bus.count==0)
+ check(dpi.releases==dpiBefore+1)
  m.installAll(c);check(enabled.installs==2);m.destroyAll(c)
+ check(dpi.releases==dpiBefore+2)
  val cleanupManager=FeatureManager();var cleaned=0
  cleanupManager.register(object:Feature{override fun featureId()="clean";override fun install(c:FeatureContext){};override fun onDestroy(c:FeatureContext){cleaned++}})
  cleanupManager.register(object:Feature{override fun featureId()="failure";override fun install(c:FeatureContext){};override fun onDestroy(c:FeatureContext){error("cleanup")}})
@@ -149,16 +166,28 @@ fun main(){
  check(t.mma.hooks.items.scheduledtask.State.attached==null && t.mma.hooks.items.scheduledtask.State.closed==2 && c.ui.count==0)
  val toolbar=t.mma.hooks.items.chattoolbar.ChatToolbarFeature()
  val prefs=t.mma.hooks.items.chattoolbar.ChatToolbarSettings.prefs
- toolbar.install(c);check(t.mma.hooks.items.chattoolbar.ToolbarState.created==0&&prefs.listeners.size==1)
- repeat(20){prefs.toggle(true);prefs.toggle(true);check(t.mma.hooks.api.core.WeChatApis.events.subscriptions==1);prefs.toggle(false);prefs.toggle(false);check(t.mma.hooks.api.core.WeChatApis.events.subscriptions==0)}
- check(t.mma.hooks.items.chattoolbar.ToolbarState.created==20&&t.mma.hooks.items.chattoolbar.ToolbarState.destroyed==20)
- t.mma.hooks.items.chattoolbar.ToolbarState.fail=true;prefs.toggle(true)
- check(t.mma.hooks.items.chattoolbar.ToolbarState.destroyed==21)
- t.mma.hooks.items.chattoolbar.ToolbarState.fail=false;prefs.toggle(false);prefs.toggle(true)
+ val state=t.mma.hooks.items.chattoolbar.ToolbarState
+ val events=t.mma.hooks.api.core.WeChatApis.events
+ val tickets=DexInstallScheduler.tickets
+ // Input-row positioning stays live with the toolbar off. Only the grid ticket cycles.
+ toolbar.install(c);check(state.created==1&&prefs.listeners.size==1&&events.subscriptions==1&&tickets.isEmpty())
+ repeat(20){round->
+  prefs.toggle(true);prefs.toggle(true)
+  check(tickets.size==round+1&&tickets.last().installed&&!tickets.last().closed)
+  prefs.toggle(false);prefs.toggle(false)
+  check(tickets.all{it.closed}&&events.subscriptions==1&&state.created==1&&state.destroyed==0)
+ }
+ toolbar.onDestroy(c);check(state.destroyed==1&&events.subscriptions==0)
+ state.fail=true;toolbar.install(c)
+ check(state.destroyed==2&&events.subscriptions==0&&tickets.size==20)
+ state.fail=false;prefs.toggle(true)
+ check(state.created==3&&events.subscriptions==1&&tickets.size==21&&!tickets.last().closed)
  val oldListener=prefs.listeners.single();toolbar.onDestroy(c)
- check(prefs.listeners.isEmpty()&&t.mma.hooks.items.chattoolbar.ToolbarState.destroyed==22&&t.mma.hooks.api.core.WeChatApis.events.subscriptions==0)
- toolbar.install(c);val before=t.mma.hooks.items.chattoolbar.ToolbarState.created;oldListener.onSharedPreferenceChanged(prefs,"enable");check(t.mma.hooks.items.chattoolbar.ToolbarState.created==before)
- toolbar.onDestroy(c);check(prefs.listeners.isEmpty()&&c.ui.count==0&&c.bus.count==0)
+ check(prefs.listeners.isEmpty()&&state.destroyed==3&&events.subscriptions==0&&tickets.all{it.closed})
+ toolbar.install(c);val before=state.created;val current=tickets.last()
+ prefs.enabled=false;oldListener.onSharedPreferenceChanged(prefs,"enable")
+ check(state.created==before&&!current.closed&&events.subscriptions==1)
+ toolbar.onDestroy(c);check(prefs.listeners.isEmpty()&&c.ui.count==0&&c.bus.count==0&&current.closed&&events.subscriptions==0)
  val home=t.mma.hooks.items.homesidepanel.HomeSidePanelFeature()
  val homePrefs=t.mma.hooks.items.homesidepanel.HomeSidePanelSettings.prefs
  home.install(c);check(t.mma.hooks.items.homesidepanel.HomeState.created==0)
@@ -220,7 +249,9 @@ fun main(){
  println("PASS lifecycle: reverse cleanup, failure isolation, late/racing registration, duplicate install/destroy, restart, partial failure, initialized-only release")
 }
 '''}
-# ABI fixtures only: process-owner behavior is outside this feature-scope test.
+# Count early DPI release calls; the DPI fixture exercises the owner itself.
+fixtures['ContactProcess.kt']='package t.mma.hooks.api.contact\nobject WeContactHeaderApi {fun resetRuntimeState(){}}'
+fixtures['DpiProcess.kt']='package t.mma.hooks.items.dpioverride\nobject DpiOverrideFeature {var releases=0;fun destroyEarlyRuntimes(){releases++}}'
 fixtures.update({'MediaProcess.kt': 'package t.mma.hooks.api.media\nobject WeChatImageApi {fun openMarsRuntime(){};fun closeMarsRuntime(){}}', 'FloatingProcess.kt': 'package t.mma.hooks.items.floatingshortcut\nobject FloatingShortcutRuntime {fun destroy(){}}', 'BottomProcess.kt': 'package t.mma.hooks.items.custombottombar\nobject CustomBottomBarFeature {fun destroyEarlyRuntimes(){}}\nobject CustomBottomBarIconPicker {fun destroy(){}}', 'LocationProcess.kt': 'package t.mma.hooks.items.fakelocation\nobject FakeLocationFeature {fun destroyProcessHooks(){}}', 'VideoProcess.kt': 'package t.mma.hooks.items.miniprogramvideoad\nobject SkipMiniProgramVideoAdsFeature {fun destroyProcessHooks(){}}', 'SplashProcess.kt': 'package t.mma.hooks.items.miniprogramsplashad\nobject SkipGlobalMiniProgramSplashAdsFeature {fun destroyProcessHooks(){}}'})
 with tempfile.TemporaryDirectory() as td:
  p=Path(td)
@@ -234,5 +265,5 @@ with tempfile.TemporaryDirectory() as td:
  (p/'ScheduledFeature.kt').write_text(scheduled)
  for name,body in fixtures.items():(p/name).write_text(body)
  sources=[r/'app/src/main/java/t/mma/hooks/core'/name for name in ['FeatureResourceScope.kt','BaseFeature.kt','Feature.kt','FeatureManager.kt']]
- subprocess.run(['java','-Xmx256m','-cp',':'.join(map(str,libs.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-nowarn','-no-stdlib','-no-reflect','-classpath',str(std),'-d',str(p/'test.jar'),*map(str,sources),*map(str,p.glob('*.kt'))],check=True,timeout=45)
- subprocess.run(['java','-cp',f'{p/"test.jar"}:{std}','t.mma.hooks.core.TestKt'],check=True,timeout=15)
+ subprocess.run(['java','-Xmx256m','-cp',os.pathsep.join(map(str,libs.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-nowarn','-no-stdlib','-no-reflect','-classpath',str(std),'-d',str(p/'test.jar'),*map(str,sources),*map(str,p.glob('*.kt'))],check=True,timeout=45)
+ subprocess.run(['java','-cp',os.pathsep.join(map(str,[p/'test.jar',std])),'t.mma.hooks.core.TestKt'],check=True,timeout=15)

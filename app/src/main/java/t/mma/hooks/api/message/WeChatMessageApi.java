@@ -954,6 +954,38 @@ public final class WeChatMessageApi implements AutoCloseable {
         }
     }
 
+    /** A user-selected card must never fall through to the generic raw XML sender. */
+    public boolean sendCardXml(String talker, String xml, WeChatNetworkDispatcher.SendGuard guard) {
+        if (closed || TextUtils.isEmpty(talker) || !WeChatNetworkDispatcher.isSendAllowed(guard)) return false;
+        String normalized = normalizeXmlContent(xml);
+        if (!looksLikeXml(normalized) || !isAppMsgXml(normalized) || !isCardDocument(normalized)) return false;
+        Object result = sendAppMsgXmlResult(talker, normalized, guard);
+        return isSuccessfulAppMsgPair(result, extractMsgSource(normalized));
+    }
+
+    private static boolean isCardDocument(String xml) {
+        // Validate the complete document, including any suffix after </appmsg>.
+        if (xml.contains("<!DOCTYPE")) return false;
+        try {
+            class CardHandler extends org.xml.sax.helpers.DefaultHandler {
+                int depth;
+                int cards;
+                boolean isMessage;
+                @Override public void startElement(String uri, String local, String name, org.xml.sax.Attributes attrs) {
+                    if (++depth == 1) isMessage = "msg".equals(name);
+                    if (depth == 2 && "appmsg".equals(name)) cards++;
+                }
+                @Override public void endElement(String uri, String local, String name) { depth--; }
+            }
+            CardHandler handler = new CardHandler();
+            javax.xml.parsers.SAXParserFactory.newInstance().newSAXParser().parse(
+                    new org.xml.sax.InputSource(new java.io.StringReader(xml)), handler);
+            return handler.isMessage && handler.cards == 1;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     private boolean sendAppMsgXml(String talker, String xml) {
         String msgSource = extractMsgSource(xml);
         return isSuccessfulAppMsgPair(sendAppMsgXmlResult(talker, xml), msgSource);
@@ -968,6 +1000,10 @@ public final class WeChatMessageApi implements AutoCloseable {
         return id instanceof Number ? ((Number) id).longValue() : -1L;
     }
     private Object sendAppMsgXmlResult(String talker, String xml) {
+        return sendAppMsgXmlResult(talker, xml, null);
+    }
+
+    private Object sendAppMsgXmlResult(String talker, String xml, WeChatNetworkDispatcher.SendGuard guard) {
         if (!canSendXml()) {
             log("发送XML失败: AppMsgLogic API 未就绪");
             return null;
@@ -991,6 +1027,7 @@ public final class WeChatMessageApi implements AutoCloseable {
                     return null;
                 }
             }
+            if (closed || !WeChatNetworkDispatcher.isSendAllowed(guard)) return null;
             Object result = KavaReflector.invokeOrThrow(sendMethod, null, args);
             boolean success = isSuccessfulAppMsgPair(result, msgSource);
             if (!success) {

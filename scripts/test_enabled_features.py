@@ -1,12 +1,12 @@
 """Compile production enabled registry/aggregation with JVM stubs; no Gradle."""
 from pathlib import Path
-import re, subprocess, tempfile
-r=Path(__file__).resolve().parents[1];root=r/'app/src/main/java/t/mma';lib=Path('/tmp/pl-kotlin-libs');std=next(lib.glob('kotlin-stdlib-[0-9]*.jar'))
+import os, re, subprocess, tempfile
+r=Path(__file__).resolve().parents[1];root=r/'app/src/main/java/t/mma';lib=Path(os.environ.get('KOTLIN_LIB_DIR','/tmp/pl-kotlin-libs'));std=next(lib.glob('kotlin-stdlib-[0-9]*.jar'))
 reg=(root/'ui/FeatureToggleRegistry.kt').read_text();page=(root/'ui/miuix/MiuixSettingsPagePart02.kt').read_text()
 # Settings referenced by the production registry retain their actual simple string/bool constants.
 classes={}
 for p in (root/'hooks/items').rglob('*.kt'):
- text=p.read_text();pkg=re.search(r'^package (\S+)',text)
+ text=p.read_text();pkg=re.search(r'^package (\S+)',text,re.MULTILINE)
  if not pkg:continue
  for name in re.findall(r'(?:object|class) (\w+)',text):classes[pkg[1]+'.'+name]=text
 refs=dict(re.findall(r'import ([\w.]+\.(\w+))',reg))
@@ -15,14 +15,15 @@ for full in classes:
 used={}
 for full,name in refs.items():
  if not full.startswith("t.mma.hooks.items."):continue
+ if name in ('MeEntryVisibility','ExtraEntryVisibility'):continue
  attrs=set(re.findall(re.escape(name)+r'\.(\w+)',reg));text=classes.get(full,'');const=[]
  for attr in attrs:
   if attr in ['enabled','isEnabled']:const.append('fun '+attr+'(context:android.content.Context)=false');continue
+  if name=='GlobalPriorityPinSettings' and attr=='load':const.append('fun load(context:android.content.Context):List<String> = emptyList()');continue
   if attr=='Entry':continue
   m=re.search(r'const val '+attr+r'\s*=\s*("[^"]*"|true|false)',text)
   if m:const.append('const val '+attr+' = '+m[1])
   else:raise AssertionError((full,attr))
- if name=='MeEntryVisibility':continue
  used[full]='package '+full.rsplit('.',1)[0]+'\nobject '+name+' {\n'+'\n'.join(const)+'\n}\n'
 helpers=page[page.index('internal fun enabledFeatureProviders('):page.index('internal fun practicalFeatureGroups(')]
 refresh=page[page.index('internal fun refreshedFeatureGroup('):page.index('internal data class FeatureSearchResult(')]
@@ -90,7 +91,7 @@ object HchatStorage {
 ''')
  for i,text in enumerate(used.values()):write(f'Dep{i}.kt',text)
  write('Main.kt',main)
- sources += [str(root/'ui/FeatureToggleRegistry.kt'),str(root/'ui/UIRegistry.kt'),str(root/'ui/FeatureSettingsProvider.kt'),str(root/'hooks/items/backgroundbeauty/MeEntryVisibility.kt')]
+ sources += [str(root/'ui/FeatureToggleRegistry.kt'),str(root/'ui/UIRegistry.kt'),str(root/'ui/FeatureSettingsProvider.kt'),str(root/'hooks/items/backgroundbeauty/MeEntryVisibility.kt'),str(root/'hooks/items/backgroundbeauty/ExtraEntryVisibility.kt')]
  jar=p/'test.jar'
- subprocess.run(['java','-Xmx256m','-cp',':'.join(map(str,lib.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-nowarn','-no-stdlib','-no-reflect','-classpath',str(std),'-d',str(jar),*sources],check=True,timeout=60)
- subprocess.run(['java','-cp',f'{jar}:{std}','t.mma.ui.miuix.MainKt'],check=True,timeout=20)
+ subprocess.run(['java','-Xmx256m','-cp',str(lib/'*'),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-nowarn','-no-stdlib','-no-reflect','-classpath',str(std),'-d',str(jar),*sources],check=True,timeout=60)
+ subprocess.run(['java','-cp',os.pathsep.join(map(str,[jar,std])),'t.mma.ui.miuix.MainKt'],check=True,timeout=20)

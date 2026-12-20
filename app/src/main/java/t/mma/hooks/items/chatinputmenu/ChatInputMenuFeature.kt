@@ -14,7 +14,7 @@ class ChatInputMenuFeature : BaseFeature() {
 
     override fun featureId(): String = ChatInputMenuSettings.ID
 
-    override fun name(): String = "输入栏长按菜单"
+    override fun name(): String = "聊天输入栏菜单"
 
     // The feature-specific preference starts and stops the runtime; always
     // install its preference listener so older global keys cannot block it.
@@ -28,11 +28,13 @@ class ChatInputMenuFeature : BaseFeature() {
         val preferences = ChatInputMenuSettings.preferences(context.hostContext())
         var active = true
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == ChatInputMenuSettings.KEY_ENABLE || key == null) {
-                synchronized(this) {
-                    if (active) runCatching { updateRuntime(context, preferences) }
-                        .onFailure { logError("输入栏长按菜单开关更新失败", it) }
-                }
+            synchronized(this) {
+                if (active) runCatching {
+                    if (key == null || key == ChatInputMenuSettings.KEY_CARD || key == ChatInputMenuSettings.KEY_VOICE) {
+                        runtime?.cancelOpenMenu()
+                    }
+                    if (key == null || key == ChatInputMenuSettings.KEY_ENABLE) updateRuntime(context, preferences)
+                }.onFailure { logError("输入栏长按菜单开关更新失败", it) }
             }
         }
         trackResource {

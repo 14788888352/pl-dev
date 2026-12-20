@@ -5,7 +5,6 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.res.Configuration
 import android.graphics.Color as AndroidColor
 import android.media.MediaPlayer
 import android.os.Bundle
@@ -101,8 +100,6 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.extra.WindowDialog
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import top.yukonga.miuix.kmp.theme.darkColorScheme
-import top.yukonga.miuix.kmp.theme.lightColorScheme
 
 object VoiceForwardMiuixDialog {
     interface DialogHandle {
@@ -542,9 +539,14 @@ object VoiceForwardMiuixDialog {
         onDismiss: () -> Unit,
         position: DialogPosition = DialogPosition.BOTTOM,
         searchable: Boolean = false,
-        searchPlaceholder: String = "搜索"
+        searchPlaceholder: String = "搜索",
+        emptyText: String = "没有匹配结果",
+        dismissText: String = "取消",
+        leadingIcon: (@Composable (Int) -> Unit)? = null,
+        onCancel: () -> Unit = {}
     ): DialogHandle {
-        return show(activity, onDismiss) { close ->
+        var selected = false
+        return show(activity, { onDismiss(); if (!selected) onCancel() }) { close ->
             PositionedWindowDialog(
                 show = true,
                 title = title,
@@ -581,7 +583,7 @@ object VoiceForwardMiuixDialog {
                         }
                         if (visibleChoices.isEmpty()) {
                             Text(
-                                text = "没有匹配结果",
+                                text = emptyText,
                                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp),
                                 textAlign = TextAlign.Center
@@ -594,7 +596,8 @@ object VoiceForwardMiuixDialog {
                                     item(key = indexed.index) {
                                         val index = indexed.index
                                         val choice = indexed.value
-                                        ModeRow(choice.first, choice.second) {
+                                        ModeRow(choice.first, choice.second, leadingIcon, index) {
+                                            selected = true
                                             close()
                                             postAfterDialogClose(activity) { onSelected(index) }
                                         }
@@ -603,7 +606,7 @@ object VoiceForwardMiuixDialog {
                             }
                         }
                         TextButton(
-                            text = "取消",
+                            text = dismissText,
                             onClick = close,
                             modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 6.dp).heightIn(min = 44.dp)
                         )
@@ -857,9 +860,13 @@ object VoiceForwardMiuixDialog {
         minValue: Int,
         maxValue: Int? = null,
         onConfirm: (Int) -> Unit,
-        onDismiss: () -> Unit
+        onDismiss: () -> Unit,
+        label: String? = null,
+        invalidText: String? = null,
+        onCancel: () -> Unit = {}
     ): DialogHandle {
-        return show(activity, onDismiss) { close ->
+        var confirmed = false
+        return show(activity, { onDismiss(); if (!confirmed) onCancel() }) { close ->
             WindowDialog(
                 show = true,
                 title = title,
@@ -881,6 +888,9 @@ object VoiceForwardMiuixDialog {
                     val focusRequester = remember { FocusRequester() }
                     LaunchedEffect(Unit) { focusRequester.requestFocus() }
                     Column(modifier = Modifier.fillMaxWidth()) {
+                        if (label != null) {
+                            Text(label, color = MiuixTheme.colorScheme.onSurface, modifier = Modifier.padding(bottom = 8.dp))
+                        }
                         BasicTextField(
                             value = value,
                             onValueChange = { next ->
@@ -932,9 +942,10 @@ object VoiceForwardMiuixDialog {
                                     val outOfRange = number == null || number < minValue ||
                                         (maxValue != null && number > maxValue)
                                     if (outOfRange) {
-                                        error = maxValue?.let { "请输入 $minValue-$it" }
+                                        error = invalidText ?: maxValue?.let { "请输入 $minValue-$it" }
                                             ?: "请输入不小于 $minValue 的整数"
                                     } else {
+                                        confirmed = true
                                         close()
                                         postAfterDialogClose(activity) { onConfirm(number!!) }
                                     }
@@ -1565,7 +1576,11 @@ object VoiceForwardMiuixDialog {
     }
 
     @Composable
-    private fun ModeRow(title: String, summary: String, onClick: () -> Unit) {
+    private fun ModeRow(
+        title: String, summary: String,
+        leadingIcon: (@Composable (Int) -> Unit)? = null, index: Int = 0,
+        onClick: () -> Unit
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1574,6 +1589,9 @@ object VoiceForwardMiuixDialog {
                 .padding(horizontal = 12.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            if (leadingIcon != null) {
+                Box(Modifier.padding(end = 14.dp)) { leadingIcon(index) }
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
@@ -1941,14 +1959,7 @@ object VoiceForwardMiuixDialog {
 
     @Composable
     private fun DialogTheme(context: Context, content: @Composable () -> Unit) {
-        val colors = if ((context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK)
-            == Configuration.UI_MODE_NIGHT_YES
-        ) {
-            darkColorScheme()
-        } else {
-            lightColorScheme()
-        }
-        MiuixTheme(colors = colors, content = content)
+        HchatMiuixTheme(context, content)
     }
 
     internal fun show(

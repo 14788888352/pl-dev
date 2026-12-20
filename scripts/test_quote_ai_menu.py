@@ -15,6 +15,7 @@ SOURCES = [HOOKS / name for name in (
     "api/message/SingleMessageMenuAggregateApi.kt", "core/FeatureOwnership.kt",
     "api/model/WeChatMessage.kt", "api/model/WeChatMessageTypes.kt",
 )]
+DIALOG = HOOKS / "items/messagemenuaggregate/MessageMenuAggregateDialog.kt"
 TOOLS = runpy.run_path(str(Path(__file__).with_name("test_quote_ai_runtime.py")))
 SDK = runpy.run_path(str(Path(__file__).with_name("test_quote_ai_sdk.py")))
 
@@ -43,7 +44,8 @@ object SingleMessageMenuLocator {
     const val HCHAT_FORWARD_MENU_ITEM_ID = 0x48434657
     var missing = false
     fun create(m:android.view.Menu,v:android.view.View,info:Any?) {}
-    fun click(i:android.view.MenuItem,pos:Int) {}
+    var replay: (android.view.MenuItem,Int)->Unit = { _,_ -> error("unexpected replay") }
+    fun click(i:android.view.MenuItem,pos:Int) = replay(i,pos)
     fun menuCreateMethods(c:FeatureContext,l:(String,Throwable?)->Unit) = javaClass.methods.filter { it.name == "create" }
     fun menuClickMethods(c:FeatureContext,l:(String,Throwable?)->Unit) = javaClass.methods.filter { !missing && it.name == "click" }
 }
@@ -53,8 +55,11 @@ import java.lang.reflect.Method
 object KavaReflector {
     fun accessible(m:Method) = m
     fun isStatic(m:Method) = java.lang.reflect.Modifier.isStatic(m.modifiers)
+    fun isStatic(f:java.lang.reflect.Field) = java.lang.reflect.Modifier.isStatic(f.modifiers)
+    fun declaredFields(c:Class<*>) = c.declaredFields.onEach { it.isAccessible=true }
     fun findMethodRecursive(c:Class<*>,name:String,vararg params:Class<*>) = runCatching { c.getMethod(name,*params) }.getOrNull()
     fun invoke(m:Method,o:Any,vararg args:Any?) = m.invoke(o,*args)
+    fun invokeOrThrow(m:Method,o:Any,vararg args:Any?) = m.invoke(o,*args)
     fun findFieldRecursive(c:Class<*>,name:String) = runCatching { c.getField(name) }.getOrNull()
     fun readField(field:java.lang.reflect.Field?,o:Any) = field?.get(o)
 }
@@ -114,18 +119,22 @@ object WeChatApis {
 }
 
 ANDROID = {
+    "Context.kt": '''package android.content
+open class Context
+open class ContextWrapper(val baseContext:Context?):Context()
+''',
     "Activity.kt": '''package android.app
-class Activity {
+class Activity:android.content.ContextWrapper(null) {
     var isFinishing=false; var isDestroyed=false; val window=Window()
     class Window { val decorView=android.view.View() }
 }
 ''',
     "R.kt": '''package android
-object R { object drawable { const val ic_menu_help=9 } }
+object R { object drawable { const val ic_menu_help=9; const val ic_menu_manage=11 } }
 ''',
     "Os.kt": '''package android.os
 object Build { object VERSION { const val SDK_INT = 36 } }
-object Looper { fun getMainLooper() = this }
+object Looper { fun getMainLooper() = this; fun myLooper() = this.takeIf { Thread.currentThread().name=="main" } }
 class Handler(looper:Looper) {
     companion object {
         val tasks = java.util.concurrent.ConcurrentLinkedQueue<Runnable>()
@@ -155,6 +164,16 @@ class Drawable
 ''',
     "View.kt": '''package android.view
 class View(var tag:Any?=null) {
+    interface OnAttachStateChangeListener {
+        fun onViewAttachedToWindow(v:View)
+        fun onViewDetachedFromWindow(v:View)
+    }
+    val listeners=mutableListOf<OnAttachStateChangeListener>()
+    fun addOnAttachStateChangeListener(l:OnAttachStateChangeListener) { listeners+=l }
+    fun removeOnAttachStateChangeListener(l:OnAttachStateChangeListener) { listeners-=l }
+    fun detach() { isAttachedToWindow=false; listeners.toList().forEach { it.onViewDetachedFromWindow(this) } }
+    fun postOnAnimation(task:Runnable) { android.os.Handler.tasks.add(task) }
+    var context:android.content.Context=android.content.Context()
     var rootView:View=this; var isAttachedToWindow=true; var windowToken:Any?=Any()
 }
 open class Menu {
@@ -163,20 +182,22 @@ open class Menu {
     fun getItem(i:Int)=entries[i]
     fun size()=entries.size
     fun findItem(id:Int)=entries.firstOrNull { it.itemId==id }
-    fun addSubMenu(group:Int,id:Int,order:Int,title:String)=SubMenu().also { add(group,id,order,title).child=it }
+    fun addSubMenu(group:Int,id:Int,order:Int,title:String):SubMenu?=null
     fun removeItem(id:Int) { entries.removeAll { it.itemId==id } }
 }
 class SubMenu:Menu()
 class IconMenu:Menu() {
     var icon=0
+    var failGroup=false
     fun c(group:Int,id:Int,order:Int,title:CharSequence,res:Int):MenuItem {
-        icon=res; return add(group,id,order,title)
+        icon=res; return add(group,id,order,title).also { if(failGroup && title=="Hchat") error("failed after add") }
     }
 }
+class AmbiguousMenu:Menu() { val mirror=mutableListOf<MenuItem>() }
 class MenuItem(val groupId:Int,val itemId:Int,val order:Int,val title:CharSequence) {
     var isVisible=true; var isEnabled=true; var isCheckable=false; var isChecked=false
     var child:SubMenu?=null; fun hasSubMenu() = child!=null
-    var icon:android.graphics.drawable.Drawable?=null; fun setIcon(res:Int) = this
+    var icon:android.graphics.drawable.Drawable?=null; var iconRes=0; fun setIcon(res:Int) = apply { iconRes=res }
     var contentDescription:CharSequence?=null; var tooltipText:CharSequence?=null
     val alphabeticShortcut='a'; val numericShortcut='1'
     fun setAlphabeticShortcut(c:Char){}; fun setNumericShortcut(c:Char){}
@@ -242,12 +263,16 @@ private fun barrier() {
 private fun drain() { barrier(); Handler.drain() }
 private fun dispatch(name:String,args:Array<Any?>,failed:Boolean=false):Array<Any?> {
     val callbacks=HookRegistry.hooks.filter { it.first==name }.map { it.second }.sortedByDescending { it.priority }
-    val param=XC_MethodHook.MethodHookParam().also { it.args=args }
-    callbacks.forEach { it.callBeforeHookedMethod(param) }
-    check(!param.isReturnEarly)
-    if(failed) param.throwable=IllegalStateException() else if(name=="click") cleanup++
-    callbacks.reversed().forEach { it.callAfterHookedMethod(param) }
-    check(param.hasThrowable()==failed && param.isReturnEarly==failed)
+    val param=XC_MethodHook.MethodHookParam().also { it.args=args; it.thisObject=SingleMessageMenuLocator }
+    val invoked=mutableListOf<XC_MethodHook>()
+    for(callback in callbacks) {
+        invoked+=callback; callback.callBeforeHookedMethod(param)
+        if(param.isReturnEarly) break
+    }
+    val consumed=param.isReturnEarly
+    if(failed) param.throwable=IllegalStateException() else if(name=="click" && !consumed) cleanup++
+    invoked.reversed().forEach { it.callAfterHookedMethod(param) }
+    check(param.hasThrowable()==failed && param.isReturnEarly==(failed || consumed))
     return param.args
 }
 private fun click(item:MenuItem,failed:Boolean=false):MenuItem {
@@ -268,6 +293,110 @@ private class Bubble(val n:Native=Native(), val menu:Menu=Menu()) {
 private fun noDelivery(label:String,block:()->Unit) {
     val before=results.size
     block(); drain(); check(results.size==before) { label }
+}
+private fun checkAggregation() {
+    val groupId=SingleMessageMenuAggregateApi.GROUP_ITEM_ID
+    val scriptId=0x48486002
+    var script:MenuItem?=null
+    var hidden=emptySet<String>()
+    val errors=mutableListOf<Throwable>()
+    var openings=0; var closes=0
+    var choices=emptyList<MenuItem>()
+    var dismiss:(MenuItem?)->Unit={ error("missing dialog") }
+    fun install()=SingleMessageMenuAggregateApi.install(context,{hidden},{ it===script },{ host,items,callback ->
+        check(host===activity && items.isNotEmpty()); openings++; choices=items; dismiss=callback
+        AutoCloseable { closes++ }
+    }) { _,error -> if(error!=null) errors+=error }
+    val replayed=mutableListOf<MenuItem>()
+    SingleMessageMenuLocator.replay={ item,pos ->
+        check(pos==17); replayed+=item; check(click(item)===item)
+    }
+    val before=HookRegistry.hooks.size
+    SingleMessageMenuLocator.missing=true
+    check(install()==null && HookRegistry.hooks.size==before)
+    SingleMessageMenuLocator.missing=false
+    HookRegistry.beforeHook={ check(it!="create") }
+    check(install()==null && HookRegistry.hooks.size==before && errors.size==1)
+    HookRegistry.beforeHook={}; errors.clear()
+    val aggregate=checkNotNull(install())
+    fun Bubble.group()=checkNotNull(menu.findItem(groupId))
+    fun Bubble.show() {
+        val count=openings
+        click(group()); click(group()); check(count==openings); Handler.drain(); check(openings==count+1)
+    }
+    val single=Bubble().open(); val parent=single.group()
+    check(parent.title=="Hchat" && parent.groupId==7 && parent.iconRes!=0 && !parent.hasSubMenu())
+    check(single.menu.findItem(ID)==null && single.menu.size()==2 && single.menu.getItem(0).title=="复制")
+    click(single.menu.getItem(0)); Handler.drain(); check(openings==0)
+    val delivered=results.size
+    single.show(); val quote=choices.single(); check(quote.itemId==ID && quote.isVisible)
+    dismiss(quote); dismiss(quote); check(replayed.isEmpty()); Handler.drain(); drain()
+    check(replayed.single()===quote && quote===single.item && results.size==delivered+1 && results.last()===Api.record)
+    check(closes==1 && single.row.listeners.isEmpty())
+
+    val grid=IconMenu(); val mixed=Bubble(menu=grid)
+    val native=grid.getItem(0); val foreign=grid.add(7,0x7f0a1010,0,"高位原生 ID")
+    val other=grid.add(7,scriptId+3,0,"其它插件")
+    val repeat=grid.add(7,SingleMessageMenuLocator.HCHAT_REPEAT_MENU_ITEM_ID,0,"复读")
+    grid.entries.remove(repeat); grid.entries.add(0,repeat)
+    val action=grid.add(7,scriptId,0,"脚本"); script=action
+    val disabled=grid.add(7,0x48434544,0,"编辑").also { it.isEnabled=false }
+    grid.add(7,0x48435456,0,"文字转语音").also { it.isVisible=false }
+    grid.add(7,0x48435653,0,"保存语音")
+    hidden=setOf("保存语音")
+    mixed.open()
+    check(grid.entries==listOf(mixed.group(),native,foreign,other) && grid.icon==android.R.drawable.ic_menu_manage)
+    mixed.show()
+    check(choices.map { it.title }==listOf("复读","脚本","编辑","问豆包") && choices[2]===disabled)
+    var consumed=0
+    val handler=HookRegistry.hook(SingleMessageMenuLocator.javaClass.methods.single { it.name=="click" },object:XC_MethodHook() {
+        override fun beforeHookedMethod(param:MethodHookParam) {
+            if(param.args[0]===action) { consumed++; param.result=null }
+        }
+    })
+    val cleanups=cleanup
+    dismiss(choices[1]); Handler.drain(); check(consumed==1 && cleanup==cleanups && replayed.last()===action)
+    HookRegistry.unhook(handler)
+    val seen=replayed.size
+    mixed.open().show(); dismiss(disabled); Handler.drain(); check(replayed.size==seen)
+    mixed.open().show(); script=null; dismiss(action); Handler.drain(); check(replayed.size==seen)
+    for(title in listOf("Hchat","Hchat操作","问豆包")) {
+        hidden=setOf(title); val filtered=Bubble().open()
+        check(filtered.menu.size()==1 && filtered.menu.getItem(0).title=="复制")
+    }
+    hidden=emptySet()
+    val unsupported=Bubble(Native().apply { field_type=34 }).open()
+    check(unsupported.menu.size()==1 && unsupported.row.listeners.isEmpty())
+    val failed=Bubble().open(failed=true); check(failed.menu.size()==1 && failed.row.listeners.isEmpty())
+    val broken=Bubble(menu=IconMenu().apply { failGroup=true }).open()
+    check(errors.size==1 && broken.menu.size()==2 && broken.item.isVisible && broken.menu.findItem(groupId)==null)
+    errors.clear()
+    val ambiguous=AmbiguousMenu(); val opaque=Bubble(Native().apply { field_type=34 },ambiguous)
+    val opt=ambiguous.add(7,0x48435646,0,"转发语音"); ambiguous.mirror+=ambiguous.entries
+    opaque.open(); check(ambiguous.entries==ambiguous.mirror && ambiguous.getItem(1)===opt)
+    val collision=Bubble(); val existing=collision.menu.add(7,groupId,0,"已有同 ID 项")
+    collision.open(); check(collision.group()===existing && collision.item.isVisible)
+    val stale=Bubble().open(); val obsolete=stale.group(); stale.open()
+    val shown=openings; click(obsolete); click(stale.group(),true); Handler.drain(); check(openings==shown)
+    stale.show(); val old=choices.single(); val callback=dismiss
+    val replaced=Bubble().open(); callback(old); Handler.drain(); check(replayed.size==seen && stale.row.listeners.isEmpty())
+    replaced.show(); replaced.row.tag=Any(); dismiss(choices.single()); Handler.drain(); check(replayed.size==seen)
+    val detached=Bubble().open(); click(detached.group()); detached.row.detach(); Handler.drain()
+    check(detached.row.listeners.isEmpty() && detached.item.isVisible)
+    val cancelled=Bubble().open(); cancelled.show(); dismiss(null); Handler.drain(); check(replayed.size==seen)
+    val switched=Bubble().open(); switched.show(); Api.activity=Activity(); dismiss(choices.single()); Handler.drain()
+    check(replayed.size==seen); Api.activity=activity
+    val filtered=Bubble().open(); filtered.menu.removeItem(3); filtered.show(); dismiss(null); Handler.drain()
+    check(filtered.menu.size()==1 && filtered.item.title=="问豆包" && filtered.menu.findItem(3)==null)
+    val voice=Bubble(Native().apply { field_type=34 })
+    val voiceActions=listOf(0x48435650,0x48435646,0x48435653).map { voice.menu.add(7,it,0,"voice-$it") }
+    voice.open().show(); check(choices==voiceActions && voice.menu.size()==2)
+    dismiss(choices[1]); Handler.drain(); check(replayed.last()===voiceActions[1] && replayed.size==seen+1)
+    val last=Bubble().open(); last.show(); val original=choices.single(); val afterClose=dismiss
+    aggregate.close(); aggregate.close(); afterClose(original); Handler.drain()
+    check(last.item===original && last.menu.size()==2 && last.row.listeners.isEmpty() && replayed.size==seen+1)
+    check(errors.isEmpty() && HookRegistry.hooks.size==before && openings==closes)
+    println("PASS merged dialog: original item replay, native order, scripts, exclusions, rollback, stale rows and shutdown")
 }
 fun main() {
     Api.activity=activity
@@ -300,11 +429,7 @@ fun main() {
         check(results.size==seen+1 && results.last()===record && Api.readCount==reads+1) { "type=$type dir=$dir" }
         if(record.isApp()) check(results.last().getQuoteMsg()?.title=="可见标题")
     }
-    val aggregate=checkNotNull(SingleMessageMenuAggregateApi.install(context,{emptySet()}) { text,error -> if (error!=null) throw AssertionError(text,error) })
-    val grouped=Bubble().open(); check(!grouped.item.isVisible)
-    val child=grouped.menu.findItem(SingleMessageMenuAggregateApi.GROUP_ITEM_ID)!!.child!!.findItem(ID)!!
-    check(child!==grouped.item && click(child)===grouped.item); drain(); check(results.last()===Api.record)
-    aggregate.close(); check(grouped.item.isVisible && grouped.menu.size()==2)
+    checkAggregation()
     val grid=IconMenu(); val reused=Bubble(menu=grid).open(); val first=reused.item
     check(grid.icon!=0); reused.open(); check(reused.menu.size()==2 && reused.item!==first)
     reused.n.field_type=34; reused.open(); check(reused.menu.size()==1)
@@ -384,9 +509,10 @@ def main():
             for name, text in fixtures.items():
                 (root / name).write_text(text, encoding="utf-8")
             cp = [str(std), "xposed"] + ([str(android)] if mode == "sdk" else [])
+            sources = SOURCES + ([DIALOG] if mode == "sdk" else [])
             subprocess.run([*jvm, str(lib / "*"), "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-jvm-target", "17",
                             "-no-stdlib", "-no-reflect", "-nowarn", "-classpath", os.pathsep.join(cp), "-d", mode,
-                            *SOURCES, *fixtures], cwd=root, check=True, timeout=180)
+                            *sources, *fixtures], cwd=root, check=True, timeout=180)
             if mode == "jvm":
                 subprocess.run([*jvm, os.pathsep.join([mode, *cp]), "fixtures.MainKt"], cwd=root, check=True, timeout=60)
             else:

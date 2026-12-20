@@ -279,7 +279,7 @@ def registry_stubs() -> dict[str, str]:
     classes = {}
     for path in (ROOT / "hooks/items").rglob("*.kt"):
         text = path.read_text(encoding="utf-8")
-        package = re.search(r"^package (\S+)", text)
+        package = re.search(r"^package (\S+)", text, re.MULTILINE)
         if package:
             for name in re.findall(r"(?:object|class) (\w+)", text):
                 classes[package[1] + "." + name] = text

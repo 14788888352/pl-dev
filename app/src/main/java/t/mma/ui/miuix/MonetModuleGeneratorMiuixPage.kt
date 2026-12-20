@@ -48,6 +48,7 @@ internal fun MonetModuleGeneratorMiuixPage(
     onBack: () -> Unit
 ) {
     val preferences = remember { MonetModuleGeneratorSettings.preferences(context) }
+    var rroActive by remember(preferences) { mutableStateOf(MonetModuleGeneratorSettings.isEnabled(context)) }
     var bubbleStyle by remember {
         mutableStateOf(
             enumValue(
@@ -172,6 +173,19 @@ internal fun MonetModuleGeneratorMiuixPage(
                 bottom = padding.calculateBottomPadding() + 12.dp
             )
         ) {
+            item { SmallTitle(text = "已安装的模块") }
+            item {
+                SettingsCard {
+                    SwitchRow(
+                        checked = rroActive,
+                        title = "已启用 RRO 模块",
+                        summary = "仅在系统中已启用模块时勾选。重启微信后暂停莫奈引擎对微信的着色，不影响设置页配色。生成 ZIP 不会自动勾选。"
+                    ) {
+                        rroActive = it
+                        preferences.edit().putBoolean(MonetModuleGeneratorSettings.KEY_RRO_ACTIVE, it).apply()
+                    }
+                }
+            }
             item { SmallTitle(text = "生成选项") }
             item {
                 SettingsCard {

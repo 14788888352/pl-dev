@@ -107,6 +107,7 @@ class FeatureManager {
         }
         release("悬浮快捷入口") { t.mma.hooks.items.floatingshortcut.FloatingShortcutRuntime.destroy() }
         release("早期底栏") { t.mma.hooks.items.custombottombar.CustomBottomBarFeature.destroyEarlyRuntimes() }
+        release("早期 DPI") { t.mma.hooks.items.dpioverride.DpiOverrideFeature.destroyEarlyRuntimes() }
         release("底栏图标选择器") { t.mma.hooks.items.custombottombar.CustomBottomBarIconPicker.destroy() }
         release("位置进程Hook") { t.mma.hooks.items.fakelocation.FakeLocationFeature.destroyProcessHooks() }
         release("小程序视频Hook") { t.mma.hooks.items.miniprogramvideoad.SkipMiniProgramVideoAdsFeature.destroyProcessHooks() }

@@ -184,6 +184,27 @@ public final class WeChatVoiceApi implements AutoCloseable {
         }
     }
 
+    /** File picker only: the caller has identified the stream from its header, not the URI suffix. */
+    public boolean sendPickedVoice(String talker, File source, String format, int durationMillis,
+                                   WeChatNetworkDispatcher.SendGuard guard) {
+        if (!canContinueSend(guard) || !canSendSilently() || TextUtils.isEmpty(talker)
+                || source == null || !source.isFile() || durationMillis <= 0) return false;
+        PreparedVoice prepared;
+        if ("SILK".equals(format)) {
+            prepared = new PreparedVoice(source, FILE_TYPE_SILK, null);
+        } else if ("AMR".equals(format) || "AMR-WB".equals(format)) {
+            prepared = new PreparedVoice(source, FILE_TYPE_UNKNOWN, null);
+        } else {
+            prepared = convertVoiceSource(source);
+        }
+        if (prepared == null) return false;
+        try {
+            return canContinueSend(guard) && runOnMainThread(() -> sendPrepared(talker, prepared, durationMillis, guard));
+        } finally {
+            prepared.deleteTemp();
+        }
+    }
+
     private boolean canContinueSend(WeChatNetworkDispatcher.SendGuard guard) {
         return !closed && WeChatNetworkDispatcher.isSendAllowed(guard);
     }
@@ -822,33 +843,22 @@ public final class WeChatVoiceApi implements AutoCloseable {
         if (fileType == FILE_TYPE_SILK) {
             return new PreparedVoice(source, fileType, null);
         }
-        if (fileType > FILE_TYPE_SILK) {
-            File converted = createTempSilkFile(source);
-            if (converted == null) return null;
-            int result = convertToSilk(source, converted);
-            if (result == 0 && converted.isFile() && converted.length() > 0L) {
-                return new PreparedVoice(converted, FILE_TYPE_SILK, converted);
-            }
-            if (!converted.delete()) {
-                converted.deleteOnExit();
-            }
-            log("发送语音失败: 转 Silk 失败 code=" + result);
-            return null;
-        }
-        if (fileType == FILE_TYPE_UNKNOWN && isDecodableAudio(source.getAbsolutePath())) {
-            File converted = createTempSilkFile(source);
-            if (converted == null) return null;
-            int result = convertToSilk(source, converted);
-            if (result == 0 && converted.isFile() && converted.length() > 0L) {
-                return new PreparedVoice(converted, FILE_TYPE_SILK, converted);
-            }
-            if (!converted.delete()) {
-                converted.deleteOnExit();
-            }
-            log("发送语音失败: 未知音频转 Silk 失败 code=" + result);
-            return null;
+        if (fileType > FILE_TYPE_SILK || (fileType == FILE_TYPE_UNKNOWN && isDecodableAudio(source.getAbsolutePath()))) {
+            return convertVoiceSource(source);
         }
         return new PreparedVoice(source, fileType, null);
+    }
+
+    private PreparedVoice convertVoiceSource(File source) {
+        File converted = createTempSilkFile(source);
+        if (converted == null) return null;
+        int result = convertToSilk(source, converted);
+        if (result == 0 && converted.isFile() && converted.length() > 0L) {
+            return new PreparedVoice(converted, FILE_TYPE_SILK, converted);
+        }
+        if (!converted.delete()) converted.deleteOnExit();
+        log("发送语音失败: 转 Silk 失败 code=" + result);
+        return null;
     }
 
     private int detectFileType(String path) {
@@ -922,7 +932,7 @@ public final class WeChatVoiceApi implements AutoCloseable {
         }
     }
 
-    private int detectDurationMillis(String path) {
+    public int detectDurationMillis(String path) {
         int codecDuration = detectCodecDurationMillis(path);
         if (codecDuration > 0) return codecDuration;
         MediaMetadataRetriever retriever = new MediaMetadataRetriever();

@@ -14,6 +14,7 @@ import t.mma.hooks.core.FeatureManager;
 import t.mma.hooks.core.HookRegistry;
 import t.mma.hooks.items.fakelocation.FakeLocationFeature;
 import t.mma.hooks.items.custombottombar.CustomBottomBarFeature;
+import t.mma.hooks.items.dpioverride.DpiOverrideFeature;
 import t.mma.hooks.items.hotupdate.DisableHotUpdateFeature;
 import t.mma.hooks.items.miniprogrambaselib.FakeMiniProgramBaseLibFeature;
 import t.mma.hooks.items.miniprogramsplashad.SkipGlobalMiniProgramSplashAdsFeature;
@@ -119,7 +120,7 @@ public class ModuleEntry implements IXposedHookLoadPackage {
                                 HLog.e(TAG + " 悬浮快捷菜单早期安装失败", e);
                             }
                         }
-                        installCustomBottomBarEarly(app, resolveHostClassLoader(app, lpparam));
+                        installEarlyUiFeatures(app, resolveHostClassLoader(app, lpparam));
                         new Thread(() -> initModule(app, lpparam), "Hchat-Init").start();
                     }
                 }
@@ -369,7 +370,7 @@ public class ModuleEntry implements IXposedHookLoadPackage {
                             if (classLoader == null) {
                                 classLoader = resolveHostClassLoader(context, lpparam);
                             }
-                            installCustomBottomBarEarly(context, classLoader);
+                            installEarlyUiFeatures(context, classLoader);
                         }
                     }
             ));
@@ -378,7 +379,13 @@ public class ModuleEntry implements IXposedHookLoadPackage {
         }
     }
 
-    private void installCustomBottomBarEarly(Context context, ClassLoader classLoader) {
+    private void installEarlyUiFeatures(Context context, ClassLoader classLoader) {
+        try {
+            if (!TermsGate.INSTANCE.isAccepted(context)) return;
+            DpiOverrideFeature.installEarly(context, classLoader);
+        } catch (Throwable e) {
+            HLog.e(TAG + " DPI 早期Hook失败: " + e.getMessage(), e);
+        }
         try {
             if (!TermsGate.INSTANCE.isAccepted(context)) return;
             CustomBottomBarFeature.installEarly(context, classLoader);

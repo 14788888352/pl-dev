@@ -130,6 +130,7 @@ object FeatureRegistry {
             .register(t.mma.hooks.items.stepmultiplier.StepMultiplierFeature())
             .register(AutoCacheFeature())
             .register(MonetModuleGeneratorFeature())
+            .register(t.mma.hooks.items.monetengine.MonetEngineFeature())
             .register(AntiSecureMessageFeature())
             .register(SendSecureMessageFeature())
             .register(UploadTransparentAvatarFeature())

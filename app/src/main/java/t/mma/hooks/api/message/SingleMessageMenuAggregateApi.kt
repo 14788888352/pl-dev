@@ -1,27 +1,27 @@
 package t.mma.hooks.api.message
 
+import android.app.Activity
+import android.content.ContextWrapper
+import android.os.Handler
+import android.os.Looper
 import android.view.Menu
 import android.view.MenuItem
-import android.view.SubMenu
+import android.view.View
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.callbacks.XCallback
+import t.mma.hooks.api.core.WeChatApis
 import t.mma.hooks.core.FeatureContext
 import t.mma.hooks.core.HookRegistry
 import t.mma.utils.KavaReflector
 import java.lang.ref.WeakReference
 import java.lang.reflect.Method
-import java.lang.reflect.Modifier
-import java.util.Collections
-import java.util.WeakHashMap
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** Groups existing Hchat items while routing clicks through their original MenuItem objects. */
+/** Collapse only actions already contributed to this particular single-message menu. */
 object SingleMessageMenuAggregateApi {
-    const val GROUP_ITEM_ID: Int = 0x48434D47
-    const val GROUP_TITLE: String = "Hchat操作"
-
-    private const val SCRIPT_MESSAGE_ITEM_START = 0x48486000
+    const val GROUP_ITEM_ID = 0x48434D47
+    const val GROUP_TITLE = "Hchat"
+    private const val LEGACY_GROUP_TITLE = "Hchat操作"
     private val STATIC_ACTION_ITEM_IDS = setOf(
         SingleMessageMenuLocator.HCHAT_REPEAT_MENU_ITEM_ID,
         SingleMessageMenuLocator.HCHAT_FORWARD_MENU_ITEM_ID,
@@ -30,298 +30,256 @@ object SingleMessageMenuAggregateApi {
         0x4843414E, // ConversationAnalysisMessageMenuRuntime
         0x48435456, // TextVoiceRuntime
         0x48435141, // QuoteAiMenu
-        0x48435650, // VoicePreviewFeature, when present on this shared menu entry
-        0x48435646, // VoiceForwardFeature chat action, when present on this shared menu entry
-        0x48435653  // VoiceForwardFeature chat action, when present on this shared menu entry
+        0x48435650, // VoicePreviewFeature
+        0x48435646, // VoiceForwardFeature: forward
+        0x48435653  // VoiceForwardFeature: save
     )
 
-    private data class ItemSnapshot(
-        val original: MenuItem,
-        val groupId: Int,
-        val itemId: Int,
-        val order: Int,
-        val title: CharSequence,
-        val icon: android.graphics.drawable.Drawable?,
-        val visible: Boolean,
-        val enabled: Boolean,
-        val checkable: Boolean,
-        val checked: Boolean,
-        val alphabeticShortcut: Char,
-        val numericShortcut: Char,
-        val contentDescription: CharSequence?,
-        val tooltip: CharSequence?
-    )
-
-    private data class ItemVisibility(
-        val item: WeakReference<MenuItem>,
-        val visible: Boolean
-    )
-
-    private data class MenuMutation(
-        val menu: WeakReference<Menu>,
-        val items: List<ItemVisibility>
-    )
-
-    private class InstallState(
-        val active: AtomicBoolean = AtomicBoolean(true),
-        val originalsByChild: MutableMap<MenuItem, WeakReference<MenuItem>> =
-            Collections.synchronizedMap(WeakHashMap()),
-        val unsupportedMenuTypes: MutableSet<String> = ConcurrentHashMap.newKeySet(),
-        val mutations: MutableList<MenuMutation> = Collections.synchronizedList(ArrayList())
-    )
-
-    /**
-     * Installs against the verified single-message menu callbacks. `excludedTitles`
-     * carries the existing hide-menu preference so hidden actions stay hidden after
-     * aggregation.
-     */
     @JvmStatic
     fun install(
         context: FeatureContext,
         excludedTitles: () -> Set<String>,
+        ownsScriptItem: (MenuItem) -> Boolean,
+        showDialog: (Activity, List<MenuItem>, (MenuItem?) -> Unit) -> AutoCloseable,
         logger: (String, Throwable?) -> Unit
     ): AutoCloseable? {
-        val state = InstallState()
+        val create = SingleMessageMenuLocator.menuCreateMethods(context, logger).distinct()
+        val click = SingleMessageMenuLocator.menuClickMethods(context, logger).distinct()
+        if (create.isEmpty() || click.isEmpty()) return null
+        val runtime = Runtime(excludedTitles, ownsScriptItem, showDialog, logger)
         val hooks = ArrayList<XC_MethodHook.Unhook>()
-        val createMethods = SingleMessageMenuLocator.menuCreateMethods(context, logger)
-            .distinctBy { it.toGenericString() }
-        val clickMethods = SingleMessageMenuLocator.menuClickMethods(context, logger)
-            .distinctBy { it.toGenericString() }
-
-        var createHooked = 0
-        createMethods.forEach { method ->
-            if (hook(method, hooks, logger, "单消息菜单聚合创建 Hook", object : XC_MethodHook(XCallback.PRIORITY_HIGHEST) {
-                override fun beforeHookedMethod(param: MethodHookParam) {
-                    if (!state.active.get()) return
-                    (param.args?.getOrNull(0) as? Menu)?.let { restoreMenu(it, state) }
-                }
-
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    if (!state.active.get()) return
-                    val menu = param.args?.getOrNull(0) as? Menu ?: run {
-                        val type = param.args?.getOrNull(0)?.javaClass?.name ?: "null"
-                        if (state.unsupportedMenuTypes.add(type)) {
-                            logger("单消息菜单聚合跳过：菜单参数未实现 android.view.Menu，类型=$type", null)
+        fun unhook() = hooks.asReversed().forEach { handle ->
+            runCatching { HookRegistry.get().unhook(handle) }
+                .onFailure { logger("释放消息菜单合并 Hook 失败", it) }
+        }
+        try {
+            for (method in click) {
+                hooks += HookRegistry.get().hook(KavaReflector.accessible(method) ?: method,
+                    object : XC_MethodHook(XCallback.PRIORITY_HIGHEST) {
+                        override fun afterHookedMethod(param: MethodHookParam) {
+                            if (!runtime.active.get() || param.hasThrowable()) return
+                            val args = param.args ?: return
+                            val receiver = param.thisObject ?: return
+                            val item = args.getOrNull(0) as? MenuItem ?: return
+                            val position = args.getOrNull(1) as? Int ?: return
+                            // Let WeChat finish the native selection before opening the dialog.
+                            runtime.select(item, method, receiver, position)
                         }
-                        return
-                    }
-                    runCatching { aggregate(menu, state, excludedTitles) }
-                        .onFailure { logger("单消息菜单聚合失败: ${method.toGenericString()}", it) }
-                }
-            })) createHooked++
-        }
+                    })
+            }
+            for (method in create) {
+                // afterHook runs in reverse priority order. The hide-menu filter may share
+                // this priority, so merge() also applies its exclusions independently.
+                hooks += HookRegistry.get().hook(KavaReflector.accessible(method) ?: method,
+                    object : XC_MethodHook(XCallback.PRIORITY_HIGHEST) {
+                        override fun beforeHookedMethod(param: MethodHookParam) {
+                            if (runtime.active.get()) runtime.reset()
+                        }
 
-        var clickHooked = 0
-        clickMethods.forEach { method ->
-            if (hook(method, hooks, logger, "单消息菜单聚合点击 Hook", object : XC_MethodHook(XCallback.PRIORITY_HIGHEST) {
-                override fun beforeHookedMethod(param: MethodHookParam) {
-                    if (!state.active.get()) return
-                    val args = param.args ?: return
-                    // SingleMessageMenuLocator verifies (MenuItem, int) -> void.
-                    if (args.size != 2) return
-                    val child = args[0] as? MenuItem ?: return
-                    val original = state.originalsByChild[child]?.get() ?: return
-                    // Keep the host-supplied int argument unchanged; existing module hooks
-                    // receive the original item identity and their captured bindings.
-                    args[0] = original
-                }
-            })) clickHooked++
-        }
-
-        if (createHooked == 0 || clickHooked == 0) {
-            logger("单消息菜单聚合 Hook 未完整安装: create=$createHooked click=$clickHooked", null)
-            state.active.set(false)
-            hooks.asReversed().forEach { runCatching { HookRegistry.get().unhook(it) } }
-            state.originalsByChild.clear()
+                        override fun afterHookedMethod(param: MethodHookParam) {
+                            if (!runtime.active.get() || param.hasThrowable()) return
+                            val args = param.args ?: return
+                            val menu = args.getOrNull(0) as? Menu ?: return
+                            val row = args.getOrNull(1) as? View ?: return
+                            runCatching { runtime.merge(menu, row) }
+                                .onFailure { logger("合并消息菜单失败，保留原有操作", it) }
+                        }
+                    })
+            }
+        } catch (error: Throwable) {
+            unhook()
+            logger("安装消息菜单合并 Hook 失败", error)
             return null
         }
-
-        logger("单消息菜单聚合 Hook 已安装: create=$createHooked click=$clickHooked", null)
+        runtime.active.set(true)
         return AutoCloseable {
-            if (state.active.compareAndSet(true, false)) {
-                state.originalsByChild.clear()
-                restoreAllMenus(state)
-                hooks.asReversed().forEach { handle ->
-                    runCatching { HookRegistry.get().unhook(handle) }
-                        .onFailure { logger("单消息菜单聚合 Hook 释放失败", it) }
+            if (runtime.active.compareAndSet(true, false)) {
+                unhook()
+                if (Looper.myLooper() === Looper.getMainLooper()) runtime.reset()
+                else Handler(Looper.getMainLooper()).post { runtime.reset() }
+            }
+        }
+    }
+
+    private class Runtime(
+        val excludedTitles: () -> Set<String>,
+        val ownsScriptItem: (MenuItem) -> Boolean,
+        val showDialog: (Activity, List<MenuItem>, (MenuItem?) -> Unit) -> AutoCloseable,
+        val logger: (String, Throwable?) -> Unit
+    ) {
+        val active = AtomicBoolean(false)
+        // The attached message row, not the process-wide hook, owns the original MenuItems.
+        private var current = WeakReference<Binding>(null)
+
+        private inner class Binding(
+            val row: View,
+            val activity: Activity,
+            val entries: MutableList<MenuItem>,
+            val original: List<MenuItem>,
+            val merged: List<MenuItem>,
+            val group: MenuItem?,
+            val actions: List<MenuItem>
+        ) : View.OnAttachStateChangeListener {
+            val tag = row.tag
+            var opening = false
+            var dialog: AutoCloseable? = null
+            fun valid() = active.get() && current.get() === this && row.isAttachedToWindow &&
+                row.tag === tag && activityFor(row) === activity
+
+            override fun onViewAttachedToWindow(v: View) = Unit
+            override fun onViewDetachedFromWindow(v: View) {
+                if (current.get() === this) reset()
+            }
+        }
+
+        fun reset() {
+            val binding = current.get() ?: return
+            current.clear()
+            binding.row.removeOnAttachStateChangeListener(binding)
+            runCatching { binding.dialog?.close() }.onFailure { logger("关闭消息操作弹窗失败", it) }
+            // A same-priority title filter may have removed a native item after our hook.
+            // Restore only our own slot in that case; never resurrect filtered native items.
+            runCatching {
+                val entries = binding.entries
+                if (entries.matches(binding.merged)) {
+                    entries.replaceWith(binding.original)
+                } else if (binding.group != null) {
+                    val index = entries.indexOfFirst { it === binding.group }
+                    if (index >= 0) {
+                        val missing = binding.actions.filter { action -> entries.none { it.itemId == action.itemId } }
+                        entries.removeAt(index)
+                        entries.addAll(index, missing)
+                    }
+                }
+            }.onFailure { logger("恢复消息菜单失败", it) }
+        }
+
+        private fun owned(item: MenuItem) = item.itemId in STATIC_ACTION_ITEM_IDS || ownsScriptItem(item)
+
+        fun merge(menu: Menu, row: View) {
+            if (!row.isAttachedToWindow || menu.findItem(GROUP_ITEM_ID) != null) return
+            val original = List(menu.size()) { menu.getItem(it) }
+            val moduleItems = original.filter { owned(it) && !it.hasSubMenu() }
+            if (moduleItems.isEmpty()) return
+            val excluded = excludedTitles().mapTo(HashSet()) { it.trim() }
+            val actions = if (GROUP_TITLE in excluded || LEGACY_GROUP_TITLE in excluded) emptyList()
+                else moduleItems.filter { it.isVisible && it.title.toString().trim() !in excluded }
+            val activity = activityFor(row) ?: return
+            val entries = backingItems(menu, original) ?: return
+            try {
+                val first = actions.firstOrNull()
+                val group = first?.let { addGroup(menu, it.groupId) }
+                if (group != null) {
+                    check(entries.size == original.size + 1 && group.itemId == GROUP_ITEM_ID &&
+                        entries.any { it === group } && menu.findItem(GROUP_ITEM_ID) === group)
+                }
+                val merged = original.mapNotNull { item ->
+                    when {
+                        item === first -> group
+                        moduleItems.any { it === item } -> null
+                        else -> item
+                    }
+                }
+                entries.replaceWith(merged)
+                check(menu.size() == merged.size && merged.indices.all { menu.getItem(it) === merged[it] })
+                val binding = Binding(row, activity, entries, original, merged, group, actions)
+                row.addOnAttachStateChangeListener(binding)
+                current = WeakReference(binding)
+            } catch (error: Throwable) {
+                // A failed icon/add or a vendor list that cannot be rewritten must stay flat.
+                runCatching { if (!entries.matches(original)) entries.replaceWith(original) }
+                    .onFailure { error.addSuppressed(it) }
+                if (menu.findItem(GROUP_ITEM_ID) != null) menu.removeItem(GROUP_ITEM_ID)
+                throw error
+            }
+        }
+
+        fun select(item: MenuItem, method: Method, receiver: Any, position: Int) {
+            val binding = current.get() ?: return
+            if (item !== binding.group || binding.opening || !binding.valid()) return
+            binding.opening = true
+            val decor = binding.activity.window.decorView
+            decor.postOnAnimation {
+                if (!binding.valid()) {
+                    if (current.get() === binding) reset()
+                    return@postOnAnimation
+                }
+                try {
+                    binding.dialog = showDialog(binding.activity, binding.actions) { selected ->
+                        // Dismissal precedes selection. An action may open a second window.
+                        decor.postOnAnimation {
+                            if (current.get() === binding) {
+                                val valid = binding.valid()
+                                reset()
+                                if (valid && selected != null && binding.actions.any { it === selected }) {
+                                    runCatching {
+                                        // Do not bypass installed before/after hooks: they own message
+                                        // bindings, script de-duplication and native voice dispatch.
+                                        if (selected.isEnabled && selected.isVisible && owned(selected)) {
+                                            KavaReflector.invokeOrThrow(method, receiver, selected, position)
+                                        }
+                                    }.onFailure { logger("执行合并菜单操作失败", it) }
+                                }
+                            }
+                        }
+                    }
+                } catch (error: Throwable) {
+                    reset()
+                    logger("显示消息操作弹窗失败", error)
                 }
             }
         }
     }
 
-    private fun hook(
-        method: Method,
-        hooks: MutableList<XC_MethodHook.Unhook>,
-        logger: (String, Throwable?) -> Unit,
-        label: String,
-        callback: XC_MethodHook
-    ): Boolean {
-        if (Modifier.isAbstract(method.modifiers) || method.declaringClass.isInterface) return false
-        return runCatching {
-            hooks += HookRegistry.get().hook(
-                KavaReflector.accessible(method) ?: method,
-                callback
-            )
-            true
-        }.onFailure { logger("$label 安装失败: ${method.toGenericString()}", it) }
-            .getOrDefault(false)
+    private fun activityFor(row: View): Activity? {
+        var context = row.context
+        while (context is ContextWrapper && context !is Activity) {
+            val base = context.baseContext ?: break
+            if (context === base) break
+            context = base
+        }
+        val host = WeChatApis.currentActivity()?.currentActivity() ?: context as? Activity ?: return null
+        val decor = host.window?.decorView ?: return null
+        return host.takeIf { !it.isFinishing && !it.isDestroyed && decor.isAttachedToWindow &&
+            decor.rootView === row.rootView }
     }
 
-    private fun aggregate(
-        menu: Menu,
-        state: InstallState,
-        excludedTitles: () -> Set<String>
-    ) {
-        if (menu.findItem(GROUP_ITEM_ID) != null) return
-
-        val excluded = runCatching { excludedTitles().mapTo(HashSet<String>()) { it.trim() } }
-            .getOrDefault(emptySet())
-        val snapshots = (0 until menu.size()).mapNotNull { index ->
-            val item = runCatching { menu.getItem(index) }.getOrNull() ?: return@mapNotNull null
-            if (!isHchatAction(item.itemId) || item.itemId == GROUP_ITEM_ID || item.hasSubMenu()) {
-                return@mapNotNull null
+    // WeChat's ContextMenu.addSubMenu returns null and MenuItem.setVisible is a no-op.
+    // Validate the actual backing list by object identity before touching anything.
+    @Suppress("UNCHECKED_CAST")
+    private fun backingItems(menu: Menu, original: List<MenuItem>): MutableList<MenuItem>? {
+        var type: Class<*>? = menu.javaClass
+        var found: MutableList<MenuItem>? = null
+        while (type != null && type != Any::class.java) {
+            for (field in KavaReflector.declaredFields(type)) {
+                if (KavaReflector.isStatic(field) || !List::class.java.isAssignableFrom(field.type)) continue
+                val list = KavaReflector.readField(field, menu) as? MutableList<*> ?: continue
+                if (!list.matches(original)) continue
+                if (found != null && found !== list) return null
+                found = list as MutableList<MenuItem>
             }
-            ItemSnapshot(
-                original = item,
-                groupId = item.groupId,
-                itemId = item.itemId,
-                order = item.order,
-                title = item.title ?: "",
-                icon = item.icon,
-                visible = item.isVisible,
-                enabled = item.isEnabled,
-                checkable = item.isCheckable,
-                checked = item.isChecked,
-                alphabeticShortcut = item.alphabeticShortcut,
-                numericShortcut = item.numericShortcut,
-                contentDescription = if (android.os.Build.VERSION.SDK_INT >= 26) item.contentDescription else null,
-                tooltip = if (android.os.Build.VERSION.SDK_INT >= 26) item.tooltipText else null
-            )
+            type = type.superclass
         }
-        if (snapshots.isEmpty()) return
-
-        val groupHidden = GROUP_TITLE in excluded
-        val candidates = if (groupHidden) emptyList() else snapshots.filter { snapshot ->
-            snapshot.visible && snapshot.title.toString().trim() !in excluded
-        }
-        if (candidates.isEmpty()) {
-            val toHide = snapshots.filter { snapshot ->
-                snapshot.visible && (groupHidden || snapshot.title.toString().trim() in excluded)
-            }
-            hideOriginals(menu, state, toHide)
-            return
-        }
-
-        val maxOrder = (0 until menu.size())
-            .mapNotNull { index -> runCatching { menu.getItem(index).order }.getOrNull() }
-            .maxOrNull() ?: 0
-        val groupOrder = if (maxOrder < Int.MAX_VALUE) maxOrder + 1 else maxOrder
-        val subMenu = runCatching {
-            menu.addSubMenu(0, GROUP_ITEM_ID, groupOrder, GROUP_TITLE)
-        }.getOrElse { throw IllegalStateException("Menu.addSubMenu failed for ${menu.javaClass.name}", it) }
-
-        val created = ArrayList<Pair<ItemSnapshot, MenuItem>>(candidates.size)
-        try {
-            candidates.forEach { snapshot ->
-                val child = addChild(subMenu, snapshot)
-                created += snapshot to child
-            }
-
-            check(created.all { (snapshot, child) -> subMenu.findItem(snapshot.itemId) === child }) {
-                "SubMenu child items were not retained by the Menu implementation"
-            }
-            created.forEach { (snapshot, child) ->
-                state.originalsByChild[child] = WeakReference(snapshot.original)
-            }
-            hideOriginals(menu, state, snapshots.filter { it.visible })
-        } catch (error: Throwable) {
-            created.forEach { (snapshot, child) ->
-                state.originalsByChild.remove(child)
-                runCatching { subMenu.removeItem(snapshot.itemId) }
-            }
-            runCatching { menu.removeItem(GROUP_ITEM_ID) }
-            snapshots.forEach { snapshot ->
-                runCatching { snapshot.original.isVisible = snapshot.visible }
-            }
-            removeMutation(menu, state)
-            throw error
-        }
+        return found
     }
 
-    private fun hideOriginals(menu: Menu, state: InstallState, snapshots: List<ItemSnapshot>) {
-        if (snapshots.isEmpty()) return
-        try {
-            snapshots.forEach { it.original.isVisible = false }
-            synchronized(state.mutations) {
-                state.mutations.removeAll { it.menu.get() == null }
-                state.mutations += MenuMutation(
-                    menu = WeakReference(menu),
-                    items = snapshots.map { ItemVisibility(WeakReference(it.original), it.visible) }
-                )
-            }
-        } catch (error: Throwable) {
-            snapshots.forEach { snapshot ->
-                runCatching { snapshot.original.isVisible = snapshot.visible }
-            }
-            removeMutation(menu, state)
-            throw error
-        }
+    private fun List<*>.matches(expected: List<MenuItem>) =
+        size == expected.size && indices.all { this[it] === expected[it] }
+
+    private fun MutableList<MenuItem>.replaceWith(items: List<MenuItem>) {
+        clear()
+        addAll(items)
     }
 
-    private fun restoreMenu(menu: Menu, state: InstallState) {
-        val mutations = synchronized(state.mutations) {
-            val matching = state.mutations.filter { it.menu.get() === menu }
-            state.mutations.removeAll(matching.toSet())
-            matching
+    private fun addGroup(menu: Menu, groupId: Int): MenuItem {
+        val int = Integer.TYPE
+        val icon = android.R.drawable.ic_menu_manage
+        val add = KavaReflector.findMethodRecursive(menu.javaClass, "c", int, int, int, CharSequence::class.java, int)
+        if (add != null && !KavaReflector.isStatic(add) && MenuItem::class.java.isAssignableFrom(add.returnType)) {
+            val item = KavaReflector.invokeOrThrow(add, menu, groupId, GROUP_ITEM_ID, 0, GROUP_TITLE, icon)
+            if (item is MenuItem) return item
+            menu.findItem(GROUP_ITEM_ID)?.let { return it }
         }
-        if (mutations.isEmpty()) return
-        runCatching { menu.removeItem(GROUP_ITEM_ID) }
-        mutations.flatMap { it.items }.forEach { visibility ->
-            runCatching { visibility.item.get()?.isVisible = visibility.visible }
-        }
-    }
-
-    private fun restoreAllMenus(state: InstallState) {
-        val mutations = synchronized(state.mutations) {
-            state.mutations.toList().also { state.mutations.clear() }
-        }
-        mutations.forEach { mutation ->
-            val menu = mutation.menu.get() ?: return@forEach
-            runCatching { menu.removeItem(GROUP_ITEM_ID) }
-            mutation.items.forEach { visibility ->
-                runCatching { visibility.item.get()?.isVisible = visibility.visible }
-            }
-        }
-    }
-
-    private fun removeMutation(menu: Menu, state: InstallState) {
-        synchronized(state.mutations) {
-            state.mutations.removeAll { it.menu.get() === menu }
-        }
-    }
-
-    private fun addChild(subMenu: SubMenu, snapshot: ItemSnapshot): MenuItem {
-        val child = subMenu.add(
-            snapshot.groupId,
-            snapshot.itemId,
-            snapshot.order,
-            snapshot.title
-        )
-        child.icon = snapshot.icon
-        child.isVisible = snapshot.visible
-        child.isEnabled = snapshot.enabled
-        child.isCheckable = snapshot.checkable
-        child.isChecked = snapshot.checked
-        child.setAlphabeticShortcut(snapshot.alphabeticShortcut)
-        child.setNumericShortcut(snapshot.numericShortcut)
-        if (android.os.Build.VERSION.SDK_INT >= 26) {
-            child.contentDescription = snapshot.contentDescription
-            child.tooltipText = snapshot.tooltip
-        }
-        return child
-    }
-
-    private fun isHchatAction(itemId: Int): Boolean {
-        return itemId in STATIC_ACTION_ITEM_IDS || itemId >= SCRIPT_MESSAGE_ITEM_START
+        return menu.add(groupId, GROUP_ITEM_ID, 0, GROUP_TITLE).apply { setIcon(icon) }
     }
 }

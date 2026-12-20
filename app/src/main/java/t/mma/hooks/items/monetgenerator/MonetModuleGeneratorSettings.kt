@@ -11,6 +11,7 @@ import t.mma.preferences.HchatStorage
 
 object MonetModuleGeneratorSettings {
     const val PREFS_NAME = "Hchat_monet_module_generator"
+    const val KEY_RRO_ACTIVE = "rro_active"
     const val KEY_BUBBLE_STYLE = "bubble_style"
     const val KEY_MULTI_SCENE_CORNERS = "multi_scene_corners"
     const val KEY_TAB_STYLE = "tab_style"
@@ -22,6 +23,9 @@ object MonetModuleGeneratorSettings {
     val DEFAULT_USER_SCOPE = MonetUserScope.CURRENT
 
     fun preferences(context: Context): SharedPreferences = HchatStorage.preferences(context, PREFS_NAME)
+
+    // Exporting a ZIP does not imply that the system overlay has been installed.
+    fun isEnabled(context: Context): Boolean = preferences(context).getBoolean(KEY_RRO_ACTIVE, false)
 
     fun options(context: Context): MonetGenerationOptions {
         val preferences = preferences(context)

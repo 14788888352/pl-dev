@@ -16,8 +16,8 @@ object MessageMenuAggregateSettings {
 
 class MessageMenuAggregateSettingsProvider : SimpleFeatureSettingsProvider(
     MessageMenuAggregateSettings.ID,
-    "消息长按菜单聚合",
-    "把 Hchat 添加的消息长按操作收纳到“${t.mma.hooks.api.message.SingleMessageMenuAggregateApi.GROUP_TITLE}”分组",
+    "消息长按菜单项合并展示",
+    "长按消息后，点“${t.mma.hooks.api.message.SingleMessageMenuAggregateApi.GROUP_TITLE}”查看这条消息可用的模块操作",
     FeatureSettingsProvider.CATEGORY_ENHANCE,
     true
 )

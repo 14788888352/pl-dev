@@ -8,11 +8,12 @@ import t.mma.hooks.core.FeatureContext
 import t.mma.hooks.core.FeatureResourceScope
 import t.mma.hooks.core.PreferenceRuntimeOwner
 import t.mma.hooks.items.hidemenu.HideChatMenuSettings
+import t.mma.hooks.items.script.ScriptMenuDispatcher
 import t.mma.utils.HLog
 
 class MessageMenuAggregateFeature : BaseFeature() {
     override fun featureId() = MessageMenuAggregateSettings.ID
-    override fun name() = "消息长按菜单聚合"
+    override fun name() = "消息长按菜单项合并展示"
 
     // The dedicated preference owns this runtime's switch.
     override fun isEnabled(context: FeatureContext): Boolean = true
@@ -71,6 +72,8 @@ private class MessageMenuAggregateRuntime(
                     )
                 }
             },
+            ownsScriptItem = { ScriptMenuDispatcher.ownsMessageMenuItem(it) },
+            showDialog = MessageMenuAggregateDialog::show,
             logger = logger
         ) ?: return false
         handle = installed

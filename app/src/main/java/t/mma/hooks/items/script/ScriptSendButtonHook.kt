@@ -488,28 +488,22 @@ object ScriptSendButtonHook {
     }
 
     private fun verifiedFooterForButton(view: View, target: LongPressTarget): Any? {
-        val expectedType: Class<*> = when (target) {
-            LongPressTarget.SEND -> Button::class.java
-            LongPressTarget.PLUS -> ImageButton::class.java
+        // chat_send_btn/chat_plus_btn are ChatFooter instrumentation labels, not resource ids.
+        // In both t8 layouts the ids are bql/bjz. Only accept the actual button owned by this footer.
+        when (target) {
+            LongPressTarget.SEND -> if (view !is Button || !hasResourceEntryName(view, "bql")) return null
+            LongPressTarget.PLUS -> if (view !is ImageButton || !hasResourceEntryName(view, "bjz")) return null
         }
-        val expectedField = when (target) {
-            LongPressTarget.SEND -> "n"
-            LongPressTarget.PLUS -> "B"
-        }
-        val expectedResource = when (target) {
-            LongPressTarget.SEND -> "chat_send_btn"
-            LongPressTarget.PLUS -> "chat_plus_btn"
-        }
-        if (!expectedType.isInstance(view) || !hasResourceEntryName(view, expectedResource)) return null
-        val footerClass = runCatching {
-            view.context.classLoader.loadClass(CHAT_FOOTER)
-        }.getOrNull() ?: return null
-        var current: View? = view
+        val footerClass = KavaReflector.loadClass(CHAT_FOOTER, view.context.classLoader) ?: return null
+        var current = view.parent as? View
         while (current != null) {
-            if (footerClass.isInstance(current) &&
-                KavaReflector.readField(current, expectedField) === view
-            ) {
-                return current
+            if (footerClass.isInstance(current)) {
+                val matches = when (target) {
+                    LongPressTarget.SEND -> KavaReflector.readField(current, "n") === view
+                    LongPressTarget.PLUS -> KavaReflector.readField(current, "B") === view ||
+                        KavaReflector.readField(current, "z") === view
+                }
+                return if (matches) current else null
             }
             current = current.parent as? View
         }
@@ -756,7 +750,7 @@ object ScriptSendButtonHook {
         return null
     }
 
-    private fun readInputText(chatFooter: Any): String {
+    internal fun readInputText(chatFooter: Any): String {
         findInputView(chatFooter)?.let { input ->
             invokeNoArg(input, "getText")?.let { return it.toString() }
         }
@@ -764,7 +758,7 @@ object ScriptSendButtonHook {
         return ""
     }
 
-    private fun clearInputText(chatFooter: Any) {
+    internal fun clearInputText(chatFooter: Any) {
         findInputView(chatFooter)?.let { input ->
             if (clearTextOnInput(input)) return
         }
@@ -792,6 +786,10 @@ object ScriptSendButtonHook {
     }
 
     internal fun findInputView(chatFooter: Any): Any? {
+        // The popup's MMEditText can score the same as the primary MMFlexEditText.
+        // Prefer the control read by the native send listener, even if the popup was cached first.
+        val primary = KavaReflector.readField(chatFooter, "m") as? View
+        if (primary != null && hasResourceEntryName(primary, "bkk")) return primary
         val clazz = chatFooter.javaClass
         val cached = synchronized(inputFieldCache) {
             if (inputFieldCache.containsKey(clazz)) inputFieldCache[clazz] else null

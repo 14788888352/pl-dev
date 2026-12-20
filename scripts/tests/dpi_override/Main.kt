@@ -1,286 +1,155 @@
 package t.mma.hooks.items.dpioverride
 
-import android.app.Activity
-import android.app.Instrumentation
 import android.content.Context
-import android.content.res.Configuration
-import android.content.res.Resources
-import android.os.Bundle
-import android.os.PersistableBundle
 import android.util.DisplayMetrics
-import java.util.Locale
-import kotlin.math.abs
-import t.mma.hooks.api.core.WeChatApis
+import com.highcapable.kavaref.KavaRef.Companion.resolve
+import com.tencent.mm.ui.TabIconView
+import t.mma.hooks.api.runtime.WeChatVersionApi
+import t.mma.hooks.core.BridgeManager
+import t.mma.hooks.core.DexInstallScheduler
+import t.mma.hooks.core.FeatureContext
 import t.mma.hooks.core.HookRegistry
 import t.mma.preferences.HchatStorage
+import t.mma.utils.HLog
 
-private var checks = 0
-
-private fun expect(value: Boolean, message: String) {
-    checks++
-    check(value) { message }
+class DensityHost {
+    fun m() = DisplayMetrics()
+    fun wrong() = true
 }
 
-private fun close(actual: Float, expected: Float, label: String) =
-    expect(abs(actual - expected) < 0.0002f, "$label: expected $expected, got $actual")
-
-private fun resource(dpi: Int, width: Int = 1080, height: Int = 2400, scale: Float = 1.25f): Resources {
-    val configuration = Configuration().apply {
-        densityDpi = dpi
-        screenWidthDp = width * 160 / dpi
-        screenHeightDp = height * 160 / dpi
-        smallestScreenWidthDp = minOf(screenWidthDp, screenHeightDp)
-        fontScale = scale
-        orientation = 1
-        locale = Locale.SIMPLIFIED_CHINESE
+private var count = 0
+private fun expect(value: Boolean, message: String) { check(value) { message }; count++ }
+private val loader = requireNotNull(DensityHost::class.java.classLoader)
+private val host = Context()
+private val context = FeatureContext(host, loader)
+private val prefs = DpiOverrideSettings.preferences(host)
+private val registry = HookRegistry.get()
+private val metricsMethod = DensityHost::class.java.getMethod("m")
+private val tabMethod = TabIconView::class.java.getMethod("b", Integer.TYPE, Integer.TYPE, Integer.TYPE, java.lang.Boolean.TYPE)
+private fun save(dpi: Int, enabled: Boolean = true) = check(DpiOverrideSettings.save(prefs, enabled, dpi.toString()))
+private fun early() = DpiOverrideFeature.installEarly(host, loader)
+private fun newFeature() = DpiOverrideFeature().also { it.install(context) }
+private fun checkHooks(dpi: Int) {
+    val metrics = DisplayMetrics().apply { scaledDensity = 2.5f }
+    val result = HookRegistry.dispatch(metricsMethod, DensityHost(), emptyArray()) {
+        expect(metrics.densityDpi == 320, "density must be changed only after return")
+        metrics
     }
-    val metrics = DisplayMetrics().apply {
-        densityDpi = dpi
-        density = dpi / 160f
-        scaledDensity = density * scale
-        xdpi = 411.5f
-        ydpi = 412.5f
-        widthPixels = width
-        heightPixels = height
+    expect(result === metrics, "the WeChat result must be mutated in place")
+    expect(metrics.densityDpi == dpi && metrics.density == dpi / 160f, "density/dpi conversion")
+    expect(metrics.scaledDensity == dpi / 160f * 1.25f, "preserve font scale")
+    expect(metrics.widthPixels == 1080 && metrics.heightPixels == 2400 && metrics.xdpi == 411.5f && metrics.ydpi == 412.5f,
+        "physical metrics must be untouched")
+    expect(HookRegistry.dispatch(metricsMethod, DensityHost(), emptyArray()) { null } == null, "handle null results")
+    val tab = TabIconView()
+    HookRegistry.dispatch(tabMethod, tab, arrayOf<Any>(1, 2, 3, true)) {
+        expect(tab.icon() == dpi * 1.1666666f / 400.0f, "icon scale before method body")
+        expect(tab.other() == 13f && TabIconView.global == 17f, "only the first instance float may change")
+        null
     }
-    return Resources().apply { seed(configuration, metrics) }
 }
 
-private fun target(context: Context, value: Int, enabled: Boolean = true) {
-    DpiOverrideSettings.preferences(context).apply {
-        putBoolean(DpiOverrideSettings.KEY_ENABLE, enabled)
-        putInt(DpiOverrideSettings.KEY_DPI, value)
+private fun settings() {
+    val provider = DpiOverrideSettingsProvider()
+    expect(provider.featureId() == "dpi_override" && provider.title() == "微信 DPI 修改", "existing provider identity")
+    expect(prefs === HchatStorage.preferences(host, "Hchat_dpi_override_config"), "storage identity")
+    expect(!early() && !DpiOverrideSettings.isEnabled(host), "off by default")
+    prefs.edit().putBoolean("dpi_override_enable", true).apply()
+    expect(DpiOverrideSettings.activeDpi(prefs) == 360, "default 360")
+    prefs.edit().putInt("dpi_override_value", 0).apply()
+    expect(!early() && !DpiOverrideSettings.isEnabled(host), "legacy zero means follow system")
+    prefs.edit().putInt("dpi_override_value", 440).apply()
+    expect(DpiOverrideSettings.activeDpi(prefs) == 440, "read pre-existing positive value")
+    for (invalid in listOf("", " ", "0", "-1", "+7", "3.5", "x", "2147483648")) {
+        expect(!DpiOverrideSettings.save(prefs, false, invalid), "reject $invalid")
+        expect(DpiOverrideSettings.activeDpi(prefs) == 440, "invalid edits must be atomic")
     }
+    save(Int.MAX_VALUE)
+    expect(prefs.getInt("dpi_override_value", 0) == Int.MAX_VALUE, "no arbitrary upper clamp")
+    save(360)
 }
 
-private fun testSettings() {
-    val context = Context()
-    HchatStorage.reset()
-    expect(!DpiOverrideSettings.isEnabled(context), "default settings must be disabled")
-    for (value in listOf(Int.MIN_VALUE, -1, 1, 119, 120, 121, 333, 639, 640, 641, Int.MAX_VALUE)) {
-        val normalized = DpiOverrideSettings.normalizeDpi(value)
-        expect(normalized in 120..640, "normalized DPI outside supported bounds: $value")
-        expect(normalized == value.coerceIn(120, 640), "DPI normalize changed valid custom input")
-    }
-    expect(DpiOverrideSettings.normalizeDpi(0) == 0, "system-density sentinel must remain zero")
-    target(context, 0)
-    expect(!DpiOverrideSettings.isEnabled(context), "system-density sentinel must be inactive")
-    target(context, 333)
-    expect(DpiOverrideSettings.isEnabled(context), "enabled custom DPI must be active")
-    target(context, 333, false)
-    expect(!DpiOverrideSettings.isEnabled(context), "disabled override must be inactive")
+private fun coldAndLive() {
+    expect(!early() && BridgeManager.attempts == 0, "early cache miss never opens DexKit")
+    expect(registry.size() == 0, "no partial icon modification on missing density method")
+    val feature = newFeature()
+    expect(!DexInstallScheduler.runAttempt(), "empty results should retry")
+    BridgeManager.matches = listOf(metricsMethod, metricsMethod)
+    expect(!DexInstallScheduler.runAttempt() && registry.size() == 0, "ambiguous results should not install")
+    BridgeManager.matches = listOf(metricsMethod)
+    registry.failNext = tabMethod
+    expect(!DexInstallScheduler.runAttempt() && registry.size() == 1, "failure of only icon installation")
+    expect(DexInstallScheduler.runAttempt() && registry.size() == 2 && BridgeManager.attempts == 3,
+        "retry only missing icon without querying or installing density again: ${HLog.errors}")
+    val versionReads = WeChatVersionApi.reads
+    checkHooks(360)
+    val installed = registry.installed
+    save(1); checkHooks(1)
+    save(920); checkHooks(920)
+    expect(WeChatVersionApi.reads == versionReads, "metrics and icon callbacks must not query host metadata")
+    expect(!early() && registry.installed == installed, "no reinstall on hot changes or late attach")
+    save(920, false)
+    expect(registry.size() == 0, "disable releases both hooks")
+    save(430)
+    expect(registry.size() == 2 && DexInstallScheduler.pending == null, "hot enable from real method cache")
+    checkHooks(430)
+    prefs.edit().putInt("dpi_override_value", 0).apply()
+    expect(registry.size() == 0, "restored legacy zero removes hooks")
+    feature.destroy()
+    save(450)
+    expect(registry.size() == 0, "feature destruction removes preferences listener")
 }
 
-private fun testGeometry() {
-    val original = resource(480, 1440, 3120, 1.3f)
-    val configuration = original.configuration
-    val metrics = original.displayMetrics
-    for (dpi in 120..640) {
-        val result = DpiOverrideGeometry.configuration(configuration, dpi)
-        val display = DpiOverrideGeometry.metrics(metrics, dpi, configuration.fontScale)
-        expect(result !== configuration, "configuration must be copied")
-        expect(display !== metrics, "metrics must be copied")
-        expect(result.densityDpi == dpi && display.densityDpi == dpi, "DPI mismatch")
-        val expectedWidth = ((configuration.screenWidthDp.toLong() * 480 + dpi / 2) / dpi).toInt()
-        val expectedHeight = ((configuration.screenHeightDp.toLong() * 480 + dpi / 2) / dpi).toInt()
-        expect(result.screenWidthDp == expectedWidth, "screenWidthDp must preserve physical width")
-        expect(result.screenHeightDp == expectedHeight, "screenHeightDp must preserve physical height")
-        expect(result.smallestScreenWidthDp == expectedWidth, "smallest width must scale independently")
-        expect(result.orientation == configuration.orientation && result.locale == configuration.locale,
-            "orientation and locale must remain native")
-        close(result.fontScale, 1.3f, "fontScale")
-        close(display.density, dpi / 160f, "density")
-        close(display.scaledDensity, dpi / 160f * 1.3f, "scaled density")
-        close(display.xdpi, metrics.xdpi, "physical xdpi")
-        close(display.ydpi, metrics.ydpi, "physical ydpi")
-        expect(display.widthPixels == 1440 && display.heightPixels == 3120, "pixel dimensions must remain native")
-    }
-    expect(configuration.densityDpi == 480 && metrics.densityDpi == 480,
-        "geometry must not mutate input objects")
-    expect(configuration.screenWidthDp == 480 && configuration.screenHeightDp == 1040,
-        "geometry mutated source screen dimensions")
-
-    val unknown = Configuration().apply {
-        densityDpi = 0
-        screenWidthDp = 0
-        screenHeightDp = -1
-        smallestScreenWidthDp = 100
-    }
-    val unscaled = DpiOverrideGeometry.configuration(unknown, 320)
-    expect(unscaled.screenWidthDp == 0 && unscaled.screenHeightDp == -1 && unscaled.smallestScreenWidthDp == 100,
-        "unknown source density/dimensions must not be invented")
-    val unusable = DisplayMetrics().apply { density = 0f; scaledDensity = 0f }
-    close(DpiOverrideGeometry.metrics(unusable, 320, 1.6f).scaledDensity, 3.2f, "fontScale fallback")
-    close(DpiOverrideGeometry.metrics(unusable, 320, 0f).scaledDensity, 2f, "invalid fontScale fallback")
-    val customRatio = DisplayMetrics().apply { density = 3f; scaledDensity = 4.5f }
-    close(DpiOverrideGeometry.metrics(customRatio, 320, 1.1f).scaledDensity, 3f, "native scaled-density ratio")
+private fun startup() {
+    expect(early() && registry.size() == 2, "early cache hit")
+    checkHooks(450)
+    val installed = registry.installed
+    expect(early() && registry.installed == installed, "duplicate early attach is idempotent")
+    val feature = newFeature()
+    DpiOverrideFeature.destroyEarlyRuntimes()
+    expect(registry.size() == 2 && registry.installed == installed && DexInstallScheduler.pending == null,
+        "full lifecycle takes over early hooks once")
+    feature.destroy()
+    expect(early(), "early standalone installation")
+    DpiOverrideFeature.destroyEarlyRuntimes()
+    expect(registry.size() == 0, "standalone cleanup")
+    expect(early(), "early installation prior to disable")
+    save(450, false)
+    val disabled = newFeature()
+    expect(registry.size() == 0, "settings changed before full feature manager startup")
+    disabled.destroy()
+    save(450)
+    WeChatVersionApi.version = "fixture-2"
+    expect(!early() && registry.size() == 0, "invalidate old host version")
+    val changing = newFeature()
+    BridgeManager.onScan = { save(450, false) }
+    expect(!DexInstallScheduler.runAttempt() && registry.size() == 0, "disable during query prevents late installation")
+    BridgeManager.onScan = null
+    save(451)
+    val stale = checkNotNull(DexInstallScheduler.pending)
+    changing.destroy()
+    expect(DexInstallScheduler.pending == null && !stale() && registry.size() == 0, "cancel stale work on teardown")
 }
 
-private fun testRuntimeLifecycle() {
-    HchatStorage.reset()
-    HookRegistry.get().reset()
-    val hostResources = resource(400)
-    val currentResources = resource(480)
-    val host = Context("com.tencent.mm", hostResources)
-    WeChatApis.current.activity = Activity("com.tencent.mm", currentResources)
-    target(host, 320)
-    val errors = ArrayList<Pair<String, Throwable?>>()
-    val runtime = DpiOverrideRuntime(host) { message, error -> errors.add(message to error) }
-    runtime.install()
-    expect(HookRegistry.get().size() == 4, "runtime must install exact SDK Hooks including both create overloads")
-    expect(hostResources.configuration.densityDpi == 320, "host resources must be overridden")
-    expect(currentResources.configuration.densityDpi == 320, "current Activity resources must be overridden")
-    expect(hostResources.configuration.screenWidthDp == 540, "host screen width did not rescale")
-    expect(hostResources.maximumNesting <= 2, "runtime update recursed")
-    close(hostResources.displayMetrics.xdpi, 411.5f, "runtime physical xdpi")
-
-    val newResources = resource(440)
-    val newActivity = Activity("com.tencent.mm", newResources)
-    Instrumentation().callActivityOnCreate(newActivity, Bundle())
-    expect(newResources.configuration.densityDpi == 320, "new Activity resources must be overridden before create")
-    val persistentResources = resource(360)
-    Instrumentation().callActivityOnCreate(Activity("com.tencent.mm", persistentResources), Bundle(), PersistableBundle())
-    expect(persistentResources.configuration.densityDpi == 320, "persistable create overload must be covered")
-    val resumedResources = resource(420)
-    Activity("com.tencent.mm", resumedResources).resumeForTest()
-    expect(resumedResources.configuration.densityDpi == 320, "Activity resume must apply new resources")
-    val foreignResources = resource(560)
-    val foreignActivity = Activity("other.package", foreignResources)
-    Instrumentation().callActivityOnCreate(foreignActivity, Bundle())
-    foreignActivity.resumeForTest()
-    expect(foreignResources.configuration.densityDpi == 560, "foreign package resources must remain untouched")
-
-    val nativeConfig = Configuration(hostResources.configuration).apply {
-        densityDpi = 480
-        screenWidthDp = 800
-        screenHeightDp = 360
-        smallestScreenWidthDp = 360
-        orientation = 2
-        locale = Locale.FRANCE
-        fontScale = 1.4f
-    }
-    val nativeMetrics = DisplayMetrics().also { it.setTo(hostResources.displayMetrics) }.apply {
-        densityDpi = 480
-        density = 3f
-        scaledDensity = 4.2f
-        widthPixels = 2400
-        heightPixels = 1080
-    }
-    hostResources.updateConfiguration(nativeConfig, nativeMetrics)
-    expect(nativeConfig.densityDpi == 480 && nativeConfig.screenWidthDp == 800,
-        "Hook must not mutate native configuration argument")
-    expect(nativeMetrics.densityDpi == 480, "Hook must not mutate native metrics argument")
-    expect(hostResources.configuration.densityDpi == 320, "native refresh must retain target DPI")
-    expect(hostResources.configuration.orientation == 2 && hostResources.configuration.locale == Locale.FRANCE,
-        "native orientation/locale must survive override")
-    close(hostResources.displayMetrics.scaledDensity, 2.8f, "native refresh font scaling")
-    expect(hostResources.maximumNesting <= 2, "native configuration update recursed")
-    val hooksBefore = HookRegistry.get().size()
-    runtime.install()
-    expect(HookRegistry.get().size() == hooksBefore, "repeated install must be idempotent")
-
-    runtime.destroy()
-    expect(HookRegistry.get().size() == 0, "destroy must release all Hooks")
-    expect(hostResources.configuration.densityDpi == 480, "destroy must restore latest native density")
-    expect(hostResources.configuration.orientation == 2 && hostResources.configuration.locale == Locale.FRANCE,
-        "destroy must not roll back orientation or locale")
-    close(hostResources.configuration.fontScale, 1.4f, "destroy fontScale")
-    close(hostResources.displayMetrics.scaledDensity, 4.2f, "destroy scaled density")
-    expect(currentResources.configuration.densityDpi == 480 && newResources.configuration.densityDpi == 440 &&
-        persistentResources.configuration.densityDpi == 360 && resumedResources.configuration.densityDpi == 420,
-        "destroy must restore every owned Resources independently")
-    expect(errors.isEmpty(), "normal lifecycle emitted failures: $errors")
-    val afterDestroy = hostResources.updateCalls
-    runtime.destroy()
-    runtime.install()
-    expect(HookRegistry.get().size() == 0 && hostResources.updateCalls == afterDestroy,
-        "closed runtime must not reactivate or mutate resources")
-    Instrumentation().callActivityOnCreate(Activity("com.tencent.mm", newResources), Bundle())
-    expect(newResources.configuration.densityDpi == 440, "closed callbacks must not modify resources")
-    WeChatApis.current.activity = null
-}
-
-private fun testFailureRestore() {
-    HchatStorage.reset()
-    HookRegistry.get().reset()
-    val resources = resource(400)
-    val host = Context("com.tencent.mm", resources)
-    target(host, 320)
-    val errors = ArrayList<String>()
-    val first = DpiOverrideRuntime(host) { message, _ -> errors.add(message) }
-    first.install()
-    resources.failUpdates = 1
-    first.destroy()
-    expect(errors.size == 1, "restore failure must be reported")
-    expect(resources.configuration.densityDpi == 320, "injected restore failure must leave old override")
-    expect(HookRegistry.get().size() == 0, "restore failure must still release Hooks")
-    target(host, 360)
-    val second = DpiOverrideRuntime(host) { message, _ -> errors.add(message) }
-    second.install()
-    expect(resources.configuration.densityDpi == 360, "reenable after failed restore must apply new target")
-    second.destroy()
-    expect(resources.configuration.densityDpi == 400, "failed restore snapshot must survive until successful retry")
-
-    target(host, 320)
-    val third = DpiOverrideRuntime(host) { message, _ -> errors.add(message) }
-    third.install()
-    val failedActivityResources = resource(440).apply { failUpdates = 1 }
-    Instrumentation().callActivityOnCreate(Activity("com.tencent.mm", failedActivityResources), Bundle())
-    expect(failedActivityResources.configuration.densityDpi == 440, "failed create hook must leave native resources")
-    Activity("com.tencent.mm", failedActivityResources).resumeForTest()
-    expect(failedActivityResources.configuration.densityDpi == 320, "resume must retry failed page update")
-    third.destroy()
-    expect(failedActivityResources.configuration.densityDpi == 440, "retried resources must restore their native density")
-    expect(HookRegistry.get().size() == 0, "failure tests leaked Hooks")
-}
-
-private fun testInstallFailureAndSystemIsolation() {
-    HchatStorage.reset()
-    HookRegistry.get().reset()
-    val resources = resource(460).apply { failUpdates = 1 }
-    val host = Context("com.tencent.mm", resources)
-    target(host, 320)
-    val errors = ArrayList<String>()
-    val failed = DpiOverrideRuntime(host) { message, _ -> errors.add(message) }
-    var threw = false
-    try { failed.install() } catch (_: IllegalStateException) { threw = true }
-    expect(threw, "initial update failure must propagate to runtime owner")
-    expect(HookRegistry.get().size() == 0, "initial update failure must release already installed Hooks")
-    expect(resources.configuration.densityDpi == 460, "initial failure cleanup must preserve native DPI")
-    val count = resources.updateCalls
-    failed.install()
-    expect(resources.updateCalls == count && HookRegistry.get().size() == 0,
-        "failed closed runtime must not install itself again")
-
-    val system = Resources.getSystem()
-    val originalDpi = system.configuration.densityDpi
-    val originalCalls = system.updateCalls
-    target(host, 320)
-    val safe = DpiOverrideRuntime(host) { message, _ -> errors.add(message) }
-    safe.install()
-    Instrumentation().callActivityOnCreate(Activity("com.tencent.mm", system), Bundle())
-    Activity("com.tencent.mm", system).resumeForTest()
-    expect(system.configuration.densityDpi == originalDpi && system.updateCalls == originalCalls,
-        "global system Resources must never be modified or tracked")
-    safe.destroy()
-    expect(system.configuration.densityDpi == originalDpi && system.updateCalls == originalCalls,
-        "destroy must not attempt a system Resources restore")
-    expect(HookRegistry.get().size() == 0, "system isolation test leaked Hooks")
-
-    target(host, 0)
-    val invalid = DpiOverrideRuntime(host) { _, _ -> }
-    var invalidThrew = false
-    try { invalid.install() } catch (_: IllegalStateException) { invalidThrew = true }
-    expect(invalidThrew && HookRegistry.get().size() == 0,
-        "zero target must fail before any Hook installation")
-    invalid.destroy()
+private fun mutableRuntimeKey() {
+    expect(!early(), "no cache for the new host")
+    WeChatVersionApi.version = "before-manager"
+    val reads = WeChatVersionApi.reads
+    val feature = newFeature()
+    expect(WeChatVersionApi.reads > reads, "early runtime refreshes the host key on cache lookup at takeover")
+    WeChatVersionApi.version = "before-query"
+    BridgeManager.onScan = { WeChatVersionApi.version = "after-patch" }
+    expect(!DexInstallScheduler.runAttempt() && registry.size() == 0, "drop a stale query if the host changes during it")
+    BridgeManager.onScan = null
+    expect(DexInstallScheduler.runAttempt() && registry.size() == 2, "retry with current host metadata")
+    feature.destroy()
+    expect(early() && registry.size() == 2, "save descriptor under the host key in effect at successful resolution")
+    DpiOverrideFeature.destroyEarlyRuntimes()
 }
 
 fun main() {
-    testSettings()
-    testGeometry()
-    testRuntimeLifecycle()
-    testFailureRestore()
-    testInstallFailureAndSystemIsolation()
-    println("PASS DPI override: $checks assertions; complete production settings/geometry/runtime compiled and executed")
+    check(TabIconView::class.java.resolve().method { }.any { it.self == tabMethod })
+    check(TabIconView::class.java.resolve().field { }.any { it.self.name == "icon" })
+    settings(); coldAndLive(); startup(); mutableRuntimeKey()
+    println("PASS DPI: $count assertions, preferences, live metrics, tab scale, cold/cache/early ownership and teardown")
 }
