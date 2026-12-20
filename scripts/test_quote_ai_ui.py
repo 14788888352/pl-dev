@@ -333,7 +333,8 @@ def static_wiring_checks() -> None:
     for term in ("#豆包", "触发关键词", "API密钥", "图片协议", "改图要求", "Gemini"):
         assert term in terms
     assert "QuoteAiSettings.isEnabled(context)" in (ROOT / "ui/FeatureToggleRegistry.kt").read_text(encoding="utf-8")
-    assert "长按" not in ui and "消息菜单" not in ui
+    # The only long-press mention is guidance for WeChat's own text menu, never an HC trigger.
+    assert "长按" not in ui.replace("长按支持的文字消息问小微", "") and "消息菜单" not in ui
     assert "padding.calculateBottomPadding() + 12.dp" in ui
     assert "nestedScroll(scrollBehavior.nestedScrollConnection)" in ui
     for message in ("读取方案失败", "切换方案失败", "删除方案失败", "保存设置失败", "保存小微接管开关失败", "恢复模型设置失败"):

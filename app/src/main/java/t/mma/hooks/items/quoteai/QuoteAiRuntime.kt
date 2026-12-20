@@ -66,17 +66,25 @@ internal class QuoteAiRuntime(
             }
             if (sessions.size >= 4) { notifyFailure(task, "任务面板已满，请先完成或取消现有任务"); return@post }
             val generate = command.generateImage
-            val state = QuoteAiTaskState(QuoteAiTaskSnapshot(
-                id = UUID.randomUUID().toString(), description = command.question,
-                imageTask = generate || command.editImage && message.getQuoteMsg()?.type?.and(0xffff) in setOf(3, 47),
-                generationMode = generate
-            ))
+            val quote = message.getQuoteMsg() ?: return@post
+            val initial = QuoteAiTaskSnapshot(id = UUID.randomUUID().toString(), description = command.question)
+            val state = QuoteAiTaskState(if (xiaoweiTakeover && !nativeBackend.available) {
+                if (WeChatApis.currentActivity()?.currentActivity() !== activity) return@post
+                initial.copy(phase = QuoteAiTaskPhase.HANDOFF, progressText = "确认要复制的问题，再到小微粘贴提问。",
+                    handoff = QuoteAiHandoff.from(quote.type, quote.content, generate))
+            } else initial.copy(imageTask = generate || command.editImage && (quote.type and 0xffff) in setOf(3, 47),
+                generationMode = generate))
             val session = Session(task, WeakReference(activity), state)
             sessions[state.snapshot().id] = session
             val panel = QuoteAiTaskPanel.show(activity, state.snapshot(), object : QuoteAiTaskPanel.Actions {
                 override fun cancel() = cancel(session)
                 override fun send(text: String, imageIndex: Int) = send(session, text, imageIndex)
                 override fun generate(prompt: String) = generate(session, prompt)
+                override fun handoffChat(): String? = handoffChat(session)
+                override fun review(question: String, answer: String) {
+                    if (handoffChat() == null) return
+                    if (state.reviewHandoff(state.snapshot().revision, question, answer)) render(session)
+                }
             })
             session.panel = panel
             if (panel == null) {
@@ -84,8 +92,22 @@ internal class QuoteAiRuntime(
                 notifyFailure(task, "任务面板打开失败，请重试")
                 return@post
             }
-            request(session, initial = true)
+            if (state.snapshot().handoff == null) request(session, initial = true)
         }
+    }
+
+    /** UI-thread gate shared by copy, returning from the host, manual review and final send. */
+    private fun handoffChat(session: Session, phase: QuoteAiTaskPhase = QuoteAiTaskPhase.HANDOFF): String? {
+        val snapshot = session.state.snapshot()
+        if (!xiaoweiTakeover || snapshot.handoff == null || snapshot.phase != phase) return null
+        if (!validOrCancel(session, snapshot.revision)) return null
+        val owner = session.activity.get()
+        if (owner == null || !usable(owner) || WeChatApis.currentActivity()?.currentActivity() !== owner ||
+            WeChatApis.chatPage()?.currentTalker() != session.task.talker) {
+            cancel(session)
+            return null
+        }
+        return session.task.talker
     }
 
     private fun request(session: Session, initial: Boolean) {
@@ -207,7 +229,9 @@ internal class QuoteAiRuntime(
     }
 
     private fun send(session: Session, text: String, imageIndex: Int) {
-        val revision = session.state.snapshot().revision
+        val snapshot = session.state.snapshot()
+        if (snapshot.handoff != null && handoffChat(session, QuoteAiTaskPhase.READY) == null) return
+        val revision = snapshot.revision
         if (!valid(session, revision)) { cancel(session); return }
         if (!session.state.beginSend(text, imageIndex)) return
         val result = session.state.snapshot()
