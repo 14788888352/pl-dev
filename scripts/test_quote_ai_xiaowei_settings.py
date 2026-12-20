@@ -370,6 +370,19 @@ object QuoteAiFiles {
 }
 '''
     sources["Main.kt"] = MAIN
+    # main and release/6.1.9 intentionally have different surrounding feature
+    # histories.  The main baseline's backup helper still imports the removed
+    # GroupAutoMuteSettings type although that source is absent there; provide
+    # only a compile-time compatibility shim for this isolated settings harness.
+    backup_source = SOURCE / "ui/miuix/HchatConfigBackup.kt"
+    group_settings = SOURCE / "hooks/items/groupautomute/GroupAutoMuteSettings.kt"
+    if "GroupAutoMuteSettings" in backup_source.read_text(encoding="utf-8") and not group_settings.is_file():
+        sources["GroupAutoMuteSettings.kt"] = '''package t.mma.hooks.items.groupautomute
+object GroupAutoMuteSettings {
+    const val PREFS_NAME = "Hchat_group_auto_mute_config"
+    fun isRuntimeStateKey(key: String): Boolean = false
+}
+'''
     production = [SOURCE / path for path in (
         "hooks/items/quoteai/QuoteAiModels.kt", "hooks/items/quoteai/QuoteAiSettingsProvider.kt",
         "preferences/HchatStorage.kt", "preferences/ConversationGroupingExclusion.kt",
