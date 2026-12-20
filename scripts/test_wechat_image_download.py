@@ -81,11 +81,16 @@ class Network {val requests=mutableListOf<Any>();var accepted=true;var error:Thr
 }
 class Database {
  val images=mutableMapOf<String,LongArray>();val parents=mutableMapOf<String,LongArray>()
+ val parentIdentities=mutableMapOf<String,LongArray>()
  val queries=mutableListOf<Pair<String,List<String>>>();var closed=0;var error:Throwable?=null
  fun rawQuery(sql:String,args:Array<String>):Cursor? {error?.let{throw it};queries+=sql to args.toList()
   val row=when(sql){
    "SELECT id, reserved1, offset, totalLen FROM ImgInfo2 WHERE msgSvrId=?"->images[args.single()]
    "SELECT offset, totalLen FROM ImgInfo2 WHERE id=?"->parents[args.single()]
+   "SELECT id, msgSvrId, offset, totalLen FROM ImgInfo2 WHERE id=?"->parents[args.single()]?.let { progress ->
+    val identity=parentIdentities[args.single()] ?: longArrayOf(args.single().toLong(),0L)
+    longArrayOf(identity[0],identity[1],progress[0],progress[1])
+   }
    else->error("unexpected SQL: $sql")}
   return Cursor(row){closed++}
  }

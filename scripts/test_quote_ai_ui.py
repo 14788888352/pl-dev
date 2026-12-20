@@ -333,7 +333,7 @@ def static_wiring_checks() -> None:
     assert "长按" not in ui and "消息菜单" not in ui
     assert "padding.calculateBottomPadding() + 12.dp" in ui
     assert "nestedScroll(scrollBehavior.nestedScrollConnection)" in ui
-    for message in ("读取方案失败", "切换方案失败", "删除方案失败", "保存设置失败"):
+    for message in ("读取方案失败", "切换方案失败", "删除方案失败", "保存设置失败", "保存小微接管开关失败", "恢复模型设置失败"):
         calls = re.findall(r'HLog\.e\(([^\n]*' + re.escape(message) + r'[^\n]*)\)', ui)
         assert calls == ['"[Hchat:QuoteAi] ' + message + '"'], (message, calls)
 
@@ -397,6 +397,7 @@ fun main(args:Array<String>)=runBlocking {
  check(provider.featureId()=="quote_ai" && provider.category()==FeatureSettingsProvider.CATEGORY_ENHANCE)
  check(provider.isNewFeature() && "#豆包" in provider.subtitle())
  check(!QuoteAiSettings.isEnabled(context) && QuoteAiSettings.keyword(context)=="#豆包" && QuoteAiSettings.imageKeyword(context)=="#豆饱")
+ check(!QuoteAiSettings.isXiaoweiTakeover(context) && !prefs.contains(QuoteAiSettings.KEY_XIAOWEI_TAKEOVER))
  check(!FeatureToggleRegistry.isEnabled(context,QuoteAiFeature.ID))
  check(t.mma.hooks.core.FeatureRegistry.createDefaultManager().features.count{it is QuoteAiFeature}==1)
  UIRegistry.get().registerProvider(provider){FeatureToggleRegistry.isEnabled(context,provider.featureId())}
@@ -407,6 +408,7 @@ fun main(args:Array<String>)=runBlocking {
  fun action(title:String){Ui.actions.getValue(title)()}
  fun calls(operation:String,image:Boolean)=QuoteAiClient.calls.count{it.operation==operation && it.image==image}
  render();check(Ui.inputs.isEmpty() && Ui.choices.isEmpty() && Ui.primary==null)
+ check(Ui.switches.keys.toList()==listOf("引用问 AI","小微接管") && !Ui.switchEnabled.getValue("小微接管"))
  io.fastkv.FastKV.failName=QuoteAiSettings.PREFS_NAME;io.fastkv.FastKV.failOnce=true
  Ui.switches.getValue("引用问 AI")(true);check(!QuoteAiSettings.isEnabled(context))
  render();check(Ui.inputs.isEmpty())
@@ -414,6 +416,7 @@ fun main(args:Array<String>)=runBlocking {
  check(QuoteAiSettings.isEnabled(context) && FeatureToggleRegistry.isEnabled(context,QuoteAiFeature.ID))
  check(refreshedFeatureGroup(enabledGroup).providers.single()===provider && enabledFeatureProviders(listOf(provider,provider)).size==1)
  render();check(Ui.masked==mapOf("聊天 API 密钥" to true,"图片 API 密钥" to true))
+ check(Ui.switches.keys.take(2)==listOf("引用问 AI","小微接管") && !Ui.checked.getValue("小微接管"))
  check(Ui.values.getValue("聊天触发关键词")=="#豆包" && Ui.values.getValue("图片触发关键词")=="#豆饱")
  check("触发关键词" !in Ui.inputs && "触发方式" !in Ui.titles)
  check(Ui.cards.single{"聊天触发关键词" in it}.first()=="聊天触发关键词")
@@ -613,6 +616,7 @@ fun main(args:Array<String>)=runBlocking {
   check(QuoteAiSettings.load(restored)==config && !QuoteAiSettings.isEnabled(restored) && QuoteAiSettings.keyword(restored)=="#测试" && QuoteAiSettings.imageKeyword(restored)=="#画图")
  }
  Memory.reset()
+ check(!prefs.contains(QuoteAiSettings.KEY_XIAOWEI_TAKEOVER))
  // Official legacy Images settings display Ark semantics without rewriting storage.
  val arkContext=Context(File(base,"ark-ui"),"com.quote.ark.ui")
  val arkLegacy=expected.copy(imageBaseUrl="https://ark.cn-beijing.volces.com/api/v3/images/generations",

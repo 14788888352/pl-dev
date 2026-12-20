@@ -68,6 +68,7 @@ object QuoteAiProtocols {
 object QuoteAiSettings {
     const val PREFS_NAME = "Hchat_quote_ai_config"
     const val KEY_ENABLE = "enabled"
+    const val KEY_XIAOWEI_TAKEOVER = "xiaowei_takeover"
     const val KEY_KEYWORD = "keyword"
     const val DEFAULT_KEYWORD = "#豆包"
     const val KEY_IMAGE_KEYWORD = "image_keyword"
@@ -135,6 +136,16 @@ object QuoteAiSettings {
 
     @JvmStatic
     fun isEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_ENABLE, false)
+
+    @JvmStatic
+    fun isXiaoweiTakeover(context: Context): Boolean = prefs(context).getBoolean(KEY_XIAOWEI_TAKEOVER, false)
+
+    /** A global routing switch: never normalize or rewrite model drafts/presets here. */
+    @JvmStatic
+    @Synchronized
+    fun setXiaoweiTakeover(context: Context, enabled: Boolean) {
+        transaction(context, linkedMapOf(KEY_XIAOWEI_TAKEOVER to enabled))
+    }
 
     @JvmStatic
     @Synchronized
@@ -304,7 +315,7 @@ object QuoteAiSettings {
         val p = prefs(context)
         fun readValue(key: String): Any? = if (!p.contains(key)) null else when (key) {
             KEY_TIMEOUT_SECONDS -> p.getInt(key, 120)
-            KEY_IMAGE_REMOVE_WATERMARK -> p.getBoolean(key, false)
+            KEY_IMAGE_REMOVE_WATERMARK, KEY_XIAOWEI_TAKEOVER -> p.getBoolean(key, false)
             else -> p.getString(key, null)
         }
         fun writeValues(values: Map<String, Any?>): Boolean {

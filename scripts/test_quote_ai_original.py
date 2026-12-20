@@ -113,6 +113,18 @@ fun main(args:Array<String>){
   expect(db.closed==db.queries.size && db.closed==2,"both metadata cursors close")
   expect(WeChatApis.queue.requests.isEmpty(),"cache read never submits network")
  }
+ test("parent availability state distinguishes missing rows from legacy DTO construction"){
+  db.images["987"]=longArrayOf(17,29,12,12);db.parents["29"]=longArrayOf(100,100)
+  val present=api.imageDownloadInfoForMessage(msg())!!
+  expect(present.originalRecordAvailable,"real parent cursor marks the original row available")
+  db.parents.clear()
+  val missing=api.imageDownloadInfoForMessage(msg())!!
+  expect(!missing.originalRecordAvailable && missing.completeLength(true)==0L,"missing parent is not an original completion")
+  val legacy=WeChatImageApi.ImageDownloadInfo(17,29,12,12,100,100)
+  expect(legacy.originalRecordAvailable && legacy.completeLength(true)==100L,"six-argument constructor keeps legacy positive-parent semantics")
+  val explicitMissing=WeChatImageApi.ImageDownloadInfo(17,29,12,12,100,100,false)
+  expect(!explicitMissing.originalRecordAvailable && explicitMissing.completeLength(true)==0L,"seven-argument constructor can represent a missing parent")
+ }
  test("normal or partial original metadata never certifies HD"){
   db.images["987"]=longArrayOf(17,0,12,12)
   expect(api.originalLengthForMessage(msg())==0L,"complete normal record excluded")
