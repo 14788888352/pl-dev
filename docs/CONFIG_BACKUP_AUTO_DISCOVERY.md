@@ -13,7 +13,7 @@ HchatStorage.backupPreferenceNames 组合当前包已打开的缓存实例及 Hc
 
 微信 DPI 的开关和输入值保存在 `Hchat_dpi_override_config`，定位缓存不参与备份。艾特高亮的昵称胶囊颜色（含透明度）随 `Hchat_mention_highlight_config` 备份。
 
-`Hchat_chat_input_menu_config` 保存输入栏总开关及卡片、语音两个子项；旧配置缺少子项时继承原总开关。`Hchat_message_menu_aggregate_config` 保存消息菜单合并开关。`Hchat_monet_engine` 保存主题模式、取色方式、种子颜色、调色板、颜色规格和微信着色开关，与 RRO 生成器设置分开存储。
+`Hchat_chat_input_menu_config` 保存输入栏总开关及卡片、语音两个子项；旧配置缺少子项时继承原总开关。`Hchat_message_menu_aggregate_config` 保存消息菜单合并开关。莫奈 1970 运行期使用新库 `Hchat_monet_engine_config`，保存主题模式、取色方式、种子、调色板、颜色规格、开启状态、三种气泡及圆角选项；旧 `Hchat_monet_engine`、`Hchat_monet_module_generator` 在导出和所有版本导入时均排除，不作为新引擎回退。微信资源绑定与运行表在缓存目录，不随配置备份。
 
 会话分析 AI 设置原先绕过统一存储，现切换到 HchatStorage，并在创建该配置库时一次性迁移旧 SharedPreferences 缺失键。导出也会检查这份旧库，不要求用户先打开 AI 设置页；已有 FastKV 值优先。迁移标记不参与备份。
 

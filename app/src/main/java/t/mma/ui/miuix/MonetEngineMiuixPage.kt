@@ -3,7 +3,6 @@ package t.mma.ui.miuix
 import android.content.Context
 import android.graphics.Color as AndroidColor
 import android.os.Build
-import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -39,7 +38,8 @@ import t.mma.hooks.items.monetengine.MonetEngineSettings
 import t.mma.hooks.items.monetengine.MonetPalette
 import t.mma.hooks.items.monetengine.MonetSpec
 import t.mma.hooks.items.monetengine.MonetThemeMode
-import t.mma.hooks.items.monetgenerator.MonetModuleGeneratorSettings
+import t.mma.hooks.items.monetengine.MonetRuntime
+import t.mma.hooks.items.monetengine.engine.MonetBubbleStyle
 import t.mma.ui.FeatureSettingsProvider
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
@@ -58,7 +58,8 @@ internal fun MonetEngineMiuixPage(
 ) {
     val prefs = remember(context) { MonetEngineSettings.preferences(context) }
     val options = MonetEngineSettings.observe(context)
-    val rroEnabled = MonetModuleGeneratorSettings.isEnabled(context)
+    val runtime = MonetRuntime.status
+    val runtimeSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
     val wallpaperSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val wallpaper = wallpaperSupported && options.dynamicWallpaper
     var showPicker by remember { mutableStateOf(false) }
@@ -71,9 +72,17 @@ internal fun MonetEngineMiuixPage(
                 bottom = padding.calculateBottomPadding() + 12.dp
             )
         ) {
-            item { SmallTitle(text = "模块界面") }
+            item { SmallTitle(text = "莫奈引擎") }
             item {
                 SettingsCard {
+                    SwitchRow(
+                        checked = options.enabled,
+                        title = "启用莫奈引擎",
+                        summary = if (runtimeSupported) "跟随下方主题色，运行时替换微信界面和聊天资源" else "需要 Android 11 或更高版本",
+                        enabled = runtimeSupported && !runtime.resolving,
+                        onCheckedChange = { MonetRuntime.requestEnabled(context, it) }
+                    )
+                    InsetDivider()
                     PopupChoiceRow(
                         title = "主题模式",
                         summary = "仅影响 Hchat 设置界面",
@@ -89,7 +98,11 @@ internal fun MonetEngineMiuixPage(
                     SwitchRow(
                         checked = wallpaper,
                         title = "动态壁纸取色",
-                        summary = if (wallpaperSupported) "使用系统壁纸的强调色作为种子" else "需要 Android 12 或更高版本，当前使用种子颜色",
+                        summary = when {
+                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> "微信直接引用系统日夜配色，随壁纸更新"
+                            wallpaperSupported -> "使用系统壁纸的强调色生成日夜调色板"
+                            else -> "需要 Android 12 或更高版本，当前使用种子颜色"
+                        },
                         enabled = wallpaperSupported,
                         onCheckedChange = { prefs.edit().putBoolean(MonetEngineSettings.KEY_DYNAMIC_WALLPAPER, it).apply() }
                     )
@@ -113,7 +126,7 @@ internal fun MonetEngineMiuixPage(
                         summary = "",
                         options = MonetPalette.entries.map { PopupChoice(it.label, it.name) },
                         currentValue = options.palette.name,
-                        onValueChanged = { MonetEngineSettings.setPalette(prefs, MonetPalette.valueOf(it)) }
+                        onValueChanged = { prefs.edit().putString(MonetEngineSettings.KEY_PALETTE_STYLE, it).apply() }
                     )
                     InsetDivider()
                     val spec2025 = options.palette.supports2025
@@ -122,28 +135,60 @@ internal fun MonetEngineMiuixPage(
                         summary = if (spec2025) "" else "当前调色板样式仅支持 Material 3 (2021)",
                         options = MonetSpec.entries.filter { spec2025 || it == MonetSpec.SPEC_2021 }
                             .map { PopupChoice(it.label, it.name) },
-                        currentValue = options.spec.name,
+                        currentValue = options.effectiveColorSpec.name,
                         enabled = spec2025,
                         onValueChanged = { prefs.edit().putString(MonetEngineSettings.KEY_COLOR_SPEC, it).apply() }
                     )
                 }
             }
-            item { SmallTitle(text = "微信原生控件", modifier = Modifier.padding(top = 10.dp)) }
+            item { SmallTitle(text = "气泡与圆角", modifier = Modifier.padding(top = 10.dp)) }
             item {
                 SettingsCard {
+                    PopupChoiceRow(
+                        title = "聊天气泡",
+                        summary = "与参考包一致的三种气泡样式",
+                        options = listOf(
+                            PopupChoice("现代圆角气泡", MonetBubbleStyle.MODERN.name),
+                            PopupChoice("经典微信气泡", MonetBubbleStyle.CLASSIC.name),
+                            PopupChoice("Pro 圆角气泡", MonetBubbleStyle.PRO.name)
+                        ),
+                        currentValue = options.bubbleStyle.name,
+                        onValueChanged = { prefs.edit().putString(MonetEngineSettings.KEY_BUBBLE_STYLE, it).apply() }
+                    )
+                    InsetDivider()
                     SwitchRow(
-                        checked = options.applyToWechat,
-                        title = "同时对微信生效",
-                        summary = if (rroEnabled) {
-                            "当前由 RRO 模块着色。此开关的选择会保留，关闭 RRO 并重启微信后生效。"
-                        } else "替换微信的品牌绿，使用微信自身的深浅模式。调整配色后需重启微信。",
-                        onCheckedChange = {
-                            prefs.edit().putBoolean(MonetEngineSettings.KEY_APPLY_TO_WECHAT, it).apply()
-                            val message = if (rroEnabled) "已保存，当前由 RRO 模块着色" else "重启微信后生效"
-                            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-                        }
+                        checked = options.multiSceneCorners,
+                        title = "输入栏、引用与支付键盘圆角",
+                        summary = "跟随同一套微信资源绑定和日夜主题",
+                        onCheckedChange = { prefs.edit().putBoolean(MonetEngineSettings.KEY_MULTI_SCENE_CORNERS, it).apply() }
                     )
                 }
+            }
+            item { SmallTitle(text = "资源绑定", modifier = Modifier.padding(top = 10.dp)) }
+            item {
+                SettingsCard {
+                    val state = when {
+                        runtime.resolving -> runtime.progress?.let {
+                            "正在分析：${it.detail}" + if (it.completed != null) "（${it.completed}/${it.total}）" else ""
+                        } ?: "正在分析…"
+                        runtime.failure != null -> runtime.failure
+                        runtime.total > 0 -> "当前微信版本已解析 ${runtime.resolved}/${runtime.total} 个角色"
+                        else -> "尚未分析，首次开启时会先解析当前微信资源"
+                    }
+                    Text(state, modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 13.sp)
+                    if (options.enabled && !runtime.resolving && runtimeSupported) {
+                        InsetDivider()
+                        ActionRow(title = "重新分析微信资源", summary = "重新匹配当前微信版本，并重建日夜资源表") {
+                            MonetRuntime.reanalyze(context)
+                        }
+                    }
+                }
+            }
+            item {
+                Text("主题配色独立于微信开关；已打开的微信页面可能仍持有旧样式，重启微信以使其生效。",
+                    modifier = Modifier.padding(horizontal = 28.dp, vertical = 12.dp),
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 12.sp)
             }
         }
     }

@@ -1287,7 +1287,6 @@ internal fun practicalFeatureGroups(
             title = "美化",
             providers = practicalProviders.filterByIds(
                 MonetEngineFeature.ID,
-                t.mma.hooks.items.monetgenerator.MonetModuleGeneratorFeature.ID,
                 t.mma.hooks.items.backgroundbeauty.MeEntryVisibilityFeature.ID,
                 MessageBubbleFeature.ID,
                 t.mma.hooks.items.encryptedbadge.EncryptedMessageBadgeFeature.ID,
@@ -2009,7 +2008,11 @@ internal fun featureSubSearchTerms(featureId: String): List<String> {
         GroupAutoMuteFeature.ID -> listOf("加入群聊自动免打扰", "群聊自动免打扰", "入群免打扰", "群聊勿扰", "新群免打扰", "自动设置免打扰", "自动勿扰")
         DpiOverrideFeature.ID -> listOf("微信 DPI 修改", "DPI", "显示密度", "屏幕密度", "densityDpi", "缩放", "字体大小")
         GlobalPriorityPinSettings.ID -> listOf("全局会话置顶", "超级对话置顶", "全局优先级", "超级置顶", "优先级置顶", "会话优先级", "置顶排序", "跨分组置顶", "会话顺序")
-        MonetEngineFeature.ID -> listOf("莫奈引擎", "动态取色", "壁纸取色", "主题颜色", "调色板", "种子颜色", "微信绿", "Monet")
+        MonetEngineFeature.ID -> listOf(
+            "莫奈引擎", "动态取色", "壁纸取色", "主题颜色", "调色板", "种子颜色", "微信绿", "Monet",
+            "资源绑定", "重新分析微信资源", "气泡样式", "现代圆角气泡", "经典微信气泡", "Pro 圆角气泡",
+            "输入栏、引用与支付键盘圆角"
+        )
         MessageMenuAggregateSettings.ID -> listOf("消息长按菜单聚合", "消息长按菜单项合并展示", "长按菜单合并", "菜单项合并", "操作收纳", "长按消息", "Hchat操作", "菜单对话框", "消息菜单整理")
         ChatInputMenuSettings.ID -> listOf("输入栏长按菜单", "聊天输入栏菜单", "加号菜单", "发送按钮菜单", "发送卡片消息", "卡片消息", "AppMsg XML", "长按发送按钮", "长按加号", "语音时长", "发送语音文件")
         SendCardVoiceSettings.ID -> listOf("发送联系人名片", "发送卡片消息", "发送卡片", "名片消息", "本地音频", "发送名片", "发送本地语音", "语音文件", "聊天工具栏", "工具栏发送")

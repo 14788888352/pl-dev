@@ -6,6 +6,6 @@ import t.mma.ui.SimpleFeatureSettingsProvider
 class MonetEngineSettingsProvider : SimpleFeatureSettingsProvider(
     MonetEngineFeature.ID,
     "莫奈引擎",
-    "从壁纸或种子颜色生成调色板，可同时为微信原生控件着色",
+    "跟随主题色实时调整微信界面、聊天气泡和圆角，需要 Android 11 或更高版本",
     FeatureSettingsProvider.CATEGORY_PRACTICAL
 )

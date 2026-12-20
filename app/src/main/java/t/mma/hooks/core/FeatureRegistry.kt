@@ -19,7 +19,6 @@ import t.mma.hooks.items.conversationlistbeauty.ConversationListBeautyFeature
 import t.mma.hooks.items.conversationgroup.ConversationGroupFeature
 import t.mma.hooks.items.conversationanalysis.ConversationAnalysisFeature
 import t.mma.hooks.items.homesidepanel.HomeSidePanelFeature
-import t.mma.hooks.items.monetgenerator.MonetModuleGeneratorFeature
 import t.mma.hooks.items.securemessage.AntiSecureMessageFeature
 import t.mma.hooks.items.securemessage.SendSecureMessageFeature
 import t.mma.hooks.items.transparentavatar.UploadTransparentAvatarFeature
@@ -129,7 +128,6 @@ object FeatureRegistry {
             .register(t.mma.hooks.items.homeextension.HomeExtensionFeature())
             .register(t.mma.hooks.items.stepmultiplier.StepMultiplierFeature())
             .register(AutoCacheFeature())
-            .register(MonetModuleGeneratorFeature())
             .register(t.mma.hooks.items.monetengine.MonetEngineFeature())
             .register(AntiSecureMessageFeature())
             .register(SendSecureMessageFeature())

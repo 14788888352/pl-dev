@@ -33,6 +33,7 @@ import android.widget.TextView
 import android.widget.Toast
 import t.mma.hooks.api.core.WeChatApis
 import t.mma.hooks.api.ui.HchatAgentIconDrawable
+import t.mma.hooks.items.monetengine.MonetSurfaces
 import t.mma.preferences.HchatStorage
 import t.mma.ui.SettingsUI
 import t.mma.ui.miuix.MiuixSettingsPage
@@ -429,7 +430,7 @@ internal class FloatingShortcutInstallation : AutoCloseable {
 
     private fun createBubble(activity: Activity, decor: ViewGroup): View {
         val bubbleSize = bubbleSizeDp()
-        val bubbleColors = bubbleColors()
+        val bubbleColors = bubbleColors(activity)
         val bubbleTone = representativeColor(bubbleColors)
         val bubble = FrameLayout(activity).apply {
             tag = BUBBLE_TAG
@@ -455,7 +456,7 @@ internal class FloatingShortcutInstallation : AutoCloseable {
             clearColorFilter()
             val padding = dp(activity, (bubbleSize * 0.16f).toInt().coerceAtLeast(5))
             setPadding(padding, padding, padding, padding)
-            bindBubbleIcon(this, contrastColor(bubbleTone))
+            bindBubbleIcon(this, bubbleIconTint(activity, bubbleTone))
         }
         bubble.addView(
             icon,
@@ -590,7 +591,7 @@ internal class FloatingShortcutInstallation : AutoCloseable {
         val actionSize = actionSizeDp()
         val actionColors = actionColors(activity)
         val labelColors = labelColors(activity)
-        val iconColor = contrastColor(representativeColor(actionColors))
+        val iconColor = actionIconTint(activity, representativeColor(actionColors))
         return LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutDirection = View.LAYOUT_DIRECTION_LTR
@@ -1219,21 +1220,19 @@ internal class FloatingShortcutInstallation : AutoCloseable {
         }
     }
 
-    private fun bubbleColors(): IntArray = parseColorSpec(
-        prefs?.getString(
-            FloatingShortcutSettings.KEY_BUBBLE_COLOR,
-            FloatingShortcutSettings.DEFAULT_BUBBLE_COLOR
-        ),
-        Color.WHITE
-    )
+    private fun bubbleColors(context: Context): IntArray {
+        val custom = prefs?.getString(FloatingShortcutSettings.KEY_BUBBLE_COLOR, null)
+            ?.trim()?.takeIf { it.isNotEmpty() }
+        val monet = MonetSurfaces.current(isDark(context))
+        return parseColorSpec(custom, monet?.surfaceHigh ?: Color.WHITE)
+    }
 
     private fun actionColors(context: Context): IntArray {
-        val fallback = if (isDark(context)) 0xf2383b40.toInt() else 0xf5ffffff.toInt()
+        val fallback = MonetSurfaces.current(isDark(context))?.surfaceHigh
+            ?: if (isDark(context)) 0xf2383b40.toInt() else 0xf5ffffff.toInt()
         return parseColorSpec(
-            prefs?.getString(
-                FloatingShortcutSettings.KEY_ACTION_COLOR,
-                FloatingShortcutSettings.DEFAULT_ACTION_COLOR
-            ),
+            prefs?.getString(FloatingShortcutSettings.KEY_ACTION_COLOR, null)
+                ?.trim()?.takeIf { it.isNotEmpty() },
             fallback
         )
     }
@@ -1247,23 +1246,20 @@ internal class FloatingShortcutInstallation : AutoCloseable {
     ) ?: FloatingShortcutSettings.DEFAULT_LABEL_TEXT_SIZE
 
     private fun labelColors(context: Context): IntArray {
-        val fallback = if (isDark(context)) Color.WHITE else 0xff202124.toInt()
+        val fallback = MonetSurfaces.current(isDark(context))?.primary
+            ?: if (isDark(context)) Color.WHITE else 0xff202124.toInt()
         return parseColorSpec(
-            prefs?.getString(
-                FloatingShortcutSettings.KEY_LABEL_COLOR,
-                FloatingShortcutSettings.DEFAULT_LABEL_COLOR
-            ),
+            prefs?.getString(FloatingShortcutSettings.KEY_LABEL_COLOR, null)
+                ?.trim()?.takeIf { it.isNotEmpty() },
             fallback
         )
     }
 
     /** 仅文字标签底色，创建菜单时解析；不改文字颜色、图标圆底或绘制热路径。 */
     private fun labelBackgroundColors(context: Context): IntArray {
-        val fallback = if (isDark(context)) 0xf2383b40.toInt() else 0xf5ffffff.toInt()
-        val value = prefs?.getString(
-            FloatingShortcutSettings.KEY_LABEL_BACKGROUND_COLOR,
-            FloatingShortcutSettings.DEFAULT_LABEL_BACKGROUND_COLOR
-        ).orEmpty()
+        val fallback = MonetSurfaces.current(isDark(context))?.surfaceHigh
+            ?: if (isDark(context)) 0xf2383b40.toInt() else 0xf5ffffff.toInt()
+        val value = prefs?.getString(FloatingShortcutSettings.KEY_LABEL_BACKGROUND_COLOR, null).orEmpty()
         if (value.isBlank()) return intArrayOf(fallback)
         return value.split(',').take(3).map { parseColor(it, fallback) }.toIntArray()
     }
@@ -1304,6 +1300,18 @@ internal class FloatingShortcutInstallation : AutoCloseable {
             runCatching { Color.parseColor(raw) }.getOrNull()
         } ?: fallback
     }
+
+    private fun bubbleIconTint(context: Context, background: Int): Int =
+        if (prefs?.getString(FloatingShortcutSettings.KEY_BUBBLE_COLOR, null)
+                ?.trim().isNullOrEmpty()
+        ) MonetSurfaces.current(isDark(context))?.primary ?: contrastColor(background)
+        else contrastColor(background)
+
+    private fun actionIconTint(context: Context, background: Int): Int =
+        if (prefs?.getString(FloatingShortcutSettings.KEY_ACTION_COLOR, null)
+                ?.trim().isNullOrEmpty()
+        ) MonetSurfaces.current(isDark(context))?.primary ?: contrastColor(background)
+        else contrastColor(background)
 
     private fun contrastColor(background: Int): Int =
         if (isLightColor(background)) 0xff202124.toInt() else Color.WHITE

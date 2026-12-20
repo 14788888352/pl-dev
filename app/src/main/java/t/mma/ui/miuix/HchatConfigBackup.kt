@@ -34,6 +34,7 @@ internal object HchatConfigBackup {
     // Exclude retired settings on both export and restore; never reuse them for another feature.
     private fun retiredStore(name: String): Boolean =
         name == "Hchat_ask_xiaowei_config" ||
+            name == "Hchat_monet_engine" || name == "Hchat_monet_module_generator" ||
             name.startsWith("Hchat_floating_chat_footer") ||
             name.startsWith("Hchat_feature_floating_chat_footer")
     private fun retiredKey(name: String, key: String): Boolean =

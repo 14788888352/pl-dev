@@ -1,6 +1,6 @@
 """Execute production PageScaffold body with a measured-slot layout model; no device/Gradle."""
 from pathlib import Path
-import subprocess,tempfile
+import os,subprocess,tempfile
 repo=Path(__file__).resolve().parents[1]
 s=(repo/'app/src/main/java/t/mma/ui/miuix/MiuixSettingsPagePart20.kt').read_text()
 a=s.index('public fun PageScaffold(');b=s.index('@Composable\npublic fun SettingsCard',a)
@@ -19,7 +19,7 @@ assert body.count('.layerBackdrop(backdrop)') == 1
 surface_at = body.index('.background(MiuixTheme.colorScheme.background)', capture_at)
 assert capture_at < surface_at < body.index('content(', capture_at)
 
-lib=Path('/tmp/pl-kotlin-libs');std=next(lib.glob('kotlin-stdlib-[0-9]*.jar'))
+lib=Path(os.environ.get('KOTLIN_LIB_DIR','/tmp/pl-kotlin-libs'));std=next(lib.glob('kotlin-stdlib-[0-9]*.jar'))
 code='''package check
 class Dp(val value:Float){operator fun compareTo(other:Dp)=value.compareTo(other.value);operator fun plus(other:Dp)=Dp(value+other.value)}
 val Int.dp get()=Dp(toFloat())
@@ -71,10 +71,11 @@ fun Scaffold(topBar:()->Unit,bottomBar:()->Unit,contentWindowInsets:Int,content:
 '''
 with tempfile.TemporaryDirectory() as td:
  p=Path(td);(p/'Check.kt').write_text(code);(p/'Scaffold.kt').write_text(scaffold)
- subprocess.run(['java','-Xmx256m','-cp',':'.join(map(str,lib.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-classpath',str(std),'-d',str(p/'test.jar'),str(p/'Check.kt'),str(p/'Scaffold.kt')],check=True,timeout=60)
- subprocess.run(['java','-cp',f'{p}/test.jar:{std}','check.CheckKt'],check=True,timeout=15)
+ classes=p/'classes';classes.mkdir()
+ subprocess.run(['java','-Xmx256m','-cp',str(lib/'*'),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-classpath',str(std),'-d',str(classes),str(p/'Check.kt'),str(p/'Scaffold.kt')],check=True,timeout=60)
+ subprocess.run(['java','-cp',os.pathsep.join(map(str,[classes,std])),'check.CheckKt'],check=True,timeout=15)
 # Verify every lazy-list page in the new-feature UI family consumes measured bottom padding.
-family=['DynamicBadge','MessageMenuExtension','HomeExtension','HomeSidePanel','HomeTextColor','CustomBottomBar','ChatToolbar','MentionExtension','AutoCache','StepMultiplier','MonetModuleGenerator','ConversationAnalysis']
+family=['DynamicBadge','MessageMenuExtension','HomeExtension','HomeSidePanel','HomeTextColor','CustomBottomBar','ChatToolbar','MentionExtension','AutoCache','StepMultiplier','MonetEngine','ConversationAnalysis']
 for name in family:
  path=repo/'app/src/main/java/t/mma/ui/miuix'/f'{name}MiuixPage.kt'
  text=path.read_text()

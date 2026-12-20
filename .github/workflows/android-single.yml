@@ -125,6 +125,20 @@ jobs:
           python3 scripts/test_unified_release.py
           python3 scripts/tests/config_backup/archive.py
 
+      - name: 回归1970莫奈资源表引擎
+        env:
+          KOTLIN_LIB_DIR: /tmp/hchat-voice-regression
+          JSON_JAR: /tmp/hchat-voice-json.jar
+          MONET_TEST_DEPS: /tmp/hchat-monet-regression
+          MONET_ASSETS_DEPS: /tmp/hchat-monet-regression
+          ARSCLIB_JAR: /tmp/hchat-monet-regression/ARSCLib-1.4.0.jar
+          COROUTINES_JAR: /tmp/hchat-voice-regression/kotlinx-coroutines-core-jvm-1.8.0.jar
+        run: |
+          set -euo pipefail
+          export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar"
+          python3 scripts/prepare_monet_regression_deps.py --output "$MONET_TEST_DEPS"
+          python3 scripts/test_monet_engine.py
+
       - name: 回归微信双版本 ABI 与生命周期
         env:
           JSON_JAR: /tmp/hchat-voice-json.jar

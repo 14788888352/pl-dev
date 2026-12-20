@@ -1,5 +1,6 @@
 """Source-boundary checks for the next internal DexKit migration batch."""
 from pathlib import Path
+import os
 import re
 import subprocess
 import tempfile
@@ -8,7 +9,7 @@ root = Path(__file__).resolve().parents[1]
 base = root / 'app/src/main/java/t/mma/hooks/items'
 files = [
     'miniprogrambaselib/FakeMiniProgramBaseLibFeature.kt',
-    'hideavatar/HideChatAvatarFeature.kt',
+    'hideavatar/ChatAvatarBinding.kt',
     'customfriendavatar/CustomFriendAvatarFeature.kt',
     'groupleave/GroupLeaveMonitorHighlighter.kt',
     'autocache/NativeMediaCache.kt',
@@ -59,7 +60,7 @@ scopes = []
 for relative in files:
     source = (base / relative).read_text()
     assert 'context.dexKitBridge()' not in source, relative
-    matches = list(re.finditer(r'context\.dexKitManager\(\)\.withCurrentBridge \{ bridge ->', source))
+    matches = list(re.finditer(r'context(?:!!)?\.dexKitManager\(\)\.withCurrentBridge \{ bridge ->', source))
     assert matches, relative
     for match in matches:
         opening = source.index('{', match.start())
@@ -76,10 +77,10 @@ print(f'PASS internal DexKit source boundaries: {total} manager-protected query 
 
 # Compile the unchanged query expressions with the real Java manager and DexKit ABI.
 # Android context, cache and predicate implementations remain Actions/device coverage.
-libs = Path('/tmp/pl-kotlin-libs')
+libs = Path(os.environ.get('KOTLIN_LIB_DIR', '/tmp/pl-kotlin-libs'))
 std = next(libs.glob('kotlin-stdlib-[0-9]*.jar'))
-dex = Path('/tmp/pl-dexkit.jar')
-compiler = ['java', '-Xmx256m', '-cp', ':'.join(map(str, libs.glob('*.jar'))),
+dex = Path(os.environ.get('DEXKIT_JAR', '/tmp/pl-dexkit.jar'))
+compiler = ['java', '-Xmx256m', '-cp', os.pathsep.join(map(str, libs.glob('*.jar'))),
             'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-nowarn', '-no-stdlib', '-no-reflect']
 with tempfile.TemporaryDirectory() as td:
     p = Path(td)
@@ -201,7 +202,8 @@ fun isRecorderDurationMethod(m: Method) = true
     body = '\n'.join(f'fun query{i}(): {t} {{ val strings = {"listOf" if i == 54 or i >= 64 else "arrayOf"}("anchor"); val matcher = {"MethodMatcher" if i == 11 else "ClassMatcher"}(); return {s} }}'
                      for i, (s, t) in enumerate(zip(scopes, types)))
     (p / 'Scopes.kt').write_text(prelude + '\n' + body)
-    subprocess.run(compiler + ['-classpath', f'{classes}:{std}:{dex}', '-d', str(p / 'scopes.jar'),
+    dest = p / 'scopes'; dest.mkdir()
+    subprocess.run(compiler + ['-classpath', os.pathsep.join(map(str, [classes, std, dex])), '-d', str(dest),
                               str(p / 'Scopes.kt')], check=True, timeout=60)
 print('PASS extracted production query scopes: real manager/DexKit ABI and detached return types')
 anti = (base / 'antirecall/AntiRecallFeature.kt').read_text()
@@ -219,12 +221,14 @@ assert 'bridge.getMethodData(viewType)?.usingFields' in fresh
 assert 'bindData.usingFields' in fresh
 assert 'typeFieldData.getFieldInstance(loader)' in fresh
 print('PASS forwarded record field-data consumption: private fresh resolver owned by manager scope')
-monet = (base / 'monetgenerator/MonetModuleGeneratorRuntime.kt').read_text()
+monet = (base / 'monetengine/MonetRuntime.kt').read_text()
 assert 'context.dexKitBridge()' not in monet
-assert 'val manager: DexKitBridgeManager' in monet
-assert 'current.owner.get() === context' in monet
-assert 'val owner: WeakReference<FeatureContext>' in monet
-assert 'return manager.withCurrentBridge { bridge ->\n            MonetDexEvidenceCollector.collect(bridge, candidates)' in monet
+assert monet.count('MonetDexEvidenceCollector.collect(') == 1
+assert re.search(r'context\.dexKitManager\(\)\.withCurrentBridge\s*\{\s*bridge\s*->\s*'
+                 r'MonetDexEvidenceCollector\.collect\(bridge, candidates\)\s*\}', monet)
+feature = (base / 'monetengine/MonetEngineFeature.kt').read_text()
+assert feature.index('val runtime = MonetRuntime(app, context)') < feature.index('trackResource { runtime.close() }') < feature.index('runtime.start()')
+print('PASS Monet runtime owns its collector and consumes evidence in the manager scope')
 for relative, helpers in {
     'callmedialimit/CallRingtoneBlockFeature.kt': ['locateMultiTalkFresh', 'locateCoreFresh'],
     'callmedialimit/CallMediaLimitFeature.kt': ['locateDeviceOccupyFresh'],

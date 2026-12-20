@@ -34,7 +34,7 @@
 | test_auto_reply_lifecycle | 0 | 0 |
 | test_preference_runtime_owner | 0 | 0 |
 | test_auto_forward_lifecycle | 0 | 0 |
-| test_monet_export_lifecycle | 0 | 0 |
+| test_monet_export_lifecycle（历史，现已删除） | 0 | 0；现行资源表运行期改用 test_monet_engine |
 | test_runtime_install_ownership | 0 | 0 |
 | test_moments_textvoice_hotstop | 0 | 0 |
 | test_payment_resource_scope | 0 | 0 |

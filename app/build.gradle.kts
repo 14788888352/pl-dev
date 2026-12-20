@@ -110,7 +110,6 @@ android {
             excludes += "kotlin/**"
             excludes += "kotlin-tooling-metadata.json"
             excludes += "frameworks/android/*.apk"
-            excludes += "org/bouncycastle/pqc/crypto/picnic/**"
             excludes += "android/attrs.xml"
             excludes += "android/attrs_manifest.xml"
             excludes += "android/res-map.txt"
@@ -145,9 +144,6 @@ dependencies {
     implementation("org.luckypray:dexkit:2.0.1")
     add(arsclibSource.name, "io.github.reandroid:ARSCLib:1.4.0")
     implementation(files(prepareAndroidArsclib))
-    implementation("com.android.tools.build:apksig:9.3.2")
-    implementation("org.bouncycastle:bcprov-jdk18on:1.79")
-    implementation("org.bouncycastle:bcpkix-jdk18on:1.79")
     implementation("io.github.skylot:jadx-dex-input:1.5.5") {
         exclude(group = "com.google.guava", module = "guava")
     }

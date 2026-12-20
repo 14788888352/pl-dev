@@ -241,7 +241,6 @@ import t.mma.hooks.items.messagemenuaggregate.MessageMenuAggregateSettings
 import t.mma.hooks.items.chatinputmenu.ChatInputMenuSettings
 import t.mma.hooks.items.sendcardvoice.SendCardVoiceSettings
 import t.mma.hooks.items.homesidepanel.HomeSidePanelFeature
-import t.mma.hooks.items.monetgenerator.MonetModuleGeneratorFeature
 import t.mma.hooks.items.monetengine.MonetEngineFeature
 import t.mma.hooks.items.transparentavatar.UploadTransparentAvatarFeature
 import t.mma.hooks.items.conversationgroup.ConversationGroup
@@ -1207,7 +1206,6 @@ internal fun FeatureSettingsPage(
         t.mma.hooks.items.autocache.AutoCacheFeature.ID -> AutoCacheMiuixPage(context, provider, onBack)
         t.mma.hooks.items.homeextension.HomeExtensionFeature.ID -> HomeExtensionMiuixPage(context, provider, onBack)
         HomeSidePanelFeature.ID -> HomeSidePanelMiuixPage(context, provider, onBack)
-        MonetModuleGeneratorFeature.ID -> MonetModuleGeneratorMiuixPage(context, provider, onBack)
         MonetEngineFeature.ID -> MonetEngineMiuixPage(context, provider, onBack)
         UploadTransparentAvatarFeature.ID -> UploadTransparentAvatarMiuixPage(context, provider, onBack)
         InputHintFeature.ID -> InputHintMiuixPage(context, provider, onBack)

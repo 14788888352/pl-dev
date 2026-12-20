@@ -49,7 +49,7 @@
 | 7 | HomeExtensionFeature | 待第1项完整核准；保留历史成果 |
 | 8 | StepMultiplierFeature | 待第1项完整核准；保留历史成果 |
 | 9 | AutoCacheFeature | 本轮局部修复及专项通过；整体待核准 |
-| 10 | MonetModuleGeneratorFeature | 待第1项完整核准；保留历史成果 |
+| 10 | MonetEngineFeature | 旧独立导出实现已替换为 1970 资源表运行期，见莫奈专项文档；设备验收待进行 |
 | 11 | AntiSecureMessageFeature | 待第1项完整核准；保留历史成果 |
 | 12 | SendSecureMessageFeature | 待第1项完整核准；保留历史成果 |
 | 13 | UploadTransparentAvatarFeature | 待第1项完整核准；保留历史成果 |

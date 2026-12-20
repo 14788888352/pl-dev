@@ -620,12 +620,12 @@ fun main(args:Array<String>){
  Store.runtimePreferences(enhanceOut,autoMuteRuntime).edit().putString("account","local-account").commit()
  val dpiName="Hchat_dpi_override_config"
  Store.preferences(enhance,dpiName).edit().putBoolean("dpi_override_enable",true).putInt("dpi_override_value",333).commit()
- val monetName="Hchat_monet_engine"
- Store.preferences(enhance,monetName).edit().putString("theme_mode","DARK").putInt("seed_color",0xff336699.toInt())
-  .putString("palette_style","VIBRANT").putString("color_spec","SPEC_2025").putBoolean("dynamic_wallpaper",false)
-  .putBoolean("apply_to_wechat",true).commit()
- val rroName="Hchat_monet_module_generator"
- Store.preferences(enhance,rroName).edit().putBoolean("rro_active",false).putString("tab_style","SOLID").commit()
+  val monetName="Hchat_monet_engine_config"
+  Store.preferences(enhance,monetName).edit().putString("settings_theme_mode","DARK").putInt("settings_theme_seed_color",0xff336699.toInt())
+   .putString("settings_theme_palette_style","VIBRANT").putString("settings_theme_color_spec","SPEC_2025").putBoolean("settings_theme_dynamic_wallpaper",false)
+   .putString("monet_bubble_style","PRO").putBoolean("monet_multi_scene_corners",false).putBoolean("enabled",true).commit()
+  val retiredMonet=listOf("Hchat_monet_engine","Hchat_monet_module_generator")
+  retiredMonet.forEach { Store.preferences(enhance,it).edit().putBoolean("retired",true).commit() }
  val inputName="Hchat_chat_input_menu_config"
  Store.preferences(enhance,inputName).edit().putBoolean("enable",true).putBoolean("send_card_message",false)
   .putBoolean("send_voice_file",true).commit()
@@ -635,6 +635,7 @@ fun main(args:Array<String>){
  java.util.zip.ZipFile(enhanceZip).use { archive ->
   val prefs=JSONObject(archive.getInputStream(archive.getEntry("config.json")).bufferedReader().readText()).getJSONObject("prefs")
   check(!prefs.has(autoMuteRuntime))
+  check(retiredMonet.none { prefs.has(it) })
   val mute=prefs.getJSONObject(autoMuteName)
   check(mute.length()==1 && mute.has("enable"))
   check(prefs.getJSONObject(dpiName).getJSONObject("dpi_override_value").getInt("value")==333)
@@ -644,11 +645,11 @@ fun main(args:Array<String>){
  check(Store.preferences(enhanceOut,autoMuteName).all.keys==setOf("enable"))
  check(Store.preferences(enhanceOut,dpiName).getInt("dpi_override_value",0)==333)
  check(Store.preferences(enhanceOut,dpiName).getBoolean("dpi_override_enable",false))
- for (name in listOf(monetName,rroName,inputName)) {
+  for (name in listOf(monetName,inputName)) {
   val original=Store.preferences(enhance,name).all
   check(original.isNotEmpty() && Store.preferences(enhanceOut,name).all==original)
  }
- println("PASS separate Monet engine and RRO settings, independent card and voice menu switches round trip")
+  println("PASS runtime Monet palette, bubbles, corners, independent card and voice menu switches round trip")
  check(Store.preferences(enhanceOut,highlightName).getString("mention_highlight_capsule_color",null)=="#80112233")
  val oldMute=JSONObject().put("enable",JSONObject().put("type","boolean").put("value",false))
   .put("account",JSONObject().put("type","string").put("value","foreign-account"))
@@ -656,8 +657,12 @@ fun main(args:Array<String>){
  for (key in listOf("baseline_groups","processed_groups")) {
   oldMute.put(key,JSONObject().put("type","string").put("value","foreign-groups"))
  }
- val oldMuteFile=File(base,"old-mute.json").apply{writeText(JSONObject().put("format","HchatConfigBackup").put("version",1).put("prefs",JSONObject().put(autoMuteName,oldMute)).toString())}
- HchatConfigBackup.importFromUri(enhanceOut,Uri(oldMuteFile))
+  val oldStores=JSONObject().put(autoMuteName,oldMute)
+  retiredMonet.forEach { oldStores.put(it,oldMute) }
+  val oldMuteFile=File(base,"old-mute.json").apply{writeText(JSONObject().put("format","HchatConfigBackup").put("version",1).put("prefs",oldStores).toString())}
+  HchatConfigBackup.importFromUri(enhanceOut,Uri(oldMuteFile))
+  check(retiredMonet.all { Store.preferences(enhanceOut,it).all.isEmpty() })
+  check(Store.preferences(enhanceOut,monetName).all==Store.preferences(enhance,monetName).all)
  check(Store.preferences(enhanceOut,autoMuteName).all.keys==setOf("enable"))
  check(!Store.preferences(enhanceOut,autoMuteName).getBoolean("enable",true))
  check(Store.runtimePreferences(enhanceOut,autoMuteRuntime).getString("account",null)=="local-account")

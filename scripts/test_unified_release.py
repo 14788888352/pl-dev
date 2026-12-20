@@ -40,7 +40,7 @@ for suite in (
     "test_quote_ai_settings", "test_group_auto_mute", "test_dpi_override",
     "test_quote_ai_menu", "test_quote_ai_prompt", "test_chat_input_menu",
     "test_mention_highlight_capsule", "tests/config_backup/archive",
-    "check_wechat_8080_compatibility_matrix", "test_unified_release",
+    "check_wechat_8080_compatibility_matrix", "test_unified_release", "test_monet_engine",
 ):
     script = f"scripts/{suite}.py"
     assert (ROOT / script).is_file(), script
@@ -56,9 +56,10 @@ registry = read(SRC / "hooks/core/FeatureRegistry.kt")
 for feature in (
     "DpiOverride", "GroupAutoMute", "QuoteAi", "MentionHighlight", "GroupBar",
     "MessageMenuAggregate", "ChatInputMenu", "ConversationListBeauty", "GlobalPriorityPin",
-    "SendCardVoice", "HchatExtra", "FinderMediaDownload", "ScriptPlugin", "MonetEngine", "MonetModuleGenerator",
+    "SendCardVoice", "HchatExtra", "FinderMediaDownload", "ScriptPlugin", "MonetEngine",
 ):
     once(registry, rf"\.register\((?:\w+\.)*{feature}Feature\(\)\)")
+once(registry, r"\.register\((?:\w+\.)*Monet\w*Feature\(\)\)")
 
 extra = read(SRC / "hooks/items/hchatextra/HchatExtraFeature.kt")
 for provider in ("MessageDetails", "GroupMemberHistory", "RedPacketDetails", "SkipWebRisk"):
@@ -69,7 +70,7 @@ routes = read(SRC / "ui/miuix/MiuixSettingsPagePart03.kt")
 for feature, page, terms in (
     ("DpiOverrideFeature", "DpiOverride", ("微信 DPI 修改", "显示密度")),
     ("GroupAutoMuteFeature", "GroupAutoMute", ("入群免打扰",)),
-    ("MonetEngineFeature", "MonetEngine", ("莫奈引擎", "壁纸取色", "种子颜色")),
+    ("MonetEngineFeature", "MonetEngine", ("莫奈引擎", "壁纸取色", "种子颜色", "资源绑定", "重新分析微信资源", "现代圆角气泡", "经典微信气泡", "Pro 圆角气泡", "输入栏、引用与支付键盘圆角")),
     ("MessageMenuAggregateSettings", "MessageMenuAggregate", ("消息长按菜单项合并展示", "菜单对话框")),
     ("ChatInputMenuSettings", "ChatInputMenu", ("发送卡片消息", "发送语音文件", "加号菜单", "发送按钮菜单")),
     ("QuoteAiFeature", "QuoteAi", ("引用问 AI", "聊天触发关键词", "图片触发关键词", "长按问豆包", "问豆包")),
@@ -82,8 +83,21 @@ for feature, page, terms in (
 
 toggles = read(SRC / "ui/FeatureToggleRegistry.kt")
 assert "AskXiaowei" not in registry + routes + search + toggles
+once(toggles, r"MonetEngineFeature\.ID to Toggle\(MonetEngineSettings\.PREFS_NAME, MonetEngineSettings\.KEY_ENABLED\)")
 for name in ("GroupAutoMute", "DpiOverride"):
     once(toggles, rf"{name}Feature\.ID to Toggle\({name}Settings\.PREFS_NAME, {name}Settings\.KEY_ENABLE,")
 for name in ("QuoteAi", "DpiOverride", "MonetEngine"):
     once(toggles, rf"{name}Feature\.ID -> {name}Settings\.isEnabled\(context\)")
 print("PASS unified feature registration, settings pages, search and toggles")
+
+# The engine replaces the independent RRO tool rather than keeping a second entry.
+assert not list((SRC / "hooks/items/monetgenerator").rglob("*.kt"))
+assert not (SRC / "ui/miuix/MonetModuleGeneratorMiuixPage.kt").exists()
+assert not (ROOT / "scripts/test_monet_export_lifecycle.py").exists()
+for legacy in ("MonetModuleGenerator", "monetgenerator", "KEY_APPLY_TO_WECHAT"):
+    assert legacy not in registry + routes + search + toggles, legacy
+gradle = read(ROOT / "app/build.gradle.kts")
+for dependency in ("com.android.tools.build:apksig", "org.bouncycastle:"):
+    assert dependency not in gradle, dependency
+once(gradle, r'implementation\("com\.materialkolor:material-kolor:5\.0\.0"\)')
+print("PASS obsolete RRO sources, settings, export suite and signing dependencies removed; Material Kolor 5.0.0 retained")

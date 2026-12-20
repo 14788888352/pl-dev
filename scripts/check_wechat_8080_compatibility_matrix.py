@@ -8,7 +8,7 @@ audit = (ROOT / "docs/WECHAT_8080_COMPATIBILITY_AUDIT.md").read_text(encoding="u
 
 factory = registry.split("fun createDefaultManager()", 1)[1]
 registered = len(re.findall(r"\.register\(", factory))
-assert registered == 125, f"FeatureRegistry count changed: {registered}; review and update audit"
+assert registered == 124, f"FeatureRegistry count changed: {registered}; review and update audit"
 assert f"当前注册表有 {registered} 个" in audit, "audit summary does not match registry"
 assert f"另有 {registered - 2} 个功能项" in audit, "audit feature count excludes two base entries"
 
@@ -37,6 +37,7 @@ assert audited == set(classes), f"audit/registry differences: {audited ^ set(cla
 # Stable audit numbers are intentionally independent of installation order.
 # The long-press entry belongs to the existing Quote AI row, not a new feature.
 pinned_features = {
+    11: "monetengine/MonetEngineFeature",
     65: "quoteai/QuoteAiFeature",
     118: "conversationlistbeauty/ConversationListBeautyFeature",
     119: "groupautomute/GroupAutoMuteFeature",
@@ -45,7 +46,6 @@ pinned_features = {
     122: "globalprioritypin/GlobalPriorityPinFeature",
     123: "sendcardvoice/SendCardVoiceFeature",
     124: "dpioverride/DpiOverrideFeature",
-    125: "monetengine/MonetEngineFeature",
 }
 for number, feature in pinned_features.items():
     assert entries[number] == f"hooks/items/{feature}", f"wrong audit mapping for {feature}"

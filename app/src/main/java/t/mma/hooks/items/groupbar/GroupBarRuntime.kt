@@ -18,12 +18,14 @@ import t.mma.hooks.api.core.WeChatApis
 import t.mma.hooks.api.runtime.WeChatDatabaseListenerApi
 import t.mma.hooks.core.FeatureContext
 import t.mma.hooks.core.HookRegistry
+import t.mma.hooks.items.monetengine.MonetSurfaces
 import t.mma.utils.HLog
 import t.mma.utils.KavaReflector
 import java.lang.ref.WeakReference
 import java.lang.reflect.Method
 import java.util.WeakHashMap
 import java.util.concurrent.Executors
+import kotlin.math.roundToInt
 
 private const val RECYCLER_SWITCH_QUIET_MS = 48L
 
@@ -901,8 +903,18 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
             val floating = prefs.getInt(GroupBarStore.STYLE, 0) == 1
             val alpha = ((100 - prefs.getInt(GroupBarStore.ALPHA, 0).coerceIn(0, 100)) * 255 / 100)
             val dark = list.resources.configuration.uiMode and 0x30 == 0x20
+            val monet = MonetSurfaces.current(dark)
+            val selectedColor = monet?.primary ?: 0xff1677ff.toInt()
+            val normalColor = if (dark) Color.WHITE else Color.DKGRAY
+            val backgroundColor = when {
+                monet == null -> if (dark) 0xff202020.toInt() else 0xfff8f8f8.toInt()
+                floating -> monet.surface
+                else -> monet.page
+            }
+            // The user's transparency setting still applies on top of the floating glass tint.
+            val tintAlpha = if (monet != null && floating) (alpha * if (dark) 0.55f else 0.58f).roundToInt() else alpha
             bar.background = GradientDrawable().apply {
-                setColor(Color.argb(alpha, if (dark) 32 else 248, if (dark) 32 else 248, if (dark) 32 else 248))
+                setColor((backgroundColor and 0x00ffffff) or (tintAlpha shl 24))
                 cornerRadius = if (floating) dp(22).toFloat() else 0f
             }
             val params = bar.layoutParams as RelativeLayout.LayoutParams
@@ -915,12 +927,12 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
             visibleGroups.forEach { group ->
                 val text = TextView(list.context).apply {
                     this.text = group.name; textSize = 14f; gravity = Gravity.CENTER; isSingleLine = true
-                    setTextColor(if (group.id == selected) 0xff1677ff.toInt() else if (dark) Color.WHITE else Color.DKGRAY)
+                    setTextColor(if (group.id == selected) selectedColor else normalColor)
                     setOnClickListener {
                         if (selected != group.id) {
                             select(group.id)
                             for (i in 0 until strip.childCount) (strip.getChildAt(i) as TextView).setTextColor(
-                                if (visibleGroups.getOrNull(i)?.id == selected) 0xff1677ff.toInt() else if (dark) Color.WHITE else Color.DKGRAY)
+                                if (visibleGroups.getOrNull(i)?.id == selected) selectedColor else normalColor)
 
                         }
                     }

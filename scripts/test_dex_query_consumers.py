@@ -1,11 +1,11 @@
 """Compile production Java/Kotlin consumers against real DexKit ABI; no Gradle/native load."""
 from pathlib import Path
-import subprocess, tempfile
+import os, subprocess, tempfile
 r = Path(__file__).resolve().parents[1]
-libs = Path('/tmp/pl-kotlin-libs')
+libs = Path(os.environ.get('KOTLIN_LIB_DIR', '/tmp/pl-kotlin-libs'))
 std = next(libs.glob('kotlin-stdlib-[0-9]*.jar'))
-dex = Path('/tmp/pl-dexkit.jar')
-compiler = ['java', '-Xmx256m', '-cp', ':'.join(map(str, libs.glob('*.jar'))),
+dex = Path(os.environ.get('DEXKIT_JAR', '/tmp/pl-dexkit.jar'))
+compiler = ['java', '-Xmx256m', '-cp', os.pathsep.join(map(str, libs.glob('*.jar'))),
             'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-nowarn', '-no-stdlib', '-no-reflect']
 core = r / 'app/src/main/java/t/mma/hooks/core/DexInstallScheduler.kt'
 manager = r / 'app/src/main/java/t/mma/dexkit/DexKitBridgeManager.java'
@@ -23,7 +23,7 @@ object KavaReflector {fun loadClass(n:String,l:ClassLoader):Class<*>?=runCatchin
 class Looper {companion object {fun getMainLooper()=Looper()}}
 class Handler(l:Looper){fun removeCallbacks(r:Runnable){};fun postDelayed(r:Runnable,d:Long)=true}
 ''')
- cp = f'{classes}:{std}:{dex}'
+ cp = os.pathsep.join(map(str, [classes, std, dex]))
  subprocess.run(compiler+['-classpath',cp,'-d',str(classes),str(core),str(p/'Log.kt'),str(p/'Handler.kt')],check=True,timeout=45)
  (p/'DexFinder.java').write_text('package t.mma.dexkit; public class DexFinder {}')
  subprocess.run(['javac','-cp',cp,'-d',str(classes),str(p/'DexFinder.java'),str(manager),str(holder)],check=True,timeout=20)
@@ -55,8 +55,9 @@ fun main(){
  println("PASS Dex consumers: real DexKit Java/Kotlin ABI, empty/unavailable bridge, shared Java/Kotlin concurrency, nesting, exception recovery")
 }
 ''')
- subprocess.run(compiler+['-classpath',cp,'-d',str(p/'test.jar'),str(query_api),str(script),str(p/'Test.kt')],check=True,timeout=60)
- subprocess.run(['java','-cp',f'{p/"test.jar"}:{cp}','t.mma.hooks.items.script.TestKt'],check=True,timeout=15)
+ tests = p / 'tests'; tests.mkdir()
+ subprocess.run(compiler+['-classpath',cp,'-d',str(tests),str(query_api),str(script),str(p/'Test.kt')],check=True,timeout=60)
+ subprocess.run(['java','-cp',os.pathsep.join([str(tests),cp]),'t.mma.hooks.items.script.TestKt'],check=True,timeout=15)
 # Ensure the entire helper and native-backed conversion remain inside the gate.
 s = script.read_text()
 for method, collector in [('findClassList','collectClassMatches'),('findMemberList','collectMemberMatches')]:
@@ -90,7 +91,7 @@ for file in ['tablet/WeChatTabletFeature.kt', 'hotupdate/DisableHotUpdateFeature
  source=(base/file).read_text()
  assert 'DexInstallScheduler.queryDexKit { installLocked(context, classLoader, dexKit) }' in source,file
  assert source.index('queryDexKit { installLocked') < source.index('private fun installLocked'),file
-monet=(base/'monetgenerator/engine/MonetDexEvidenceCollector.kt').read_text()
+monet=(base/'monetengine/engine/MonetDexEvidenceCollector.kt').read_text()
 assert 'DexInstallScheduler.queryDexKit {\n        collectLocked(bridge, candidates)' in monet
 
 # Compatibility exposure remains process-pinned; appbrand has no DexKit service.

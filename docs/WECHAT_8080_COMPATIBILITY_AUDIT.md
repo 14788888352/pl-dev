@@ -1,6 +1,6 @@
 # 微信 8.0.78/8.0.80 兼容性审计与分类（静态/APK/JVM 证据）
 
-> 范围：当前共享工作区 `app/src/main/java/t/mma` 的主 `FeatureRegistry` 注册项及其入口实现。此处记录静态源码、APK/DEX ABI 和已有 JVM/SDK 定向证据，不表示 8.0.80 设备实测通过。当前注册表有 125 个 `.register(...)` 项，其中设置入口与公共 API 服务为两个基础项，另有 123 个功能项。表内前 117 个编号沿用原审计映射，新增八项追加为 #118–#125；编号是稳定审计行号，不代表当前注册顺序。类别按代码证据标记：**本地**=不依赖微信内部入口的工具逻辑；**设置/API**=配置入口或 API 服务；**双版 ABI**=已对 8.0.78/3180 与 8.0.80/3220 核对宿主结构，按版本或结构选择入口，分类仅覆盖该行注明的已确认子路径；**80 静态 ABI**=已有 8.0.80 的 APK/DEX 锚点或精确 profile，但不代表实机命中、界面或发送结果；**共享 API**=复用公共宿主能力，证据范围仍取决于该行列出的下游接口；**需80 profile**=仍有明确旧版门控、探测后 fail-closed 或缺少 8.0.80 ABI 的子路径；**未核实**=没有充分版本证据，不能由“无版本判断”推成兼容。
+> 范围：当前共享工作区 `app/src/main/java/t/mma` 的主 `FeatureRegistry` 注册项及其入口实现。此处记录静态源码、APK/DEX ABI 和已有 JVM/SDK 定向证据，不表示 8.0.80 设备实测通过。当前注册表有 124 个 `.register(...)` 项，其中设置入口与公共 API 服务为两个基础项，另有 122 个功能项。原 #11 独立莫奈生成器已删除，运行时莫奈引擎由原 #125 归入 #11；#12–#124 保持稳定编号，#65 仍为引用问 AI，编号不代表当前注册顺序。类别按代码证据标记：**本地**=不依赖微信内部入口的工具逻辑；**设置/API**=配置入口或 API 服务；**双版 ABI**=已对 8.0.78/3180 与 8.0.80/3220 核对宿主结构，按版本或结构选择入口，分类仅覆盖该行注明的已确认子路径；**80 静态 ABI**=已有 8.0.80 的 APK/DEX 锚点或精确 profile，但不代表实机命中、界面或发送结果；**共享 API**=复用公共宿主能力，证据范围仍取决于该行列出的下游接口；**需80 profile**=仍有明确旧版门控、探测后 fail-closed 或缺少 8.0.80 ABI 的子路径；**未核实**=没有充分版本证据，不能由“无版本判断”推成兼容。
 >
 > 表中 Runtime 是注册 Feature 源码直接构造/委派的 Runtime；标注“本类”表示 Hook/逻辑写在 Feature 实现或下游功能对象中，未在注册类看到单独 `*Runtime` 实例。Runtime 列不是对该 Runtime 所有间接调用的穷举。Feature ID 为实现类返回的字面值或符号引用；`ID` 表示实现类常量，名称见同一行。
 
@@ -15,7 +15,7 @@
 - 定向回归脚本：自动合并 `test_auto_merge.py`/`test_auto_merge_80.py`，语音 `test_voice_to_text.py`，安全消息 `test_secure_message_owner.py`，消息菜单 `test_message_menu_native_container.py`，引用问 AI 长按菜单与提问面板 `test_quote_ai_menu.py`/`test_quote_ai_prompt.py`，朋友圈卡片 `test_moments_card.py`，首页侧栏 `test_home_side_panel_8080.py`，聊天资源与位置 `check_wechat_8078_8080_chat_ui_profiles.py`，共享艾特 `test_mention_all_pipeline.py`/`test_text_hidden_at_pipeline.py`，截图转发 `test_screenshot_forward.py`（227 assertions）和 `check_screenshot_forward_sdk.py --offline`，兼容矩阵覆盖 `check_wechat_8080_compatibility_matrix.py`。已通过的脚本仍属于源码/JVM/SDK 桩或静态检查，不是微信进程实测。
 - 当前仍无证据的广域风险：朋友圈/SNS 其他功能入口、聊天行与消息菜单的其他模块、群资料其他 ABI、步数后续上传/服务器结果，以及其他 Feature 的 80 混淆类/资源/生命周期，仍按下表维持“未核实”或注明的局部边界。
 
-## 125 项注册映射（原 117 项加八项新增）
+## 124 项注册映射（保留稳定审计编号）
 
 源码路径前缀：`app/src/main/java/t/mma/`。类别只反映当前静态证据；**未核实**项需逐功能确认宿主调用链、混淆类/成员、资源和 UI 状态，不表示其必然故障。
 
@@ -31,7 +31,7 @@
 | 8 `ID` | 首页扩展 | `hooks/items/homeextension/HomeExtensionFeature` → `HomeExtensionRuntime` | 未核实；需检查首页宿主定位 |
 | 9 `ID` | 步数倍增 | `hooks/items/stepmultiplier/StepMultiplierFeature` → 本类构造器 Hook | 双版 ABI（限 `sport.model.j` 构造器 Hook）；78/80 精确版本门、七参签名和第 5 参数有合成回归；运动 protobuf 后续处理、服务端采用值与真实计步结果未核实 |
 | 10 `ID` | 自动缓存 | `hooks/items/autocache/AutoCacheFeature` → `AutoCacheRuntime`、`NativeMediaCache` | 双版 ABI（附件初始化/VFS）；图像/视频其它入口仍需各自核验 |
-| 11 `ID` | 莫奈引擎模块生成器 | `hooks/items/monetgenerator/MonetModuleGeneratorFeature` → 本地生成/设置逻辑 | 本地工具；产物生成不等于在微信中的主题资源已验证 |
+| 11 `ID` | 莫奈引擎 | `hooks/items/monetengine/MonetEngineFeature` → `MonetRuntime` | 双样本资源/JVM + 共享 API；按用户 APK 对应 WeKit 1970 实现 ResourcesLoader 日夜表、三种气泡、圆角及品牌色。78/3180、80/3220 分别绑定 229/233、225/233，80 两个必需色槽按原版跳过；36 组渲染包与原版字节一致。首启分析、缓存失效、热换表、主线程注入及 OEM 隐藏 API 的微信进程结果仍待设备验收。旧控件着色与独立 RRO 入口已移除 |
 | 12 `SecureMessageSettings.ANTI_ID` | 反安全消息 | `hooks/items/securemessage/AntiSecureMessageFeature` → `AntiSecureMessageRuntime` | 未核实；需要安全消息与消息解析宿主 ABI |
 | 13 `SecureMessageSettings.SEND_ID` | 安全消息 | `hooks/items/securemessage/SendSecureMessageFeature` → `SendSecureMessageRuntime` | 双版 ABI（已核实 80 表情 `aw1.d1/f9/j82.y/gd5.c37/gd5.el0`、图片 `gd5.o37`、视频 `gd5.a47`；其它安全消息链路仍未核实） |
 | 14 `ID` | 上传透明头像 | `hooks/items/transparentavatar/UploadTransparentAvatarFeature` → `UploadTransparentAvatarRuntime` | 未核实；涉及微信头像上传入口 |
@@ -145,7 +145,6 @@
 | 122 `ID` | 全局会话优先级置顶 | `hooks/items/globalprioritypin/GlobalPriorityPinFeature` → `GlobalPriorityPinRuntime` | 双版 ABI；8.0.78/3180 与 8.0.80/3220 精确查询 ABI profile；覆盖首页和已识别的会话分组查询，设置页管理清单并按账号优先级清单动态排序，替换成 MatrixCursor 时保留原游标 extras 和通知 URI；定位及缓存复用均要求查询声明的返回类型能接受 MatrixCursor，填充或元数据复制失败会关闭临时游标、恢复原游标位置并返回原游标，空清单保持原顺序；运行时不受通用旧开关键阻断。账号键直接读取当前 `userinfo` wxid，页面按账号重载并在提交前复核；没有首页长按入口，查询结果和实际列表尚未设备验收 |
 | 123 `ID` | 名片与语音文件发送 | `hooks/items/sendcardvoice/SendCardVoiceFeature` → `SendCardVoiceRuntime` / Hchat 聊天工具栏 | 共享 API + 80 静态 ABI；名片路径依赖 Hchat 工具栏、生命周期/聊天页 API 和 `contactCardXmlMethod`；8.0.80 DEX 存在 `MicroMsg.SendContactCardHelper` 的名片 XML 方法。语音路径依赖 `voiceinfo`、`startRecord`/`getAmrFullPath` 和 `NetSceneUploadVoice` 上传请求；8.0.80/3220 不保留 legacy `/uploadvoice` 字面量，fallback 限定到 `com.tencent.mm` 8.0.80/3220，先校验缓存类，再匹配 `q71.o$$a.a`、`q71.p.onTimerExpired` 两条已记录回调、`q71.o` 字段及 `(String,int)`/`(String,boolean)` 两种构造；8.0.80 跳过 legacy 字符串候选，未得到唯一候选则关闭该定位路径；仍需微信进程确认实际命中和发包结果。异步选择、发送和结果提示共用独立请求身份，重新发起工具栏操作、普通聊天 EXIT、Fragment 退出、所属 Activity 销毁或关闭功能/工具栏会使旧请求失效并关闭旧弹窗；名片选择器通过 `onConfirmRequest` 标记正常确认，允许共享弹窗先关闭后派发的确认回调仅消费一次，普通关闭仍取消，外部失效优先阻止发送。picker 返回和 worker 发包前复核页面、当前聊天目标与功能/工具栏开关；名片与语音向公共 API 传入只读取本地原子/volatile 请求状态的 `SendGuard`，覆盖 XML 构造、语音转码、主线程准备和锁内网络准入前的间隙，已准入的微信请求仍沿用原生提交，不承诺撤回或回滚原生本地记录。等待系统文件结果时仅保留来源等于所属 Activity 类名的暂停 EXIT，真实 Fragment 退出仍取消；已复制的结果先暂存于请求，待所属 Activity 与会话恢复一致后原子取出并单次入队，路径交接后再次复核归属，避免取消与交接竞争遗留缓存。系统语音选择器使用原子单次回调，关闭功能或工具栏时取消等待和复制，Activity 销毁时仅在请求移除成功后通知取消；尚未返回结果的取消请求保留请求码至系统结果或 Activity 销毁，容量耗尽时提示等待，避免迟到结果命中新请求；复制在读取数据块前后复核请求及 Activity 有效性，失效时清理临时文件；语音缓存文件在任务关闭、跳过或提交失败时清理，并在新文件复制前清除超过24小时的残留文件；系统语音选择器仅使用本次结果提供的临时读授权复制到缓存，不获取或释放持久 URI 授权，保留宿主原有授权；默认开关开启但还要求聊天工具栏总开关开启，语音按钮仅在上传 API 就绪时显示；宿主发送结果未验收 |
 | 124 `ID` | 微信 DPI 修改 | `hooks/items/dpioverride/DpiOverrideFeature` → `DpiOverrideRuntime` | 双版 ABI；78/3180、80/3220 已静态核对 `MMDensityManager` 无参 `DisplayMetrics` 入口和 `TabIconView` 图标比例路径。启动早期复用缓存，后台定位；默认关闭，正整数默认 360，保留字体缩放，旧值 0 跳过。重启后完整生效，实际机型布局待验 |
-| 125 `ID` | 莫奈引擎 | `hooks/items/monetengine/MonetEngineFeature` → 内部 `Runtime` | 本地调色 + 共享 API；模块设置界面按壁纸或种子颜色实时生成配色。可选微信主进程原生着色依赖 Android 控件和 `MMSwitchBtn`，按微信自己的深浅模式在启动时取色。与 #11 生成器独立，标记已启用 RRO 时跳过微信着色。调色结果对照不代表宿主控件已实测 |
 
 ## 注册表外的版本门控候选
 

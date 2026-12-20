@@ -1,5 +1,5 @@
 /*
- * Adapted from Ujhhgtg/WeKit commit b51532bf3427348af824d7d704e55081fac9ca55.
+ * Adapted from Ujhhgtg/WeKit commit e09e52aabbfbf8370c1b149371821c76258c6c5d.
  * Licensed under GPL-3.0; see docs/third_party/monet-engine-module-generator-GPL-3.0.txt.
  */
 package t.mma.hooks.items.monetengine
@@ -22,7 +22,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import com.materialkolor.PaletteStyle
 import com.materialkolor.dynamicColorScheme
 import com.materialkolor.dynamiccolor.ColorSpec
-import t.mma.hooks.items.monetgenerator.MonetModuleGeneratorSettings
+import t.mma.hooks.items.monetengine.engine.MonetBubbleStyle
 import t.mma.preferences.HchatStorage
 import t.mma.utils.HLog
 
@@ -57,24 +57,30 @@ internal data class MonetOptions(
     val seedColor: Int,
     val palette: MonetPalette,
     val spec: MonetSpec,
-    val applyToWechat: Boolean
-)
+    val bubbleStyle: MonetBubbleStyle,
+    val multiSceneCorners: Boolean,
+    val enabled: Boolean
+) {
+    val effectiveColorSpec: MonetSpec get() = if (palette.supports2025) spec else MonetSpec.SPEC_2021
+}
 
-/** 同一组参数分别用于可实时刷新的模块设置界面，以及启动时固定的微信原生配色。 */
+/** 模块和微信共享主题，微信资源表自行适配日夜，不读取设置页的强制明暗模式。 */
 object MonetEngineSettings {
-    const val PREFS_NAME = "Hchat_monet_engine"
-    const val KEY_THEME_MODE = "theme_mode"
-    const val KEY_DYNAMIC_WALLPAPER = "dynamic_wallpaper"
-    const val KEY_SEED_COLOR = "seed_color"
-    const val KEY_PALETTE_STYLE = "palette_style"
-    const val KEY_COLOR_SPEC = "color_spec"
-    const val KEY_APPLY_TO_WECHAT = "apply_to_wechat"
+    const val PREFS_NAME = "Hchat_monet_engine_config"
+    const val KEY_ENABLED = "enabled"
+    const val KEY_THEME_MODE = "settings_theme_mode"
+    const val KEY_DYNAMIC_WALLPAPER = "settings_theme_dynamic_wallpaper"
+    const val KEY_SEED_COLOR = "settings_theme_seed_color"
+    const val KEY_PALETTE_STYLE = "settings_theme_palette_style"
+    const val KEY_COLOR_SPEC = "settings_theme_color_spec"
+    const val KEY_BUBBLE_STYLE = "monet_bubble_style"
+    const val KEY_MULTI_SCENE_CORNERS = "monet_multi_scene_corners"
     const val DEFAULT_SEED_COLOR = 0xFF07C160.toInt()
 
     fun preferences(context: Context): SharedPreferences = HchatStorage.preferences(context, PREFS_NAME)
 
     fun isEnabled(context: Context): Boolean =
-        read(preferences(context)).applyToWechat && !MonetModuleGeneratorSettings.isEnabled(context)
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && read(preferences(context)).enabled
 
     internal fun read(prefs: SharedPreferences): MonetOptions {
         val values = prefs.all
@@ -85,15 +91,11 @@ object MonetEngineSettings {
             dynamicWallpaper = values[KEY_DYNAMIC_WALLPAPER] == true,
             seedColor = values[KEY_SEED_COLOR] as? Int ?: DEFAULT_SEED_COLOR,
             palette = palette,
-            spec = if (palette.supports2025) spec else MonetSpec.SPEC_2021,
-            applyToWechat = values[KEY_APPLY_TO_WECHAT] == true
+            spec = spec,
+            bubbleStyle = MonetBubbleStyle.entries.find { it.name == values[KEY_BUBBLE_STYLE] } ?: MonetBubbleStyle.MODERN,
+            multiSceneCorners = values[KEY_MULTI_SCENE_CORNERS] as? Boolean ?: true,
+            enabled = values[KEY_ENABLED] == true
         )
-    }
-
-    internal fun setPalette(prefs: SharedPreferences, palette: MonetPalette) {
-        val editor = prefs.edit().putString(KEY_PALETTE_STYLE, palette.name)
-        if (!palette.supports2025) editor.putString(KEY_COLOR_SPEC, MonetSpec.SPEC_2021.name)
-        editor.apply()
     }
 
     @Composable
@@ -120,12 +122,14 @@ object MonetEngineSettings {
     fun scheme(context: Context, dark: Boolean): ColorScheme? {
         val options = observe(context)
         return remember(context, dark, options, LocalConfiguration.current) {
-            materialScheme(context, dark, options)
+            runCatching {
+                materialScheme(customSeed(context, dark, options), dark, options.palette, options.effectiveColorSpec)
+            }.onFailure { HLog.e("[Hchat:monet_engine] 生成调色板失败", it) }.getOrNull()
         }
     }
 
-    internal fun materialScheme(context: Context, dark: Boolean, options: MonetOptions): ColorScheme? {
-        val seed = if (options.dynamicWallpaper && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    internal fun customSeed(context: Context, dark: Boolean, options: MonetOptions): Int =
+        if (options.dynamicWallpaper && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             runCatching {
                 val system = if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
                 system.primary.toArgb()
@@ -134,13 +138,7 @@ object MonetEngineSettings {
                 options.seedColor
             }
         } else options.seedColor
-        return runCatching {
-            dynamicColorScheme(
-                seedColor = Color(seed),
-                isDark = dark,
-                style = options.palette.style,
-                specVersion = options.spec.version
-            )
-        }.onFailure { HLog.e("[Hchat:monet_engine] 生成调色板失败", it) }.getOrNull()
-    }
+
+    internal fun materialScheme(seed: Int, dark: Boolean, palette: MonetPalette, spec: MonetSpec): ColorScheme =
+        dynamicColorScheme(seedColor = Color(seed), isDark = dark, style = palette.style, specVersion = spec.version)
 }

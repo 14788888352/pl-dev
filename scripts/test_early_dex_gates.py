@@ -1,13 +1,13 @@
 """Compile early installers and Monet collector with SDK and real DexKit ABI, without Gradle."""
 from pathlib import Path
-import subprocess, tempfile
+import os, subprocess, tempfile
 r=Path(__file__).resolve().parents[1]
 base=r/'app/src/main/java/t/mma'
-libs=Path('/tmp/pl-kotlin-libs')
+libs=Path(os.environ.get('KOTLIN_LIB_DIR','/tmp/pl-kotlin-libs'))
 std=next(libs.glob('kotlin-stdlib-[0-9]*.jar'))
-sdk=Path('/usr/lib/android-sdk/platforms/android-36/android.jar')
-dex=Path('/tmp/pl-dexkit.jar')
-compiler=['java','-Xmx256m','-cp',':'.join(map(str,libs.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-nowarn','-no-stdlib','-no-reflect','-jvm-target','17']
+sdk=Path(os.environ.get('ANDROID_JAR','/usr/lib/android-sdk/platforms/android-36/android.jar'))
+dex=Path(os.environ.get('DEXKIT_JAR','/tmp/pl-dexkit.jar'))
+compiler=['java','-Xmx256m','-cp',os.pathsep.join(map(str,libs.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-nowarn','-no-stdlib','-no-reflect','-jvm-target','17']
 with tempfile.TemporaryDirectory() as td:
  p=Path(td)
  stubs={
@@ -39,6 +39,7 @@ object DisableHotUpdateSettings {const val PREFS_NAME="fixture";const val KEY_EN
 ''',
  }
  for name,s in stubs.items():(p/name).write_text(s)
- sources=[base/'dexkit/DexKitBridgeManager.java',base/'hooks/core/DexInstallScheduler.kt',base/'hooks/api/model/WeChatVersionInfo.kt',base/'dexkit/DexMethodCache.kt',base/'hooks/items/tablet/WeChatTabletFeature.kt',base/'hooks/items/hotupdate/DisableHotUpdateFeature.kt',base/'hooks/items/monetgenerator/engine/MonetDexEvidenceCollector.kt',base/'hooks/items/monetgenerator/engine/MonetGenerationModels.kt']
- subprocess.run(compiler+['-classpath',f'{std}:{sdk}:{dex}','-d',str(p/'result.jar'),*map(str,p.glob('*.kt')),*map(str,sources)],check=True,timeout=55)
+ sources=[base/'dexkit/DexKitBridgeManager.java',base/'hooks/core/DexInstallScheduler.kt',base/'hooks/api/model/WeChatVersionInfo.kt',base/'dexkit/DexMethodCache.kt',base/'hooks/items/tablet/WeChatTabletFeature.kt',base/'hooks/items/hotupdate/DisableHotUpdateFeature.kt',base/'hooks/items/monetengine/engine/MonetDexEvidenceCollector.kt',base/'hooks/items/monetengine/engine/MonetModels.kt']
+ classes=p/'classes';classes.mkdir()
+ subprocess.run(compiler+['-classpath',os.pathsep.join(map(str,[std,sdk,dex])),'-d',str(classes),*map(str,p.glob('*.kt')),*map(str,sources)],check=True,timeout=55)
 print('PASS complete early tablet/hot-update installers and Monet collector: SDK + real DexKit ABI compile')

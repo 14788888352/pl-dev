@@ -11,6 +11,7 @@ sources=[r/'app/src/main/java/t/mma/hooks/core'/n for n in ['FeatureManager.kt',
 sources+=[r/'app/src/main/java/t/mma/dexkit/DexKitBridgeManager.java']
 for folder in ['grouprename','groupleave','voicetotext','stepmultiplier','protobuf','hidemenu','messagemenuextension','groupbar','nicknamewidth','mentionextension','swipequote','backgroundbeauty','typingreport','patblock','inputhint','textspeech','forwardlimit','callmedialimit','statuslimit','quickread','fakevoiceduration','quoteclear']:
  sources+=list((r/'app/src/main/java/t/mma/hooks/items'/folder).glob('*.kt'))
+sources += [r/'app/src/main/java/t/mma/hooks/items/monetengine/MonetSurfaces.kt']
 for folder in ['hiddenat','zombiecheck','scheduledtask']:
  sources+=list((r/'app/src/main/java/t/mma/hooks/items'/folder).glob('*.kt'))
 sources += [r/'app/src/main/java/t/mma/hooks/core/FeatureOwnership.kt']

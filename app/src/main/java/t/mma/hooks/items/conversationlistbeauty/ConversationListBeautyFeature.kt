@@ -32,6 +32,8 @@ import t.mma.hooks.core.BaseFeature
 import t.mma.hooks.core.DexInstallScheduler
 import t.mma.hooks.core.FeatureContext
 import t.mma.hooks.core.HookRegistry
+import t.mma.hooks.items.monetengine.MonetSurfaces
+import t.mma.hooks.items.monetengine.SurfaceColors
 import t.mma.preferences.HchatStorage
 import t.mma.utils.HLog
 import t.mma.utils.KavaReflector
@@ -447,8 +449,11 @@ private class ConversationListBeautyRuntime(
             originalLayoutParams = row.layoutParams as? ViewGroup.MarginLayoutParams
         )
         val unread = config.unreadHighlight && unreadCount > 0
+        val night = (row.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val monet = MonetSurfaces.current(night)
         if (config.island) {
-            val background = islandBackground(row.context, unread)
+            val background = islandBackground(row.context, unread, night, monet)
             row.background = background
             state.appliedBackground = background
             val pad = dp(row.context, PADDING_DP)
@@ -466,6 +471,11 @@ private class ConversationListBeautyRuntime(
                 state.appliedMargins = intArrayOf(params.leftMargin, params.topMargin, params.rightMargin, params.bottomMargin)
                 row.requestLayout()
             }
+        } else if (unread && monet != null) {
+            val tint = (monet.primary and 0x00ffffff) or (if (night) 0x24000000 else 0x14000000)
+            val background = LayerDrawable(arrayOf(state.originalBackground ?: ColorDrawable(), ColorDrawable(tint)))
+            row.background = background
+            state.appliedBackground = background
         }
         if (unread) {
             findConversationTextViews(row).forEach { textView ->
@@ -476,7 +486,8 @@ private class ConversationListBeautyRuntime(
             }
         }
         if (config.divider) {
-            val divider = ConversationListBeautyDividerDrawable(row.context)
+            val dividerColor = monet?.divider ?: if (night) 0x28ffffff else 0x18000000
+            val divider = ConversationListBeautyDividerDrawable(row.context, dividerColor)
             val current = state.originalForeground
             val foreground = if (current == null) {
                 divider
@@ -561,14 +572,13 @@ private class ConversationListBeautyRuntime(
         return name
     }
 
-    private fun islandBackground(context: Context, unread: Boolean): Drawable {
-        val night = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-            Configuration.UI_MODE_NIGHT_YES
-        return GradientDrawable().apply {
+    private fun islandBackground(context: Context, unread: Boolean, night: Boolean, monet: SurfaceColors?): Drawable {
+        val card = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(context, 18f).toFloat()
             setColor(
                 when {
+                    monet != null -> if (unread) monet.primaryContainer else monet.surface
                     night && unread -> 0xff42272c.toInt()
                     night -> 0xff2a2c30.toInt()
                     unread -> 0xfffff0f0.toInt()
@@ -576,9 +586,11 @@ private class ConversationListBeautyRuntime(
                 }
             )
             if (unread) {
-                setStroke(dp(context, 1f), if (night) 0xffb75a67.toInt() else 0xffe58b96.toInt())
+                setStroke(dp(context, 1f), monet?.primary ?: if (night) 0xffb75a67.toInt() else 0xffe58b96.toInt())
             }
         }
+        // Only paint behind this row's corners; the host owns the list background and its animations.
+        return if (monet == null) card else LayerDrawable(arrayOf(ColorDrawable(monet.page), card))
     }
 
     private fun readConfig(): BeautyConfig = BeautyConfig(
@@ -650,11 +662,9 @@ private class ConversationListBeautyRuntime(
         val originalBottomMargin: Int = originalLayoutParams?.bottomMargin ?: 0
     }
 
-    private class ConversationListBeautyDividerDrawable(context: Context) : Drawable() {
+    private class ConversationListBeautyDividerDrawable(context: Context, dividerColor: Int) : Drawable() {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if ((context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-                Configuration.UI_MODE_NIGHT_YES
-            ) 0x28ffffff else 0x18000000
+            color = dividerColor
             style = Paint.Style.FILL
         }
         private val height = (context.resources.displayMetrics.density + 0.5f).toInt().coerceAtLeast(1)

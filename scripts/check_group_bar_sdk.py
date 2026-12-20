@@ -43,10 +43,14 @@ class User(val wxId:String)
 sources['Database.kt']='package t.mma.hooks.api.runtime\nclass WeChatDatabaseListenerApi {class QuerySubscription {fun unsubscribe(){}};fun install(){};fun subscribeQuery(callback:(String)->String):QuerySubscription?=null}\n'
 sources['Change.kt']='package t.mma.hooks.api.conversation\nclass WeChatConversationChangeApi {class Subscription {fun unsubscribe(){}};fun subscribe(callback:(Any?)->Unit):Subscription?=null}\n'
 sources['Group.kt']='package t.mma.hooks.items.conversationgroup\nobject ConversationGroupRuntime {fun afterDisabledRestore(context:android.content.Context,complete:(Boolean)->Unit){}}\n'
+sources['ComposeRuntime.kt']='''package androidx.compose.runtime
+class MutableState<T>(var value:T)
+fun <T> mutableStateOf(value:T)=MutableState(value)
+'''
 with tempfile.TemporaryDirectory(prefix='groupbar-sdk-',dir=tmp_root) as td:
  p=Path(td)
  for name,text in sources.items():(p/name).write_text(text,encoding='utf-8')
  output=p/'classes';output.mkdir()
- cmd=[java,'-Xmx384m','-cp',os.pathsep.join(map(str,libs.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-classpath',os.pathsep.join((str(std),str(sdk))),'-d',str(output),*map(str,p.glob('*.kt')),*map(str,(r/'app/src/main/java/t/mma/hooks/items/groupbar').glob('*.kt')),str(r/'app/src/main/java/t/mma/hooks/core/DexInstallScheduler.kt'),str(r/'app/src/main/java/t/mma/hooks/items/homeextension/HomeExtensionSurface.kt')]
+ cmd=[java,'-Xmx384m','-cp',os.pathsep.join(map(str,libs.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-classpath',os.pathsep.join((str(std),str(sdk))),'-d',str(output),*map(str,p.glob('*.kt')),str(r/'app/src/main/java/t/mma/hooks/items/monetengine/MonetSurfaces.kt'),*map(str,(r/'app/src/main/java/t/mma/hooks/items/groupbar').glob('*.kt')),str(r/'app/src/main/java/t/mma/hooks/core/DexInstallScheduler.kt'),str(r/'app/src/main/java/t/mma/hooks/items/homeextension/HomeExtensionSurface.kt')]
  subprocess.run(cmd,check=True,timeout=45)
 print('PASS production group bar store, feature and runtime Android SDK compile')

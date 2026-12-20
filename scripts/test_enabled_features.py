@@ -18,6 +18,9 @@ for full,name in refs.items():
  if name in ('MeEntryVisibility','ExtraEntryVisibility'):continue
  attrs=set(re.findall(re.escape(name)+r'\.(\w+)',reg));text=classes.get(full,'');const=[]
  for attr in attrs:
+  if name=='MonetEngineSettings' and attr=='isEnabled':
+   const.append('var supported=true\nfun isEnabled(context:android.content.Context)=supported && t.mma.preferences.HchatStorage.preferences(context,PREFS_NAME).getBoolean(KEY_ENABLED,false)')
+   continue
   if attr in ['enabled','isEnabled']:const.append('fun '+attr+'(context:android.content.Context)=false');continue
   if name=='GlobalPriorityPinSettings' and attr=='load':const.append('fun load(context:android.content.Context):List<String> = emptyList()');continue
   if attr=='Entry':continue
@@ -29,6 +32,8 @@ helpers=page[page.index('internal fun enabledFeatureProviders('):page.index('int
 refresh=page[page.index('internal fun refreshedFeatureGroup('):page.index('internal data class FeatureSearchResult(')]
 main='''package t.mma.ui.miuix
 import t.mma.ui.*
+import t.mma.hooks.items.monetengine.MonetEngineFeature
+import t.mma.hooks.items.monetengine.MonetEngineSettings
 import android.content.Context
 internal data class FeatureGroupEntry(val title:String,val providers:List<FeatureSettingsProvider>)
 '''+helpers+refresh+'''
@@ -46,12 +51,20 @@ for fid,pref,key,default in mappings:
  main+=f'check(FeatureToggleRegistry.isEnabled(context,"{fid}")=={default or "false"})\n'
  main+=f'put("{pref}","{key}",true);check(FeatureToggleRegistry.isEnabled(context,"{fid}"));put("{pref}","{key}",false);check(!FeatureToggleRegistry.isEnabled(context,"{fid}"))\n'
 main+='''
- put("Hchat_global_config","monet_module_generator_enabled",true)
- check(!FeatureToggleRegistry.isEnabled(context,"monet_module_generator"))
- val items=listOf(provider("chat_toolbar"),provider("member_title",FeatureSettingsProvider.CATEGORY_ENTERTAINMENT),provider("script_plugin",FeatureSettingsProvider.CATEGORY_ENHANCE))
+ put("Hchat_global_config","unregistered_tool_enabled",true)
+ check(!FeatureToggleRegistry.isEnabled(context,"unregistered_tool"))
+ val monet=MonetEngineFeature.ID
+ val items=listOf(provider("chat_toolbar"),provider("member_title",FeatureSettingsProvider.CATEGORY_ENTERTAINMENT),provider("script_plugin",FeatureSettingsProvider.CATEGORY_ENHANCE),provider(monet))
  for(p in items)registry.registerProvider(p){FeatureToggleRegistry.isEnabled(context,p.featureId())}
  registry.registerProvider(provider("tool"))
  val old=FeatureGroupEntry("已开启功能",emptyList())
+ check(refreshedFeatureGroup(old).providers.isEmpty())
+ put(MonetEngineSettings.PREFS_NAME,MonetEngineSettings.KEY_ENABLED,true)
+ check(refreshedFeatureGroup(old).providers.single().featureId()==monet)
+ MonetEngineSettings.supported=false
+ check(refreshedFeatureGroup(old).providers.isEmpty())
+ MonetEngineSettings.supported=true
+ put(MonetEngineSettings.PREFS_NAME,MonetEngineSettings.KEY_ENABLED,false)
  check(refreshedFeatureGroup(old).providers.isEmpty())
  put("Hchat_chat_toolbar_config","enable",true)
  put("Hchat_member_title_config","enable",true)
@@ -92,6 +105,6 @@ object HchatStorage {
  for i,text in enumerate(used.values()):write(f'Dep{i}.kt',text)
  write('Main.kt',main)
  sources += [str(root/'ui/FeatureToggleRegistry.kt'),str(root/'ui/UIRegistry.kt'),str(root/'ui/FeatureSettingsProvider.kt'),str(root/'hooks/items/backgroundbeauty/MeEntryVisibility.kt'),str(root/'hooks/items/backgroundbeauty/ExtraEntryVisibility.kt')]
- jar=p/'test.jar'
- subprocess.run(['java','-Xmx256m','-cp',str(lib/'*'),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-nowarn','-no-stdlib','-no-reflect','-classpath',str(std),'-d',str(jar),*sources],check=True,timeout=60)
- subprocess.run(['java','-cp',os.pathsep.join(map(str,[jar,std])),'t.mma.ui.miuix.MainKt'],check=True,timeout=20)
+ classes=p/'classes';classes.mkdir()
+ subprocess.run(['java','-Xmx256m','-cp',str(lib/'*'),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-nowarn','-no-stdlib','-no-reflect','-classpath',str(std),'-d',str(classes),*sources],check=True,timeout=60)
+ subprocess.run(['java','-cp',os.pathsep.join(map(str,[classes,std])),'t.mma.ui.miuix.MainKt'],check=True,timeout=20)
