@@ -19,34 +19,46 @@ import java.util.concurrent.FutureTask
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** A generated answer belongs to a review session; only its Send action uses WeChat. */
-internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
+internal class QuoteAiRuntime(
+    private val context: Context,
+    // Instance-scoped test injection only until a real native answer adapter is verified.
+    private val nativeBackend: QuoteAiNativeBackend = QuoteAiNativeBackend.Unavailable
+) : AutoCloseable {
+    /** An instance owns exactly one backend; switching never reuses its queued work. */
+    val xiaoweiTakeover = QuoteAiSettings.isXiaoweiTakeover(context)
     private val startedAt = System.currentTimeMillis()
     private val worker = executor(2, 6, "Hchat-QuoteAi")
     private val failures = executor(1, 8, "Hchat-QuoteAi-Failure")
     private val main = Handler(Looper.getMainLooper())
     private val sessions = ConcurrentHashMap<String, Session>()
+    private val accountLock = Any()
+    private var observedAccount: String? = null
+    private var accountGeneration = 0L
     @Volatile private var closed = false
+    @Volatile private var modeRevoked = false
     private val lifecycle = WeChatApis.lifecycle()?.subscribe { event ->
         if (event.isDestroy()) sessions.values.filter { it.activity.get() === event.activity }.forEach(::cancel)
     }
 
     fun onMessage(message: WeChatMessage?) {
         if (closed || message == null || message.msgId <= 0 || message.talker.isBlank() ||
-            !QuoteAiSettings.isEnabled(context)) return
+            !modeEnabled()) return
         val now = System.currentTimeMillis()
         if (!QuoteAiTrigger.isFresh(message.createTime, startedAt, now)) return
         val command = QuoteAiTrigger.match(message, QuoteAiSettings.keyword(context), QuoteAiSettings.imageKeyword(context)) ?: return
-        val account = currentAccount()
-        if (account.isBlank() || message.selfWxId.isNotBlank() && message.selfWxId != account) return
-        if (!QuoteAiClaims.claim(account, message.talker, message.msgId, now)) return
-        val config = QuoteAiSettings.load(context)
+        val account = accountSnapshot()
+        if (account.wxid.isBlank() || message.selfWxId.isNotBlank() && message.selfWxId != account.wxid) return
+        if (!QuoteAiClaims.claim(account.wxid, message.talker, message.msgId, now)) return
+        // Native takeover never reads, migrates or validates the suspended model connection.
+        val config = if (xiaoweiTakeover) QuoteAiConfig() else QuoteAiSettings.load(context)
         val activity = WeChatApis.currentActivity()?.currentActivity()
-        val task = Task(account, message.talker, message, command, config)
+        val task = Task(account.wxid, account.generation, message.talker, message, command, config)
         if (activity == null) { notifyFailure(task, "当前页面暂不可用，请回到聊天后重试"); return }
         main.post {
-            if (closed || !usable(activity) || currentAccount() != account || !QuoteAiSettings.isEnabled(context)) return@post
+            if (closed || !usable(activity) || !accountMatches(task) || !modeEnabled()) return@post
             // A different chat must never become the visual owner of this task.
             if (WeChatApis.chatPage()?.currentTalker() != message.talker) {
                 notifyFailure(task, "聊天已切换，请回到原会话重试")
@@ -78,17 +90,21 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
 
     private fun request(session: Session, initial: Boolean) {
         val revision = session.state.snapshot().revision
-        val client = QuoteAiClient()
+        if (!validOrCancel(session, revision)) return
+        if (xiaoweiTakeover && !nativeBackend.available) {
+            taskFailed(session, revision, QuoteAiNativeBackend.Unavailable.REASON)
+            return
+        }
+        val client = if (xiaoweiTakeover) null else QuoteAiClient()
         synchronized(session) { session.client = client }
         submit(session, revision) {
-            var directory: File? = null
+            var nativeRequest: NativeRequest? = null
             try {
                 if (!validOrCancel(session, revision)) return@submit
                 val snapshot = session.state.snapshot()
                 require(snapshot.description.isNotBlank()) { "请在关键词后填写问题或改图要求" }
                 val taskDirectory = QuoteAiFiles.create(context)
-                directory = taskDirectory
-                synchronized(session) { session.directories += taskDirectory }
+                registerDirectory(session, revision, taskDirectory)
                 // A new description edits the quoted source again, never the previous output.
                 var image = if (!initial && !snapshot.generationMode) {
                     snapshot.originalImage?.also {
@@ -125,7 +141,9 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
                             imageSource,
                             taskDirectory,
                             onProgress = { progress -> publishProgress(session, revision, progress) },
-                            quotedImageContent = quotedImageContent
+                            quotedImageContent = quotedImageContent,
+                            expectedAccount = session.task.account,
+                            isActive = { validOrCancel(session, revision) }
                         )
                     }
                     quotedText = when {
@@ -136,32 +154,52 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
                     }.take(60_000)
                 }
                 if (!validOrCancel(session, revision)) return@submit
-                publishProgress(session, revision, "连接模型", image)
+                publishProgress(session, revision, if (xiaoweiTakeover) "连接小微" else "连接模型", image)
                 val input = QuoteAiInput(snapshot.description, quotedText, image,
                     editImage = image != null && !snapshot.generationMode && (session.task.command.editImage || !initial),
                     generateImage = snapshot.generationMode, emojiSource = session.emojiSource)
-                val result = client.execute(session.task.config, input, taskDirectory) { progress ->
-                    publishProgress(session, revision, progress, image)
+                val progress: (String) -> Unit = { publishProgress(session, revision, it, image) }
+                val result = if (xiaoweiTakeover) {
+                    val request = NativeRequest(nativeBackend.createRequest())
+                    nativeRequest = request
+                    val accepted = synchronized(session) {
+                        if (!valid(session, revision)) false
+                        else { session.nativeRequest = request; true }
+                    }
+                    if (!accepted) {
+                        request.cancel()
+                        validOrCancel(session, revision)
+                        return@submit
+                    }
+                    request.request.execute(input, taskDirectory, progress)
+                } else {
+                    checkNotNull(client).execute(session.task.config, input, taskDirectory, progress)
                 }
                 if (!validOrCancel(session, revision)) return@submit
                 if (session.state.complete(revision, result)) render(session)
             } catch (error: Exception) {
-                if (validOrCancel(session, revision)) taskFailed(session, revision, safeReason(error, session.task.config))
+                if (validOrCancel(session, revision)) taskFailed(session, revision, safeReason(error, session.task.config, xiaoweiTakeover))
             } finally {
-                synchronized(session) { if (session.client === client) session.client = null }
-                // The active session owns previews until cancel/send; never clean an in-flight path.
-                if (session.ended) directory?.let(QuoteAiFiles::release)
+                nativeRequest?.close()
+                synchronized(session) {
+                    if (session.client === client) session.client = null
+                    if (session.nativeRequest === nativeRequest) session.nativeRequest = null
+                }
             }
         }
     }
 
     private fun generate(session: Session, prompt: String) {
-        if (!valid(session, session.state.snapshot().revision)) return
+        if (!validOrCancel(session, session.state.snapshot().revision)) return
         val revision = synchronized(session) {
             val next = session.state.regenerate(prompt) ?: return
+            retainCurrentAndSourceDirectoriesLocked(session)
             session.client?.cancel()
+            session.nativeRequest?.cancel()
+            session.nativeRequest?.close()
             session.future?.cancel(true)
             session.client = null
+            session.nativeRequest = null
             next
         }
         render(session)
@@ -197,16 +235,16 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
                     finish(session)
                 }
             } catch (error: Exception) {
-                if (validOrCancel(session, revision)) taskFailed(session, revision, safeReason(error, session.task.config))
+                if (validOrCancel(session, revision)) taskFailed(session, revision, safeReason(error, session.task.config, xiaoweiTakeover))
             }
         }
     }
 
     private fun submit(session: Session, revision: Long, action: () -> Unit) {
-        val future = FutureTask<Unit> { action() }
-        synchronized(session) {
+        val future = synchronized(session) {
             if (!valid(session, revision)) return
-            session.future = future
+            session.activeWorkers[revision] = (session.activeWorkers[revision] ?: 0) + 1
+            WorkFutureTask({ action() }) { workFinished(session, revision) }.also { session.future = it }
         }
         try { worker.purge(); worker.execute(future) }
         catch (_: RejectedExecutionException) {
@@ -216,14 +254,16 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
     }
 
     private fun publishProgress(session: Session, revision: Long, message: String, image: File? = session.state.snapshot().originalImage) {
-        if (valid(session, revision) && session.state.progress(revision, message, image)) render(session)
+        if (validOrCancel(session, revision) && session.state.progress(revision, message, image)) render(session)
     }
 
     private fun taskFailed(session: Session, revision: Long, reason: String) {
         if (!valid(session, revision) || !session.state.fail(revision, reason)) return
         HLog.e("$TAG 任务失败：${reason.take(120)}")
         render(session)
-        notifyFailure(session.task, reason) { valid(session, revision) && session.state.snapshot().phase == QuoteAiTaskPhase.FAILED }
+        notifyFailure(session.task, reason) {
+            valid(session, revision) && session.state.snapshot().phase == QuoteAiTaskPhase.FAILED
+        }
     }
 
     private fun render(session: Session) {
@@ -254,22 +294,35 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
     private fun currentAccount(): String = WeChatApis.account()
         ?.getSelfProfileField(WeChatAccountApi.FIELD_WXID).orEmpty().trim()
 
+    private fun modeEnabled(): Boolean {
+        if (closed || modeRevoked) return false
+        if (!QuoteAiSettings.isEnabled(context)) return false
+        if (QuoteAiSettings.isXiaoweiTakeover(context) == xiaoweiTakeover) return true
+        // Once observed, revocation is permanent even if a flag returns before a queued UI action.
+        // Feature also closes/replaces owners synchronously on every preference transition (ABA).
+        modeRevoked = true
+        return false
+    }
+
     private fun valid(session: Session, revision: Long): Boolean = !closed && !session.ended &&
-        session.state.accepts(revision) && QuoteAiSettings.isEnabled(context) && currentAccount() == session.task.account
+        session.state.accepts(revision) && modeEnabled() && accountMatches(session.task)
 
     private fun validOrCancel(session: Session, revision: Long): Boolean {
         if (valid(session, revision)) return true
-        // A revoked old revision is harmless; an invalid current account closes its panel.
-        if (!session.ended && session.state.snapshot().revision == revision) main.post {
-            if (!session.ended && session.state.snapshot().revision == revision && !valid(session, revision)) cancel(session)
+        // Revoke synchronously: a switch back before Handler dispatch must not revive the task.
+        // An obsolete revision must never cancel the replacement request.
+        synchronized(session) {
+            if (!session.ended && session.state.snapshot().revision == revision) cancel(session)
         }
         return false
     }
 
     private fun notifyFailure(task: Task, reason: String, stillValid: () -> Boolean = { true }) {
+        // Native status, busy, admission and send errors belong only to the HC review panel.
+        if (xiaoweiTakeover) return
         try {
             failures.execute {
-                if (stillValid() && !closed && QuoteAiSettings.isEnabled(context) && currentAccount() == task.account &&
+                if (stillValid() && !closed && modeEnabled() && accountMatches(task) &&
                     WeChatApis.message().sender()?.sendText(task.talker, "AI失败：${reason.take(90)}") != true) {
                     HLog.e("$TAG 失败提示发送失败")
                 }
@@ -281,6 +334,9 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
         session.state.cancel()
         synchronized(session) {
             session.client?.cancel()
+            session.nativeRequest?.cancel()
+            session.nativeRequest?.close()
+            session.nativeRequest = null
             session.future?.cancel(true)
         }
         finish(session)
@@ -290,7 +346,8 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
         synchronized(session) {
             if (session.ended) return
             session.ended = true
-            session.directories.forEach(QuoteAiFiles::release)
+            session.directories.values.forEach { it.retained = false }
+            releaseObsoleteDirectoriesLocked(session)
         }
         sessions.remove(session.state.snapshot().id, session)
         main.post {
@@ -301,6 +358,7 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
     }
 
     override fun close() {
+        if (closed) return
         closed = true
         lifecycle?.unsubscribe()
         sessions.values.toList().forEach(::cancel)
@@ -308,16 +366,120 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
         failures.shutdownNow()
     }
 
-    private data class Task(val account: String, val talker: String, val source: WeChatMessage,
-        val command: QuoteAiTrigger.Command, val config: QuoteAiConfig)
+    private data class Task(val account: String, val accountGeneration: Long, val talker: String,
+        val source: WeChatMessage, val command: QuoteAiTrigger.Command, val config: QuoteAiConfig)
+
+    private data class AccountSnapshot(val wxid: String, val generation: Long)
+
+    private fun accountSnapshot(): AccountSnapshot = synchronized(accountLock) {
+        val current = currentAccount()
+        val previous = observedAccount
+        if (previous != null && current != previous) accountGeneration++
+        observedAccount = current
+        AccountSnapshot(current, accountGeneration)
+    }
+
+    private fun accountMatches(task: Task): Boolean {
+        val current = accountSnapshot()
+        return current.wxid == task.account && current.generation == task.accountGeneration
+    }
+
+    private fun registerDirectory(session: Session, revision: Long, directory: File) {
+        synchronized(session) {
+            val snapshot = session.state.snapshot()
+            val sourceDirectory = snapshot.originalImage?.parentFile?.absolutePath
+            val lease = DirectoryLease(revision, directory,
+                retained = !session.ended && (snapshot.revision == revision || directory.absolutePath == sourceDirectory))
+            check(session.directories.put(revision, lease) == null) { "任务目录 revision 重复" }
+            releaseObsoleteDirectoriesLocked(session)
+        }
+    }
+
+    /** Preserve only the live revision and the immutable original-image directory. */
+    private fun retainCurrentAndSourceDirectoriesLocked(session: Session) {
+        val snapshot = session.state.snapshot()
+        val sourceDirectory = snapshot.originalImage?.parentFile?.absolutePath
+        session.directories.values.forEach { lease ->
+            lease.retained = !session.ended &&
+                (lease.revision == snapshot.revision || lease.directory.absolutePath == sourceDirectory)
+        }
+        releaseObsoleteDirectoriesLocked(session)
+    }
+
+    /** Release a retired directory only after every worker for its revision has exited. */
+    private fun releaseObsoleteDirectoriesLocked(session: Session) {
+        val iterator = session.directories.values.iterator()
+        while (iterator.hasNext()) {
+            val lease = iterator.next()
+            if (!lease.retained && (session.activeWorkers[lease.revision] ?: 0) == 0) {
+                iterator.remove()
+                QuoteAiFiles.release(lease.directory)
+            }
+        }
+    }
+
+    private fun workFinished(session: Session, revision: Long) {
+        synchronized(session) {
+            val remaining = (session.activeWorkers[revision] ?: return) - 1
+            if (remaining == 0) session.activeWorkers.remove(revision)
+            else session.activeWorkers[revision] = remaining
+            releaseObsoleteDirectoriesLocked(session)
+        }
+    }
+
+    private class DirectoryLease(val revision: Long, val directory: File, var retained: Boolean)
 
     private class Session(val task: Task, val activity: WeakReference<Activity>, val state: QuoteAiTaskState) {
         val emojiSource = task.command.editImage && task.source.getQuoteMsg()?.type?.and(0xffff) == 47
         @Volatile var ended = false
         @Volatile var panel: QuoteAiTaskPanel? = null
         var client: QuoteAiClient? = null
+        var nativeRequest: NativeRequest? = null
         var future: Future<*>? = null
-        val directories = ArrayList<File>()
+        val directories = LinkedHashMap<Long, DirectoryLease>()
+        val activeWorkers = HashMap<Long, Int>()
+    }
+
+    /** Runtime calls each native lifecycle operation once, including cancel/create races. */
+    private class NativeRequest(val request: QuoteAiNativeBackend.Request) : AutoCloseable {
+        private val cancelled = AtomicBoolean()
+        private val released = AtomicBoolean()
+        fun cancel() {
+            if (cancelled.compareAndSet(false, true)) try { request.cancel() }
+            catch (error: Exception) { HLog.e("$TAG 小微请求取消失败", error) }
+        }
+        override fun close() {
+            if (released.compareAndSet(false, true)) try { request.close() }
+            catch (error: Exception) { HLog.e("$TAG 小微请求释放失败", error) }
+        }
+    }
+
+    /** Future.cancel may complete before an interrupted task body actually exits. */
+    private class WorkFutureTask(action: () -> Unit, private val onFinished: () -> Unit) :
+        FutureTask<Unit>({ action() }) {
+        private val lock = Any()
+        private var started = false
+        private var notified = false
+
+        override fun run() {
+            val shouldRun = synchronized(lock) {
+                if (started) false else { started = true; true }
+            }
+            if (!shouldRun) return
+            try { super.run() } finally { notifyFinished() }
+        }
+
+        override fun done() {
+            val finishBeforeStart = synchronized(lock) { isCancelled && !started }
+            if (finishBeforeStart) notifyFinished()
+        }
+
+        private fun notifyFinished() {
+            val notify = synchronized(lock) {
+                if (notified) false else { notified = true; true }
+            }
+            if (notify) onFinished()
+        }
     }
 
     companion object {
@@ -342,8 +504,8 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
             return parts
         }
 
-        private fun safeReason(error: Exception, config: QuoteAiConfig): String {
-            if (error is QuoteAiException) return QuoteAiClient.failureReason(error, config)
+        private fun safeReason(error: Exception, config: QuoteAiConfig, native: Boolean = false): String {
+            if (!native && error is QuoteAiException) return QuoteAiClient.failureReason(error, config)
             if (error is java.io.InterruptedIOException) return "请求超时或已中断"
             var reason = error.message.orEmpty()
             for (key in listOf(config.apiKey, config.imageApiKey)) if (key.isNotBlank()) reason = reason.replace(key, "[密钥]")

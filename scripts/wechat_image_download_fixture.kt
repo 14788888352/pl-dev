@@ -151,6 +151,52 @@ fun main() {
         expect(!api.isDownloadedForMessage(message()), "empty HD rejected")
         db.parents.clear(); expect(api.originalLengthForMessage(message()) == 0L, "missing HD rejected")
     }
+    test("positive dangling HD link never constructs or queues an original scene") {
+        installed(); db.parents.clear()
+        expect(!api.downloadForMessage(message()), "positive parent id alone is not a usable original record")
+        expect(queue.requests.isEmpty(), "missing positive parent never enters the native queue")
+        expect(db.closed == db.queries.size, "missing parent lookup closes every cursor")
+        expect(!api.downloadForMessage(message(), false), "legacy HD preference also rejects a dangling parent")
+        expect(queue.requests.isEmpty(), "legacy original policy never silently downgrades to normal")
+    }
+    test("same positive HD parent link becomes admissible after its row appears") {
+        installed(); db.parents.clear()
+        expect(!api.downloadForMessage(message()), "late parent is initially a transient miss")
+        expect(queue.requests.isEmpty(), "initial missing parent has no queue side effects")
+        db.parents["29"] = longArrayOf(0, 100)
+        expect(api.downloadForMessage(message()), "same image and parent ids recover after parent insertion")
+        expect(nativeScene().mode == 1, "recovered parent preserves original mode")
+        expect(db.closed == db.queries.size, "missing and later available parent cursors close")
+    }
+    test("present zero-length HD row is downloadable rather than mistaken for missing") {
+        installed(); db.parents["29"] = longArrayOf(0, 0)
+        expect(api.downloadForMessage(message()), "existing zero-length HD parent may be filled by native download")
+        expect(nativeScene().mode == 1, "zero-length existing parent uses original mode")
+        expect(api.originalLengthForMessage(message()) == 0L, "download admission never certifies empty HD completion")
+    }
+    test("HD parent identity must match its linked id and owning server message") {
+        installed(); db.parents["29"] = longArrayOf(100, 100)
+        for (identity in listOf(longArrayOf(30, 0), longArrayOf(29, 988), longArrayOf(29, -1))) {
+            queue.requests.clear(); db.parentIdentities["29"] = identity
+            expect(!api.downloadForMessage(message()), "foreign HD parent cannot enter original queue: ${identity.toList()}")
+            expect(queue.requests.isEmpty(), "identity rejection has no scene queue side effects")
+            expect(api.originalLengthForMessage(message()) == 0L, "foreign HD progress never certifies this original")
+        }
+        for (server in listOf(0L, 987L)) {
+            queue.requests.clear(); db.parentIdentities["29"] = longArrayOf(29, server)
+            expect(api.downloadForMessage(message()) && nativeScene().mode == 1, "historical zero or matching HD server accepted: $server")
+        }
+        expect(db.closed == db.queries.size, "identity-checked HD cursors all close")
+    }
+    test("explicit normal request is isolated from missing or foreign HD parent") {
+        installed(); db.parents.clear()
+        expect(api.downloadNormalForMessage(message()), "normal mode repairs the actual received row with missing HD parent")
+        expect(nativeScene().mode == 0, "missing parent does not change forced normal mode")
+        queue.requests.clear(); db.parents["29"] = longArrayOf(100, 100)
+        db.parentIdentities["29"] = longArrayOf(29, 988)
+        expect(api.downloadNormalForMessage(message()), "foreign HD parent never blocks explicit received normal mode")
+        expect(nativeScene().mode == 0, "foreign parent cannot redirect explicit normal mode")
+    }
     test("completed metadata still permits original redownload for a missing cache file") {
         installed(); db.parents["29"] = longArrayOf(100, 100)
         expect(api.downloadForMessage(message()) && nativeScene().mode == 1, "explicit original request is still dispatched")

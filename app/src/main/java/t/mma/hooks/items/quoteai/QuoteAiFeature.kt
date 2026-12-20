@@ -39,7 +39,11 @@ class QuoteAiFeature : BaseFeature() {
                     if (!changes.isInstalled) return@install false
                     subscription = changes.subscribe { change ->
                         // UPDATE includes server acknowledgments, reads and media state changes.
-                        if (change.isInsert()) synchronized(this) { runtime?.onMessage(change.message) }
+                        if (change.isInsert()) synchronized(this) {
+                            // An unsubscribed callback may already be in a message-source snapshot.
+                            // It must never deliver into a later installation of this Feature object.
+                            if (alive) runtime?.onMessage(change.message)
+                        }
                     }
                     subscription != null && imagesReady
                 }
@@ -49,6 +53,13 @@ class QuoteAiFeature : BaseFeature() {
             synchronized(this) {
                 if (!alive) return
                 if (QuoteAiSettings.isEnabled(context.hostContext())) {
+                    val takeover = QuoteAiSettings.isXiaoweiTakeover(context.hostContext())
+                    // Closing the old owner cancels HTTP/native work and revokes its panels,
+                    // even for a rapid model -> native -> model toggle (the ABA case).
+                    if (runtime?.xiaoweiTakeover?.let { it != takeover } == true) {
+                        runtime?.close()
+                        runtime = null
+                    }
                     if (runtime == null) runtime = QuoteAiRuntime(context.hostContext())
                     schedule()
                 } else {
@@ -58,7 +69,8 @@ class QuoteAiFeature : BaseFeature() {
             }
         }
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == null || key == QuoteAiSettings.KEY_ENABLE) refresh()
+            if (key == null || key == QuoteAiSettings.KEY_ENABLE ||
+                key == QuoteAiSettings.KEY_XIAOWEI_TAKEOVER) refresh()
         }
         prefs.registerOnSharedPreferenceChangeListener(listener)
         trackResource {

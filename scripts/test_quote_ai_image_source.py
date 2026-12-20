@@ -31,12 +31,22 @@ import t.mma.hooks.api.media.WeChatImageApi
 object WeChatApis {
     val imageApi=WeChatImageApi()
     val db=Database()
+    val messages=Messages()
     private val mediaApi=Media()
     var mediaReady=true
     var databaseReady=true
     fun media():Media?=if(mediaReady) mediaApi else null
     fun database():Database?=if(databaseReady) db else null
-    fun reset() { mediaReady=true;databaseReady=true;imageApi.reset();db.reset() }
+    fun message()=messages
+    fun reset() { mediaReady=true;databaseReady=true;imageApi.reset();db.reset();messages.storeApi.reset() }
+}
+class Messages { val storeApi=Store();fun store():Store?=storeApi }
+class Store {
+    var current:t.mma.hooks.api.model.WeChatMessage?=null
+    var beforeRead:((Int)->Unit)?=null
+    var reads=0
+    fun getMessageBySvrId(talker:String,id:Long):t.mma.hooks.api.model.WeChatMessage? { beforeRead?.invoke(++reads);return current }
+    fun reset() { current=null;beforeRead=null;reads=0 }
 }
 class Media { fun images():WeChatImageApi?=WeChatApis.imageApi }
 class Database {
@@ -73,9 +83,10 @@ class WeChatImageApi {
         return sourceInfo
     }
     class ImageDownloadInfo(val imageId:Long,val originalId:Long,val normalOffset:Long,val normalLength:Long,
-        val originalOffset:Long,val originalLength:Long) {
+        val originalOffset:Long,val originalLength:Long,
+        val originalRecordAvailable:Boolean=originalId>0 && originalId!=imageId) {
         fun completeLength(original:Boolean):Long {
-            if(imageId<=0 || (original && (originalId<=0 || originalId==imageId))) return 0L
+            if(imageId<=0 || (original && (!originalRecordAvailable || originalId<=0 || originalId==imageId))) return 0L
             val length=if(original) originalLength else normalLength
             val offset=if(original) originalOffset else normalOffset
             return if(length>0 && offset==length) length else 0L
@@ -103,7 +114,7 @@ class WeChatImageApi {
     fun downloadForMessage(message:WeChatMessage,requireOriginal:Boolean=true):Boolean {
         nativeRequests+=message;nativeModes+=requireOriginal;nativeSubmitted.countDown()
         nativeOriginalError?.let { throw it }
-        if(nativeParentGuard && requireOriginal && (nativeInfo?.originalId ?: 0L)<=0) return false
+        if(nativeParentGuard && requireOriginal && ((nativeInfo?.originalId ?: 0L)<=0 || nativeInfo?.originalRecordAvailable==false)) return false
         val accepted=nativeOriginalSubmit ?: nativeSubmit
         if(accepted) { nativeAcceptedRequests+=message;nativeBeforeDownload?.invoke();nativeOriginalBeforeDownload?.invoke() }
         return accepted

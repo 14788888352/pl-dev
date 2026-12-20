@@ -141,7 +141,15 @@ internal class QuoteAiConnectionUiState(initialKey: QuoteAiConnectionKey) {
     private var modelClient: QuoteAiClient? = null
     private var testClient: QuoteAiClient? = null
 
-    fun activate(enabled: Boolean) { active = enabled }
+    fun activate(enabled: Boolean) {
+        if (active == enabled) return
+        active = enabled
+        if (!enabled) {
+            // A suspended in-flight fetch may retry when the same draft is resumed.
+            if (modelLoading) modelAttempted = false
+            cancelRequests()
+        }
+    }
 
     fun bind(next: QuoteAiConnectionKey) {
         if (key == next) return
@@ -173,8 +181,7 @@ internal class QuoteAiConnectionUiState(initialKey: QuoteAiConnectionKey) {
     }
 
     fun dispose() {
-        active = false
-        cancelRequests()
+        activate(false)
     }
 
     private fun cancelRequests() {
@@ -260,18 +267,21 @@ internal class QuoteAiConnectionUiState(initialKey: QuoteAiConnectionKey) {
 internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvider, onBack: () -> Unit) {
     val prefs = remember(context) { HchatStorage.preferences(context, QuoteAiSettings.PREFS_NAME) }
     var enabled by remember(context) { mutableStateOf(QuoteAiSettings.isEnabled(context)) }
+    var xiaoweiTakeover by remember(context) { mutableStateOf(QuoteAiSettings.isXiaoweiTakeover(context)) }
     var keyword by remember(context) { mutableStateOf(QuoteAiSettings.keyword(context)) }
     var imageKeyword by remember(context) { mutableStateOf(QuoteAiSettings.imageKeyword(context)) }
-    val initialPresets = remember(context) { runCatching { QuoteAiSettings.loadPresets(context) } }
-    var config by remember(context) { mutableStateOf(QuoteAiSettings.load(context)) }
+    // Opening in takeover mode must not migrate, validate or rewrite saved model plans.
+    val initialPresets = remember(context) { if (xiaoweiTakeover) null else runCatching { QuoteAiSettings.loadPresets(context) } }
+    var config by remember(context) { mutableStateOf(if (xiaoweiTakeover) QuoteAiConfig() else QuoteAiSettings.load(context)) }
+    var modelSettingsLoaded by remember(context) { mutableStateOf(!xiaoweiTakeover) }
     var timeoutText by remember(context) { mutableStateOf(config.timeoutSeconds.toString()) }
     var chatKeyVisible by remember(context) { mutableStateOf(false) }
     var imageKeyVisible by remember(context) { mutableStateOf(false) }
-    var validationError by remember(context) { mutableStateOf(if (initialPresets.isFailure) "方案读取失败，原配置已保留，请重试" else null) }
+    var validationError by remember(context) { mutableStateOf(if (initialPresets?.isFailure == true) "方案读取失败，原配置已保留，请重试" else null) }
     var pickerImage by remember(context) { mutableStateOf<QuoteAiModelRoute?>(null) }
     var presetEpoch by remember(context) { mutableStateOf(0L) }
-    var presetState by remember(context) { mutableStateOf(initialPresets.getOrDefault(QuoteAiPresetState(emptyList(), null))) }
-    var presetsReady by remember(context) { mutableStateOf(initialPresets.isSuccess) }
+    var presetState by remember(context) { mutableStateOf(initialPresets?.getOrNull() ?: QuoteAiPresetState(emptyList(), null)) }
+    var presetsReady by remember(context) { mutableStateOf(initialPresets?.isSuccess == true) }
     var editingPresetId by remember(context) { mutableStateOf(presetState.activeId) }
     var presetName by remember(context) { mutableStateOf(presetState.presets.firstOrNull { it.id == presetState.activeId }?.name ?: "方案 1") }
     var deletePreset by remember(context) { mutableStateOf<QuoteAiPreset?>(null) }
@@ -285,8 +295,27 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
     val image = remember(context) { QuoteAiConnectionUiState(quoteAiConnectionKey(config, true)) }
     val chatKey = quoteAiConnectionKey(config, false)
     val imageKey = quoteAiConnectionKey(config, true)
+    val modelSettingsVisible = enabled && !xiaoweiTakeover
+    val modelConnectionsEnabled = modelSettingsVisible && modelSettingsLoaded && presetsReady
+
+    fun syncConnectionActivity() {
+        val active = enabled && !xiaoweiTakeover && modelSettingsLoaded && presetsReady
+        chat.activate(active); image.activate(active)
+    }
+
+    fun applyTakeoverState(next: Boolean) {
+        if (xiaoweiTakeover != next) {
+            xiaoweiTakeover = next
+            presetEpoch++
+            chatKeyVisible = false; imageKeyVisible = false
+            pickerImage = null; deletePreset = null; validationError = null
+        }
+        // Cancel clients synchronously, before the next composition/effect.
+        syncConnectionActivity()
+    }
 
     fun updateConfig(next: QuoteAiConfig) {
+        if (xiaoweiTakeover) return
         chat.bind(quoteAiConnectionKey(next, false))
         image.bind(quoteAiConnectionKey(next, true))
         if (config.model != next.model) chat.invalidateTest()
@@ -305,7 +334,7 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
         // Cancel even equal-connection requests: results from the retired plan stay retired.
         val nextConfig = active?.config ?: QuoteAiSettings.load(context)
         chat.reset(quoteAiConnectionKey(nextConfig, false)); image.reset(quoteAiConnectionKey(nextConfig, true))
-        chat.activate(enabled); image.activate(enabled)
+        syncConnectionActivity()
         updateConfig(nextConfig)
         timeoutText = config.timeoutSeconds.toString()
         presetName = active?.name ?: "方案 ${next.presets.size + 1}"
@@ -313,6 +342,7 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
     }
 
     fun loadPresets() {
+        if (xiaoweiTakeover) return
         try {
             applyPresetState(QuoteAiSettings.loadPresets(context))
             presetsReady = true
@@ -321,9 +351,11 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
             presetsReady = false
             validationError = "方案读取失败，原配置已保留，请重试"
         }
+        syncConnectionActivity()
     }
 
     fun selectPreset(preset: QuoteAiPreset) {
+        if (!enabled || xiaoweiTakeover) return
         try {
             applyPresetState(QuoteAiSettings.selectPreset(context, preset.id))
             Toast.makeText(context, "已切换方案：${preset.name}", Toast.LENGTH_SHORT).show()
@@ -334,6 +366,7 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
     }
 
     fun removePreset(preset: QuoteAiPreset) {
+        if (!enabled || xiaoweiTakeover) return
         try {
             val next = QuoteAiSettings.deletePreset(context, preset.id)
             if (presetState.activeId == preset.id) applyPresetState(next) else presetState = next
@@ -374,19 +407,19 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
 
     LaunchedEffect(context) { refreshCache(clear = false) }
 
-    DisposableEffect(context, enabled) {
-        chat.activate(enabled)
-        image.activate(enabled)
+    DisposableEffect(context, modelConnectionsEnabled) {
+        chat.activate(modelConnectionsEnabled)
+        image.activate(modelConnectionsEnabled)
         onDispose { chat.dispose(); image.dispose() }
     }
-    LaunchedEffect(enabled, chatKey, presetEpoch) {
-        if (enabled && quoteAiConnectionValidationError(config, false, requireModel = false) == null) {
+    LaunchedEffect(modelConnectionsEnabled, chatKey, presetEpoch) {
+        if (modelConnectionsEnabled && quoteAiConnectionValidationError(config, false, requireModel = false) == null) {
             delay(700)
             chat.loadModels(scope, requestConfig(), image = false, automatic = true)
         }
     }
-    LaunchedEffect(enabled, imageKey, presetEpoch) {
-        if (enabled && quoteAiConnectionValidationError(config, true, requireModel = false) == null) {
+    LaunchedEffect(modelConnectionsEnabled, imageKey, presetEpoch) {
+        if (modelConnectionsEnabled && quoteAiConnectionValidationError(config, true, requireModel = false) == null) {
             delay(700)
             image.loadModels(scope, requestConfig(), image = true, automatic = true)
         }
@@ -406,41 +439,45 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
     }
 
     fun saveDraft() {
-        val draft = config.copy(
+        if (!enabled) return
+        val draft = if (xiaoweiTakeover) null else config.copy(
             baseUrl = config.baseUrl.trim(), apiKey = config.apiKey.trim(), model = config.model.trim(),
             imageBaseUrl = config.imageBaseUrl.trim(), imageApiKey = config.imageApiKey.trim(), imageModel = config.imageModel.trim(),
             timeoutSeconds = timeoutText.trim().toIntOrNull() ?: config.timeoutSeconds
         )
-        val error = quoteAiSettingsValidationError(keyword, imageKeyword, draft, timeoutText)
+        val error = if (draft == null) QuoteAiSettings.keywordsValidationError(keyword, imageKeyword)
+            else quoteAiSettingsValidationError(keyword, imageKeyword, draft, timeoutText)
         validationError = error
         if (error != null) {
             Toast.makeText(context, error, Toast.LENGTH_SHORT).show()
             return
         }
-        if (!presetsReady) {
+        if (draft != null && !presetsReady) {
             validationError = "请先重试读取方案，原配置保持"
             return
         }
-        if (presetName.trim().isBlank() || presetName.trim().length > 40) {
+        if (draft != null && (presetName.trim().isBlank() || presetName.trim().length > 40)) {
             validationError = "方案名称请填写 1–40 个字符"
             return
         }
-        if (editingPresetId == null && presetState.presets.size >= QuoteAiSettings.MAX_PRESETS) {
+        if (draft != null && editingPresetId == null && presetState.presets.size >= QuoteAiSettings.MAX_PRESETS) {
             validationError = "最多保存五套方案，请先删除一套"
             return
         }
         try {
             QuoteAiSettings.saveKeywords(context, keyword, imageKeyword)
-            presetState = QuoteAiSettings.savePreset(context, editingPresetId, presetName.trim(), draft)
-            editingPresetId = presetState.activeId
-            presetName = presetState.presets.first { it.id == presetState.activeId }.name
-            check(QuoteAiSettings.load(context) == draft && QuoteAiSettings.keyword(context) == keyword.trim() &&
-                QuoteAiSettings.imageKeyword(context) == imageKeyword.trim())
-            updateConfig(draft)
+            if (draft != null) {
+                presetState = QuoteAiSettings.savePreset(context, editingPresetId, presetName.trim(), draft)
+                editingPresetId = presetState.activeId
+                presetName = presetState.presets.first { it.id == presetState.activeId }.name
+                check(QuoteAiSettings.load(context) == draft)
+                updateConfig(draft)
+                timeoutText = draft.timeoutSeconds.toString()
+            }
+            check(QuoteAiSettings.keyword(context) == keyword.trim() && QuoteAiSettings.imageKeyword(context) == imageKeyword.trim())
             keyword = keyword.trim()
             imageKeyword = imageKeyword.trim()
-            timeoutText = draft.timeoutSeconds.toString()
-            Toast.makeText(context, "设置已保存，下次引用提问生效", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, if (xiaoweiTakeover) "关键词已保存；外部模型已暂停，回答回传尚未就绪" else "设置已保存，下次引用提问生效", Toast.LENGTH_SHORT).show()
         } catch (error: Throwable) {
             HLog.e("[Hchat:QuoteAi] 保存设置失败")
             validationError = "保存失败，请重试"
@@ -449,7 +486,7 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
     }
 
     SettingsRouteTransition(targetState = pickerImage, label = "QuoteAiModelPicker", depthOf = { if (it == null) 0 else 1 }) { route ->
-        if (route != null) {
+        if (route != null && modelConnectionsEnabled) {
             val state = if (route.image) image else chat
             QuoteAiModelPickerPage(
                 image = route.image,
@@ -457,9 +494,9 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
                 currentModel = if (route.image) config.imageModel else config.model,
                 loading = state.modelLoading,
                 status = state.modelMessage,
-                onReload = { if (route.epoch == presetEpoch && pickerImage == route) state.loadModels(scope, requestConfig(), route.image) },
+                onReload = { if (modelConnectionsEnabled && route.epoch == presetEpoch && pickerImage == route) state.loadModels(scope, requestConfig(), route.image) },
                 onSelected = { model ->
-                    if (route.epoch == presetEpoch && pickerImage == route) {
+                    if (modelConnectionsEnabled && route.epoch == presetEpoch && pickerImage == route) {
                         updateConfig(if (route.image) config.copy(imageModel = model) else config.copy(model = model))
                     }
                 },
@@ -481,10 +518,12 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
                     item { SmallTitle(text = "功能开关") }
                     item {
                         SettingsCard {
-                            SwitchRow(enabled, "引用问 AI", "引用消息后，${QuoteAiSettings.keyword(context)} 用于文字回答/识图，${QuoteAiSettings.imageKeyword(context)} 用于生图/改图；开关立即生效") { checked ->
+                            SwitchRow(enabled, "引用问 AI", if (xiaoweiTakeover) "小微接管模式：保留 ${QuoteAiSettings.keyword(context)} 与 ${QuoteAiSettings.imageKeyword(context)}；外部模型已暂停，回答回传尚未就绪"
+                                else "引用消息后，${QuoteAiSettings.keyword(context)} 用于文字回答/识图，${QuoteAiSettings.imageKeyword(context)} 用于生图/改图；开关立即生效") { checked ->
                                 try {
                                     check(prefs.edit().putBoolean(QuoteAiSettings.KEY_ENABLE, checked).commit())
                                     enabled = checked
+                                    syncConnectionActivity()
                                     if (!checked) {
                                         chatKeyVisible = false
                                         imageKeyVisible = false
@@ -497,9 +536,46 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
                                     Toast.makeText(context, "开关保存失败，请重试", Toast.LENGTH_SHORT).show()
                                 }
                             }
+                            InsetDivider()
+                            SwitchRow(xiaoweiTakeover, "小微接管", "用于微信小微接管引用提问；当前回答回传尚未就绪。开启后暂停外部模型并折叠方案与请求设置，关闭恢复原方案与本页草稿", enabled = enabled) { checked ->
+                                if (enabled && checked != xiaoweiTakeover) {
+                                    try {
+                                        QuoteAiSettings.setXiaoweiTakeover(context, checked)
+                                        applyTakeoverState(checked)
+                                    } catch (error: Throwable) {
+                                        HLog.e("[Hchat:QuoteAi] 保存小微接管开关失败")
+                                        // A failed rollback may leave the requested Boolean committed.
+                                        // Reconcile with the same storage read that routes production requests.
+                                        applyTakeoverState(QuoteAiSettings.isXiaoweiTakeover(context))
+                                        Toast.makeText(context, "小微接管开关保存失败，请重试", Toast.LENGTH_SHORT).show()
+                                    }
+                                    if (!xiaoweiTakeover && !modelSettingsLoaded) {
+                                        try {
+                                            updateConfig(QuoteAiSettings.load(context))
+                                            timeoutText = config.timeoutSeconds.toString()
+                                            modelSettingsLoaded = true
+                                            loadPresets()
+                                        } catch (error: Throwable) {
+                                            HLog.e("[Hchat:QuoteAi] 恢复模型设置失败")
+                                            validationError = "模型设置读取失败，请重新进入页面重试，原配置已保留"
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
-                    if (enabled) {
+                    if (enabled && xiaoweiTakeover) {
+                        item { SmallTitle(text = "小微触发关键词") }
+                        item {
+                            SettingsCard {
+                                InputRow("聊天触发关键词", "默认 ${QuoteAiSettings.DEFAULT_KEYWORD}；有效组合立即保存", keyword) { saveKeywords(it, forImage = false) }
+                                InsetDivider()
+                                InputRow("图片触发关键词", "默认 ${QuoteAiSettings.DEFAULT_IMAGE_KEYWORD}；两组关键词需独立", imageKeyword) { saveKeywords(it, forImage = true) }
+                                QuoteAiNote("接管模式沿用这两组关键词；当前回答回传尚未就绪，外部模型已暂停。模型方案、聊天与图片连接、请求参数均已折叠；本页未保存草稿暂存，关闭后原样恢复，重新进入页面则从已保存方案恢复。")
+                            }
+                        }
+                    }
+                    if (modelSettingsVisible) {
                         item { SmallTitle(text = "模型方案（${presetState.presets.size} / ${QuoteAiSettings.MAX_PRESETS}）") }
                         item {
                             SettingsCard {

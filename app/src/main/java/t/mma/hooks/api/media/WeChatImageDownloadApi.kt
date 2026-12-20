@@ -51,8 +51,11 @@ internal class WeChatImageDownloadApi(private val context: FeatureContext) {
         // Verified 8.0.78 NetSceneGetMsgImg mode=1 dereferences reserved1 immediately;
         // a zero parent becomes scene id 0 and doScene returns -1. A self-link is
         // also invalid: it points back to the received row rather than a separate HD row.
-        // Do not report that doomed queue admission as a pending original download.
-        if (original && (record.originalId <= 0L || record.originalId == record.imageId)) return false
+        // A positive but missing/foreign parent is equally not a usable scene. Do not report
+        // that doomed queue admission as a pending original download; a later fresh read can
+        // admit the same message once WeChat has inserted the parent row.
+        if (original && (!record.originalRecordAvailable
+                    || record.originalId <= 0L || record.originalId == record.imageId)) return false
         // The caller has already rejected any missing/partial cache file. A complete database
         // row alone must not suppress the native request that repairs that file.
         val callbackType = constructor.parameterTypes[4]

@@ -41,8 +41,9 @@ private fun prepare(message: WeChatMessage, output: File = directory(), quotedCo
     timeoutMillis: Long = if (message.isIncoming()) 1_400 else 45_000) =
     QuoteAiImageSource.prepare(message, output, quotedImageContent = quotedContent, timeoutMillis = timeoutMillis)
 private fun received(message: WeChatMessage, output: File = directory(), progress: (String) -> Unit = {},
-    timeoutMillis: Long = 1_400, quotedContent: String = "") =
-    QuoteAiImageSource.prepare(message, output, progress, quotedContent, timeoutMillis)
+    timeoutMillis: Long = 1_400, quotedContent: String = "", expectedAccount: String = message.selfWxId,
+    isActive: () -> Boolean = { true }) =
+    QuoteAiImageSource.prepare(message, output, progress, quotedContent, timeoutMillis, expectedAccount, isActive)
 private fun sourceInfo(originalPath: String = "", normalPath: String = "", thumbPath: String = "",
     originalMetadata: String = "", normalMetadata: String = "", secondaryPath: String = "") =
     ImageSourceInfo(originalPath, normalPath, secondaryPath, thumbPath, originalMetadata, normalMetadata)
@@ -829,6 +830,228 @@ fun main(args: Array<String>) {
         bytes(prepare(msg(send = 0, hd = 0, big = "", mid = "", key = "")))
         eq(api.requests.single().url, "late-HD", "newly created row is not missed")
         expect(api.sourceInfoCalls.get() >= 5, "fresh record polls executed")
+    }
+    test("incoming readiness waits for late image row without a pending download", filter) {
+        api.beforeSourceInfo = { call -> if (call >= 5) {
+            api.sourceInfo = sourceInfo(originalMetadata = metadata(big = "ready-HD", key = "ready-aes", hd = original.size))
+        } }
+        bytes(received(msg(send = 0, hd = 0, big = "", mid = "", key = ""), timeoutMillis = 5_000))
+        eq(api.requests.single().url, "ready-HD", "metadata readiness does not require an already accepted download")
+        eq(api.requests.single().key, "ready-aes", "late same-document AES retained")
+        eq(api.nativeRequests.size, 0, "waiting for metadata does not invent a native request")
+    }
+    test("incoming readiness sees a late host cache without CDN or native admission", filter) {
+        val host = file(original)
+        api.canDownload = false
+        api.beforeSourceInfo = { call -> if (call >= 5) api.sourceInfo = sourceInfo(normalPath = host.absolutePath) }
+        bytes(received(msg(send = 0, big = "", mid = "", key = ""), timeoutMillis = 5_000))
+        eq(api.requests.size, 0, "late independently verified cache needs no network")
+        eq(api.nativeRequests.size, 0, "late cache does not imply a module download")
+    }
+    test("incoming readiness retries rejected native admission with unchanged image ids", filter) {
+        val host = file(thumbnail)
+        api.canDownload = false; api.nativeReady = true; api.nativeOriginalSubmit = false
+        api.nativeInfo = ImageDownloadInfo(17, 29, 0, 0, 0, original.size.toLong())
+        api.sourceInfo = sourceInfo(originalPath = host.absolutePath)
+        api.beforeNativeStatus = { call -> if (call >= 5) api.nativeOriginalSubmit = true }
+        api.nativeOriginalBeforeDownload = {
+            host.writeBytes(original)
+            api.nativeInfo = ImageDownloadInfo(17, 29, 0, 0, original.size.toLong(), original.size.toLong())
+        }
+        bytes(received(msg(send = 0, hd = 0, big = "", mid = "", key = ""), timeoutMillis = 5_000))
+        eq(api.nativeAcceptedRequests.size, 1, "exactly one accepted native request")
+        expect(api.nativeRequests.size in 2..3, "only rejected admissions are retried with a bound")
+        expect(api.nativeModes.all { it }, "admission retry remains HD only")
+    }
+    test("incoming readiness refreshes only the selected message XML", filter) {
+        val stale = msg(send = 0, hd = 0, big = "", mid = "", key = "")
+        val fresh = msg(send = 0, big = "fresh-message-HD", mid = "", key = "fresh-message-aes")
+        WeChatApis.messages.storeApi.beforeRead = { call -> if (call >= 2) WeChatApis.messages.storeApi.current = fresh }
+        bytes(received(stale, timeoutMillis = 5_000))
+        eq(api.requests.single().url, "fresh-message-HD", "new XML from the same server/local message is visible")
+        eq(api.requests.single().key, "fresh-message-aes", "refreshed message tuple stays intact")
+    }
+    test("incoming complete normal message token works without ImgInfo paths", filter) {
+        val host = file(original)
+        api.canDownload = false
+        api.nativeInfo = ImageDownloadInfo(17, 0, original.size.toLong(), original.size.toLong(), 0, 0)
+        api.normalTokenPaths["selected-normal-token"] = host.absolutePath
+        val progress = mutableListOf<String>()
+        bytes(received(msg(send = 0, path = "selected-normal-token", big = "", hd = 0, mid = "", key = "", normal = original.size),
+            progress = progress::add))
+        eq(api.requests.size, 0, "complete selected normal cache avoids download")
+        eq(api.imageTokenModes.toList(), listOf(false), "normal token requires normal completion and exact length")
+        finalProgress(progress, "完整接收图（当前无独立高清版本）")
+    }
+    test("incoming readiness retries CDN admission but not accepted transfer errors", filter) {
+        api.rejectedUrls += "original-cdn"
+        api.beforeSourceInfo = { call -> if (call >= 5) api.rejectedUrls.clear() }
+        bytes(received(msg(send = 0, mid = ""), timeoutMillis = 5_000))
+        eq(api.requests.size, 2, "one rejected CDN admission and one successful transfer")
+        expect(api.requests.map { it.path }.distinct().size == 2, "each attempt has an isolated target")
+        expect(api.requests.all { it.type == 1 && it.length == original.size }, "retry never changes source quality")
+    }
+    test("incoming readiness same parent id can appear after rejected admissions", filter) {
+        api.canDownload = false; api.nativeReady = true; api.nativeParentGuard = true
+        val host = file(thumbnail)
+        api.sourceInfo = sourceInfo(originalPath = host.absolutePath)
+        api.nativeInfo = ImageDownloadInfo(17, 29, 0, 0, 0, 0, false)
+        api.beforeNativeStatus = { call -> if (call >= 8) {
+            api.nativeInfo = ImageDownloadInfo(17, 29, 0, 0, 0, original.size.toLong(), true)
+        } }
+        api.nativeOriginalBeforeDownload = {
+            host.writeBytes(original)
+            api.beforeNativeStatus = null
+            api.nativeInfo = ImageDownloadInfo(17, 29, 0, 0, original.size.toLong(), original.size.toLong(), true)
+        }
+        bytes(received(msg(send = 0, big = "", mid = "", key = ""), timeoutMillis = 5_000))
+        eq(api.nativeAcceptedRequests.size, 1, "only the now-present parent permits admission")
+        expect(api.nativeModes.all { it }, "missing parent never downgrades to mode zero")
+    }
+    test("incoming readiness can bind a transient reference when its real row appears", filter) {
+        val fresh = msg(send = 0, big = "late-message-HD", mid = "", key = "late-message-aes")
+        WeChatApis.messages.storeApi.beforeRead = { call -> if (call >= 2) WeChatApis.messages.storeApi.current = fresh }
+        bytes(received(msg(send = 0, id = 0, hd = 0, big = "", mid = "", key = ""), timeoutMillis = 5_000))
+        eq(api.requests.single().url, "late-message-HD", "server identity resolves to the real selected message")
+        expect(api.sourceInfoMessages.all { it.msgId == fresh.msgId && it.msgSvrId == fresh.msgSvrId }, "no fake local id used")
+    }
+    test("incoming refreshed foreign message never supplies image credentials", filter) {
+        val staleBase = msg(send = 0, hd = 0, big = "", mid = "", key = "")
+        val stale = WeChatMessage(staleBase.msgId, staleBase.msgSvrId, 3, 2, 0, 1, staleBase.talker,
+            staleBase.content, "", "", "", 0, "", "account-a")
+        val foreignXml = msg(send = 0, big = "foreign-HD", key = "foreign-aes").content
+        for (kind in listOf("local-id", "server-id", "talker", "direction", "type", "account")) {
+            WeChatApis.messages.storeApi.current = WeChatMessage(
+                if (kind == "local-id") 999 else stale.msgId, if (kind == "server-id") 888 else stale.msgSvrId,
+                if (kind == "type") 1 else 3, 2, if (kind == "direction") 1 else 0, 1,
+                if (kind == "talker") "other@chatroom" else stale.talker, foreignXml, "", "", "", 0, "",
+                if (kind == "account") "account-b" else "account-a")
+            incomingFailure(stale, timeoutMillis = 80)
+        }
+        eq(api.requests.size, 0, "every foreign identity is excluded before CDN submission")
+        expect(api.sourceInfoMessages.all { it.msgId == stale.msgId && it.talker == stale.talker && it.selfWxId == "account-a" },
+            "source info always uses the original selected identity")
+    }
+    test("incoming final audit blank account cannot erase the selected account", filter) {
+        val base = msg(send = 0, hd = 0, big = "", mid = "", key = "")
+        fun account(value: String, content: String = base.content) = WeChatMessage(
+            base.msgId, base.msgSvrId, base.type, base.status, base.isSend, base.createTime,
+            base.talker, content, "", "", "", 0, "", value)
+        WeChatApis.messages.storeApi.beforeRead = { call ->
+            WeChatApis.messages.storeApi.current = if (call == 1) account("") else
+                account("account-b", metadata(big = "foreign-HD", key = "foreign-aes", hd = original.size))
+        }
+        val output = directory()
+        val error = runCatching { received(account("account-a"), output, timeoutMillis = 700) }.exceptionOrNull()
+        eq(api.requests.size, 0, "A to blank to B never submits foreign CDN credentials")
+        expect(error is IOException, "foreign refresh cannot complete the selected account task")
+        expect(api.sourceInfoMessages.all { it.selfWxId == "account-a" }, "unknown account never replaces the known account")
+        expect(output.listFiles().orEmpty().isEmpty(), "rejected foreign refresh leaves no owned image")
+    }
+    test("incoming final audit first known account stays pinned across blank refreshes", filter) {
+        val base = msg(send = 0, hd = 0, big = "", mid = "", key = "")
+        WeChatApis.messages.storeApi.beforeRead = { call ->
+            WeChatApis.messages.storeApi.current = WeChatMessage(base.msgId, base.msgSvrId, 3, 2, 0, 1,
+                base.talker, if (call >= 3) metadata(big = "foreign-HD", key = "foreign-aes", hd = original.size) else base.content,
+                "", "", "", 0, "", when (call) { 1 -> "account-a"; 2 -> ""; else -> "account-b" })
+        }
+        val output = directory()
+        val error = runCatching { received(base, output, timeoutMillis = 900) }.exceptionOrNull()
+        eq(api.requests.size, 0, "first known account is never forgotten or rebound")
+        expect(error is IOException, "foreign account cannot win after a blank refresh")
+        expect(api.sourceInfoMessages.all { it.selfWxId == "account-a" }, "all message-bound reads retain the first known account")
+        expect(output.listFiles().orEmpty().isEmpty(), "account drift leaves no owned image")
+    }
+    test("incoming final audit progress cancellation stops before CDN admission", filter) {
+        val output = directory()
+        val error = runCatching { received(msg(send = 0, mid = ""), output, progress = {
+            if (it.startsWith("正在下载")) Thread.currentThread().interrupt()
+        }) }.exceptionOrNull()
+        expect(Thread.interrupted(), "progress cancellation preserves the interruption flag")
+        expect(error is InterruptedIOException, "progress cancellation propagates immediately")
+        eq(api.requests.size, 0, "cancelled progress callback never admits a CDN task")
+        expect(output.listFiles().orEmpty().isEmpty(), "cancel before admission creates no persistent target")
+    }
+    test("incoming final audit unavailable parent never certifies completed HD", filter) {
+        val length = original.size.toLong()
+        api.nativeInfo = ImageDownloadInfo(17, 29, length, length, length, length, false)
+        eq(api.originalLengthForMessage(msg(send = 0)), 0L, "missing parent cannot certify even matching offsets")
+        eq(api.nativeInfo!!.completeLength(false), length, "parent availability does not affect normal completion")
+        api.nativeInfo = ImageDownloadInfo(17, 29, length, length, length, length, true)
+        eq(api.originalLengthForMessage(msg(send = 0)), length, "verified parent certifies exact completion")
+        eq(ImageDownloadInfo(17, 29, 0, 0, length, length).completeLength(true), length, "legacy six-argument constructor remains compatible")
+    }
+    test("incoming final audit three CDN families each retain their admission budget", filter) {
+        api.sourceInfo = sourceInfo(originalMetadata = metadata(big = "parent-C", key = "key-C", hd = original.size))
+        api.rejectedUrls += listOf("primary-A", "quoted-B", "parent-C")
+        api.beforeRequest = { request ->
+            if (request.url == "parent-C" && api.requests.count { it.url == "parent-C" } == 3) {
+                api.rejectedUrls.remove("parent-C")
+            }
+        }
+        bytes(received(msg(send = 0, big = "primary-A", mid = "", key = "key-A"), timeoutMillis = 5_000,
+            quotedContent = metadata(big = "quoted-B", key = "key-B", hd = original.size)))
+        eq(api.requests.groupingBy { it.url }.eachCount(), mapOf("primary-A" to 3, "quoted-B" to 3, "parent-C" to 3),
+            "rejected attempts do not starve another admitted family")
+        expect(api.requests.map { it.path }.distinct().size == api.requests.size, "all rejected attempts keep isolated targets")
+        expect(api.requests.all { it.type == 1 && it.length == original.size }, "family retries retain strict HD metadata")
+    }
+    test("incoming final audit task gate cancels before host records or downloads", filter) {
+        for (stage in listOf("entry", "message", "status", "source")) {
+            WeChatApis.reset()
+            var active = stage != "entry"
+            when (stage) {
+                "message" -> WeChatApis.messages.storeApi.beforeRead = { active = false }
+                "status" -> api.beforeNativeStatus = { active = false }
+                "source" -> api.beforeSourceInfo = { active = false }
+            }
+            api.nativeReady = true
+            val output = directory()
+            val error = runCatching { received(msg(send = 0), output, expectedAccount = "account-a", isActive = { active }) }.exceptionOrNull()
+            expect(error is InterruptedIOException, "$stage task revocation propagates as cancellation")
+            eq(api.nativeRequests.size, 0, "$stage cancelled task never submits native download")
+            eq(api.requests.size, 0, "$stage cancelled task never submits CDN download")
+            if (stage in listOf("entry", "message")) eq(api.nativeStatusCalls.get(), 0, "$stage gate precedes current account ImgInfo")
+            if (stage != "source") eq(api.sourceInfoCalls.get(), 0, "$stage gate precedes source metadata query")
+            expect(output.listFiles().orEmpty().isEmpty(), "$stage cancellation leaves no task files")
+        }
+    }
+    test("incoming final audit explicit task account rejects foreign initial source", filter) {
+        val base = msg(send = 0)
+        val foreign = WeChatMessage(base.msgId, base.msgSvrId, 3, 2, 0, 1, base.talker, base.content,
+            "", "", "", 0, "", "account-b")
+        val error = runCatching { received(foreign, expectedAccount = "account-a") }.exceptionOrNull()
+        expect(error is IOException, "known foreign source fails immediately")
+        eq(WeChatApis.messages.storeApi.reads, 0, "foreign source never queries current account message storage")
+        eq(api.sourceInfoCalls.get(), 0, "foreign source never reads ImgInfo2")
+        eq(api.requests.size, 0, "foreign source never submits CDN")
+    }
+    test("incoming complete normal direct and VFS message paths work without ImgInfo paths", filter) {
+        val host = file(original)
+        api.canDownload = false
+        api.nativeInfo = ImageDownloadInfo(17, 0, original.size.toLong(), original.size.toLong(), 0, 0)
+        api.vfsPaths["vfs://selected-normal"] = host.absolutePath
+        for (path in listOf(host.absolutePath, "vfs://selected-normal")) {
+            bytes(received(msg(send = 0, path = path, big = "", hd = 0, mid = "", key = "", normal = original.size)))
+        }
+        eq(api.requests.size, 0, "complete message paths do not need CDN")
+        bytes(host)
+    }
+    test("incoming readiness admission retries stay bounded and cancellation cleans wait", filter) {
+        api.submit = false
+        incomingFailure(msg(send = 0, mid = ""), timeoutMillis = 1_200)
+        eq(api.requests.size, 3, "persistent CDN admission rejection has three attempts at most")
+        expect(api.requests.map { it.path }.distinct().size == 3, "rejected targets never alias")
+        WeChatApis.reset()
+        val seen = CountDownLatch(1)
+        api.beforeSourceInfo = { seen.countDown() }
+        val worker = PendingPrepare(msg(send = 0, hd = 0, big = "", mid = "", key = "")).start()
+        try {
+            expect(seen.await(2, TimeUnit.SECONDS), "read-only metadata wait started")
+            worker.close()
+            expect(worker.error.get() is InterruptedIOException, "metadata wait remains cancellable")
+            expect(worker.output.listFiles().orEmpty().isEmpty(), "metadata wait cancellation leaves no files")
+        } finally { worker.close() }
     }
     test("incoming explicit parent original suppresses mid fileid probe", filter) {
         api.sourceInfo = sourceInfo(originalMetadata = metadata(big = "parent-HD", key = "parent-key", hd = original.size))

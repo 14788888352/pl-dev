@@ -168,19 +168,31 @@ public final class WeChatImageApi {
     /** One honest snapshot of the received normal row and its optional reserved1 HD parent. */
     public static final class ImageDownloadInfo {
         public final long imageId, originalId, normalOffset, normalLength, originalOffset, originalLength;
+        /** Production snapshots set this only after reading a matching reserved1 parent row. */
+        public final boolean originalRecordAvailable;
 
         public ImageDownloadInfo(long imageId, long originalId, long normalOffset, long normalLength,
                                  long originalOffset, long originalLength) {
+            this(imageId, originalId, normalOffset, normalLength, originalOffset, originalLength,
+                    originalId > 0L && originalId != imageId);
+        }
+
+        public ImageDownloadInfo(long imageId, long originalId, long normalOffset, long normalLength,
+                                 long originalOffset, long originalLength,
+                                 boolean originalRecordAvailable) {
             this.imageId = imageId;
             this.originalId = originalId;
             this.normalOffset = normalOffset;
             this.normalLength = normalLength;
             this.originalOffset = originalOffset;
             this.originalLength = originalLength;
+            this.originalRecordAvailable = originalRecordAvailable
+                    && originalId > 0L && originalId != imageId;
         }
 
         public long completeLength(boolean original) {
-            if (imageId <= 0 || (original && (originalId <= 0 || originalId == imageId))) return 0L;
+            if (imageId <= 0 || (original && (!originalRecordAvailable
+                    || originalId <= 0 || originalId == imageId))) return 0L;
             long length = original ? originalLength : normalLength;
             long offset = original ? originalOffset : normalOffset;
             return length > 0 && offset == length ? length : 0L;
@@ -366,16 +378,25 @@ public final class WeChatImageApi {
             length = cursor.getLong(3);
         }
         long originalOffset = 0L, originalLength = 0L;
+        boolean originalRecordAvailable = false;
         if (originalId > 0 && originalId != id) {
-            try (var cursor = database.rawQuery("SELECT offset, totalLen FROM ImgInfo2 WHERE id=?",
+            try (var cursor = database.rawQuery(
+                    "SELECT id, msgSvrId, offset, totalLen FROM ImgInfo2 WHERE id=?",
                     new String[]{Long.toString(originalId)})) {
                 if (cursor != null && cursor.moveToFirst()) {
-                    originalOffset = cursor.getLong(0);
-                    originalLength = cursor.getLong(1);
+                    long parentId = cursor.getLong(0);
+                    long parentServerId = cursor.getLong(1);
+                    if (parentId == originalId
+                            && (parentServerId == 0L || parentServerId == message.msgSvrId)) {
+                        originalRecordAvailable = true;
+                        originalOffset = cursor.getLong(2);
+                        originalLength = cursor.getLong(3);
+                    }
                 }
             }
         }
-        return new ImageDownloadInfo(id, originalId, offset, length, originalOffset, originalLength);
+        return new ImageDownloadInfo(id, originalId, offset, length, originalOffset, originalLength,
+                originalRecordAvailable);
     }
 
     /** Positive only for a fully downloaded HD parent, never a completed normal image. */
