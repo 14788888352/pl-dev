@@ -238,21 +238,28 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 class QuoteAiClient {
  data class Call(val operation:String,val config:QuoteAiConfig,val image:Boolean,val client:QuoteAiClient)
- class Gate {val started=CountDownLatch(1);val release=CountDownLatch(1)}
+ class Gate(val response:String?=null,val failure:String?=null) {
+  val started=CountDownLatch(1);val release=CountDownLatch(1);val completed=CountDownLatch(1)
+ }
  @Volatile var cancelled=false
  fun cancel(){cancelled=true}
- private fun record(operation:String,config:QuoteAiConfig,image:Boolean){
+ private fun record(operation:String,config:QuoteAiConfig,image:Boolean):String?{
   check(Thread.currentThread()!=mainThread){"network must run on IO"}
   calls.add(Call(operation,config,image,this))
   val address=if(image)config.imageBaseUrl else config.baseUrl
-  gates[operation+address]?.let{it.started.countDown();check(it.release.await(5,TimeUnit.SECONDS))}
-  failures.remove(operation+address)?.let{throw IllegalStateException(it)}
- }
+  val gate=gates[operation+address]
+  try {
+   gate?.let{it.started.countDown();check(it.release.await(5,TimeUnit.SECONDS))}
+   (gate?.failure ?: failures.remove(operation+address))?.let{throw IllegalStateException(it)}
+   return gate?.response
+  } finally {gate?.completed?.countDown()}
+  }
  fun fetchModels(config:QuoteAiConfig,image:Boolean=false):List<String>{
-  record("models",config,image);return if(image)listOf("image-one","image-two","image-two")else listOf("chat-one","chat-two","vision-test")
+  record("models",config,image)?.let{return listOf(it)}
+  return if(image)listOf("image-one","image-two","image-two")else listOf("chat-one","chat-two","vision-test")
  }
  fun testConnection(config:QuoteAiConfig,image:Boolean=false):String{
-  record("test",config,image);return (if(image)"图片" else "聊天")+"连接成功，模型 "+(if(image)config.imageModel else config.model)
+  return record("test",config,image) ?: (if(image)"图片" else "聊天")+"连接成功，模型 "+(if(image)config.imageModel else config.model)
  }
  companion object {
   var mainThread:Thread?=null
@@ -333,11 +340,10 @@ def static_wiring_checks() -> None:
     for term in ("#豆包", "触发关键词", "API密钥", "图片协议", "改图要求", "Gemini"):
         assert term in terms
     assert "QuoteAiSettings.isEnabled(context)" in (ROOT / "ui/FeatureToggleRegistry.kt").read_text(encoding="utf-8")
-    # The only long-press mention is guidance for WeChat's own text menu, never an HC trigger.
-    assert "长按" not in ui.replace("长按支持的文字消息问小微", "") and "消息菜单" not in ui
+    assert "长按" not in ui and "消息菜单" not in ui
     assert "padding.calculateBottomPadding() + 12.dp" in ui
     assert "nestedScroll(scrollBehavior.nestedScrollConnection)" in ui
-    for message in ("读取方案失败", "切换方案失败", "删除方案失败", "保存设置失败", "保存小微接管开关失败", "恢复模型设置失败"):
+    for message in ("读取方案失败", "切换方案失败", "删除方案失败", "保存设置失败"):
         calls = re.findall(r'HLog\.e\(([^\n]*' + re.escape(message) + r'[^\n]*)\)', ui)
         assert calls == ['"[Hchat:QuoteAi] ' + message + '"'], (message, calls)
 
@@ -401,7 +407,6 @@ fun main(args:Array<String>)=runBlocking {
  check(provider.featureId()=="quote_ai" && provider.category()==FeatureSettingsProvider.CATEGORY_ENHANCE)
  check(provider.isNewFeature() && "#豆包" in provider.subtitle())
  check(!QuoteAiSettings.isEnabled(context) && QuoteAiSettings.keyword(context)=="#豆包" && QuoteAiSettings.imageKeyword(context)=="#豆饱")
- check(!QuoteAiSettings.isXiaoweiTakeover(context) && !prefs.contains(QuoteAiSettings.KEY_XIAOWEI_TAKEOVER))
  check(!FeatureToggleRegistry.isEnabled(context,QuoteAiFeature.ID))
  check(t.mma.hooks.core.FeatureRegistry.createDefaultManager().features.count{it is QuoteAiFeature}==1)
  UIRegistry.get().registerProvider(provider){FeatureToggleRegistry.isEnabled(context,provider.featureId())}
@@ -412,7 +417,7 @@ fun main(args:Array<String>)=runBlocking {
  fun action(title:String){Ui.actions.getValue(title)()}
  fun calls(operation:String,image:Boolean)=QuoteAiClient.calls.count{it.operation==operation && it.image==image}
  render();check(Ui.inputs.isEmpty() && Ui.choices.isEmpty() && Ui.primary==null)
- check(Ui.switches.keys.toList()==listOf("引用问 AI","小微接管") && !Ui.switchEnabled.getValue("小微接管"))
+ check(Ui.switches.keys==setOf("引用问 AI") && !Ui.checked.getValue("引用问 AI"))
  io.fastkv.FastKV.failName=QuoteAiSettings.PREFS_NAME;io.fastkv.FastKV.failOnce=true
  Ui.switches.getValue("引用问 AI")(true);check(!QuoteAiSettings.isEnabled(context))
  render();check(Ui.inputs.isEmpty())
@@ -420,7 +425,7 @@ fun main(args:Array<String>)=runBlocking {
  check(QuoteAiSettings.isEnabled(context) && FeatureToggleRegistry.isEnabled(context,QuoteAiFeature.ID))
  check(refreshedFeatureGroup(enabledGroup).providers.single()===provider && enabledFeatureProviders(listOf(provider,provider)).size==1)
  render();check(Ui.masked==mapOf("聊天 API 密钥" to true,"图片 API 密钥" to true))
- check(Ui.switches.keys.take(2)==listOf("引用问 AI","小微接管") && !Ui.checked.getValue("小微接管"))
+ check(Ui.switches.keys==setOf("引用问 AI","显示聊天密钥","显示图片密钥","生成图片去水印") && Ui.checked.getValue("引用问 AI"))
  check(Ui.values.getValue("聊天触发关键词")=="#豆包" && Ui.values.getValue("图片触发关键词")=="#豆饱")
  check("触发关键词" !in Ui.inputs && "触发方式" !in Ui.titles)
  check(Ui.cards.single{"聊天触发关键词" in it}.first()=="聊天触发关键词")
@@ -620,7 +625,6 @@ fun main(args:Array<String>)=runBlocking {
   check(QuoteAiSettings.load(restored)==config && !QuoteAiSettings.isEnabled(restored) && QuoteAiSettings.keyword(restored)=="#测试" && QuoteAiSettings.imageKeyword(restored)=="#画图")
  }
  Memory.reset()
- check(!prefs.contains(QuoteAiSettings.KEY_XIAOWEI_TAKEOVER))
  // Official legacy Images settings display Ark semantics without rewriting storage.
  val arkContext=Context(File(base,"ark-ui"),"com.quote.ark.ui")
  val arkLegacy=expected.copy(imageBaseUrl="https://ark.cn-beijing.volces.com/api/v3/images/generations",

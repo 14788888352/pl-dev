@@ -3,21 +3,7 @@ package t.mma.hooks.items.quoteai
 import java.io.File
 
 internal enum class QuoteAiTaskPhase {
-    PREPARING, CONNECTING, WORKING, DOWNLOADING, HANDOFF, READY, SENDING, FAILED, CANCELLED, SENT
-}
-
-/** A user-mediated trip to WeChat, never an answer from the native backend. */
-internal data class QuoteAiHandoff(val reference: String, val needsMedia: Boolean) {
-    companion object {
-        const val MAX_QUESTION_LENGTH = 60_000
-
-        fun from(type: Int, content: String, generate: Boolean): QuoteAiHandoff {
-            // Never insert card XML, image metadata or a group sender prefix into the draft.
-            val plain = if (type == 1 && content.length <= MAX_QUESTION_LENGTH) content.trim() else ""
-            val reference = plain.takeUnless { it.startsWith('<') || it.indexOf(":\n") in 0..63 }
-            return QuoteAiHandoff(reference.orEmpty(), !generate && (type and 0xffff) in setOf(3, 47))
-        }
-    }
+    PREPARING, CONNECTING, WORKING, DOWNLOADING, READY, SENDING, FAILED, CANCELLED, SENT
 }
 
 internal data class QuoteAiTaskSnapshot(
@@ -32,8 +18,7 @@ internal data class QuoteAiTaskSnapshot(
     val resultText: String = "",
     val error: String = "",
     val generationMode: Boolean = false,
-    val sourceInfo: String = "",
-    val handoff: QuoteAiHandoff? = null
+    val sourceInfo: String = ""
 )
 
 /** Single authority for revision changes, completion and one-shot send admission. */
@@ -48,7 +33,7 @@ internal class QuoteAiTaskState(initial: QuoteAiTaskSnapshot) {
 
     @Synchronized
     fun progress(revision: Long, text: String, original: File? = snapshot.originalImage): Boolean {
-        if (snapshot.handoff != null || !accepts(revision) || snapshot.phase in setOf(QuoteAiTaskPhase.READY, QuoteAiTaskPhase.SENDING, QuoteAiTaskPhase.FAILED)) return false
+        if (!accepts(revision) || snapshot.phase in setOf(QuoteAiTaskPhase.READY, QuoteAiTaskPhase.SENDING, QuoteAiTaskPhase.FAILED)) return false
         val phase = when {
             text.contains("下载") || text.contains("整理") -> QuoteAiTaskPhase.DOWNLOADING
             text.contains("连接") -> QuoteAiTaskPhase.CONNECTING
@@ -62,20 +47,12 @@ internal class QuoteAiTaskState(initial: QuoteAiTaskSnapshot) {
 
     @Synchronized
     fun complete(revision: Long, result: QuoteAiResult): Boolean {
-        if (snapshot.handoff != null || !accepts(revision) || snapshot.phase in setOf(QuoteAiTaskPhase.SENDING, QuoteAiTaskPhase.FAILED, QuoteAiTaskPhase.READY)) return false
+        if (!accepts(revision) || snapshot.phase in setOf(QuoteAiTaskPhase.SENDING, QuoteAiTaskPhase.FAILED, QuoteAiTaskPhase.READY)) return false
         require(result.text.isNotBlank() || result.images.isNotEmpty()) { "模型没有返回结果" }
         require(!snapshot.imageTask || result.images.isNotEmpty()) { "模型没有返回图片" }
         snapshot = snapshot.copy(phase = QuoteAiTaskPhase.READY, imageTask = snapshot.imageTask || result.images.isNotEmpty(),
             progressText = "任务完成，可确认后发送",
             resultText = result.text, resultImages = result.images.toList(), error = "")
-        return true
-    }
-
-    @Synchronized
-    fun reviewHandoff(revision: Long, question: String, answer: String): Boolean {
-        if (snapshot.handoff == null || snapshot.phase != QuoteAiTaskPhase.HANDOFF || !accepts(revision) || answer.isBlank()) return false
-        snapshot = snapshot.copy(phase = QuoteAiTaskPhase.READY, description = question.trim(),
-            progressText = "已手动回填，请核对后发送到原聊天", resultText = answer.trim())
         return true
     }
 
@@ -89,7 +66,7 @@ internal class QuoteAiTaskState(initial: QuoteAiTaskSnapshot) {
     /** A new prompt revokes old results while retaining the immutable quoted source. */
     @Synchronized
     fun regenerate(prompt: String): Long? {
-        if (snapshot.handoff != null || prompt.isBlank() || snapshot.phase in setOf(QuoteAiTaskPhase.CANCELLED, QuoteAiTaskPhase.SENT, QuoteAiTaskPhase.SENDING)) return null
+        if (prompt.isBlank() || snapshot.phase in setOf(QuoteAiTaskPhase.CANCELLED, QuoteAiTaskPhase.SENT, QuoteAiTaskPhase.SENDING)) return null
         val revision = snapshot.revision + 1
         snapshot = snapshot.copy(revision = revision, description = prompt.trim(), imageTask = true,
             phase = QuoteAiTaskPhase.PREPARING, progressText = "准备生成新图",

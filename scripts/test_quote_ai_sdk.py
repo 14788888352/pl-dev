@@ -208,7 +208,7 @@ class QuoteAiClient {
     "Panel.kt": """package t.mma.hooks.items.quoteai
 import android.app.Activity
 internal class QuoteAiTaskPanel {
- interface Actions {fun cancel();fun send(text:String,imageIndex:Int);fun generate(prompt:String);fun handoffChat():String?;fun review(question:String,answer:String)}
+ interface Actions {fun cancel();fun send(text:String,imageIndex:Int);fun generate(prompt:String)}
  fun render(snapshot:QuoteAiTaskSnapshot){}
  fun close(){}
  companion object {fun show(activity:Activity,snapshot:QuoteAiTaskSnapshot,actions:Actions):QuoteAiTaskPanel?=null}
@@ -305,8 +305,7 @@ def sdk_path() -> Path:
 
 def main() -> None:
     sources = [ROOT / path for path in (
-        "hooks/items/quoteai/QuoteAiFeature.kt", "hooks/items/quoteai/QuoteAiRuntime.kt", "hooks/items/quoteai/QuoteAiNativeBackend.kt",
-        "hooks/items/quoteai/QuoteAiNativeWire.kt", "hooks/items/quoteai/QuoteAiNativeText.kt",
+        "hooks/items/quoteai/QuoteAiFeature.kt", "hooks/items/quoteai/QuoteAiRuntime.kt",
         "hooks/items/quoteai/QuoteAiTrigger.kt", "hooks/items/quoteai/QuoteAiTaskState.kt", "hooks/items/quoteai/QuoteAiClient.kt",
         "hooks/items/quoteai/QuoteAiImageSource.kt", "hooks/items/quoteai/QuoteAiEmojiSource.kt", "hooks/items/quoteai/QuoteAiModels.kt",
         "hooks/items/quoteai/QuoteAiCache.kt",
@@ -360,10 +359,7 @@ def main() -> None:
                 assert (output / "t/mma/hooks/items/quoteai/sdkfixture" / f"{name}.class").is_file(), name
             assert (output / "t/mma/hooks/api/media/WeChatImageApi$ImageSourceInfo.class").is_file()
             classes = ("QuoteAiFeature", "QuoteAiRuntime", "QuoteAiTrigger", "QuoteAiImageSource", "QuoteAiSettings",
-                       "QuoteAiTaskState", "QuoteAiTaskSnapshot", "QuoteAiTaskPhase", "QuoteAiEmojiSource", "QuoteAiClient",
-                        "QuoteAiNativeBackend", "QuoteAiNativeBackend$Request", "QuoteAiNativeBackend$Unavailable",
-                         "QuoteAiNativeWire", "QuoteAiNativeWire$LaunchResult", "QuoteAiNativeWire$Downlink", "QuoteAiNativeWire$TtsExtraInfo",
-                         "QuoteAiNativeIdentity", "QuoteAiNativeText", "QuoteAiNativeText$Phase", "QuoteAiNativeText$Update")
+                       "QuoteAiTaskState", "QuoteAiTaskSnapshot", "QuoteAiTaskPhase", "QuoteAiEmojiSource", "QuoteAiClient")
             for name in classes:
                 assert (output / "t/mma/hooks/items/quoteai" / f"{name}.class").is_file(), name
         print(f"PASS quote-AI SDK typecheck: real android-36, Feature/Runtime/TaskState/Trigger/ImageSource/EmojiSource/Client/Models; {signatures} public signature checks, {len(classes)} production class outputs")

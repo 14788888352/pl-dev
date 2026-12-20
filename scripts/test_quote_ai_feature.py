@@ -1,6 +1,6 @@
 """Compile real QuoteAiFeature against deterministic host/lifecycle fixtures.
 
-No Gradle, Android execution, network, native service calls or live WeChat.
+No Gradle, Android execution, network or live WeChat.
 Runtime is a narrow ownership fixture; real Runtime has its separate regression.
 """
 from __future__ import annotations
@@ -29,7 +29,7 @@ interface SharedPreferences {
 import android.content.Context
 import android.content.SharedPreferences
 class MemoryPrefs:SharedPreferences {
- var enabled=false;var takeover=false
+ var enabled=false
  val listeners=linkedSetOf<SharedPreferences.OnSharedPreferenceChangeListener>()
  override fun registerOnSharedPreferenceChangeListener(listener:SharedPreferences.OnSharedPreferenceChangeListener){check(listeners.add(listener))}
  override fun unregisterOnSharedPreferenceChangeListener(listener:SharedPreferences.OnSharedPreferenceChangeListener){check(listeners.remove(listener))}
@@ -99,13 +99,11 @@ object WeChatApis {
 import android.content.Context
 import t.mma.preferences.HchatStorage
 object QuoteAiSettings {
- const val PREFS_NAME="Hchat_quote_ai_config";const val KEY_ENABLE="enabled";const val KEY_XIAOWEI_TAKEOVER="xiaowei_takeover"
+ const val PREFS_NAME="Hchat_quote_ai_config";const val KEY_ENABLE="enabled"
  fun isEnabled(context:Context)=HchatStorage.prefs.enabled
- fun isXiaoweiTakeover(context:Context)=HchatStorage.prefs.takeover
 }
 class QuoteAiSettingsProvider
 internal class QuoteAiRuntime(context:Context) {
- val xiaoweiTakeover=QuoteAiSettings.isXiaoweiTakeover(context)
  var closed=false;var closes=0;val messages=mutableListOf<String>()
  init {created+=this}
  fun onMessage(message:String){check(!closed);messages+=message}
@@ -130,31 +128,28 @@ private fun lifecycle(){
  expect(feature.featureId()=="quote_ai"&&feature.name()=="引用问AI"&&feature.isEnabled(context),"feature registration metadata")
  feature.onFeatureInstall(context);val ticket=DexInstallScheduler.tickets.single();val changes=WeChatApis.messages.api!!
  expect(prefs.listeners.size==1&&QuoteAiRuntime.created.isEmpty()&&ticket.schedules==0,"disabled master registers listener, creates no backend")
- prefs.takeover=true;prefs.emit(QuoteAiSettings.KEY_XIAOWEI_TAKEOVER)
- expect(QuoteAiRuntime.created.isEmpty()&&ticket.schedules==0,"takeover flag alone never enables master")
- prefs.takeover=false;prefs.enabled=true;prefs.emit(QuoteAiSettings.KEY_ENABLE)
+ prefs.emit("presets_json")
+ expect(QuoteAiRuntime.created.isEmpty()&&ticket.schedules==0,"preset change alone never enables master")
+ prefs.enabled=true;prefs.emit(QuoteAiSettings.KEY_ENABLE)
  val model=QuoteAiRuntime.created.single()
- expect(!model.xiaoweiTakeover&&!model.closed&&ticket.schedules==1,"enable creates model owner")
+ expect(!model.closed&&ticket.schedules==1,"enable creates model owner")
  expect(ticket.run()&&changes.listeners.size==1&&changes.installCalls==1,"one insert-only subscription installed")
  changes.emit("first");changes.emit("update",false)
  expect(model.messages==listOf("first"),"database updates never trigger backend")
  val count=ticket.schedules;prefs.emit("model");expect(ticket.schedules==count&&QuoteAiRuntime.created.size==1,"unrelated model preference does not recreate owner")
  prefs.emit(QuoteAiSettings.KEY_ENABLE);feature.emit(Events.DexReady());expect(QuoteAiRuntime.created.size==1&&!model.closed,"matching refresh and DexReady retain owner")
  expect(ticket.run()&&changes.listeners.size==1&&changes.installCalls==1,"supplemental install never duplicates message subscription")
- prefs.takeover=true;prefs.emit(QuoteAiSettings.KEY_XIAOWEI_TAKEOVER);val native=QuoteAiRuntime.created.last()
- expect(model.closed&&model.closes==1&&native!==model&&native.xiaoweiTakeover,"model to native closes old backend before admitting native")
- changes.emit("native");expect(native.messages==listOf("native")&&model.messages==listOf("first"),"existing subscription dispatches to current owner only")
- prefs.takeover=false;prefs.emit(QuoteAiSettings.KEY_XIAOWEI_TAKEOVER);val resumed=QuoteAiRuntime.created.last()
- expect(native.closed&&native.closes==1&&resumed!==model&&!resumed.xiaoweiTakeover,"rapid native to model creates fresh owner, no ABA resurrection")
- changes.emit("resumed");expect(resumed.messages==listOf("resumed")&&model.closed,"old model owner stays closed after ABA")
- prefs.takeover=true;prefs.emit(null);val imported=QuoteAiRuntime.created.last()
- expect(resumed.closed&&imported.xiaoweiTakeover&&QuoteAiRuntime.created.size==4,"null preference key from import reconciles backend mode")
- prefs.emit(null);expect(QuoteAiRuntime.created.size==4&&!imported.closed,"same import mode does not restart current owner")
+ prefs.enabled=false;prefs.emit(null)
+ expect(model.closed&&model.closes==1,"imported disabled state closes the runtime")
+ prefs.enabled=true;prefs.emit(null);val imported=QuoteAiRuntime.created.last()
+ expect(imported!==model&&!imported.closed&&QuoteAiRuntime.created.size==2,"imported enabled state creates a fresh owner")
+ prefs.emit(null);expect(QuoteAiRuntime.created.size==2&&!imported.closed,"same import state does not restart current owner")
+ changes.emit("resumed");expect(imported.messages==listOf("resumed")&&model.messages==listOf("first"),"existing subscription dispatches to current owner only")
  prefs.enabled=false;prefs.emit(QuoteAiSettings.KEY_ENABLE)
  expect(imported.closed&&imported.closes==1&&changes.listeners.size==1,"disable cancels current owner while retaining observation source")
- changes.emit("disabled");expect(imported.messages.isEmpty(),"disabled master admits no messages")
+ changes.emit("disabled");expect(imported.messages==listOf("resumed"),"disabled master admits no messages")
  prefs.enabled=true;prefs.emit(QuoteAiSettings.KEY_ENABLE);val enabled=QuoteAiRuntime.created.last()
- expect(enabled!==imported&&enabled.xiaoweiTakeover,"master restart creates fresh native owner")
+ expect(enabled!==imported&&!enabled.closed&&ticket.run()&&changes.listeners.size==1,"master restart creates fresh owner with one subscription")
  feature.dispose()
  expect(enabled.closed&&enabled.closes==1&&prefs.listeners.isEmpty()&&ticket.closed&&changes.listeners.isEmpty(),"dispose removes preference/message subscriptions, ticket and backend")
  val retired=ticket.installer!!;expect(retired(),"queued installer after dispose exits without side effect")
@@ -169,7 +164,7 @@ private fun supplementation(){
  changes.installSucceeds=true;WeChatApis.image.ready=false;feature.emit(Events.DexReady());expect(!ticket.run()&&changes.listeners.size==1,"message subscription may be ready before native image locator")
  val installs=changes.installCalls;WeChatApis.image.ready=true;feature.emit(Events.DexReady());expect(ticket.run()&&changes.listeners.size==1&&changes.installCalls==installs,"image-only retry completes without rehooking message source")
  expect(QuoteAiRuntime.created.size==1&&!QuoteAiRuntime.created.single().closed,"supplemental installation preserves matching runtime")
-  feature.dispose();expect(prefs.listeners.isEmpty()&&changes.listeners.isEmpty()&&ticket.closed,"supplemental path releases all resources")
+ feature.dispose();expect(prefs.listeners.isEmpty()&&changes.listeners.isEmpty()&&ticket.closed,"supplemental path releases all resources")
 }
 private fun ownership(){
  reset();val context=FeatureContext();val prefs=HchatStorage.prefs;prefs.enabled=true
@@ -182,7 +177,7 @@ private fun ownership(){
  val replacement=QuoteAiRuntime.created.last();val replacementSchedules=replacementTicket.schedules
  expect(firstRuntime.closed&&replacement!==firstRuntime&&!replacement.closed,"reinstallation owns a fresh runtime")
  retiredMessage(t.mma.hooks.api.message.Change("retired insert",true))
- retiredPreference.onSharedPreferenceChanged(prefs,QuoteAiSettings.KEY_XIAOWEI_TAKEOVER)
+ retiredPreference.onSharedPreferenceChanged(prefs,QuoteAiSettings.KEY_ENABLE)
  expect(firstTicket.installer!!.invoke()&&replacementTicket.schedules==replacementSchedules,"old preference and installer callbacks stay retired")
  expect(replacement.messages.isEmpty(),"retired message snapshot cannot deliver to replacement runtime")
  changes.emit("current insert");expect(replacement.messages==listOf("current insert"),"new subscription remains active after retired callback")

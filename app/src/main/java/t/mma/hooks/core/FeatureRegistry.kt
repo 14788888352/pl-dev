@@ -1,6 +1,7 @@
 package t.mma.hooks.core
 
 import t.mma.hooks.api.core.WechatApiFeature
+import t.mma.hooks.items.askxiaowei.AskXiaoweiFeature
 import t.mma.hooks.items.audiotransform.AudioTransformFeature
 import t.mma.hooks.items.antirecall.AntiRecallFeature
 import t.mma.hooks.items.atallnotify.AtAllNotificationBlockFeature
@@ -158,6 +159,7 @@ object FeatureRegistry {
             .register(HideChatMenuFeature())
             .register(MessageMenuExtensionFeature())
             .register(t.mma.hooks.items.messagemenuaggregate.MessageMenuAggregateFeature())
+            .register(AskXiaoweiFeature())
             .register(QuickContactEditFeature())
             .register(QuickGroupChatLabelFeature())
             .register(QuickMomentsFeature())

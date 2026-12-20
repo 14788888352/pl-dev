@@ -53,13 +53,6 @@ class QuoteAiFeature : BaseFeature() {
             synchronized(this) {
                 if (!alive) return
                 if (QuoteAiSettings.isEnabled(context.hostContext())) {
-                    val takeover = QuoteAiSettings.isXiaoweiTakeover(context.hostContext())
-                    // Closing the old owner cancels HTTP/native work and revokes its panels,
-                    // even for a rapid model -> native -> model toggle (the ABA case).
-                    if (runtime?.xiaoweiTakeover?.let { it != takeover } == true) {
-                        runtime?.close()
-                        runtime = null
-                    }
                     if (runtime == null) runtime = QuoteAiRuntime(context.hostContext())
                     schedule()
                 } else {
@@ -69,8 +62,7 @@ class QuoteAiFeature : BaseFeature() {
             }
         }
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == null || key == QuoteAiSettings.KEY_ENABLE ||
-                key == QuoteAiSettings.KEY_XIAOWEI_TAKEOVER) refresh()
+            if (key == null || key == QuoteAiSettings.KEY_ENABLE) refresh()
         }
         prefs.registerOnSharedPreferenceChangeListener(listener)
         trackResource {

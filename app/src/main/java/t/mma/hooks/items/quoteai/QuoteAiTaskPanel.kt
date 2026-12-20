@@ -3,9 +3,6 @@ package t.mma.hooks.items.quoteai
 import android.app.Activity
 import android.app.Application
 import android.app.Dialog
-import android.content.ClipData
-import android.content.ClipDescription
-import android.content.ClipboardManager
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
@@ -14,7 +11,6 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
-import android.os.PersistableBundle
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
@@ -27,12 +23,10 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
-import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
-import android.widget.Toast
 import t.mma.utils.HLog
 
 /** Native, bounded task surface. All entry points are called on the main thread by the runtime. */
@@ -45,8 +39,6 @@ internal class QuoteAiTaskPanel private constructor(
         fun cancel()
         fun send(text: String, imageIndex: Int)
         fun generate(prompt: String)
-        fun handoffChat(): String?
-        fun review(question: String, answer: String)
     }
 
     private val dark = activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
@@ -69,8 +61,7 @@ internal class QuoteAiTaskPanel private constructor(
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
     private val errorText = label("", 14f)
-    private val resultEditor = editor(if (initial.handoff != null) "手动回填的回答，可编辑后发送" else "AI 结果，可编辑后发送", 4)
-    private val handoff: HandoffForm?
+    private val resultEditor = editor("AI 结果，可编辑后发送", 4)
     private val promptBox = LinearLayout(activity)
     private val promptInput = editor("描述想生成的新图", 2)
     private val generateToggle = pill("描述生新图", 0xc7bc3949.toInt()).apply { setTextColor(Color.WHITE) }
@@ -142,7 +133,6 @@ internal class QuoteAiTaskPanel private constructor(
         errorText.setTextColor(if (dark) 0xffffb0b4.toInt() else 0xffad243c.toInt())
         errorText.setTextIsSelectable(true)
         content.addView(errorText, row(top = 9))
-        handoff = initial.handoff?.let { HandoffForm(it, initial.description) }
 
         content.addView(generateToggle, row(top = 16))
         promptBox.orientation = LinearLayout.VERTICAL
@@ -210,7 +200,6 @@ internal class QuoteAiTaskPanel private constructor(
         content.addView(bottom, row(top = 18))
         cancelButton.setOnClickListener { close() }
         sendButton.setOnClickListener {
-            if (handoff != null && !handoff.checkChat()) return@setOnClickListener
             if (state.beginSend(selectedImageExists())) {
                 hideKeyboard()
                 bindCurrent()
@@ -275,16 +264,9 @@ internal class QuoteAiTaskPanel private constructor(
     private fun bindCurrent() {
         if (disposed) return
         val task = state.snapshot
-        val waiting = task.phase == QuoteAiTaskPhase.HANDOFF
-        title.text = when {
-            waiting -> "问小微"
-            task.handoff != null -> "小微 · 手动回填"
-            task.imageTask -> "引用问 AI · 图片"
-            else -> "引用问 AI"
-        }
-        handoff?.box?.visibility = if (waiting) View.VISIBLE else View.GONE
+        title.text = if (task.imageTask) "引用问 AI · 图片" else "引用问 AI"
         description.text = task.description
-        description.visibility = if (waiting || task.description.isBlank()) View.GONE else View.VISIBLE
+        description.visibility = if (task.description.isBlank()) View.GONE else View.VISIBLE
         bindProgress()
         errorText.text = task.error
         errorText.visibility = if (task.error.isBlank()) View.GONE else View.VISIBLE
@@ -387,7 +369,6 @@ internal class QuoteAiTaskPanel private constructor(
     private fun dispose() {
         if (disposed) return
         disposed = true
-        handoff?.detach()
         updateBusyIndicator()
         val cancel = state.dismissShouldCancel()
         if (scroll.viewTreeObserver.isAlive) scroll.viewTreeObserver.removeOnGlobalLayoutListener(geometryListener)
@@ -407,148 +388,6 @@ internal class QuoteAiTaskPanel private constructor(
         runCatching { (activity.getSystemService(Activity.INPUT_METHOD_SERVICE) as? InputMethodManager)
             ?.hideSoftInputFromWindow(content.windowToken, 0) }
         content.requestFocus()
-    }
-
-    /** Hide (rather than dismiss) the dialog so the original chat can host WeChat's own UI. */
-    private inner class HandoffForm(info: QuoteAiHandoff, question: String) {
-        val box = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        private val ask = editor("写下要问小微的问题", 2)
-        private val reply = editor("在这里长按粘贴或输入小微的文字回答", 3)
-        private val review = pill("审核这段回答", 0x754d8fdb)
-        private val back = pill("回填回答", 0xff38639c.toInt()).apply {
-            setTextColor(Color.WHITE)
-            contentDescription = "回填回答，长按取消本次提问"
-        }
-        private var talker: String? = null
-
-        init {
-            content.addView(box, row())
-            ask.setText(question)
-            box.addView(ask, row(0))
-            if (info.reference.isNotBlank()) {
-                val add = pill("加入引用文字", neutralColor)
-                add.setOnClickListener {
-                    if (ask.text.isNotBlank()) ask.append("\n\n")
-                    ask.append("引用：${info.reference}")
-                    add.visibility = View.GONE
-                }
-                box.addView(add, row())
-            }
-            val media = if (info.needsMedia) "图片或表情需在微信中另选。\n" else ""
-            box.addView(label(media + "推荐点「＋ → 问小微」粘贴问题，也可长按原文字消息提问。主页右滑也能进入，但离开原聊天可能结束任务。复制回答后回原聊天点「回填回答」，长按可取消。", 14f).apply {
-                setTextColor(secondary)
-            }, row())
-            val expand = QuoteAiChatPlus.supported()
-            val copy = pill(if (expand) "复制问题并展开「＋」" else "复制问题并收起", 0x754d8fdb)
-            fun updateCopy() {
-                copy.isEnabled = ask.text.isNotBlank()
-                copy.alpha = if (copy.isEnabled) 1f else .45f
-            }
-            ask.addTextChangedListener(watcher { updateCopy() })
-            updateCopy()
-            copy.setOnClickListener { leave(copyQuestion = true, expand = expand) }
-            box.addView(copy, row())
-            box.addView(pill("仅收起，手动去问", neutralColor).apply {
-                setOnClickListener { leave(copyQuestion = false, expand = false) }
-            }, row())
-            reply.visibility = View.GONE
-            box.addView(reply, row(16))
-            review.visibility = View.GONE
-            review.setOnClickListener {
-                val answer = reply.text.toString().trim()
-                if (answer.isEmpty()) { reply.error = "请先粘贴或输入回答"; return@setOnClickListener }
-                if (!checkChat()) return@setOnClickListener
-                hideKeyboard()
-                actions.review(ask.text.toString(), answer)
-            }
-            box.addView(review, row())
-            back.setOnClickListener { restore() }
-            back.setOnLongClickListener { close(); true }
-        }
-
-        fun checkChat(): Boolean {
-            if (disposed) return false
-            val chat = talker ?: return false
-            if (QuoteAiChatPlus.inChat(activity, chat)) return true
-            val reason = if (back.parent == null) "未识别到原聊天输入栏，请回到原聊天重试" else "请回到原聊天，或长按回填按钮取消"
-            Toast.makeText(activity, reason, Toast.LENGTH_SHORT).show()
-            return false
-        }
-
-        private fun leave(copyQuestion: Boolean, expand: Boolean) {
-            if (disposed || back.parent != null) return
-            val chat = actions.handoffChat() ?: return
-            talker = chat
-            if (!checkChat()) return
-            val text = ask.text.toString().trim()
-            if (copyQuestion && text.isBlank()) return
-            if (copyQuestion && text.length > QuoteAiHandoff.MAX_QUESTION_LENGTH) {
-                ask.requestFocus()
-                ask.error = "问题过长，请缩短至 ${QuoteAiHandoff.MAX_QUESTION_LENGTH} 个字符以内"
-                return
-            }
-            try {
-                attach()
-                if (copyQuestion) {
-                    val clip = ClipData.newPlainText("小微提问", text)
-                    if (Build.VERSION.SDK_INT >= 33) clip.description.extras = PersistableBundle().apply {
-                        putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
-                    }
-                    checkNotNull(activity.getSystemService(ClipboardManager::class.java)).setPrimaryClip(clip)
-                }
-                hideKeyboard()
-                dialog.hide()
-            } catch (error: Exception) {
-                detach()
-                report("收起小微提问面板", error)
-                errorText.text = "交接未完成，请检查剪贴板或选择仅收起"
-                errorText.visibility = View.VISIBLE
-                return
-            }
-            if (expand && !QuoteAiChatPlus.expand(activity, chat)) {
-                Toast.makeText(activity, "问题已复制，请手动点「＋ → 问小微」", Toast.LENGTH_SHORT).show()
-            }
-        }
-
-        private fun attach() {
-            val root = activity.window.decorView as FrameLayout
-            val strip = (0 until root.childCount).map { root.getChildAt(it) }.filterIsInstance<ReturnStrip>()
-                .firstOrNull() ?: ReturnStrip(activity).also {
-                    root.addView(it, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
-                        topMargin = dp(90); marginEnd = dp(12)
-                    })
-                }
-            strip.addView(back, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4) })
-        }
-
-        private fun restore() {
-            if (disposed || back.parent == null || !checkChat() || actions.handoffChat() != talker) return
-            try {
-                dialog.show()
-                progress.text = "请粘贴回答，审核后再发到原聊天。"
-                errorText.visibility = View.GONE
-                reply.visibility = View.VISIBLE
-                review.visibility = View.VISIBLE
-                reply.requestFocus()
-                scroll.post { if (!disposed) scroll.fullScroll(View.FOCUS_DOWN) }
-                updateBounds()
-                detach()
-            } catch (error: Exception) {
-                report("恢复小微回填面板", error)
-                if (!isUsable(activity)) close()
-                else Toast.makeText(activity, "面板恢复失败，请重试或长按回填按钮取消", Toast.LENGTH_SHORT).show()
-            }
-        }
-
-        fun detach() {
-            val strip = back.parent as? ReturnStrip ?: return
-            strip.removeView(back)
-            if (strip.childCount == 0) (strip.parent as? ViewGroup)?.removeView(strip)
-        }
-    }
-
-    private class ReturnStrip(activity: Activity) : LinearLayout(activity) {
-        init { orientation = VERTICAL }
     }
 
     private fun visibleSize(): QuoteAiCompareGeometry.Size {
@@ -693,7 +532,6 @@ internal class QuoteAiTaskPanel private constructor(
 
         fun show(activity: Activity, initial: QuoteAiTaskSnapshot, actions: Actions): QuoteAiTaskPanel? {
             if (!isUsable(activity)) return null
-            if (initial.handoff != null && !QuoteAiChatPlus.inChat(activity, actions.handoffChat() ?: return null)) return null
             var panel: QuoteAiTaskPanel? = null
             return try {
                 panel = QuoteAiTaskPanel(activity, initial, actions)
@@ -716,7 +554,6 @@ internal class QuoteAiTaskPanel private constructor(
             QuoteAiTaskPhase.CONNECTING -> "正在连接 AI"
             QuoteAiTaskPhase.WORKING -> "处理中"
             QuoteAiTaskPhase.DOWNLOADING -> "正在下载结果"
-            QuoteAiTaskPhase.HANDOFF -> "等待手动提问或回填"
             QuoteAiTaskPhase.READY -> "已完成，可编辑或发送"
             QuoteAiTaskPhase.SENDING -> "正在发送"
             QuoteAiTaskPhase.FAILED -> "任务失败"

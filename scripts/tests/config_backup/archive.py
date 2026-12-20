@@ -82,13 +82,51 @@ class FastKV(val name:String):SharedPreferences {
 import android.content.Context
 import android.net.Uri
 import t.mma.preferences.HchatStorage as Store
+import t.mma.hooks.items.askxiaowei.AskXiaoweiSettings
+import t.mma.hooks.items.askxiaowei.AskXiaoweiSettingsProvider
 import t.mma.hooks.items.mentionextension.MentionSelectionMemory as Memory
+import t.mma.ui.FeatureSettingsProvider
 import io.fastkv.FastKV
 import java.io.File
 import java.util.zip.*
 import org.json.*
+private fun checkAskXiaowei(base:File){
+ val source=Context(File(base,"ask"),"com.ask")
+ val target=Context(File(base,"ask-out"),"com.ask.out")
+ val provider=AskXiaoweiSettingsProvider()
+ check(provider.featureId()=="ask_xiaowei" && provider.title()=="长按问小微")
+ check(provider.category()==FeatureSettingsProvider.CATEGORY_ENHANCE && provider.isNewFeature())
+ val quote=Store.preferences(target,"Hchat_quote_ai_config")
+ check(quote.edit().putBoolean("enabled",true).putString("keyword","#独立").commit())
+ val quoteBefore=quote.all
+ val quoteOnly=File(base,"quote-only.zip")
+ HchatConfigBackup.exportToUri(target,Uri(quoteOnly))
+ check(!AskXiaoweiSettings.isEnabled(source) && !AskXiaoweiSettings.isEnabled(target))
+ FastKV.failName=AskXiaoweiSettings.PREFS_NAME;FastKV.failOnce=true
+ check(!AskXiaoweiSettings.setEnabled(source,true) && !AskXiaoweiSettings.isEnabled(source))
+ val zip=File(base,"ask.zip")
+ for(enabled in listOf(true,false)){
+  check(AskXiaoweiSettings.setEnabled(source,enabled) && AskXiaoweiSettings.isEnabled(source)==enabled)
+  check(HchatConfigBackup.exportToUri(source,Uri(zip)).items==1)
+  ZipFile(zip).use { archive ->
+   val prefs=JSONObject(archive.getInputStream(archive.getEntry("config.json")).bufferedReader().readText()).getJSONObject("prefs")
+   check(!prefs.has("Hchat_quote_ai_config"))
+   val ask=prefs.getJSONObject("Hchat_ask_xiaowei_config")
+   val toggle=ask.getJSONObject("ask_xiaowei_enable")
+   check(ask.length()==1 && toggle.getString("type")=="boolean" && toggle.getBoolean("value")==enabled)
+  }
+  check(AskXiaoweiSettings.isEnabled(target)!=enabled)
+  HchatConfigBackup.importFromUri(target,Uri(zip))
+  check(AskXiaoweiSettings.isEnabled(target)==enabled && quote.all==quoteBefore)
+  // A backup created before this switch existed must leave its current state intact.
+  HchatConfigBackup.importFromUri(target,Uri(quoteOnly))
+  check(AskXiaoweiSettings.isEnabled(target)==enabled && quote.all==quoteBefore)
+ }
+ println("PASS ask Xiaowei independent provider/default off, failed commit, enabled and disabled ZIP round trips, quote-only backup preserves toggle, quote-AI settings unchanged")
+}
 fun main(args:Array<String>){
  val base=File(args[0]);val a=Context(File(base,"a"));val b=Context(File(base,"b"),"com.test.b")
+ checkAskXiaowei(base)
  val mentionAll=Store.preferences(a,"Hchat_mention_all_config")
  mentionAll.edit().putBoolean("enable",true).putString("command","#notify").commit()
  val p=Store.preferences(a,"Hchat_brand_new_feature")
@@ -638,7 +676,17 @@ with tempfile.TemporaryDirectory() as td:
  p=Path(td)
  for n,s in sources.items():(p/n).write_text(s)
  jar=p/'test.jar'
- production=[repo/'app/src/main/java/t/mma/hooks/items/screenshotforward/ScreenshotForwardSettings.kt',repo/'app/src/main/java/t/mma/hooks/items/mentionextension/MentionSelectionMemory.kt',repo/'app/src/main/java/t/mma/hooks/items/mentionextension/AvatarMentionSettings.kt',repo/'app/src/main/java/t/mma/hooks/items/automerge/AutoMergeSettings.kt',repo/'app/src/main/java/t/mma/hooks/items/groupautomute/GroupAutoMuteSettings.kt',repo/'app/src/main/java/t/mma/preferences/HchatStorage.kt',repo/'app/src/main/java/t/mma/preferences/ConversationGroupingExclusion.kt',repo/'app/src/main/java/t/mma/ui/miuix/HchatConfigBackup.kt']
+ production=[repo/'app/src/main/java/t/mma'/path for path in (
+  'hooks/items/screenshotforward/ScreenshotForwardSettings.kt',
+  'hooks/items/mentionextension/MentionSelectionMemory.kt',
+  'hooks/items/mentionextension/AvatarMentionSettings.kt',
+  'hooks/items/automerge/AutoMergeSettings.kt',
+  'hooks/items/groupautomute/GroupAutoMuteSettings.kt',
+  'hooks/items/askxiaowei/AskXiaoweiSettings.kt',
+  'ui/FeatureSettingsProvider.kt','ui/SimpleFeatureSettingsProvider.kt',
+  'preferences/HchatStorage.kt','preferences/ConversationGroupingExclusion.kt',
+  'ui/miuix/HchatConfigBackup.kt',
+ )]
  if os.name == 'nt':
   # Android production uses POSIX paths; adapt separators in a temporary JVM copy.
   # Archive validation and transaction code remain otherwise unchanged.
