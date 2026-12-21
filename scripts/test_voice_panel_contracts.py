@@ -75,7 +75,7 @@ def verify(settings, provider, groups, page, runtime, clicks, inspector, ui, fil
     assert 'listOf(.5f, .75f, 1f, 1.5f, 2f)' in ui
     assert 'detectDragGestures' in ui and 'detectTapGestures' in ui
     assert 'media?.release()' in ui and 'unregisterActivityLifecycleCallbacks' in ui
-    assert 'Switch(checked = takeover, onCheckedChange' in ui
+    assert 'Switch(checked = takeover, colors = HchatSwitchColors(), onCheckedChange' in ui
     assert 'if (value != takeover)' in ui and 'onTakeoverChanged(value)' in ui
     assert 'enabled = takeover' not in ui
     sync = ui.split('fun syncTakeoverFromPreferences() {', 1)[1].split('DisposableEffect(prefs)', 1)[0]
