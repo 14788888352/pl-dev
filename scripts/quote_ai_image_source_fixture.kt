@@ -1060,6 +1060,33 @@ fun main(args: Array<String>) {
         eq(api.nativeAttemptParentIds.toList(), listOf(29L, 30L), "accepted task identity follows the current HD parent")
         expect(api.nativeModes.all { it }, "parent rebinding preserves HD-only quality")
     }
+    test("accepted outgoing native HD request is cleared when its parent disappears", filter) {
+        api.canDownload = false; api.nativeReady = true
+        api.nativeInfo = ImageDownloadInfo(17, 29, 0, 0, 0, original.size.toLong(), true)
+        api.nativeOriginalBeforeDownload = {
+            api.nativeInfo = ImageDownloadInfo(17, 29, 0, 0, 0, original.size.toLong(), false)
+        }
+        val error = runCatching {
+            prepare(msg(big = "", hd = 0, mid = "", key = ""), timeoutMillis = 800)
+        }.exceptionOrNull()
+        expect(error != null, "missing HD parent remains an actionable timeout")
+        expect(error?.message?.contains("微信图片下载已提交") == false,
+            "a request for the vanished parent is not reported as the current pending task")
+        eq(api.nativeAcceptedRequests.size, 1, "vanished parent is not resubmitted")
+    }
+    test("incoming native admissions stay bounded while ImgInfo2 parent ids oscillate", filter) {
+        api.canDownload = false; api.nativeReady = true; api.nativeOriginalSubmit = false
+        api.nativeInfo = ImageDownloadInfo(17, 29, 0, 0, 0, original.size.toLong(), true)
+        api.beforeNativeStatus = { call ->
+            api.nativeInfo = ImageDownloadInfo(17, 29L + call, 0, 0, 0, original.size.toLong(), true)
+        }
+        val error = runCatching {
+            received(msg(send = 0, big = "", hd = 0, mid = "", key = ""), timeoutMillis = 2_500)
+        }.exceptionOrNull()
+        expect(error != null, "changing parent identities retain bounded readiness wait")
+        expect(api.nativeRequests.size in 2..8, "changing parent IDs cannot bypass total native admission cap")
+        expect(api.nativeAcceptedRequests.isEmpty(), "rejected changing-parent submissions remain unaccepted")
+    }
     test("incoming readiness refreshes only the selected message XML", filter) {
         val stale = msg(send = 0, hd = 0, big = "", mid = "", key = "")
         val fresh = msg(send = 0, big = "fresh-message-HD", mid = "", key = "fresh-message-aes")

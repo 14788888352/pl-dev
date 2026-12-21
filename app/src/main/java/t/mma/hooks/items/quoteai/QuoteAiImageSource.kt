@@ -15,6 +15,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal object QuoteAiImageSource {
     private const val LIMIT = 20L * 1024 * 1024
     private const val MAX_ADMISSION_ATTEMPTS = 3
+    private const val MAX_NATIVE_ADMISSION_ATTEMPTS_TOTAL = 8
     private val ADMISSION_RETRY_NANOS = TimeUnit.MILLISECONDS.toNanos(400)
     private val MESSAGE_REFRESH_NANOS = TimeUnit.MILLISECONDS.toNanos(200)
 
@@ -108,6 +109,7 @@ internal object QuoteAiImageSource {
         var normalAttemptKey = emptyList<Long>()
         var normalAttempts = 0
         var nextNormalAttempt = 0L
+        var nativeAdmissionAttemptsTotal = 0
         var hdRequired = false
         var requireOriginal = true
         var tooLarge = false
@@ -502,6 +504,9 @@ internal object QuoteAiImageSource {
             while (true) {
                 checkActive()
                 val cycleOriginal = requireOriginal
+                val currentHdKey = listOf(currentMessage.msgId, info?.imageId ?: 0L, info?.originalId ?: 0L,
+                    if (info?.originalRecordAvailable == true) 1L else 0L)
+                if (nativeHdStarted && nativeHdStartedKey != currentHdKey) nativeHdStarted = false
                 val nativeWasStarted = nativeHdStarted
                 if (currentMessage.msgId > 0 && (outgoing || currentMessage.msgSvrId > 0) &&
                     (incoming || requireOriginal && info?.originalRecordAvailable == true) && api.canDownloadForMessage()) {
@@ -519,11 +524,13 @@ internal object QuoteAiImageSource {
                             hdAttemptKey = key; hdAttempts = 0; nextHdAttempt = 0L
                         }
                         if (!nativeHdStarted && hdAttempts < MAX_ADMISSION_ATTEMPTS &&
+                            nativeAdmissionAttemptsTotal < MAX_NATIVE_ADMISSION_ATTEMPTS_TOTAL &&
                             (hdAttempts == 0 || nextHdAttempt - System.nanoTime() <= 0)) {
                             hdAttempts++
                             nextHdAttempt = System.nanoTime() + ADMISSION_RETRY_NANOS
                             if (metadata.none { it.bigLength.toLong() > LIMIT }) {
                                 if (outgoing) onProgress("正在自动下载引用原图")
+                                nativeAdmissionAttemptsTotal++
                                 nativeHdStarted = submitNative(true)
                                 if (nativeHdStarted) nativeHdStartedKey = key
                             }
@@ -535,11 +542,13 @@ internal object QuoteAiImageSource {
                             normalAttemptKey = key; normalAttempts = 0; nextNormalAttempt = 0L
                         }
                         if (!nativeNormalStarted && normalAttempts < MAX_ADMISSION_ATTEMPTS &&
+                            nativeAdmissionAttemptsTotal < MAX_NATIVE_ADMISSION_ATTEMPTS_TOTAL &&
                             (normalAttempts == 0 || nextNormalAttempt - System.nanoTime() <= 0)) {
                             normalAttempts++
                             nextNormalAttempt = System.nanoTime() + ADMISSION_RETRY_NANOS
                             if (metadata.none { it.midLength.toLong() > LIMIT } && (info?.normalLength ?: 0L) <= LIMIT) {
                                 onProgress("正在读取发送者的完整接收图")
+                                nativeAdmissionAttemptsTotal++
                                 nativeNormalStarted = submitNative(false)
                                 if (nativeNormalStarted) nativeNormalStartedKey = key
                             }

@@ -226,6 +226,7 @@ jobs:
           python3 scripts/test_message_menu_native_container.py
           python3 scripts/test_message_menu_grid_geometry.py
           python3 scripts/check_message_menu_grid_sdk.py
+          python3 scripts/test_menu_extension_lifecycle.py
           python3 scripts/test_moments_card.py
           python3 scripts/test_home_side_panel_8080.py
           python3 scripts/test_hidden_at_owner.py

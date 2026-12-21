@@ -35,7 +35,7 @@ object Events {class DexReady}
 object MessageMenuExtensionSettings {const val ID="menu_extension";const val KEY_ENABLE="hide_chat_menu_enable";fun preferences(c:android.content.Prefs):android.content.SharedPreferences=c}
 class MessageMenuExtensionSettingsProvider
 class MessageMenuGridRuntime(c:t.mma.hooks.core.FeatureContext){var destroyed=false;var count=0;init{all+=this};fun install():Boolean{check(!destroyed);count++;return true};fun destroy(){destroyed=true};companion object{val all=mutableListOf<MessageMenuGridRuntime>()}}
-object MessageMenuGridBindings {fun acquireGrid(c:t.mma.hooks.core.FeatureContext):AutoCloseable? {val runtime=MessageMenuGridRuntime(c);if(!runtime.install()){runtime.destroy();return null};return AutoCloseable{runtime.destroy()}}}
+object MessageMenuGridBindings {var beforeReturn:(()->Unit)?=null;fun acquireGrid(c:t.mma.hooks.core.FeatureContext):AutoCloseable? {val runtime=MessageMenuGridRuntime(c);if(!runtime.install()){runtime.destroy();return null};beforeReturn?.also{beforeReturn=null;it()};return AutoCloseable{runtime.destroy()}}}
 """,
  'Test.kt': """package t.mma.hooks.items.messagemenuextension
 import t.mma.hooks.core.*
@@ -54,6 +54,13 @@ fun main(){
  f.destroy();check(second.destroyed&&p.listeners.isEmpty()){"feature destruction leaked runtime or preference listener"}
  f.onFeatureInstall(c);check(DexInstallScheduler.tickets.last().attempt())
  f.destroy();check(MessageMenuGridRuntime.all.all{it.destroyed})
+ val raceFeature=MessageMenuExtensionFeature();raceFeature.onFeatureInstall(c)
+ val raceTicket=DexInstallScheduler.tickets.last()
+ MessageMenuGridBindings.beforeReturn={p.toggle(false)}
+ check(raceTicket.attempt()){"race installer failed"}
+ val raceRuntime=MessageMenuGridRuntime.all.last()
+ check(raceRuntime.destroyed){"disable during acquire leaked the late grid lease"}
+ raceFeature.destroy();check(p.listeners.isEmpty())
  println("PASS actual menu extension feature: disabled startup, close/reopen, stale installer isolated, same feature reinstall, listeners/tickets/runtime released")
 }
 """,

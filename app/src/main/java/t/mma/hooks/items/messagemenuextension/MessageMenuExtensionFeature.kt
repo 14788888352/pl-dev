@@ -20,13 +20,23 @@ class MessageMenuExtensionFeature : BaseFeature() {
             setOf(MessageMenuExtensionSettings.KEY_ENABLE),
             enabled = { prefs.getBoolean(MessageMenuExtensionSettings.KEY_ENABLE, false) },
             create = { resources ->
+                val leaseLock = Any()
                 var lease: AutoCloseable? = null
-                resources.register { lease?.close(); lease = null }
+                resources.register {
+                    val release = synchronized(leaseLock) { lease.also { lease = null } }
+                    release?.close()
+                }
                 val ticket = DexInstallScheduler.installation(featureId(), name())
                 val install = { ticket.schedule {
-                    if (resources.isClosed()) true
-                    else if (lease != null) true
-                    else MessageMenuGridBindings.acquireGrid(context)?.let { lease = it; true } ?: false
+                    synchronized(leaseLock) {
+                        if (resources.isClosed()) true
+                        else if (lease != null) true
+                        else {
+                            val acquired = MessageMenuGridBindings.acquireGrid(context) ?: return@synchronized false
+                            if (resources.isClosed()) acquired.close() else lease = acquired
+                            true
+                        }
+                    }
                 } }
                 schedule = install
                 resources.register { if (schedule === install) schedule = null }

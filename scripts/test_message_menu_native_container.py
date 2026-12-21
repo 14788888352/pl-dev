@@ -240,7 +240,12 @@ fun main(){
    val combinedOwner=eu5.s0();combinedOwner.x=Items(35,includeAggregate=true)
    check(combinedOwner.p(100,100));check(combinedOwner.root.children.single() is ScrollView)
    check(((combinedOwner.originals.first() as ViewGroup).children.single() as ImageView).drawable===t.mma.hooks.api.message.SingleMessageMenuAggregateApi.cat)
-   gridLease.close();iconLease.close();check(registry.handles.none{it.active})
+   gridLease.close()
+   val iconAfterGridOwner=eu5.s0();iconAfterGridOwner.x=Items(5,includeAggregate=true)
+   check(iconAfterGridOwner.p(100,100));check(iconAfterGridOwner.root.children.single() is LinearLayout)
+   check(iconAfterGridOwner.rows.map{it.childCount}==listOf(5,1,0))
+   check(((iconAfterGridOwner.originals.first() as ViewGroup).children.single() as ImageView).drawable===t.mma.hooks.api.message.SingleMessageMenuAggregateApi.cat)
+   iconLease.close();check(registry.handles.none{it.active})
 
    android.content.HostProfile.use80=true;android.content.HostProfile.versionName="8.0.80";android.content.HostProfile.versionCode=3220L;HchatStorage.prefs.enabled=true
   val runtime80=MessageMenuGridRuntime(FeatureContext());check(runtime80.install());check(runtime80.install())

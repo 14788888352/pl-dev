@@ -90,7 +90,9 @@ def main():
     grid = (ROOT / "app/src/main/java/t/mma/hooks/items/messagemenuextension/MessageMenuGridRuntime.kt").read_text(encoding="utf-8")
     assert "applyAggregateIcon(view, item)" in grid and "current.setImageDrawable(icon)" in grid
     assert "object MessageMenuGridBindings" in grid and "fun acquireIcon(context: FeatureContext)" in grid
-    assert "MessageMenuGridBindings.acquireIcon(context)" in (ROOT / "app/src/main/java/t/mma/hooks/items/messagemenuaggregate/MessageMenuAggregateFeature.kt").read_text(encoding="utf-8")
+    aggregate = (ROOT / "app/src/main/java/t/mma/hooks/items/messagemenuaggregate/MessageMenuAggregateFeature.kt").read_text(encoding="utf-8")
+    assert "MessageMenuGridBindings.acquireIcon(context)" in aggregate
+    assert aggregate.count("return iconBinding != null") == 2, "icon lease failure must remain retryable"
     assert "MessageMenuGridBindings.acquireGrid(context)" in (ROOT / "app/src/main/java/t/mma/hooks/items/messagemenuextension/MessageMenuExtensionFeature.kt").read_text(encoding="utf-8")
     assert "if (!gridRequested || !prefs.getBoolean(MessageMenuExtensionSettings.KEY_ENABLE, false)) return" in grid
 

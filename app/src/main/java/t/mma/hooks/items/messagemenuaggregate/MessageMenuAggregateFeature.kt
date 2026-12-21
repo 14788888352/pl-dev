@@ -62,7 +62,7 @@ private class MessageMenuAggregateRuntime(
         if (resources.isClosed()) return true
         if (handle != null) {
             if (iconBinding == null) iconBinding = MessageMenuGridBindings.acquireIcon(context)
-            return true
+            return iconBinding != null
         }
         val logger: (String, Throwable?) -> Unit = { message, error -> HLog.e("[Hchat:MessageMenuAggregate] $message", error) }
         val hidePrefs = HideChatMenuSettings.preferences(context.hostContext())
@@ -86,8 +86,8 @@ private class MessageMenuAggregateRuntime(
         ) ?: return false
         handle = installed
         iconBinding = MessageMenuGridBindings.acquireIcon(context)
-        if (iconBinding == null) HLog.e("[Hchat:MessageMenuAggregate] 原生菜单图标绑定不可用")
-        return true
+        if (iconBinding == null) HLog.e("[Hchat:MessageMenuAggregate] 原生菜单图标绑定未就绪，将由安装重试恢复")
+        return iconBinding != null
     }
 
     @Synchronized
