@@ -836,7 +836,7 @@ fun main(args:Array<String>){
 with tempfile.TemporaryDirectory() as td:
  p=Path(td)
  for n,s in sources.items():(p/n).write_text(s,encoding='utf-8')
- jar=p/'test.jar'
+ classes=p/'classes';classes.mkdir()
  production=[repo/'app/src/main/java/t/mma'/path for path in (
   'hooks/items/screenshotforward/ScreenshotForwardSettings.kt',
   'hooks/items/mentionextension/MentionSelectionMemory.kt',
@@ -866,5 +866,5 @@ with tempfile.TemporaryDirectory() as td:
    text=text.replace(before,after)
   host=p/'HchatConfigBackup.kt';host.write_text(text,encoding='utf-8');production[-1]=host
   print('Windows JVM host: three explicit separator adaptations in temporary copy; repository production untouched',flush=True)
-  subprocess.run(['java','-Xmx384m','-cp',str(lib/'*'),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-classpath',os.pathsep.join(map(str,[stdlib,jsonjar])),'-d',str(jar),*[str(p/n) for n in sources],*map(str,production)],check=True,timeout=60)
- subprocess.run(['java','-cp',os.pathsep.join(map(str,[jar,stdlib,jsonjar])),'t.mma.ui.miuix.MainKt',str(p/'data')],check=True,timeout=30)
+ subprocess.run(['java','-Xmx384m','-cp',str(lib/'*'),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-classpath',os.pathsep.join(map(str,[stdlib,jsonjar])),'-d',str(classes),*[str(p/n) for n in sources],*map(str,production)],check=True,timeout=60)
+ subprocess.run(['java','-cp',os.pathsep.join(map(str,[classes,stdlib,jsonjar])),'t.mma.ui.miuix.MainKt',str(p/'data')],check=True,timeout=30)
