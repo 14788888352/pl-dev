@@ -2,8 +2,11 @@
 from pathlib import Path
 import re
 
+from prepare_monet_regression_deps import ARTIFACTS
 
-ROOT = Path(__file__).resolve().parents[1] / 'app/src/main/java/t/mma'
+
+APP = Path(__file__).resolve().parents[1] / 'app'
+ROOT = APP / 'src/main/java/t/mma'
 
 
 def source(path):
@@ -20,6 +23,18 @@ def ordered(text, *nodes):
     for i, node in enumerate(nodes):
         _, found, rest = rest.partition(node)
         assert found, f'missing or misplaced {node!r} after {nodes[:i]}'
+
+
+def core_dependencies():
+    # The SDK fixture supplies its own jars, which can mask missing release dependencies.
+    gradle = (APP / 'build.gradle.kts').read_text(encoding='utf-8')
+    versions = re.findall(r'^\s*implementation\(\s*"androidx\.core:core-ktx:([^"]+)"\s*\)', gradle, re.M)
+    assert len(versions) == 1, 'Navigation and grouping require a direct core-ktx implementation dependency'
+    version = versions[0]
+    for name in ('core', 'core-ktx'):
+        expected = f'androidx/core/{name}/{version}/{name}-{version}.aar'
+        assert [path for _, path in ARTIFACTS if path.startswith(f'androidx/core/{name}/')] == [expected], expected
+    print(f'PASS UI1970 app and SDK fixture agree on AndroidX Core KTX {version}')
 
 
 def settings():
@@ -129,6 +144,7 @@ def menu():
 
 
 if __name__ == '__main__':
+    core_dependencies()
     settings()
     conversation_and_background()
     navigation()
