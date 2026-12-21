@@ -105,6 +105,7 @@ class WeChatImageApi {
     var nativeSubmitted=CountDownLatch(1)
     var nativeNormalSubmitted=CountDownLatch(1)
     val nativeRequests=CopyOnWriteArrayList<WeChatMessage>()
+    val nativeAttemptParentIds=CopyOnWriteArrayList<Long>()
     fun canDownloadForMessage():Boolean=nativeReady
     fun imageDownloadInfoForMessage(message:WeChatMessage):ImageDownloadInfo? {
         beforeNativeStatus?.invoke(nativeStatusCalls.incrementAndGet())
@@ -113,7 +114,7 @@ class WeChatImageApi {
     fun originalLengthForMessage(message:WeChatMessage):Long=imageDownloadInfoForMessage(message)?.completeLength(true) ?: 0L
     val nativeModes=CopyOnWriteArrayList<Boolean>()
     fun downloadForMessage(message:WeChatMessage,requireOriginal:Boolean=true):Boolean {
-        nativeRequests+=message;nativeModes+=requireOriginal;nativeSubmitted.countDown()
+        nativeRequests+=message;nativeModes+=requireOriginal;nativeAttemptParentIds+=nativeInfo?.originalId ?: 0L;nativeSubmitted.countDown()
         nativeOriginalError?.let { throw it }
         if(nativeParentGuard && requireOriginal && ((nativeInfo?.originalId ?: 0L)<=0 || nativeInfo?.originalRecordAvailable==false)) return false
         val accepted=nativeOriginalSubmit ?: nativeSubmit
@@ -207,7 +208,7 @@ class WeChatImageApi {
         beforeNativeStatus=null;nativeOriginalSubmit=null;nativeNormalSubmit=null
         nativeOriginalBeforeDownload=null;nativeNormalBeforeDownload=null;nativeOriginalError=null;nativeNormalError=null
         normalTokenPath="";imageTokenModes.clear();beforeNormalToken=null
-        nativeSubmitted=CountDownLatch(1);nativeNormalSubmitted=CountDownLatch(1);nativeRequests.clear();nativeModes.clear();nativeStatusCalls.set(0)
+        nativeSubmitted=CountDownLatch(1);nativeNormalSubmitted=CountDownLatch(1);nativeRequests.clear();nativeModes.clear();nativeAttemptParentIds.clear();nativeStatusCalls.set(0)
         submit=true;payload=null;payloads.clear();failingUrls.clear();downloadError=false;downloadErrorMessage="fixture error";pending=false
         pendingUrls.clear();rejectedUrls.clear();beforeDownload=null;beforeRequest=null;callbacks.clear();readablePaths.clear();vfsPaths.clear()
         tokenRequests.clear();tokenPaths.clear();originalTokenPaths.clear();normalTokenPaths.clear()

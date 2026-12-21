@@ -89,6 +89,10 @@ def main():
     assert "val icon = 0" in api and "customIcons[item] = icon" in api
     grid = (ROOT / "app/src/main/java/t/mma/hooks/items/messagemenuextension/MessageMenuGridRuntime.kt").read_text(encoding="utf-8")
     assert "applyAggregateIcon(view, item)" in grid and "current.setImageDrawable(icon)" in grid
+    assert "object MessageMenuGridBindings" in grid and "fun acquireIcon(context: FeatureContext)" in grid
+    assert "MessageMenuGridBindings.acquireIcon(context)" in (ROOT / "app/src/main/java/t/mma/hooks/items/messagemenuaggregate/MessageMenuAggregateFeature.kt").read_text(encoding="utf-8")
+    assert "MessageMenuGridBindings.acquireGrid(context)" in (ROOT / "app/src/main/java/t/mma/hooks/items/messagemenuextension/MessageMenuExtensionFeature.kt").read_text(encoding="utf-8")
+    assert "if (!gridRequested || !prefs.getBoolean(MessageMenuExtensionSettings.KEY_ENABLE, false)) return" in grid
 
     # Reproduce the host's relevant behavior: an adapter may snapshot a resource
     # ID before a later Drawable assignment, so bind-time replacement is required.

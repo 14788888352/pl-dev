@@ -8,6 +8,7 @@ import t.mma.hooks.core.FeatureContext
 import t.mma.hooks.core.FeatureResourceScope
 import t.mma.hooks.core.PreferenceRuntimeOwner
 import t.mma.hooks.items.hidemenu.HideChatMenuSettings
+import t.mma.hooks.items.messagemenuextension.MessageMenuGridBindings
 import t.mma.hooks.items.script.ScriptMenuDispatcher
 import t.mma.utils.HLog
 
@@ -54,11 +55,15 @@ private class MessageMenuAggregateRuntime(
     private val resources: FeatureResourceScope
 ) {
     private var handle: AutoCloseable? = null
+    private var iconBinding: AutoCloseable? = null
 
     @Synchronized
     fun install(): Boolean {
         if (resources.isClosed()) return true
-        if (handle != null) return true
+        if (handle != null) {
+            if (iconBinding == null) iconBinding = MessageMenuGridBindings.acquireIcon(context)
+            return true
+        }
         val logger: (String, Throwable?) -> Unit = { message, error -> HLog.e("[Hchat:MessageMenuAggregate] $message", error) }
         val hidePrefs = HideChatMenuSettings.preferences(context.hostContext())
         val installed = SingleMessageMenuAggregateApi.install(
@@ -80,6 +85,8 @@ private class MessageMenuAggregateRuntime(
             logger = logger
         ) ?: return false
         handle = installed
+        iconBinding = MessageMenuGridBindings.acquireIcon(context)
+        if (iconBinding == null) HLog.e("[Hchat:MessageMenuAggregate] 原生菜单图标绑定不可用")
         return true
     }
 
@@ -88,5 +95,8 @@ private class MessageMenuAggregateRuntime(
         runCatching { handle?.close() }
             .onFailure { HLog.e("[Hchat:MessageMenuAggregate] 聚合 Hook 释放失败", it) }
         handle = null
+        runCatching { iconBinding?.close() }
+            .onFailure { HLog.e("[Hchat:MessageMenuAggregate] 原生菜单图标绑定释放失败", it) }
+        iconBinding = null
     }
 }

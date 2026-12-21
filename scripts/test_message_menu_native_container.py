@@ -35,7 +35,7 @@ class HookRegistry {
 ''',
 'Api.kt':'''package t.mma.hooks.api.message
  object SingleMessageMenuLocator {fun menuCreateMethods(c:t.mma.hooks.core.FeatureContext,e:(String,Throwable)->Unit)=if(android.content.HostProfile.use80) listOf(zu5.Creator::class.java.getDeclaredMethod("create",android.view.Menu::class.java)) else listOf(eu5.Creator::class.java.getDeclaredMethod("create",android.view.Menu::class.java))}
-  object SingleMessageMenuAggregateApi {const val GROUP_ITEM_ID:Int=0x48434D47;fun customIconFor(item:android.view.MenuItem):android.graphics.drawable.Drawable?=null}
+  object SingleMessageMenuAggregateApi {const val GROUP_ITEM_ID:Int=0x48434D47;val cat=android.graphics.drawable.Drawable();fun customIconFor(item:android.view.MenuItem):android.graphics.drawable.Drawable?=if(item.itemId==GROUP_ITEM_ID)cat else null}
 ''',
 'Reflect.kt':'''package t.mma.utils
 object HLog {val errors=mutableListOf<String>();fun i(s:String){};fun e(s:String,t:Throwable?=null){errors+=s+":"+t}}
@@ -103,7 +103,7 @@ open class ViewGroup(context:Context=Context()):View(context){
  interface MenuItem {val isVisible:Boolean;val itemId:Int}
  interface Menu {fun size():Int;fun getItem(i:Int):MenuItem;fun findItem(id:Int):MenuItem?}
  class Item(val key:Int,override val isVisible:Boolean=true):MenuItem {override val itemId:Int get()=key}
-class Items(n:Int,val unboundAggregate:Boolean=false):Menu {val items=(0 until n).map{Item(it)};override fun size()=items.size;override fun getItem(i:Int)=items[i];override fun findItem(id:Int):MenuItem?=if(unboundAggregate&&id==t.mma.hooks.api.message.SingleMessageMenuAggregateApi.GROUP_ITEM_ID)Item(id) else items.firstOrNull{it.key==id}}
+ class Items(n:Int,val unboundAggregate:Boolean=false,includeAggregate:Boolean=false):Menu {val items=mutableListOf<MenuItem>().apply{if(includeAggregate)add(Item(t.mma.hooks.api.message.SingleMessageMenuAggregateApi.GROUP_ITEM_ID));addAll((0 until n).map{Item(it)})};override fun size()=items.size;override fun getItem(i:Int)=items[i];override fun findItem(id:Int):MenuItem?=if(unboundAggregate&&id==t.mma.hooks.api.message.SingleMessageMenuAggregateApi.GROUP_ITEM_ID)Item(id) else items.firstOrNull{it.itemId==id}}
 object Gravity {const val LEFT=3;const val TOP=48;const val HORIZONTAL_GRAVITY_MASK=7;const val VERTICAL_GRAVITY_MASK=112}
 ''',
  'Widgets.kt':'''package android.widget
@@ -151,7 +151,7 @@ class s0 {
   root=LinearLayout();val parent=LinearLayout().apply{orientation=LinearLayout.VERTICAL;setPadding(8,0,8,0)};root.addView(parent)
   rows=listOf(0x7f0a48cf,0x7f0a48d2,0x7f0a48d1).map{key->LinearLayout().apply{id=key;orientation=LinearLayout.HORIZONTAL}}
   rows.forEachIndexed{i,row->parent.addView(row);if(i<2)parent.addView(View().apply{nativeHeight=1})}
-  originals=(0 until x.size()).map{i->LinearLayout().apply{nativeHeight=56;orientation=LinearLayout.VERTICAL;addView(View(),LinearLayout.LayoutParams(96,56));click={clicks+=i};t?.a(this,i,x.getItem(i));if(i<15)rows[i/5].addView(this)}}
+  originals=(0 until x.size()).map{i->LinearLayout().apply{nativeHeight=56;orientation=LinearLayout.VERTICAL;addView(ImageView(),LinearLayout.LayoutParams(96,56));click={clicks+=i};t?.a(this,i,x.getItem(i));if(i<15)rows[i/5].addView(this)}}
   originalParams=originals.map{it.layoutParams}
   val passed:View=if(wrappedArgument)FrameLayout().apply{addView(root)} else root
   m.setContentView(passed)
@@ -183,7 +183,7 @@ class s0 {
    root=LinearLayout();val parent=LinearLayout().apply{orientation=LinearLayout.VERTICAL;setPadding(8,0,8,0)};root.addView(parent)
    rows=listOf(0x7f0a4811,0x7f0a4814,0x7f0a4813).map{key->LinearLayout().apply{id=key;orientation=LinearLayout.HORIZONTAL}}
    rows.forEachIndexed{i,row->parent.addView(row);if(i<2)parent.addView(View().apply{nativeHeight=1})}
-   originals=(0 until x.size()).map{i->LinearLayout().apply{nativeHeight=56;orientation=LinearLayout.VERTICAL;addView(View(),LinearLayout.LayoutParams(96,56));click={clicks+=i};t?.a(this,i,x.getItem(i));if(i<15)rows[i/5].addView(this)} }
+   originals=(0 until x.size()).map{i->LinearLayout().apply{nativeHeight=56;orientation=LinearLayout.VERTICAL;addView(ImageView(),LinearLayout.LayoutParams(96,56));click={clicks+=i};t?.a(this,i,x.getItem(i));if(i<15)rows[i/5].addView(this)} }
    originalParams=originals.map{it.layoutParams}
    val passed:View=if(wrappedArgument)FrameLayout().apply{addView(root)} else root
    m.setContentView(passed)
@@ -222,9 +222,27 @@ fun main(){
  owner.success=true;owner.wrappedArgument=true;check(owner.p(100,100)) // explicit beforeShow recovery through wrapper
  val wrapped=owner.root.parent as FrameLayout;check(wrapped.parent is kj5.e5);check(owner.root.children.single() is ScrollView)
   owner.wrappedArgument=false;HchatStorage.prefs.enabled=false;check(owner.p(100,100));check(owner.rows.map{it.childCount}==listOf(5,5,5));check(owner.t===original)
-  runtime.destroy();runtime.destroy();check(registry.handles.none{it.active})
+   runtime.destroy();runtime.destroy();check(registry.handles.none{it.active})
 
-  android.content.HostProfile.use80=true;android.content.HostProfile.versionName="8.0.80";android.content.HostProfile.versionCode=3220L;HchatStorage.prefs.enabled=true
+   // The Hchat group is default-on; bind-time icon replacement must work even
+   // when the separate grid-layout switch is disabled, without reflowing rows.
+   HchatStorage.prefs.enabled=false
+   val iconLease=MessageMenuGridBindings.acquireIcon(FeatureContext())?:error("aggregate icon hook unavailable")
+   val iconOwner=eu5.s0();iconOwner.x=Items(5,includeAggregate=true)
+   check(iconOwner.p(100,100));check(iconOwner.root.children.single() is LinearLayout)
+   check(iconOwner.rows.map{it.childCount}==listOf(5,1,0))
+   check(((iconOwner.originals.first() as ViewGroup).children.single() as ImageView).drawable===t.mma.hooks.api.message.SingleMessageMenuAggregateApi.cat)
+   check(registry.handles.count{it.active&&it.method.name=="setContentView"}==1)
+   // Enabling the optional grid shares the same hooks instead of stacking another proxy.
+   HchatStorage.prefs.enabled=true
+   val gridLease=MessageMenuGridBindings.acquireGrid(FeatureContext())?:error("grid hook unavailable")
+   check(registry.handles.count{it.active&&it.method.name=="setContentView"}==1)
+   val combinedOwner=eu5.s0();combinedOwner.x=Items(35,includeAggregate=true)
+   check(combinedOwner.p(100,100));check(combinedOwner.root.children.single() is ScrollView)
+   check(((combinedOwner.originals.first() as ViewGroup).children.single() as ImageView).drawable===t.mma.hooks.api.message.SingleMessageMenuAggregateApi.cat)
+   gridLease.close();iconLease.close();check(registry.handles.none{it.active})
+
+   android.content.HostProfile.use80=true;android.content.HostProfile.versionName="8.0.80";android.content.HostProfile.versionCode=3220L;HchatStorage.prefs.enabled=true
   val runtime80=MessageMenuGridRuntime(FeatureContext());check(runtime80.install());check(runtime80.install())
   check(registry.handles.count{it.active&&it.method.name=="setContentView"}==1)
   check(registry.handles.single{it.active&&it.method.name=="setContentView"}.method.declaringClass.name=="ak5.e5")
@@ -248,11 +266,17 @@ fun main(){
   check(owner80.m.width==savedWidth80&&owner80.m.height==savedHeight80)
   owner80.success=true;owner80.wrappedArgument=true;check(owner80.p(100,100))
   val wrapped80=owner80.root.parent as FrameLayout;check(wrapped80.parent is FrameLayout);check(owner80.root.children.single() is ScrollView)
-  owner80.wrappedArgument=false;HchatStorage.prefs.enabled=false;check(owner80.p(100,100));check(owner80.rows.map{it.childCount}==listOf(5,5,5));check(owner80.t===original80)
-   runtime80.destroy();runtime80.destroy();check(registry.handles.none{it.active})
-   android.content.HostProfile.use80=false;android.content.HostProfile.versionName="8.0.79";android.content.HostProfile.versionCode=3219L;HchatStorage.prefs.enabled=true
-   val unsupported=MessageMenuGridRuntime(FeatureContext());check(!unsupported.install());check(registry.handles.none{it.active});unsupported.destroy()
-   println("PASS COMPLETE production menu Hook runtime: verified 8.0.78/eu5.kj5 and 8.0.80/zu5.ak5 profiles, concrete popup hooks, 5/6/7/8 columns, all-item capture past 15, scroll viewport, original click/index, callback/flag restoration, failed-show rollback, wrapper fallback, disabled native rows, cleanup; unsupported 8.0.79/3219 fail-closed; synthetic Android only")
+    owner80.wrappedArgument=false;HchatStorage.prefs.enabled=false;check(owner80.p(100,100));check(owner80.rows.map{it.childCount}==listOf(5,5,5));check(owner80.t===original80)
+    runtime80.destroy();runtime80.destroy();check(registry.handles.none{it.active})
+    val icon80=MessageMenuGridBindings.acquireIcon(FeatureContext())?:error("8.0.80 aggregate icon hook unavailable")
+    val iconOwner80=zu5.s0();iconOwner80.x=Items(5,includeAggregate=true)
+    check(iconOwner80.p(100,100));check(iconOwner80.root.children.single() is LinearLayout)
+    check(iconOwner80.rows.map{it.childCount}==listOf(5,1,0))
+    check(((iconOwner80.originals.first() as ViewGroup).children.single() as ImageView).drawable===t.mma.hooks.api.message.SingleMessageMenuAggregateApi.cat)
+    icon80.close();check(registry.handles.none{it.active})
+    android.content.HostProfile.use80=false;android.content.HostProfile.versionName="8.0.79";android.content.HostProfile.versionCode=3219L;HchatStorage.prefs.enabled=true
+    val unsupported=MessageMenuGridRuntime(FeatureContext());check(!unsupported.install());check(registry.handles.none{it.active});unsupported.destroy()
+    println("PASS COMPLETE production menu Hook runtime: 8.0.78 and 8.0.80 icon-only (grid disabled) bind cat without reflow; shared icon/grid hooks; 5/6/7/8 column grid; capture, click/index, rollback, wrapper fallback, cleanup; unsupported 8.0.79 fail-closed; synthetic Android only")
 }
 '''
 })

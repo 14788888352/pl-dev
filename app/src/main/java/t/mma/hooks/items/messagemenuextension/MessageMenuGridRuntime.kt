@@ -48,12 +48,31 @@ internal class MessageMenuGridRuntime(private val context: FeatureContext) {
     private lateinit var bindMethod: Method
     private lateinit var profile: AbiProfile
     private var installed = false
+    @Volatile private var iconBindingRequested = false
+    @Volatile private var gridRequested = false
     @Volatile private var active = true
 
     @Synchronized fun install(): Boolean {
         if (installed) return true
         if (!active) return false
         if (!prefs.getBoolean(MessageMenuExtensionSettings.KEY_ENABLE, false)) return true
+        iconBindingRequested = true
+        gridRequested = true
+        return installHooks()
+    }
+
+    /** Retain the verified native binding hooks while independently gating grid reflow. */
+    @Synchronized fun configure(iconBinding: Boolean, grid: Boolean): Boolean {
+        if (!active) return false
+        iconBindingRequested = iconBinding
+        gridRequested = grid
+        if (!iconBinding && !grid) return true
+        return installHooks()
+    }
+
+    @Synchronized private fun installHooks(): Boolean {
+        if (installed) return true
+        if (!active) return false
         try {
             val host = context.hostContext()
             val info = host.packageManager.getPackageInfo(host.packageName, 0)
@@ -112,7 +131,8 @@ internal class MessageMenuGridRuntime(private val context: FeatureContext) {
             })
             hook(show, object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
-                    if (!active || Looper.myLooper() != Looper.getMainLooper() || !prefs.getBoolean(MessageMenuExtensionSettings.KEY_ENABLE, false)) return
+                    if (!active || Looper.myLooper() != Looper.getMainLooper() ||
+                        !iconBindingRequested && (!gridRequested || !prefs.getBoolean(MessageMenuExtensionSettings.KEY_ENABLE, false))) return
                     val frame = Frame(param.thisObject, frames.get())
                     frames.set(frame)
                     param.setObjectExtra(EXTRA, frame)
@@ -142,7 +162,7 @@ internal class MessageMenuGridRuntime(private val context: FeatureContext) {
                 }
             })
             installed = true
-            HLog.i("$TAG stage=install version=${profile.version} mode=grid configurable=true")
+            HLog.i("$TAG stage=install version=${profile.version} mode=${if (gridRequested) "grid" else "aggregate-icon"} configurable=$gridRequested")
             return true
         } catch (error: Throwable) {
             hooks.forEach { HookRegistry.get().unhook(it) }; hooks.clear()
@@ -181,6 +201,7 @@ internal class MessageMenuGridRuntime(private val context: FeatureContext) {
 
     /** The native item view may already contain a cached wrench drawable at bind time. */
     private fun applyAggregateIcon(view: View, item: MenuItem) {
+        if (!iconBindingRequested && !gridRequested) return
         if (item.itemId != SingleMessageMenuAggregateApi.GROUP_ITEM_ID) return
         val icon = SingleMessageMenuAggregateApi.customIconFor(item) ?: return
         val queue = ArrayDeque<View>()
@@ -200,6 +221,7 @@ internal class MessageMenuGridRuntime(private val context: FeatureContext) {
     }
 
     private fun reflow(frame: Frame, content: View) {
+        if (!gridRequested || !prefs.getBoolean(MessageMenuExtensionSettings.KEY_ENABLE, false)) return
         if (frame.changed) return
         val menu = KavaReflector.readField(model, frame.owner) as? Menu ?: error("Menu model unavailable")
         val aggregateItem = menu.findItem(SingleMessageMenuAggregateApi.GROUP_ITEM_ID)
@@ -424,5 +446,46 @@ internal class MessageMenuGridRuntime(private val context: FeatureContext) {
                 rowIds = listOf(0x7f0a4811, 0x7f0a4814, 0x7f0a4813)
             )
         )
+    }
+}
+
+/** One native binding hook serves the default-on Hchat group and optional grid reflow. */
+internal object MessageMenuGridBindings {
+    private val lock = Any()
+    private var runtime: MessageMenuGridRuntime? = null
+    private var iconOwners = 0
+    private var gridOwners = 0
+
+    fun acquireIcon(context: FeatureContext): AutoCloseable? = acquire(context, icon = true)
+    fun acquireGrid(context: FeatureContext): AutoCloseable? = acquire(context, icon = false)
+
+    private fun acquire(context: FeatureContext, icon: Boolean): AutoCloseable? = synchronized(lock) {
+        var current = runtime
+        if (current == null) {
+            current = MessageMenuGridRuntime(context)
+            runtime = current
+        }
+        if (icon) iconOwners++ else gridOwners++
+        if (!current.configure(iconOwners > 0, gridOwners > 0)) {
+            if (icon) iconOwners-- else gridOwners--
+            if (iconOwners + gridOwners == 0) {
+                current.destroy()
+                runtime = null
+            } else current.configure(iconOwners > 0, gridOwners > 0)
+            return@synchronized null
+        }
+        var closed = false
+        AutoCloseable {
+            synchronized(lock) {
+                if (closed) return@synchronized
+                closed = true
+                if (icon) iconOwners-- else gridOwners--
+                val shared = runtime ?: return@synchronized
+                if (iconOwners + gridOwners == 0) {
+                    shared.destroy()
+                    runtime = null
+                } else shared.configure(iconOwners > 0, gridOwners > 0)
+            }
+        }
     }
 }

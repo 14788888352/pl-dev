@@ -8,7 +8,6 @@ import t.mma.utils.HLog
 
 /** Native message menu grid extension. */
 class MessageMenuExtensionFeature : BaseFeature() {
-    private var runtime: MessageMenuGridRuntime? = null
     override fun featureId() = MessageMenuExtensionSettings.ID
     override fun name() = "消息菜单扩展"
     override fun onFeatureInit(context: FeatureContext) {
@@ -21,11 +20,14 @@ class MessageMenuExtensionFeature : BaseFeature() {
             setOf(MessageMenuExtensionSettings.KEY_ENABLE),
             enabled = { prefs.getBoolean(MessageMenuExtensionSettings.KEY_ENABLE, false) },
             create = { resources ->
-                val next = MessageMenuGridRuntime(context)
-                runtime = next
-                resources.register { next.destroy(); if (runtime === next) runtime = null }
+                var lease: AutoCloseable? = null
+                resources.register { lease?.close(); lease = null }
                 val ticket = DexInstallScheduler.installation(featureId(), name())
-                val install = { ticket.schedule { if (resources.isClosed()) true else next.install() } }
+                val install = { ticket.schedule {
+                    if (resources.isClosed()) true
+                    else if (lease != null) true
+                    else MessageMenuGridBindings.acquireGrid(context)?.let { lease = it; true } ?: false
+                } }
                 schedule = install
                 resources.register { if (schedule === install) schedule = null }
                 resources.register { ticket.close() }

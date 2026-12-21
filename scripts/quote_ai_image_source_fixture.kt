@@ -1040,6 +1040,26 @@ fun main(args: Array<String>) {
         expect(api.nativeRequests.size in 2..3, "only rejected admissions are retried with a bound")
         expect(api.nativeModes.all { it }, "admission retry remains HD only")
     }
+    test("accepted native HD request is rebound when the ImgInfo2 parent changes", filter) {
+        val host = file(original)
+        api.canDownload = false; api.nativeReady = true
+        api.nativeInfo = ImageDownloadInfo(17, 29, 0, 0, 0, original.size.toLong(), true)
+        api.sourceInfo = sourceInfo()
+        var accepted = 0
+        api.nativeOriginalBeforeDownload = {
+            accepted++
+            if (accepted == 1) {
+                api.nativeInfo = ImageDownloadInfo(17, 30, 0, 0, 0, original.size.toLong(), true)
+            } else {
+                host.writeBytes(original)
+                api.nativeInfo = ImageDownloadInfo(17, 30, 0, 0, original.size.toLong(), original.size.toLong(), true)
+                api.sourceInfo = sourceInfo(originalPath = host.absolutePath)
+            }
+        }
+        bytes(received(msg(send = 0, big = "", hd = 0, mid = "", key = ""), timeoutMillis = 5_000))
+        eq(api.nativeAttemptParentIds.toList(), listOf(29L, 30L), "accepted task identity follows the current HD parent")
+        expect(api.nativeModes.all { it }, "parent rebinding preserves HD-only quality")
+    }
     test("incoming readiness refreshes only the selected message XML", filter) {
         val stale = msg(send = 0, hd = 0, big = "", mid = "", key = "")
         val fresh = msg(send = 0, big = "fresh-message-HD", mid = "", key = "fresh-message-aes")

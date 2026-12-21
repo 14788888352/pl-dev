@@ -99,10 +99,12 @@ internal object QuoteAiImageSource {
         val closed = AtomicBoolean(false)
         val pause = CountDownLatch(1)
         var nativeHdStarted = false
+        var nativeHdStartedKey: List<Long>? = null
         var hdAttemptKey = emptyList<Long>()
         var hdAttempts = 0
         var nextHdAttempt = 0L
         var nativeNormalStarted = false
+        var nativeNormalStartedKey: List<Long>? = null
         var normalAttemptKey = emptyList<Long>()
         var normalAttempts = 0
         var nextNormalAttempt = 0L
@@ -508,6 +510,11 @@ internal object QuoteAiImageSource {
                         val parentId = info?.originalId ?: 0L
                         val key = listOf(currentMessage.msgId, currentId, parentId,
                             if (info?.originalRecordAvailable == true) 1L else 0L)
+                        // A native admission only belongs to the exact ImgInfo2 row tuple it was
+                        // submitted for. WeChat may replace/link the reserved1 parent after the
+                        // first accepted scene; keep waiting on that scene only while its key is
+                        // still current, otherwise admit the newly selected original row.
+                        if (nativeHdStarted && nativeHdStartedKey != key) nativeHdStarted = false
                         if (!nativeHdStarted && key != hdAttemptKey) {
                             hdAttemptKey = key; hdAttempts = 0; nextHdAttempt = 0L
                         }
@@ -518,10 +525,12 @@ internal object QuoteAiImageSource {
                             if (metadata.none { it.bigLength.toLong() > LIMIT }) {
                                 if (outgoing) onProgress("正在自动下载引用原图")
                                 nativeHdStarted = submitNative(true)
+                                if (nativeHdStarted) nativeHdStartedKey = key
                             }
                         }
                     } else if (incoming) {
                         val key = listOf(currentMessage.msgId, currentId)
+                        if (nativeNormalStarted && nativeNormalStartedKey != key) nativeNormalStarted = false
                         if (!nativeNormalStarted && key != normalAttemptKey) {
                             normalAttemptKey = key; normalAttempts = 0; nextNormalAttempt = 0L
                         }
@@ -532,6 +541,7 @@ internal object QuoteAiImageSource {
                             if (metadata.none { it.midLength.toLong() > LIMIT } && (info?.normalLength ?: 0L) <= LIMIT) {
                                 onProgress("正在读取发送者的完整接收图")
                                 nativeNormalStarted = submitNative(false)
+                                if (nativeNormalStarted) nativeNormalStartedKey = key
                             }
                         }
                     }
