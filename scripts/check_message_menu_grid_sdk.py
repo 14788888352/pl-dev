@@ -22,7 +22,7 @@ class HookRegistry {fun hook(m:java.lang.reflect.Method,h:de.robv.android.xposed
 ''',
 'Api.kt': '''package t.mma.hooks.api.message
 object SingleMessageMenuLocator {fun menuCreateMethods(c:t.mma.hooks.core.FeatureContext,e:(String,Throwable)->Unit):List<java.lang.reflect.Method> = emptyList()}
-object SingleMessageMenuAggregateApi {const val GROUP_ITEM_ID:Int=0x48434D47}
+object SingleMessageMenuAggregateApi {const val GROUP_ITEM_ID:Int=0x48434D47;fun customIconFor(item:android.view.MenuItem):android.graphics.drawable.Drawable?=null}
 ''',
 'Reflect.kt': '''package t.mma.utils
 object HLog {fun i(s:String){};fun e(s:String,t:Throwable?=null){}}
