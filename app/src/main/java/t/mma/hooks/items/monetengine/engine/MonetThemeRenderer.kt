@@ -123,7 +123,9 @@ object MonetThemeRenderer {
             )
         }
         val layouts = bindings.layouts.map { layout ->
-            LayoutTarget(layout, resourceColor(palette.surfaceContainerLight), resourceColor(palette.surfaceContainerDark))
+            // Category containers sit above the user's full-page background.  An opaque
+            // surface here turns the lower half of Discover into a white rectangle.
+            LayoutTarget(layout, ColorValue.Literal(0x00000000), ColorValue.Literal(0x00000000))
         }
         return Output(colors, drawables.values.toList() + tints, layouts)
     }
@@ -511,10 +513,16 @@ object MonetThemeRenderer {
     private fun header(surface: Int, accent: Int): XmlNode = XmlNode(
         "layer-list",
         children = listOf(
-            XmlNode("item", children = listOf(solid(surface))),
-            XmlNode("item", listOf(android("top", ATTR_TOP, XmlValue.Dimension(120f))), listOf(solid(accent))),
+            // Keep the Monet tint as a glass layer so BackgroundBeauty can remain visible
+            // beneath the launcher/header chrome instead of being replaced by opaque white.
+            XmlNode("item", children = listOf(solid(translucent(surface, 0x55)))),
+            XmlNode("item", listOf(android("top", ATTR_TOP, XmlValue.Dimension(120f))),
+                listOf(solid(translucent(accent, 0x55)))),
         ),
     )
+
+    private fun translucent(color: Int, alpha: Int): Int =
+        (color and 0x00ffffff) or ((alpha.coerceIn(0, 255)) shl 24)
 
     /**
      * Replaces a shadowed 9-patch: the card keeps its 32px@xxhdpi inset, and its padding (summed by

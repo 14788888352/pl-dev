@@ -100,8 +100,10 @@ class Sender {
 }
 class Store {
  @Volatile var original:WeChatMessage?=null
+ val byId=java.util.concurrent.ConcurrentHashMap<Long,WeChatMessage>()
  val requests=java.util.concurrent.CopyOnWriteArrayList<Pair<String,Long>>()
  fun getMessageBySvrId(talker:String,id:Long):WeChatMessage? {requests+=talker to id;return original}
+ fun getMessageById(id:Long):WeChatMessage? {return byId[id]}
 }
 class Media {val api=Images();fun images():Images?=api}
 class Images {
@@ -271,11 +273,11 @@ fun until(label:String,condition:()->Boolean){
 }
 fun exception(label:String,action:()->Unit){var threw=false;try{action()}catch(e:IllegalArgumentException){threw=true};expect(threw,label)}
 fun quote(id:Long=++identity,title:String="#豆包 问题",out:Int=1,type:Int=1,
- time:Long=System.currentTimeMillis(),talker:String="source-chat",account:String="account-a",quoteContent:String="quoted text",
- referExtra:String="",cover:String="")=WeChatMessage(
+  time:Long=System.currentTimeMillis(),talker:String="source-chat",account:String="account-a",quoteContent:String="quoted text",
+  referExtra:String="",cover:String="",quotedSvr:Long=88,strId:String="")=WeChatMessage(
  id,0,49,1,out,time,talker,
- "<msg><appmsg><title><![CDATA[$title]]></title><type>57</type>$cover<refermsg><type>$type</type><svrid>88</svrid><content><![CDATA[$quoteContent]]></content>$referExtra</refermsg></appmsg></msg>",
- "","","",0,"",account)
+  "<msg><appmsg><title><![CDATA[$title]]></title><type>57</type>$cover<refermsg><type>$type</type><svrid>$quotedSvr</svrid>${if(strId.isBlank()) "" else "<strid>$strId</strid>"}<content><![CDATA[$quoteContent]]></content>$referExtra</refermsg></appmsg></msg>",
+  "","","",0,"",account)
 fun original(talker:String="source-chat",account:String="account-a",svr:Long=88,type:Int=1,id:Long=900,out:Int=0)=
  WeChatMessage(id,svr,type,1,out,System.currentTimeMillis(),talker,"native original text","","","",0,"",account)
 fun field(target:Any,name:String):Any?=target.javaClass.getDeclaredField(name).let{it.isAccessible=true;it.get(target)}
@@ -309,7 +311,7 @@ private fun ready(runtime:QuoteAiRuntime,panel:QuoteAiTaskPanel){until("panel RE
 fun output(directory:File,name:String)=File(directory,name).also{it.writeText("result image $name")}
 private fun withRuntime(name:String,action:(QuoteAiRuntime,Context)->Unit){
  group=name;Handler.drain();sender.sent.clear();sender.accepted=true;sender.hook=null;images.sent.clear();images.accepted=true
- WeChatApis.accountApi.id="account-a";WeChatApis.accountApi.fields.clear();WeChatApis.messages.storeApi.original=null;WeChatApis.messages.storeApi.requests.clear()
+  WeChatApis.accountApi.id="account-a";WeChatApis.accountApi.fields.clear();WeChatApis.messages.storeApi.original=null;WeChatApis.messages.storeApi.byId.clear();WeChatApis.messages.storeApi.requests.clear()
  WeChatApis.activityApi.value=Activity();WeChatApis.chatApi.talker="source-chat";QuoteAiSettings.enabled=true
  QuoteAiSettings.longPress=false;QuoteAiSettings.config=QuoteAiConfig()
  QuoteAiTaskPanel.prompts.clear();QuoteAiTaskPanel.rejectPrompt=false;Toast.shown.clear()
@@ -624,6 +626,22 @@ fun testReceivedImageRouting(){withRuntime("received-image-routing") {runtime,_ 
   expect(sender.sent.isEmpty()&&images.sent.isEmpty(),"image preview does not auto send")
   ui.actions.cancel();idle(runtime)
  }
+}}
+fun testOutgoingLocalImageRouting(){withRuntime("outgoing-local-image-routing") {runtime,_ ->
+  val room="fixture@chatroom"
+  val localId=1201L
+  val content="<msg><img imgpath=\"local-image\" /></msg>"
+  val stored=WeChatMessage(localId,0,3,1,1,System.currentTimeMillis(),room,content,"local-image","","",0,"","account-a")
+  WeChatApis.chatApi.talker=room
+  WeChatApis.messages.storeApi.byId[localId]=stored
+  val p=plan(Plan(result={dir->QuoteAiResult(images=listOf(output(dir,"local-result.png")))}))
+  val ui=panel(runtime,quote(title="#豆饱 蓝色头发",type=3,out=1,talker=room,quoteContent=content,
+    quotedSvr=0,strId=localId.toString()))
+  ready(runtime,ui)
+  expect(QuoteAiImageSource.prepared.last()===stored,"outgoing quote strid resolves the local image row")
+  expect(WeChatApis.messages.storeApi.requests.isEmpty(),"local image path does not fall through to server-ID lookup")
+  expect(QuoteAiImageSource.prepared.last().isOutgoing()&&p.input?.editImage==true,"local outgoing row keeps image edit routing")
+  ui.actions.cancel();idle(runtime)
 }}
 fun testImagePreparationGate(){
  for(kind in listOf("account","disable"))withRuntime("image-preparation-$kind") {runtime,_ ->
@@ -1060,7 +1078,7 @@ private fun testLongPressLifetime()=withRuntime("long-press-lifetime"){runtime,_
 fun main(args:Array<String>){
  root=File(args[0]).also{it.mkdirs()}
  testLongPressText();testLongPressMedia();testLongPressLifetime()
- testTrigger();testState();testReview();testFilterAndOriginal();testImages();testSourceQuality();testReceivedImageRouting();testImagePreparationGate();testMissingReferenceMetadata();testEmojiEdits();testEmojiIsolation();testCancel();testRegenerate();testReadyRegenerate()
+  testTrigger();testState();testReview();testFilterAndOriginal();testImages();testSourceQuality();testReceivedImageRouting();testOutgoingLocalImageRouting();testImagePreparationGate();testMissingReferenceMetadata();testEmojiEdits();testEmojiIsolation();testCancel();testRegenerate();testReadyRegenerate()
  testRepeatedQuotedEdit();testMissingQuotedEdit();testInitialGeneration();testKeywordRouting();testCustomKeywords();testInvalidKeywords();testFailures();testSendFailure();testAccountAndLifecycle();testClose();testHostAdmission()
  testCapacityAndRejection();testQueuedFailureInvalidation();testFiles()
  println("PASS quote AI runtime/state/trigger: $assertions assertions")

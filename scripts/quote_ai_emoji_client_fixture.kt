@@ -155,7 +155,9 @@ internal fun runEmojiCases(filter: String) {
             val dir = output()
             val error = runCatching { QuoteAiClient().execute(config(server.url), emojiInput(), dir) }.exceptionOrNull()
             expect(error != null, "service rejection/empty result remains a failure")
-            only(server)
+            eq(server.requests.size, if (name == "generic400") 2 else 1,
+                if (name == "generic400") "generic invalid-request 400 gets one PNG compatibility retry"
+                else "non-format failure remains a single request")
             expect(dir.listFiles().orEmpty().isEmpty(), "failure has no successful result files")
             assertRecycled()
         }

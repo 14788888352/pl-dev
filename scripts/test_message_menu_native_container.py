@@ -35,7 +35,7 @@ class HookRegistry {
 ''',
 'Api.kt':'''package t.mma.hooks.api.message
  object SingleMessageMenuLocator {fun menuCreateMethods(c:t.mma.hooks.core.FeatureContext,e:(String,Throwable)->Unit)=if(android.content.HostProfile.use80) listOf(zu5.Creator::class.java.getDeclaredMethod("create",android.view.Menu::class.java)) else listOf(eu5.Creator::class.java.getDeclaredMethod("create",android.view.Menu::class.java))}
- object SingleMessageMenuAggregateApi {const val GROUP_ITEM_ID:Int=0x48434D47}
+  object SingleMessageMenuAggregateApi {const val GROUP_ITEM_ID:Int=0x48434D47;fun customIconFor(item:android.view.MenuItem):android.graphics.drawable.Drawable?=null}
 ''',
 'Reflect.kt':'''package t.mma.utils
 object HLog {val errors=mutableListOf<String>();fun i(s:String){};fun e(s:String,t:Throwable?=null){errors+=s+":"+t}}
@@ -64,7 +64,7 @@ class PackageManager {fun getPackageInfo(n:String,f:Int)=Info()}
 ''',
 'Resources.kt':'''package android.content.res
 class Metrics {var density=1f;var widthPixels=1080;var heightPixels=1920}
-class Resources {val displayMetrics=Metrics()}
+ class Resources {val displayMetrics=Metrics()}
 ''',
 'Os.kt':'''package android.os
 object Build {object VERSION {const val SDK_INT=36}}
@@ -100,15 +100,16 @@ open class ViewGroup(context:Context=Context()):View(context){
  fun removeAllViews(){children.toList().forEach{removeView(it)}}
  override fun <T:View> findViewById(n:Int):T? {super.findViewById<T>(n)?.let{return it};for(v in children)v.findViewById<T>(n)?.let{return it};return null}
 }
-interface MenuItem {val isVisible:Boolean}
-interface Menu {fun size():Int;fun getItem(i:Int):MenuItem;fun findItem(id:Int):MenuItem?}
-class Item(val key:Int,override val isVisible:Boolean=true):MenuItem
+ interface MenuItem {val isVisible:Boolean;val itemId:Int}
+ interface Menu {fun size():Int;fun getItem(i:Int):MenuItem;fun findItem(id:Int):MenuItem?}
+ class Item(val key:Int,override val isVisible:Boolean=true):MenuItem {override val itemId:Int get()=key}
 class Items(n:Int,val unboundAggregate:Boolean=false):Menu {val items=(0 until n).map{Item(it)};override fun size()=items.size;override fun getItem(i:Int)=items[i];override fun findItem(id:Int):MenuItem?=if(unboundAggregate&&id==t.mma.hooks.api.message.SingleMessageMenuAggregateApi.GROUP_ITEM_ID)Item(id) else items.firstOrNull{it.key==id}}
 object Gravity {const val LEFT=3;const val TOP=48;const val HORIZONTAL_GRAVITY_MASK=7;const val VERTICAL_GRAVITY_MASK=112}
 ''',
-'Widgets.kt':'''package android.widget
-import android.content.Context
-import android.view.*
+ 'Widgets.kt':'''package android.widget
+ import android.content.Context
+ import android.graphics.drawable.Drawable
+ import android.view.*
 open class LinearLayout(context:Context=Context()):ViewGroup(context){
  var orientation=VERTICAL;var gravity=0
  class LayoutParams:ViewGroup.LayoutParams {constructor(w:Int,h:Int):super(w,h);constructor(p:ViewGroup.LayoutParams):super(p.width,p.height)}
@@ -121,7 +122,8 @@ open class LinearLayout(context:Context=Context()):ViewGroup(context){
  }
  companion object {const val HORIZONTAL=0;const val VERTICAL=1}
 }
-open class FrameLayout(context:Context=Context()):ViewGroup(context){class LayoutParams(w:Int,h:Int):ViewGroup.LayoutParams(w,h)}
+ open class FrameLayout(context:Context=Context()):ViewGroup(context){class LayoutParams(w:Int,h:Int):ViewGroup.LayoutParams(w,h)}
+ open class ImageView(context:Context=Context()):View(context){var drawable:Drawable?=null;fun setImageDrawable(value:Drawable?){drawable=value}}
 class ScrollView(context:Context=Context()):FrameLayout(context){var isFillViewport=false;var isHorizontalScrollBarEnabled=false;var isVerticalScrollBarEnabled=false;override fun measure(w:Int,h:Int){children.forEach{it.measure(0,0)};measuredWidth=if(layoutParams.width>0)layoutParams.width else children.maxOfOrNull{it.measuredWidth}?:0;measuredHeight=if(layoutParams.height>0)layoutParams.height else children.maxOfOrNull{it.measuredHeight}?:0}}
 open class PopupWindow {
  var contentView:View?=null;var width=500;var height=400
@@ -157,6 +159,9 @@ class s0 {
   success
  } as Boolean
  }
+ ''',
+ 'Drawable.kt':'''package android.graphics.drawable
+ open class Drawable
  ''',
 'Popup80.kt':'''package ak5
  import android.view.View

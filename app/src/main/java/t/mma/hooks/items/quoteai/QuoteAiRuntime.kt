@@ -326,8 +326,20 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
     }
 
     private fun original(task: Task, quote: WeChatQuoteMsg): WeChatMessage? {
+        val store = WeChatApis.message().store() ?: return null
+        // Self-sent quotes can arrive before WeChat assigns a server ID.
+        // refermsg/strid is the local message ID in that path, so resolve it first.
+        val localId = quote.strId.trim().toLongOrNull()?.takeIf { it > 0L }
+        if (localId != null) {
+            val local = store.getMessageById(localId)
+            if (local != null && local.msgId == localId && local.talker == task.talker &&
+                (quote.svrId <= 0L || local.msgSvrId <= 0L || local.msgSvrId == quote.svrId) &&
+                local.msgId != task.source.msgId && (local.selfWxId.isBlank() || local.selfWxId == task.account)) {
+                return local
+            }
+        }
         if (quote.svrId <= 0) return null
-        val original = WeChatApis.message().store()?.getMessageBySvrId(task.talker, quote.svrId) ?: return null
+        val original = store.getMessageBySvrId(task.talker, quote.svrId) ?: return null
         return original.takeIf { it.talker == task.talker && it.msgSvrId == quote.svrId &&
             it.msgId != task.source.msgId && (it.selfWxId.isBlank() || it.selfWxId == task.account) }
     }

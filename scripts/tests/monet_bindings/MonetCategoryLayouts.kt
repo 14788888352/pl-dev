@@ -97,9 +97,7 @@ fun main(args: Array<String>) {
                     val document = module.loadResXmlDocument(entry.resValue.valueAsString)
                     val actual = MonetBinaryXmlReader.read(document).root
                     val before = trees.getValue(layout.binding.id).single()
-                    val value = if (night) palette.surfaceContainerDark else palette.surfaceContainerLight
-                    val expected = if (framework) MonetResourceValue.Reference(value) else
-                        MonetResourceValue.Literal("COLOR_ARGB8", Integer.toUnsignedLong(value))
+                    val expected = MonetResourceValue.Literal("COLOR_ARGB8", 0L)
                     check(actual.children[0].attributes.single { it.name == "background" }.value == expected)
                     fun strip(tree: MonetXmlElement) = tree.copy(children = tree.children.mapIndexed { index, child ->
                         if (index == 0) child.copy(attributes = child.attributes.filterNot { it.name == "background" }) else child

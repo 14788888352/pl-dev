@@ -119,6 +119,13 @@ private fun verify(dir: File, bindings: MonetBindings, style: MonetBubbleStyle, 
             }
             val surface = if (style == MonetBubbleStyle.PRO) "system_surface_container_high" else "system_surface"
             incoming.child("solid").color("color", source(surface + if (night) "_dark" else "_light"))
+            for (role in listOf("main.surface.header.primary", "main.surface.header.secondary")) {
+                val header = trees.getValue(id(role)).getValue(mode)
+                val surface = (source("system_surface" + if (night) "_dark" else "_light") and 0x00ffffff) or 0x55000000
+                val accent = (source("system_surface_container" + if (night) "_dark" else "_light") and 0x00ffffff) or 0x55000000
+                header.children[0].child("shape").child("solid").color("color", surface)
+                header.children[1].child("shape").child("solid").color("color", accent)
+            }
             if (corners) check(trees.getValue(id("chat.input.background")).getValue(mode).child("corners").literal("radius") == dp(12))
         }
     }

@@ -16,6 +16,8 @@ import t.mma.hooks.core.HookRegistry
 import t.mma.utils.KavaReflector
 import java.lang.ref.WeakReference
 import java.lang.reflect.Method
+import java.util.Collections
+import java.util.WeakHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Collapse only actions already contributed to this particular single-message menu. */
@@ -35,6 +37,10 @@ object SingleMessageMenuAggregateApi {
         0x48435646, // VoiceForwardFeature: forward
         0x48435653  // VoiceForwardFeature: save
     )
+    private val customIcons = Collections.synchronizedMap(WeakHashMap<MenuItem, Drawable>())
+
+    @JvmStatic
+    fun customIconFor(item: MenuItem): Drawable? = customIcons[item]
 
     @JvmStatic
     fun install(
@@ -171,7 +177,9 @@ object SingleMessageMenuAggregateApi {
             val entries = backingItems(menu, original) ?: return
             try {
                 val first = actions.firstOrNull()
-                val icon = runCatching { createGroupIcon?.invoke() }.getOrNull()
+                val icon = runCatching { createGroupIcon?.invoke() }
+                    .onFailure { logger("读取 Hchat 菜单猫图标失败", it) }
+                    .getOrNull()
                 val group = first?.let { addGroup(menu, it.groupId, icon) }
                 if (group != null) {
                     check(entries.size == original.size + 1 && group.itemId == GROUP_ITEM_ID &&
@@ -293,23 +301,33 @@ object SingleMessageMenuAggregateApi {
                         customIcon,
                     )
                 }.getOrNull()?.let { item ->
-                    if (item is MenuItem) return item
-                    menu.findItem(GROUP_ITEM_ID)?.let { return it }
+                    if (item is MenuItem) return rememberIcon(item, customIcon)
+                    menu.findItem(GROUP_ITEM_ID)?.let { return rememberIcon(it, customIcon) }
                 }
             }
         }
         val int = Integer.TYPE
-        val icon = android.R.drawable.ic_menu_manage
+        // Do not seed the native item with the wrench placeholder: WeChat's grid
+        // adapter snapshots this field before a later Drawable assignment.
+        val icon = 0
         val add = KavaReflector.findMethodRecursive(menu.javaClass, "c", int, int, int, CharSequence::class.java, int)
         if (add != null && !KavaReflector.isStatic(add) && MenuItem::class.java.isAssignableFrom(add.returnType)) {
             val item = KavaReflector.invokeOrThrow(add, menu, groupId, GROUP_ITEM_ID, 0, GROUP_TITLE, icon)
-            if (item is MenuItem) return item.apply { if (customIcon != null) this.icon = customIcon }
-            menu.findItem(GROUP_ITEM_ID)?.let { return it.apply { if (customIcon != null) this.icon = customIcon } }
+            if (item is MenuItem) return rememberIcon(item, customIcon)
+            menu.findItem(GROUP_ITEM_ID)?.let { return rememberIcon(it, customIcon) }
         }
         return menu.add(groupId, GROUP_ITEM_ID, 0, GROUP_TITLE).apply {
-            setIcon(icon)
             if (customIcon != null) this.icon = customIcon
+            rememberIcon(this, customIcon)
         }
+    }
+
+    private fun rememberIcon(item: MenuItem, icon: Drawable?): MenuItem {
+        if (icon != null) {
+            customIcons[item] = icon
+            item.icon = icon
+        }
+        return item
     }
 
     private fun findDrawableAddMethod(menu: Menu): Method? {

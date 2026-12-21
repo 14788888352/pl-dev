@@ -164,8 +164,11 @@ class QuoteAiClient {
                 // Protocol names do not establish a model's animation capability. Preserve the
                 // complete sticker first; only an explicit input-format rejection admits one PNG try.
                 val fallback = input.emojiSource && !input.generateImage && image?.mime in setOf("image/gif", "image/webp", "image/jpeg")
+                val genericEmojiFallback = input.emojiSource && !input.generateImage &&
+                    image?.mime in setOf("image/gif", "image/webp")
                 val json = try {
-                    call(client, request(image), allowImageFormatFallback = fallback)
+                    call(client, request(image), allowImageFormatFallback = fallback,
+                        allowGenericEmojiFallback = genericEmojiFallback)
                 } catch (_: ImageFormatRejectedException) {
                     checkCancelled()
                     progress("服务不支持原表情格式，正在转换同一表情首帧PNG")
@@ -284,12 +287,20 @@ class QuoteAiClient {
         }
     }
 
-    private fun call(client: OkHttpClient, request: Request, allowImageFormatFallback: Boolean = false): JSONObject = http(client, request) { response ->
+    private fun call(
+        client: OkHttpClient,
+        request: Request,
+        allowImageFormatFallback: Boolean = false,
+        allowGenericEmojiFallback: Boolean = false,
+    ): JSONObject = http(client, request) { response ->
         if (!response.isSuccessful) {
-            if (allowImageFormatFallback && response.code in setOf(400, 415, 422)) {
+            if ((allowImageFormatFallback || allowGenericEmojiFallback) && response.code in setOf(400, 415, 422)) {
                 val bytes = response.body?.let { bounded(it, 64 * 1024L, "接口错误响应过大") }
                 checkCancelled()
-                if (bytes != null && isImageFormatRejection(bytes)) throw ImageFormatRejectedException()
+                if (bytes != null && (isImageFormatRejection(bytes) ||
+                        allowGenericEmojiFallback && response.code == 400 && isGenericEmojiFormatCandidate(bytes))) {
+                    throw ImageFormatRejectedException()
+                }
             }
             val detail = when (response.code) {
                 401, 403 -> "密钥或访问权限错误"
@@ -323,6 +334,22 @@ class QuoteAiClient {
         val format = Regex("format|mime|media[_ .-]?type|image/(gif|webp|jpeg)|animat(ed|ion)").containsMatchIn(text)
         val rejected = Regex("unsupported|not[ _-]+supported|does[ _-]+not[ _-]+support|only.{0,64}(support|accept)|invalid[_ .-]+image[_ .-]+format|invalid[_ .-]+(mime|media[_ .-]?type)|unrecogni[sz]ed.{0,20}format").containsMatchIn(text)
         return (imageParam || imageFormat) && format && rejected
+    }
+
+    /** Some gateways collapse an unsupported GIF/WebP into a bare "invalid request" 400. */
+    private fun isGenericEmojiFormatCandidate(bytes: ByteArray): Boolean {
+        val raw = String(bytes, Charsets.UTF_8).trim().lowercase()
+        if (raw.isBlank()) return true
+        val error = try { JSONObject(raw).optJSONObject("error") } catch (_: Exception) { null }
+        val text = if (error != null) {
+            listOf("message", "code", "type", "param").mapNotNull { error.opt(it) as? String }
+                .joinToString(" ").lowercase()
+        } else raw
+        if (text.isBlank()) return true
+        if (Regex("dimension|size|model|safety|policy|moderation|response[_ .-]?format|output[_ .-]?format|prompt[_ .-]?format|quota|rate.?limit|billing|permission|auth|content.?filter").containsMatchIn(text)) {
+            return false
+        }
+        return Regex("invalid[ _-]+request|bad[ _-]+request|request[ _-]+parameter|请求参数|请检查协议").containsMatchIn(text)
     }
 
     private class ImageFormatRejectedException : IOException()

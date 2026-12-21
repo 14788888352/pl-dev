@@ -8,6 +8,7 @@ import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
+import android.widget.ImageView
 import android.widget.PopupWindow
 import android.widget.ScrollView
 import de.robv.android.xposed.XC_MethodHook
@@ -165,7 +166,10 @@ internal class MessageMenuGridRuntime(private val context: FeatureContext) {
                     if (method.name == bindMethod.name && method.parameterTypes.contentEquals(bindMethod.parameterTypes) && frames.get() === frame) {
                         val view = args?.getOrNull(0) as? View
                         val item = args?.getOrNull(2) as? MenuItem
-                        if (view != null && item != null) frame.views[item] = view
+                        if (view != null && item != null) {
+                            applyAggregateIcon(view, item)
+                            frame.views[item] = view
+                        }
                     }
                     result
                 }
@@ -173,6 +177,21 @@ internal class MessageMenuGridRuntime(private val context: FeatureContext) {
         }
         check(KavaReflector.writeField(binding, frame.owner, proxy)) { "Cannot install binding proxy" }
         frame.originals[proxy] = original
+    }
+
+    /** The native item view may already contain a cached wrench drawable at bind time. */
+    private fun applyAggregateIcon(view: View, item: MenuItem) {
+        if (item.itemId != SingleMessageMenuAggregateApi.GROUP_ITEM_ID) return
+        val icon = SingleMessageMenuAggregateApi.customIconFor(item) ?: return
+        val queue = ArrayDeque<View>()
+        queue.add(view)
+        var visited = 0
+        while (queue.isNotEmpty() && visited++ < 64) {
+            when (val current = queue.removeFirst()) {
+                is ImageView -> current.setImageDrawable(icon)
+                is ViewGroup -> for (index in 0 until current.childCount) queue.addLast(current.getChildAt(index))
+            }
+        }
     }
     private fun target(receiver: Any?): Frame? {
         if (!active || Looper.myLooper() != Looper.getMainLooper()) return null

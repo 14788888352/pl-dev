@@ -86,9 +86,12 @@ def main():
     assert "GROUP_ITEM_ID,\n                        GROUP_TITLE,\n                        customIcon" in api
     assert "this.icon = customIcon" in api
 
-    # Reproduce the host's relevant behavior: the five-argument add path stores
-    # the wrench resource in the item before a late drawable replacement, while
-    # the native three-argument path stores the drawable before adapter binding.
+    assert "val icon = 0" in api and "customIcons[item] = icon" in api
+    grid = (ROOT / "app/src/main/java/t/mma/hooks/items/messagemenuextension/MessageMenuGridRuntime.kt").read_text(encoding="utf-8")
+    assert "applyAggregateIcon(view, item)" in grid and "current.setImageDrawable(icon)" in grid
+
+    # Reproduce the host's relevant behavior: an adapter may snapshot a resource
+    # ID before a later Drawable assignment, so bind-time replacement is required.
     class NativeItem:
         def __init__(self, icon_res=0, drawable=None):
             self.icon_res = icon_res
@@ -114,6 +117,10 @@ def main():
     native = NativeItem()
     native.set_icon_drawable(cat)
     assert native.icon_res == 0 and native.adapter_icon() == cat
+    bound = NativeItem(icon_res=wrench)
+    pre_bind_snapshot = bound.adapter_icon()
+    bound.set_icon_drawable(cat)
+    assert pre_bind_snapshot == wrench and bound.adapter_icon() == cat
     print(f"PASS transparent white cat {width}x{height}: transparent={transparent}, opaque={opaque}, antialias={edge}; module resource and native menu provider wired")
     print(f"sha256={hashlib.sha256(ICON.read_bytes()).hexdigest()}")
     print("PASS native menu fixture: late drawable replacement reproduces wrench snapshot; drawable-first insertion renders cat")

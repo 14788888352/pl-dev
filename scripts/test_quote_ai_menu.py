@@ -332,7 +332,8 @@ private fun checkAggregation() {
         click(group()); click(group()); check(count==openings); Handler.drain(); check(openings==count+1)
     }
     val single=Bubble().open(); val parent=single.group()
-    check(parent.title=="Hchat" && parent.groupId==7 && parent.iconRes!=0 && !parent.hasSubMenu())
+    check(parent.title=="Hchat" && parent.groupId==7 && parent.iconRes==0 && parent.icon===customIcon &&
+        SingleMessageMenuAggregateApi.customIconFor(parent)===customIcon && !parent.hasSubMenu())
     check(single.menu.findItem(ID)==null && single.menu.size()==2 && single.menu.getItem(0).title=="复制")
     click(single.menu.getItem(0)); Handler.drain(); check(openings==0)
     val delivered=results.size
@@ -352,7 +353,8 @@ private fun checkAggregation() {
     grid.add(7,0x48435653,0,"保存语音")
     hidden=setOf("保存语音")
     mixed.open()
-    check(grid.entries==listOf(mixed.group(),native,foreign,other) && grid.icon==android.R.drawable.ic_menu_manage && mixed.group().icon===customIcon)
+    check(grid.entries==listOf(mixed.group(),native,foreign,other) && grid.icon==0 && mixed.group().icon===customIcon &&
+        SingleMessageMenuAggregateApi.customIconFor(mixed.group())===customIcon)
     mixed.show()
     check(choices.map { it.title }==listOf("复读","脚本","编辑","问豆包") && choices[2]===disabled)
     var consumed=0

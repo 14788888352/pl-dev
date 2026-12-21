@@ -3,7 +3,7 @@ from pathlib import Path
 import os,shutil,subprocess,tempfile,hashlib
 r=Path(__file__).resolve().parents[1]
 src=r/'app/src/main/java/t/mma/hooks/items/messagemenuextension/MessageMenuGridGeometry.kt'
-runtime=(src.parent/'MessageMenuGridRuntime.kt').read_text()
+runtime=(src.parent/'MessageMenuGridRuntime.kt').read_text(encoding='utf-8')
 assert 'allViews.take(' not in runtime and 'allViews.drop(index * columns).take(columns)' in runtime
 assert 'anchor.getWindowVisibleDisplayFrame' in runtime
 assert 'MessageMenuGridGeometry.width' in runtime and 'MessageMenuGridGeometry.viewport' in runtime
