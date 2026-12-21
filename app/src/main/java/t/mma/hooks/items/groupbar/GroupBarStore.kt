@@ -1,98 +1,127 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Adapted from WeKit 1970, e09e52aabbfbf8370c1b149371821c76258c6c5d.
 package t.mma.hooks.items.groupbar
 
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import t.mma.preferences.HchatStorage
-import java.util.UUID
+import t.mma.utils.HLog
 
-data class BarGroup(val id: String, val name: String, val enabled: Boolean = true, val members: Set<String> = emptySet()) {
-    val fixed: Boolean get() = id in GroupBarStore.fixedNames
+internal const val GROUP_PREFIX = "wekit_group_"
+internal const val ALL_TAB_ID = "wekit_group_all"
+internal enum class GroupType(val label: String) {
+    MANUAL(""), PRESET_UNREAD("未读"), PRESET_GROUPS("群聊"), PRESET_FRIENDS("好友"),
+    PRESET_OFFICIALS("公众号"), SQL("")
 }
+internal data class ChatGroup(
+    val id: String,
+    val name: String = "",
+    val members: List<String> = emptyList(),
+    val type: GroupType = GroupType.MANUAL,
+    val selectFields: String = "r.username",
+    val whereClause: String = "",
+) {
+    val displayName: String get() = name.ifBlank {
+        if (id == ALL_TAB_ID) "全部" else type.label.ifBlank { "分组" }
+    }
+}
+
 object GroupBarStore {
     const val ID = "conversation_group_bar"
     const val PREFS = "Hchat_conversation_group_bar_config"
     const val ENABLE = "enable"
     const val STYLE = "style"
-    const val ALPHA = "transparency"
     const val GROUPS = "groups"
-    const val NEXT = "next_number"
-    const val MAX = 10
-    val fixedNames = linkedMapOf("all" to "全部", "friends" to "好友", "rooms" to "群聊", "official" to "公众号", "unread" to "未读")
+    const val PIN = "conversation_grouping_pin_tabs"
+    const val SWIPE = "conversation_grouping_take_over_horizontal_scroll"
+    const val REMEMBER = "conversation_grouping_remember_scroll_state"
+    const val UNREAD = "conversation_grouping_show_unread"
+    const val OFFICIAL = "conversation_grouping_include_official_unread"
     fun prefs(context: Context) = HchatStorage.preferences(context, PREFS)
-    fun normalize(input: List<BarGroup>): List<BarGroup> {
-        val seen = HashSet<String>()
-        val result = ArrayList<BarGroup>()
-        for (group in input) {
-            if (group.id.isBlank() || !seen.add(group.id)) continue
-            if (group.id !in fixedNames && result.count { !it.fixed } >= MAX - fixedNames.size) continue
-            result += group.copy(name = fixedNames[group.id] ?: group.name.trim().take(20).ifBlank { "分组" },
-                members = if (group.fixed) emptySet() else group.members.filterTo(linkedSetOf()) { it.isNotBlank() })
-        }
-        fixedNames.forEach { (id, name) -> if (seen.add(id)) result += BarGroup(id, name) }
-        return result
+
+    private val presets = linkedMapOf(
+        "unread" to GroupType.PRESET_UNREAD, "rooms" to GroupType.PRESET_GROUPS,
+        "friends" to GroupType.PRESET_FRIENDS, "official" to GroupType.PRESET_OFFICIALS,
+    )
+    private fun defaults() = listOf(ChatGroup(ALL_TAB_ID)) + presets.map { (key, type) ->
+        ChatGroup(id = GROUP_PREFIX + key, type = type)
     }
-    fun load(context: Context): List<BarGroup> = runCatching {
-        val array = JSONArray(prefs(context).getString(GROUPS, "[]"))
-        normalize((0 until array.length()).map { i ->
-            val item = array.getJSONObject(i)
-            val members = item.optJSONArray("members") ?: JSONArray()
-            BarGroup(item.getString("id"), item.optString("name"), item.optBoolean("enabled", true),
-                (0 until members.length()).map { members.getString(it) }.toSet())
-        })
-    }.getOrElse { normalize(emptyList()) }
-    fun save(context: Context, groups: List<BarGroup>) {
+    private fun normalize(input: List<ChatGroup>): List<ChatGroup> {
+        val distinct = input.filter { it.id.isNotBlank() }.distinctBy { it.id }.map { group ->
+            if (group.id == ALL_TAB_ID) ChatGroup(ALL_TAB_ID, group.name.trim())
+            else group.copy(name = group.name.trim(), members = group.members.filter(String::isNotBlank).distinct())
+        }
+        return if (distinct.any { it.id == ALL_TAB_ID }) distinct else listOf(ChatGroup(ALL_TAB_ID)) + distinct
+    }
+    @Synchronized internal fun load(context: Context): List<ChatGroup> {
+        val stored = prefs(context).getString(GROUPS, null) ?: return defaults()
+        return runCatching {
+            val array = JSONArray(stored)
+            normalize(buildList {
+                for (i in 0 until array.length()) {
+                    val item = array.getJSONObject(i)
+                    val oldId = item.getString("id")
+                    val legacy = !item.has("type")
+                    if (legacy && oldId != "all" && !item.optBoolean("enabled", true)) continue
+                    val id = when {
+                        oldId == "all" -> ALL_TAB_ID
+                        legacy && oldId in presets -> GROUP_PREFIX + oldId
+                        else -> oldId
+                    }
+                    val type = if (legacy) presets[oldId] ?: GroupType.MANUAL
+                        else GroupType.valueOf(item.getString("type"))
+                    val name = item.optString("name").takeUnless {
+                        legacy && (it == type.label || id == ALL_TAB_ID && it == "全部")
+                    }.orEmpty()
+                    val members = item.optJSONArray("members") ?: JSONArray()
+                    add(ChatGroup(id, name, List(members.length()) { members.getString(it) }, type,
+                        item.optString("selectFields", "r.username"), item.optString("whereClause")))
+                }
+            })
+        }.getOrElse { error ->
+            HLog.e("[Hchat:GroupBar] 分组配置损坏，保留原值并使用预设", error)
+            defaults()
+        }
+    }
+    internal fun save(context: Context, groups: List<ChatGroup>) {
         val array = JSONArray()
-        normalize(groups).forEach { group -> array.put(JSONObject().put("id", group.id).put("name", group.name)
-            .put("enabled", group.enabled).put("members", JSONArray(group.members.toList()))) }
+        normalize(groups).forEach { group ->
+            array.put(JSONObject().put("id", group.id).put("name", group.name).put("type", group.type.name)
+                .put("selectFields", group.selectFields).put("whereClause", group.whereClause)
+                .put("members", JSONArray(group.members)))
+        }
         prefs(context).edit().putString(GROUPS, array.toString()).apply()
     }
-    fun add(context: Context): Boolean {
-        val groups = load(context)
-        if (groups.size >= MAX) return false
-        val preferences = prefs(context)
-        val number = preferences.getInt(NEXT, 1).coerceAtLeast(1)
-        save(context, groups + BarGroup("custom_" + UUID.randomUUID(), "分组$number"))
-        preferences.edit().putInt(NEXT, number + 1).apply()
+    @Synchronized internal fun upsert(context: Context, group: ChatGroup) {
+        val entries = load(context).toMutableList()
+        val index = entries.indexOfFirst { it.id == group.id }
+        if (index < 0) entries.add(group) else entries[index] = group
+        save(context, entries)
+    }
+    @Synchronized internal fun add(context: Context): Boolean {
+        val entries = load(context)
+        if (entries.size >= 10) return false
+        var number = 1
+        while (entries.any { it.id == GROUP_PREFIX + "custom_" + number }) number++
+        save(context, entries + ChatGroup(GROUP_PREFIX + "custom_" + number, "分组$number"))
         return true
     }
-    fun move(context: Context, id: String, delta: Int) {
-        val groups = load(context).toMutableList()
-        val index = groups.indexOfFirst { it.id == id }
-        val target = index + delta
-        if (index >= 0 && target in groups.indices) {
-            java.util.Collections.swap(groups, index, target)
-            save(context, groups)
-        }
+    @Synchronized internal fun create(context: Context, name: String): ChatGroup? {
+        val entries = load(context)
+        if (entries.size >= 10) return null
+        var number = 1
+        while (entries.any { it.id == GROUP_PREFIX + "custom_" + number }) number++
+        return ChatGroup(GROUP_PREFIX + "custom_" + number, name.trim().take(20).ifBlank { "分组$number" })
+            .also { save(context, entries + it) }
     }
-}
-
-/** Immutable projections built on data/config changes; selecting a group is a map lookup. */
-internal class GroupBarIndex<T>(
-    rows: List<T>, groups: List<BarGroup>, identity: (T) -> String, unread: (T) -> Int,
-    friends: Set<String>, officials: Set<String>
-) {
-    private val projections = HashMap<String, List<T>>()
-    init {
-        val buckets = groups.associate { it.id to ArrayList<T>() }
-        for (row in rows) {
-            val id = identity(row)
-            val room = id.endsWith("@chatroom") || id.endsWith("@im.chatroom")
-            val official = id in officials || id.startsWith("gh_") || id == "officialaccounts"
-            val count = unread(row)
-            for (group in groups) {
-                val include = when (group.id) {
-                    "all" -> true
-                    "friends" -> !room && !official && id in friends
-                    "rooms" -> room
-                    "official" -> official
-                    "unread" -> count > 0
-                    else -> id in group.members
-                }
-                if (include) buckets.getValue(group.id).add(row)
-            }
-        }
-        projections.putAll(buckets)
+    @Synchronized internal fun delete(context: Context, id: String) {
+        require(id != ALL_TAB_ID)
+        save(context, load(context).filterNot { it.id == id })
     }
-    fun rows(id: String): List<T> = projections[id].orEmpty()
+    @Synchronized internal fun reorder(context: Context, ids: List<String>) {
+        val entries = load(context).associateBy { it.id }
+        require(ids.size == entries.size && ids.toSet() == entries.keys)
+        save(context, ids.map(entries::getValue))
+    }
 }

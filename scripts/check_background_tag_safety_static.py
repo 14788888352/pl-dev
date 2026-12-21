@@ -43,7 +43,10 @@ class BackgroundTagContracts(unittest.TestCase):
     def test_marker_matches_existing_owner(self):
         owner = OWNER.read_text()
         self.assertIn(f'const val FLOATING_BOTTOM_BAR_TAG = "{MARKER}"', owner)
-        self.assertIn("tag = CustomBottomBarFeature.FLOATING_BOTTOM_BAR_TAG", owner)
+        session = OWNER.with_name('NavBarSession.kt').read_text()
+        self.assertIn('val touchState = FloatingBottomBarTouchState(this)', session)
+        self.assertIn('tag = touchState', session)
+        self.assertIn('if (tag is t.mma.hooks.items.custombottombar.FloatingBottomBarTouchState) return true', SOURCE.read_text())
 
     def test_independent_model_rejects_foreign_tags_without_equals(self):
         host = HostTag()

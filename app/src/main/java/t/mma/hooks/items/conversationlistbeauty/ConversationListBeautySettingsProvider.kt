@@ -6,7 +6,7 @@ import t.mma.ui.SimpleFeatureSettingsProvider
 class ConversationListBeautySettingsProvider : SimpleFeatureSettingsProvider(
     ConversationListBeautySettings.ID,
     "美化对话列表",
-    "岛式布局、未读突出和分隔线显示设置",
+    "为会话列表提供岛式布局、未读突出和分隔线设置",
     FeatureSettingsProvider.CATEGORY_ENHANCE,
     true
 )

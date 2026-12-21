@@ -1,13 +1,19 @@
 """Exercise production rendering gate and installation transitions with JVM stubs."""
 from pathlib import Path
-import subprocess,tempfile
-r=Path(__file__).resolve().parents[1];lib=Path('/tmp/pl-kotlin-libs');std=next(lib.glob('kotlin-stdlib-[0-9]*.jar'))
-s=(r/'app/src/main/java/t/mma/hooks/items/backgroundbeauty/BackgroundBeautyFeature.kt').read_text();a=s.index('    private fun updateBackgroundHooks()');z=s.index('    @Synchronized fun destroy()',a)
+import os,subprocess,tempfile
+r=Path(__file__).resolve().parents[1];lib=Path(os.environ.get('KOTLIN_LIB_DIR','/tmp/pl-kotlin-libs'));std=next(lib.glob('kotlin-stdlib-[0-9]*.jar'))
+s=(r/'app/src/main/java/t/mma/hooks/items/backgroundbeauty/BackgroundBeautyFeature.kt').read_text(encoding='utf-8');a=s.index('    private fun updateBackgroundHooks()');z=s.index('    @Synchronized fun destroy()',a)
 main='''package t.mma.hooks.items.backgroundbeauty
 object BackgroundBeautyFeature {const val ID="background_beauty"}
 object BackgroundBeautyStore {val images=mutableSetOf<BackgroundBeautySettings.Slot>();fun hasImage(c:Any,s:BackgroundBeautySettings.Slot)=s in images}
 object HLog {fun e(s:String){}}
-object DexInstallScheduler {fun schedule(k:String,n:String,f:()->Boolean){f()}}
+object ChatBackgroundInit {
+ var active=0; var subscriptions=0; var listener:((Any)->Unit)?=null
+ fun observe(c:Any,f:(Any)->Unit):AutoCloseable {
+  check(++active==1);subscriptions++;listener=f
+  return AutoCloseable{check(--active==0);listener=null}
+ }
+}
 class Prefs {var enabled=true;fun getBoolean(k:String,d:Boolean)=enabled}
 class Ctx {fun hostContext()=this}
 class Runtime {
@@ -21,8 +27,8 @@ class Runtime {
  fun installBackgroundWriteHook()=true
  fun installWechatVerifiedPaths()=true
  fun installChatChromeLifecycle(){}
- fun installChatBackgroundComponentHook(allowDexSearch:Boolean)=true
- fun scheduleChatBackground(){installChatBackgroundComponentHook(true)}
+ var destroyed=false; var chatBackgroundObserver:AutoCloseable?=null; var bound=0
+ fun bindNativeChatBackground(component:Any){bound++}
  fun update()=updateBackgroundHooks()
 '''+s[a:z]+'''}
 fun main(){
@@ -36,11 +42,20 @@ fun main(){
  runtime.update();check(runtime.installs==1)
  BackgroundBeautyStore.images.clear();runtime.update();check(!runtime.backgroundRenderingEnabled)
  BackgroundBeautyStore.images.add(BackgroundBeautySettings.Slot.CONTACTS);runtime.update();check(runtime.installs==1 && runtime.backgroundRenderingEnabled)
- runtime.prefs.enabled=false;runtime.update();check(!runtime.backgroundRenderingEnabled)
+  check(ChatBackgroundInit.subscriptions==0)
+  BackgroundBeautyStore.images.add(BackgroundBeautySettings.Slot.CHAT);runtime.update();runtime.update()
+  check(ChatBackgroundInit.subscriptions==1 && ChatBackgroundInit.active==1)
+  val late=ChatBackgroundInit.listener!!; late(Any()); check(runtime.bound==1)
+  BackgroundBeautyStore.images.remove(BackgroundBeautySettings.Slot.CHAT);runtime.update();late(Any())
+  check(ChatBackgroundInit.active==0 && runtime.bound==1 && runtime.backgroundRenderingEnabled)
+  BackgroundBeautyStore.images.add(BackgroundBeautySettings.Slot.CHAT);runtime.update();check(ChatBackgroundInit.active==1)
+  runtime.prefs.enabled=false;runtime.update();check(!runtime.backgroundRenderingEnabled && ChatBackgroundInit.active==0)
+  runtime.prefs.enabled=true;runtime.update();check(ChatBackgroundInit.subscriptions==3 && runtime.installs==1)
+  runtime.destroyed=true;ChatBackgroundInit.listener!!(Any());runtime.update();check(runtime.bound==1)
  println("PASS 64 rendering combinations; hidden-only skips background hooks; first image installs once; remove/restore/disable transitions")
 }
 '''
 with tempfile.TemporaryDirectory() as td:
- p=Path(td);(p/'Main.kt').write_text(main);jar=p/'test.jar'
- subprocess.run(['java','-Xmx256m','-cp',':'.join(map(str,lib.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-nowarn','-no-stdlib','-no-reflect','-classpath',str(std),'-d',str(jar),str(p/'Main.kt'),str(r/'app/src/main/java/t/mma/hooks/items/backgroundbeauty/BackgroundBeautySettings.kt')],check=True,timeout=60)
- subprocess.run(['java','-cp',f'{jar}:{std}','t.mma.hooks.items.backgroundbeauty.MainKt'],check=True,timeout=30)
+ p=Path(td);(p/'Main.kt').write_text(main,encoding='utf-8');jar=p/'classes'
+ subprocess.run(['java','-Dfile.encoding=UTF-8','-Xmx256m','-cp',os.pathsep.join(map(str,lib.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-nowarn','-no-stdlib','-no-reflect','-classpath',str(std),'-d',str(jar),str(p/'Main.kt'),str(r/'app/src/main/java/t/mma/hooks/items/backgroundbeauty/BackgroundBeautySettings.kt')],check=True,timeout=60)
+ subprocess.run(['java','-cp',os.pathsep.join((str(jar),str(std))),'t.mma.hooks.items.backgroundbeauty.MainKt'],check=True,timeout=30)

@@ -5,8 +5,8 @@ import t.mma.ui.SimpleFeatureSettingsProvider
 
 class GlobalPriorityPinSettingsProvider : SimpleFeatureSettingsProvider(
     GlobalPriorityPinSettings.ID,
-    "全局会话优先级置顶",
-    "跨聊天分组和列表筛选优先显示指定会话，并管理置顶顺序",
+    "超级对话置顶",
+    "长按首页对话设置优先级，置顶和非置顶对话分别排序",
     FeatureSettingsProvider.CATEGORY_ENHANCE,
     true
 )

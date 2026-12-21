@@ -231,7 +231,7 @@ private val alice=Member("alice","群内新Alice","new-avatar","new-backup")
 private val bob=Member("bob","群内新Bob","bob-avatar","bob-backup")
 private val seed=listOf(Member("bob","placeholder","stale-avatar"),Member("gone","left"))
 private class Screen(val emoji:Boolean=false,val initial:List<Member> = seed,val account:String="self",val room:String="room@chatroom",
- val memoryKind:String="anonymous",val composerTitle:String="匿名艾特") {
+ val memoryKind:String="anonymous",val composerTitle:String="匿名艾特",val native:Boolean=false) {
  val state=Composition();val activity=Activity();var valid=true;var loadFails=false;var roster=listOf(alice,bob);var rosterLoads=0
  val sent=mutableListOf<Pair<String,List<Member>>>();val selected=mutableListOf<List<Member>>();val events=mutableListOf<String>()
  var sendResult=true;var sendThrows=false;var closes=0;var disposeOnClose=true
@@ -239,7 +239,8 @@ private class Screen(val emoji:Boolean=false,val initial:List<Member> = seed,val
  fun close(){check(Tasks.lane=="MAIN");closes++;events+="close";if(disposeOnClose)state.dispose()}
  fun draw(){state.draw {
   if(emoji)Production.renderMembers(activity,initial,::load,{valid},{members->events+="callback";selected+=members.toList()},::close,account,room)
-  else Production.renderComposer(activity,initial,::load,{valid},{text,members->check(Tasks.lane=="MAIN");if(sendThrows)error("send");events+="send";sent+=text to members.toList();sendResult},::close,account,room,memoryKind,composerTitle)
+  else Production.renderComposer(activity,initial,::load,{valid},{text,members->check(Tasks.lane=="MAIN");if(sendThrows)error("send");events+="send";sent+=text to members.toList();sendResult},::close,account,room,memoryKind,composerTitle,
+    if(native) {members->check(Tasks.lane=="MAIN");events+="native";selected+=members.toList()} else null)
  }}
  fun open(){draw();check(rosterLoads==0);Tasks.settle();draw()}
  fun button(label:String)=state.buttons.single{it.text==label}
@@ -436,6 +437,19 @@ fun main(){
    s.finishIo();check(Memory.saves.single().ids==listOf("bob"));if(!emoji)s.close()
   }
  }
+ scenario("native picker only: no body field, fresh roster, confirmed IDs after persistence, no implicit submission") {
+  Memory.remembered=listOf("alice");val s=Screen(memoryKind="text_hidden",native=true);s.open()
+  check(s.state.field==null&&ids(s.page().selected)==listOf("bob","alice"));s.page().confirm()
+  check(s.selected.isEmpty()&&s.closes==0);s.finishIo()
+  check(s.events==listOf("native","close")&&ids(s.selected.single())==listOf("bob","alice")&&s.sent.isEmpty())
+  check(Memory.saves.single().ids==listOf("bob","alice"))
+ }
+ scenario("native picker back/empty/invalid confirmation never creates a draft or opens a body dialog") {
+  val cancel=Screen(native=true);cancel.open();cancel.page().back();check(cancel.closes==1&&cancel.selected.isEmpty()&&Memory.saves.isEmpty())
+  val empty=Screen(native=true);empty.open();empty.page().toggle(bob);empty.draw();empty.page().confirm();empty.finishIo()
+  check(empty.closes==1&&empty.selected.isEmpty()&&Memory.saves.single().ids==emptyList<String>())
+  val stale=Screen(native=true);stale.open();stale.page().confirm();stale.valid=false;stale.finishIo();check(stale.selected.isEmpty()&&stale.sent.isEmpty())
+ }
  scenario("real Composer failed send resets in-flight guard for an explicit retry") {
   val s=Screen();s.open();s.sendResult=false;s.button("发送").click();s.finishIo();check(s.sent.size==1&&s.closes==0&&s.state.failure.isNotBlank())
   s.sendResult=true;s.button("发送").click();s.finishIo();check(s.sent.size==2&&s.closes==1&&Memory.saves.size==2)
@@ -448,8 +462,8 @@ fun main(){
 WRAPPERS = '''
     fun renderComposer(activity:Activity,initial:List<Member>,load:()->List<Member>,valid:()->Boolean,
         send:(String,List<Member>)->Boolean,close:()->Unit,account:String,room:String,
-        memoryKind:String="anonymous",composerTitle:String="匿名艾特") =
-        Composer(activity,initial,load,valid,send,close,account,room,memoryKind,composerTitle,MentionDialogAnchor(activity))
+        memoryKind:String="anonymous",composerTitle:String="匿名艾特",native:((List<Member>)->Unit)?=null) =
+        Composer(activity,initial,load,valid,send,close,account,room,memoryKind,composerTitle,MentionDialogAnchor(activity),native)
     fun renderMembers(activity:Activity,initial:List<Member>,load:()->List<Member>,valid:()->Boolean,
         selected:(List<Member>)->Unit,close:()->Unit,account:String,room:String) =
         MemberDialog(activity,initial,load,valid,"发送",selected,close,account,room,MentionDialogAnchor(activity))
@@ -488,7 +502,15 @@ def main() -> None:
         lib = next((tool / 'gradle-home/wrapper/dists/gradle').glob('*/gradle-*/lib'))
     else:
         raise FileNotFoundError('Set KOTLIN_LIB_DIR to cached Kotlin compiler dependencies')
-    java = os.environ.get('VOICE_TEST_JAVA') or (str(tool / 'jdk-21.0.13+9/bin' / ('java.exe' if os.name == 'nt' else 'java')) if tool else shutil.which('java'))
+    executable = 'java.exe' if os.name == 'nt' else 'java'
+    java = os.environ.get('VOICE_TEST_JAVA')
+    if not java and os.environ.get('JAVA_HOME'):
+        java = str(Path(os.environ['JAVA_HOME']) / 'bin' / executable)
+    if not java:
+        java = shutil.which('java') or next((str(jdk) for parent in (ROOT, *ROOT.parents)
+                                             for jdk in (parent / '.toolchain').glob(f'jdk-*/bin/{executable}')), None)
+    if not java:
+        raise FileNotFoundError('Set JAVA_HOME or VOICE_TEST_JAVA to a JDK installation')
     stdlib = next(lib.glob('kotlin-stdlib-[0-9]*.jar'))
     jar = report / 'ui-memory.jar'
     command = [str(java), '-Xmx512m', '-cp', str(lib / '*'), 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler',

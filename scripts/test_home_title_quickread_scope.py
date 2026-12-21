@@ -1,5 +1,6 @@
 """Execute production touch-branch search and title handoff against small view trees."""
 from pathlib import Path
+import os
 import subprocess
 import tempfile
 
@@ -8,7 +9,7 @@ items = root / 'app/src/main/java/t/mma/hooks/items'
 quick = (items / 'quickread/QuickMarkReadFeature.kt').read_text()
 home = (items / 'homesidepanel/HomeSidePanelRuntime.kt').read_text()
 start = quick.index('    private fun findBottomBarAt(')
-end = quick.index('    private fun findFloatingHomeRegion(', start)
+end = quick.index('    private fun isUnreadBadgeCandidate(', start)
 search = quick[start:end].replace('private fun', 'fun', 1)
 start = home.index('            fun isHomeText(')
 end = home.index('            return isHomeText(title)', start)
@@ -23,11 +24,15 @@ assert 'if (headerVisible && !chatVisible) ensureHeader()' in home
 code = '''
 open class View(var tag:Any?=null,var z:Float=0f,var isShown:Boolean=true,var visibility:Int=0,var alpha:Float=1f,var isClickable:Boolean=false,var isLongClickable:Boolean=false,val box:android.graphics.Rect=android.graphics.Rect(0,0,100,100)) {
  companion object { const val VISIBLE=0 }
+ val rootView get()=this
+ var sx=0;var sy=0
+ fun getLocationOnScreen(out:IntArray){out[0]=sx;out[1]=sy}
  var reads=0
  fun getGlobalVisibleRect(out:android.graphics.Rect):Boolean { reads++;out.left=box.left;out.top=box.top;out.right=box.right;out.bottom=box.bottom;return box.right>box.left&&box.bottom>box.top }
 }
 open class ViewGroup:View(){val children=mutableListOf<View>();val childCount get()=children.size;fun getChildAt(i:Int)=children[i]}
 class TextView(val text:String):View()
+class FloatingBottomBarTouchState
 object CustomBottomBarFeature {const val FLOATING_BOTTOM_BAR_TAG="floating"}
 const val HCHAT_SETTINGS_PAGE_TAG="settings"
 ''' + regex + '\n' + search + '\n' + text_check + '''
@@ -36,6 +41,12 @@ fun main(){
  home.children+=bar;root.children+=home
  check(findBottomBarAt(root,10f,90f)===bar)
  check(findBottomBarAt(root,10f,20f)==null)
+ bar.tag=FloatingBottomBarTouchState()
+ home.tag=object { override fun equals(other:Any?):Boolean=error("foreign tag equality") }
+ root.sx=240;root.sy=130
+ check(findBottomBarAt(root,250f,220f)===bar)
+ check(findBottomBarAt(root,10f,90f)==null)
+ root.sx=0;root.sy=0
  // A foreground chat/dialog covers home. Never descend into the underlying home tree.
  val chat=com.tencent.mm.pluginsdk.ui.chat.ChattingUILayout(); val message=ViewGroup();chat.children+=message;root.children+=chat
  repeat(10000){message.children+=TextView("message")}
@@ -70,7 +81,7 @@ fun main(){
  println("PASS: production search, native/floating bars, 10000-node chat exclusion, hidden overlays, Z order, settings, early ENTER and native title handoff")
 }
 '''
-libs = Path('/tmp/pl-kotlin-libs')
+libs = Path(os.environ.get('KOTLIN_LIB_DIR', '/tmp/pl-kotlin-libs'))
 stdlib = next(libs.glob('kotlin-stdlib-[0-9]*.jar'))
 with tempfile.TemporaryDirectory() as temp:
     directory = Path(temp)
@@ -79,9 +90,9 @@ with tempfile.TemporaryDirectory() as temp:
     (directory / 'Rect.kt').write_text('package android.graphics\nclass Rect(var left:Int=0,var top:Int=0,var right:Int=0,var bottom:Int=0)')
     # Kotlin default-package types can be explicitly imported by packaged fixtures.
     (directory / 'Native.kt').write_text('package com.tencent.mm.ui\nimport ViewGroup\nclass LauncherUIBottomTabView: ViewGroup()')
-    command = ['java', '-Xmx256m', '-cp', ':'.join(map(str, libs.glob('*.jar'))),
+    command = ['java', '-Xmx256m', '-cp', os.pathsep.join(map(str, libs.glob('*.jar'))),
                'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-no-stdlib', '-no-reflect',
                '-classpath', str(stdlib), '-d', str(directory / 'out.jar')]
     result = subprocess.run(command + list(map(str, directory.glob('*.kt'))), capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
-    subprocess.run(['java', '-cp', str(directory / 'out.jar') + ':' + str(stdlib), 'TestKt'], check=True)
+    subprocess.run(['java', '-cp', str(directory / 'out.jar') + os.pathsep + str(stdlib), 'TestKt'], check=True)

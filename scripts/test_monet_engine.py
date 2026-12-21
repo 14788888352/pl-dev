@@ -36,7 +36,7 @@ def contracts():
     assert not list((APP / 'hooks/items/monetgenerator').rglob('*.kt'))
     assert not (APP / 'ui/miuix/MonetModuleGeneratorMiuixPage.kt').exists()
     registry = text(APP / 'hooks/core/FeatureRegistry.kt')
-    assert registry.count('.register(') == 124
+    assert registry.count('.register(') == 127
     assert registry.count('MonetEngineFeature()') == 1 and 'MonetModuleGenerator' not in registry
     feature = text(MONET / 'MonetEngineFeature.kt')
     for retired in ('MMSwitchBtn', 'Paint', 'ColorDrawable', 'setColor', 'MonetModule'):
@@ -80,9 +80,10 @@ def contracts():
     surfaces = text(MONET / 'MonetSurfaces.kt')
     for role in ('page', 'surface', 'surfaceHigh', 'divider', 'primary', 'primaryContainer', 'onPrimaryContainer'):
         assert f'val {role}: Int' in surfaces
-    for relative in ('conversationlistbeauty/ConversationListBeautyFeature.kt', 'groupbar/GroupBarRuntime.kt',
-                     'floatingshortcut/FloatingShortcutRuntime.kt'):
-        assert 'MonetSurfaces' in text(APP / 'hooks/items' / relative), relative
+    assert 'if (dark) it.second else it.first' in surfaces
+    apply = runtime.split('private fun apply(', 1)[1].split('private fun publishSurfaces(', 1)[0]
+    assert apply.index('injector).swap(provider)') < apply.index('MonetSurfaces.publish(surfaces)')
+    assert 'if (live === this) MonetSurfaces.publish(null)' in runtime
     print('PASS 1970 source, single entry, retired implementation removal, settings, Dex boundary and runtime contracts', flush=True)
 
 
@@ -92,6 +93,10 @@ def main():
     parser.add_argument('--reference', type=Path)
     args = parser.parse_args()
     contracts()
+    # Check actual color consumers in static-only mode too, not just their imports.
+    print('RUN surface consumers', flush=True)
+    subprocess.run([sys.executable, '-B', 'scripts/tests/monet_surfaces/test_surface_consumers.py'],
+                   cwd=ROOT, check=True)
     if args.static_only:
         return
     tests = [
@@ -99,7 +104,6 @@ def main():
         ('binary rendering', ['scripts/tests/monet_render/run.py'] +
          (['--reference', str(args.reference.resolve())] if args.reference else [])),
         ('resource injector', ['scripts/tests/monet_assets/test_monet_assets.py']),
-        ('surface consumers', ['scripts/tests/monet_surfaces/test_surface_consumers.py']),
         ('surface SDK integration', ['scripts/check_group_bar_sdk.py']),
         ('runtime/settings/palette', ['scripts/tests/monet_engine/run.py']),
     ]

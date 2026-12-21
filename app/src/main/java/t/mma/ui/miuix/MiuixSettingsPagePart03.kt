@@ -1094,6 +1094,9 @@ internal fun FeatureSettingsPage(
     onOpenScriptPluginManager: () -> Unit = {}
 ) {
     when (provider.featureId()) {
+        t.mma.hooks.items.globalbackground.GlobalBackgroundFeature.ID -> GlobalBackgroundMiuixPage(context, provider, onBack)
+        t.mma.hooks.items.globalbackground.DisableChatBackgroundDimmingFeature.ID -> DisableChatBackgroundDimmingMiuixPage(context, provider, onBack)
+        t.mma.hooks.items.floatingfooter.FloatingFooterFeature.ID -> FloatingFooterMiuixPage(context, provider, onBack)
         t.mma.hooks.items.nicknamewidth.NicknameWidthSettings.ID -> NicknameWidthMiuixPage(context, provider, onBack)
         t.mma.hooks.items.stepmultiplier.StepMultiplierFeature.ID -> StepMultiplierMiuixPage(context,provider,onBack)
         AutoRedPacketFeature.ID -> RedPacketMiuixPage(context, provider, onBack)
@@ -1210,8 +1213,8 @@ internal fun FeatureSettingsPage(
         UploadTransparentAvatarFeature.ID -> UploadTransparentAvatarMiuixPage(context, provider, onBack)
         InputHintFeature.ID -> InputHintMiuixPage(context, provider, onBack)
         HideChatAvatarFeature.ID -> HideChatAvatarMiuixPage(context, provider, onBack)
-        CustomBottomBarFeature.ID -> CustomBottomBarMiuixPage(context, provider, onBack)
-        FloatingBottomBarSettings.FEATURE_ID -> FloatingBottomBarMiuixPage(context, provider, onBack)
+        CustomBottomBarFeature.ID, FloatingBottomBarSettings.FEATURE_ID ->
+            CustomBottomBarMiuixPage(context, provider, onBack)
         RoundAvatarFeature.ID -> RoundAvatarMiuixPage(context, provider, onBack)
         CustomFriendAvatarFeature.ID -> CustomFriendAvatarMiuixPage(context, provider, onBack)
         MessageBlockFeature.ID -> MessageBlockMiuixPage(context, provider, onBack)

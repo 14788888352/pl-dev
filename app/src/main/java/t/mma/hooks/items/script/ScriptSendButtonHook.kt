@@ -104,9 +104,40 @@ object ScriptSendButtonHook {
         return Subscription { longPressHandlers.remove(entry) }
     }
 
+    // A draft owns only its exact native send button. The owner holds the subscription;
+    // neither a stale unsubscribe nor a leaked global hook may retain/cancel another window.
+    private val drafts = WeakHashMap<View, WeakReference<() -> Boolean>>()
+    @Volatile private var regularSendRequested = false
+
+    internal fun draftButton(footer: View): View? {
+        if (!clickHookInstalled) return null
+        val button = KavaReflector.readField(footer, "n") as? View ?: return null
+        return button.takeIf { verifiedFooterForButton(it, LongPressTarget.SEND) === footer }
+    }
+
+    internal fun bindDraft(footer: View, send: () -> Boolean): Subscription? {
+        val button = draftButton(footer) ?: return null
+        if (drafts[button]?.get() != null) return null
+        drafts[button] = WeakReference(send)
+        return Subscription { if (drafts[button]?.get() === send) drafts.remove(button) }
+    }
+
+    private fun dispatchDraft(clicked: Any?): Boolean {
+        val send = drafts[clicked as? View ?: return false]?.get() ?: return false
+        return try { send() } catch (error: Throwable) {
+            HLog.e("$TAG 原生输入草稿发送异常，已保留正文", error)
+            true // Never fall through to a second, ordinary send on failure.
+        }
+    }
+
+    fun install(context: FeatureContext): Boolean = install(context, clickOnly = false)
+
+    internal fun installDraftClick(context: FeatureContext): Boolean = install(context, clickOnly = true)
+
     @Synchronized
-    fun install(context: FeatureContext): Boolean {
-        if (installed) return true
+    private fun install(context: FeatureContext, clickOnly: Boolean): Boolean {
+        if (!clickOnly) regularSendRequested = true
+        if (installed || clickOnly && clickHookInstalled) return true
         runCatching {
             val finder = context.dexFinder()
             finder.resolveScriptSendHookApi()
@@ -118,6 +149,11 @@ object ScriptSendButtonHook {
             if (!clickHookInstalled) {
                 HookRegistry.get().hook(method, object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
+                        if (dispatchDraft(param.args.firstOrNull())) {
+                            param.result = null
+                            return
+                        }
+                        if (!regularSendRequested) return
                         val footer = findChatFooter(param.thisObject) ?: return
                         lastChatFooter = WeakReference(footer)
                         rememberActivityFromFooter(footer)
@@ -187,6 +223,7 @@ object ScriptSendButtonHook {
                 })
                 clickHookInstalled = true
             }
+            if (clickOnly) return true
             inputTrackingHookInstalled = installInputTrackingHook(context.hostClassLoader())
             longPressTouchHookInstalled = installLongPressTouchHook(method.declaringClass)
             installed = clickHookInstalled && inputTrackingHookInstalled && longPressTouchHookInstalled

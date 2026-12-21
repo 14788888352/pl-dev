@@ -45,7 +45,22 @@ interface SharedPreferences {
 }
 ''',
 'Uri.kt':'''package android.net
-class Uri(val file:java.io.File)
+class Uri(val file:java.io.File,val scheme:String="content")
+''',
+'Graphics.kt':'''package android.graphics
+class Bitmap {
+ enum class Config { ARGB_8888 }
+ val allocationByteCount=0
+ fun recycle(){}
+}
+object BitmapFactory {
+ class Options {
+  var inJustDecodeBounds=false;var outWidth=0;var outHeight=0;var inSampleSize=1
+  var inPreferredConfig:Bitmap.Config?=null;var inScaled=false
+ }
+ fun decodeFileDescriptor(fd:java.io.FileDescriptor,padding:Any?,options:Options):Bitmap?=
+  error("Backup must preserve the original image without decoding it")
+}
 ''',
 'Log.kt':'''package t.mma.utils
 object HLog{fun e(s:String,t:Throwable?=null){}}
@@ -82,6 +97,11 @@ class FastKV(val name:String):SharedPreferences {
 import android.content.Context
 import android.net.Uri
 import t.mma.preferences.HchatStorage as Store
+import t.mma.hooks.items.conversationlistbeauty.ConversationListBeautySettings as ListSettings
+import t.mma.hooks.items.floatingfooter.FooterConfig
+import t.mma.hooks.items.globalbackground.GlobalBackgroundSettings as Background
+import t.mma.hooks.items.globalbackground.GlobalBackgroundStore
+import t.mma.hooks.items.groupbar.*
 import t.mma.hooks.items.quoteai.QuoteAiSettings
 import t.mma.hooks.items.mentionextension.MentionSelectionMemory as Memory
 import io.fastkv.FastKV
@@ -116,9 +136,99 @@ private fun checkQuoteLongPress(base:File){
  check(restored.all==oldQuote && QuoteAiSettings.isEnabled(target) && !QuoteAiSettings.longPressEnabled(target))
  println("PASS quote AI: all four master/long-press switch combinations in a single store, legacy ZIP defaults long press off")
 }
+private fun checkBackgroundAndFooter(base:File){
+ val source=Context(File(base,"appearance"),"com.appearance")
+ val target=Context(File(base,"appearance-out"),"com.appearance.out")
+ val background=Background.preferences(source)
+ val footerName="Hchat_floating_footer_config"
+ val footer=Store.preferences(source,footerName)
+ val restored=Background.preferences(target)
+ val restoredFooter=Store.preferences(target,footerName)
+ val imageDir=Store.resourceDirectory(source,"global_background")
+ val image=File(imageDir,"global_background.png")
+ val bytes=java.util.Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+ image.writeBytes(bytes)
+ File(imageDir,"pending.tmp").writeText("in progress")
+ File(imageDir,"pending.import").writeText("in progress")
+ check(!GlobalBackgroundStore.hasImage(source) && !GlobalBackgroundStore.hasImage(target))
+ val caches=listOf("Hchat_global_background_method_cache","Hchat_background_beauty_method_cache",
+  "Hchat_floating_footer_method_cache","Hchat_floating_footer_method_cache_v2")
+ // Exercise name-based exclusion even when the runtime has not registered the stores yet.
+ for (name in caches) {
+  check(Store.preferences(source,name).edit().putString("method","source").commit())
+  check(Store.preferences(target,name).edit().putString("method","local").commit())
+ }
+ val names=setOf("Hchat_global_background_config",footerName)
+ check(Store.backupPreferenceNames(source)==names)
+ val archive=File(base,"appearance.zip")
+ for (enabled in listOf(true,false)) {
+  check(background.edit().putBoolean("enable",enabled).putBoolean("disable_chat_background_dimming",!enabled)
+   .putInt("global_bg_opacity",47).putBoolean("global_bg_transparent_status_bar",enabled)
+   .putString("global_bg_uri",image.name).putInt("revision",19).commit())
+  check(footer.edit().putBoolean("enabled",enabled).putBoolean("floating_chat_footer_panel_above",!enabled)
+   .putInt("floating_chat_footer_corner_radius",29).putInt("floating_chat_footer_side_margin",13)
+   .putInt("floating_chat_footer_bottom_gap",7).putInt("floating_chat_footer_elevation",9).commit())
+  check(GlobalBackgroundStore.hasImage(source))
+  val result=HchatConfigBackup.exportToUri(source,Uri(archive))
+  check(result==HchatConfigBackup.Result(2,12,1))
+  ZipFile(archive).use { zip ->
+   val manifest=JSONObject(zip.getInputStream(zip.getEntry("config.json")).bufferedReader().use { it.readText() })
+   check(manifest.getJSONObject("prefs").keys().asSequence().toSet()==names)
+   val path="resources/global_background/global_background.png"
+   check(manifest.getJSONArray("resources").getString(0)==path)
+   check(zip.getInputStream(zip.getEntry("resources/$path")).use { it.readBytes() }.contentEquals(bytes))
+  }
+  check(HchatConfigBackup.importFromUri(target,Uri(archive))==result)
+  check(restored.all==background.all && restoredFooter.all==footer.all)
+  check(Background.enabled(target)==enabled && Background.dimmingDisabled(target)==!enabled)
+  check(restored.getBoolean(Background.KEY_STATUS,!enabled)==enabled)
+  check(Background.opacity(restored)==47 && Background.revision(restored)==19)
+  check(GlobalBackgroundStore.hasImage(target))
+  check(File(Store.resourceDirectory(target,Background.DIRECTORY),Background.FILE_NAME).readBytes().contentEquals(bytes))
+  check(FooterConfig.read(restoredFooter.all)==FooterConfig(enabled,!enabled,29,13,7,9))
+  for (name in caches) check(Store.preferences(target,name).getString("method",null)=="local")
+ }
+ // Older backups carrying a cache must be rejected before changing the local descriptor.
+ val old=File(base,"appearance-old.json")
+ val entry=JSONObject().put("method",JSONObject().put("type","string").put("value","external"))
+ for (name in caches) {
+  old.writeText(JSONObject().put("format","HchatConfigBackup").put("version",1)
+   .put("prefs",JSONObject().put(name,entry)).toString())
+  check(runCatching { HchatConfigBackup.importFromUri(target,Uri(old)) }.isFailure)
+  check(Store.preferences(target,name).getString("method",null)=="local")
+ }
+ println("PASS global background + floating footer: 12 settings and exact image ZIP round trip; temporary files and method caches excluded")
+}
+private fun checkListAndGroups(source:Context,target:Context,archive:File){
+ // Re-save a restored legacy group list using the current typed format and user options.
+ val legacy=GroupBarStore.load(source)
+ check(legacy==listOf(ChatGroup("custom_1","家人",listOf("friend","room@chatroom")),ChatGroup(ALL_TAB_ID)))
+ val groups=legacy+ChatGroup("wekit_group_unread",type=GroupType.PRESET_UNREAD)+
+  ChatGroup("wekit_group_custom_2","工作",type=GroupType.SQL,whereClause="r.unReadCount > 1")
+ GroupBarStore.save(source,groups)
+ val bar=GroupBarStore.prefs(source)
+ check(bar.edit().putBoolean(GroupBarStore.PIN,false).putBoolean(GroupBarStore.SWIPE,false)
+  .putBoolean(GroupBarStore.REMEMBER,true).putBoolean(GroupBarStore.UNREAD,false)
+  .putBoolean(GroupBarStore.OFFICIAL,true).commit())
+ val list=Store.preferences(source,ListSettings.PREFS_NAME)
+ val restoredList=Store.preferences(target,ListSettings.PREFS_NAME)
+ check(list.edit().putBoolean("enable",true).putBoolean("island_layout",false)
+  .putBoolean("unread_highlight",true).putBoolean("divider",true).commit())
+ HchatConfigBackup.exportToUri(source,Uri(archive))
+ HchatConfigBackup.importFromUri(target,Uri(archive))
+ check(GroupBarStore.prefs(target).all==bar.all && GroupBarStore.load(target)==groups)
+ check(ListSettings.read(restoredList)==ListSettings.Options(true,false,true,false))
+ ListSettings.save(list,ListSettings.KEY_HIDE_DIVIDERS,true)
+ HchatConfigBackup.exportToUri(source,Uri(archive))
+ HchatConfigBackup.importFromUri(target,Uri(archive))
+ check(!restoredList.contains("divider") && restoredList.getBoolean("hide_dividers",false))
+ check(ListSettings.read(restoredList)==ListSettings.Options(true,false,true,true))
+ println("PASS 1970 typed group order, members, preset and SQL settings, five tab options, legacy and current list divider settings")
+}
 fun main(args:Array<String>){
  val base=File(args[0]);val a=Context(File(base,"a"));val b=Context(File(base,"b"),"com.test.b")
  checkQuoteLongPress(base)
+ checkBackgroundAndFooter(base)
  val mentionAll=Store.preferences(a,"Hchat_mention_all_config")
  mentionAll.edit().putBoolean("enable",true).putString("command","#notify").commit()
  val p=Store.preferences(a,"Hchat_brand_new_feature")
@@ -536,7 +646,7 @@ fun main(args:Array<String>){
  HchatConfigBackup.exportToUri(bar,Uri(barZip));HchatConfigBackup.importFromUri(barOut,Uri(barZip))
  check(!restoredBar.getBoolean("enable",true))
  check("Hchat_group_bar_method_cache" !in Store.backupPreferenceNames(bar))
- println("PASS: group bar default/off/on, style, transparency, ordered group/member JSON, next number round trip; runtime cache excluded")
+ println("PASS legacy group bar default/off/on, style, transparency, ordered group/member JSON, next number round trip; runtime cache excluded")
  // Direct settings writes, quick toggles and import use these same production preference listeners.
  val grouped=Store.preferences(bar,"Hchat_conversation_groups")
  grouped.edit().putString("groups_v1","preserved").putBoolean("enabled",true).commit()
@@ -554,24 +664,27 @@ fun main(args:Array<String>){
  HchatConfigBackup.importFromUri(bar,Uri(barZip))
  check(!(barPrefs.getBoolean("enable",false)&&grouped.getBoolean("enabled",false)))
  println("PASS bidirectional grouping exclusion for direct/quick preference writes; both group configurations preserved")
- // Removed input settings cannot round-trip; independent header settings remain.
+ checkListAndGroups(barOut,bar,barZip)
+ // Retired footer stores and global keys remain separate from the new footer and the header.
  val retired=Context(File(base,"retired"),"com.retired")
  Store.preferences(retired,"Hchat_global_config").edit().putBoolean("floating_chat_header_enabled",true).putInt("floating_chat_header_transparency",23).putBoolean("floating_chat_footer_enabled",true).putInt("floating_chat_footer_transparency",80).commit()
- Store.preferences(retired,"Hchat_feature_floating_chat_footer").edit().putBoolean("enabled",true).commit()
+ val retiredFooters=listOf("Hchat_feature_floating_chat_footer","Hchat_floating_chat_footer_config")
+ for (name in retiredFooters) Store.preferences(retired,name).edit().putBoolean("enabled",true).commit()
  val oldAssistant="Hchat_ask_xiaowei_config"
  Store.preferences(retired,oldAssistant).edit().putBoolean("ask_xiaowei_enable",true).commit()
  val retiredZip=File(base,"retired.zip");HchatConfigBackup.exportToUri(retired,Uri(retiredZip))
  java.util.zip.ZipFile(retiredZip).use { archive ->
   val manifest=JSONObject(archive.getInputStream(archive.getEntry("config.json")).bufferedReader().readText())
   val exported=manifest.getJSONObject("prefs")
-  check(!exported.has("Hchat_feature_floating_chat_footer"))
+  for (name in retiredFooters) check(!exported.has(name))
   check(!exported.has(oldAssistant))
   val global=exported.getJSONObject("Hchat_global_config")
   check(!global.has("floating_chat_footer_enabled")&&!global.has("floating_chat_footer_transparency"))
   check(global.has("floating_chat_header_enabled")&&global.has("floating_chat_header_transparency"))
  }
  val oldGlobal=JSONObject().put("floating_chat_footer_enabled",JSONObject().put("type","boolean").put("value",true)).put("floating_chat_footer_transparency",JSONObject().put("type","int").put("value",80)).put("floating_chat_header_enabled",JSONObject().put("type","boolean").put("value",true))
- val oldPrefs=JSONObject().put("Hchat_global_config",oldGlobal).put("Hchat_feature_floating_chat_footer",JSONObject().put("enabled",JSONObject().put("type","boolean").put("value",true)))
+ val oldPrefs=JSONObject().put("Hchat_global_config",oldGlobal)
+ for (name in retiredFooters) oldPrefs.put(name,JSONObject().put("enabled",JSONObject().put("type","boolean").put("value",true)))
  oldPrefs.put(oldAssistant,JSONObject().put("ask_xiaowei_enable",JSONObject().put("type","boolean").put("value",true)))
  val oldFile=File(base,"retired-old.json");oldFile.writeText(JSONObject().put("format","HchatConfigBackup").put("version",1).put("prefs",oldPrefs).toString())
  val retiredOut=Context(File(base,"retired-out"),"com.retired.out")
@@ -579,10 +692,11 @@ fun main(args:Array<String>){
  val importedGlobal=Store.preferences(retiredOut,"Hchat_global_config")
  check(importedGlobal.getBoolean("floating_chat_header_enabled",false))
  check(!importedGlobal.contains("floating_chat_footer_enabled")&&!importedGlobal.contains("floating_chat_footer_transparency"))
- check(Store.preferences(retiredOut,"Hchat_feature_floating_chat_footer").all.isEmpty())
+ for (name in retiredFooters) check(Store.preferences(retiredOut,name).all.isEmpty())
+ check(Store.preferences(retiredOut,"Hchat_floating_footer_config").all.isEmpty())
  check(Store.preferences(retiredOut,oldAssistant).all.isEmpty() && !QuoteAiSettings.longPressEnabled(retiredOut))
  println("PASS retired assistant store skipped on export and legacy import; no implicit activation of quote AI long press")
- println("PASS removed input settings excluded from export/legacy import; header settings preserved")
+ println("PASS retired footer excluded from export/legacy import; new footer stays off and header settings are preserved")
  // Profile real-name settings use the production archive.
  val tail=Context(File(base,"profile-tail"),"com.tail")
  val tailOut=Context(File(base,"profile-tail-out"),"com.tail.out")
@@ -698,6 +812,11 @@ with tempfile.TemporaryDirectory() as td:
   'hooks/items/mentionextension/MentionSelectionMemory.kt',
   'hooks/items/mentionextension/AvatarMentionSettings.kt',
   'hooks/items/automerge/AutoMergeSettings.kt',
+  'hooks/items/conversationlistbeauty/ConversationListBeautySettings.kt',
+  'hooks/items/floatingfooter/FooterPolicy.kt',
+  'hooks/items/globalbackground/BackgroundPolicy.kt',
+  'hooks/items/globalbackground/GlobalBackgroundSettings.kt',
+  'hooks/items/groupbar/GroupBarStore.kt',
   'hooks/items/groupautomute/GroupAutoMuteSettings.kt',
   'hooks/items/quoteai/QuoteAiModels.kt',
   'preferences/HchatStorage.kt','preferences/ConversationGroupingExclusion.kt',

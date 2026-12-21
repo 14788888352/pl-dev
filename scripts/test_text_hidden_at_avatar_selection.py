@@ -529,7 +529,7 @@ def main() -> None:
     fixtures = {name: ui.FIXTURES[name]
                 for name in ('Toast.kt', 'Log.kt', 'Coroutines.kt', 'Compose.kt')}
     fixtures.update({name: avatar.FIXTURES[name]
-                     for name in ('Os.kt', 'View.kt', 'Core.kt', 'Bindings.kt', 'Sender.kt')})
+                     for name in ('Os.kt', 'View.kt', 'Core.kt', 'Bindings.kt', 'Sender.kt', 'Draft.kt')})
     # KavaReflector is an explicit reflection collaborator; keep a single reused HLog.
     fixtures['Reflector.kt'] = avatar.FIXTURES['Utils.kt'].replace(
         'object HLog {fun e(s:String,t:Throwable){}}\n', '')

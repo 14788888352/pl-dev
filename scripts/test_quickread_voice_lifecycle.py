@@ -1,7 +1,7 @@
 """Exercise production controller/runtime lifecycle with JVM hook doubles."""
 from pathlib import Path
-import subprocess,tempfile
-r=Path(__file__).resolve().parents[1];libs=Path('/tmp/pl-kotlin-libs');std=next(libs.glob('kotlin-stdlib-[0-9]*.jar'))
+import os,subprocess,tempfile
+r=Path(__file__).resolve().parents[1];libs=Path(os.environ.get('KOTLIN_LIB_DIR','/tmp/pl-kotlin-libs'));std=next(libs.glob('kotlin-stdlib-[0-9]*.jar'))
 q=(r/'app/src/main/java/t/mma/hooks/items/quickread/QuickMarkReadFeature.kt').read_text();v=(r/'app/src/main/java/t/mma/hooks/items/fakevoiceduration/FakeVoiceDurationFeature.kt').read_text()
 qb=q[q.index('    @Volatile private var installed'):q.index('    private fun collectDispatchMethods')]
 vb=v[v.index('    @Volatile private var installed'):v.index('    private fun locateRecorderDurationMethod')]
@@ -45,5 +45,5 @@ fun main(){
 '''
 with tempfile.TemporaryDirectory() as td:
  p=Path(td);(p/'Test.kt').write_text(code)
- subprocess.run(['java','-Xmx256m','-cp',':'.join(map(str,libs.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-nowarn','-no-stdlib','-no-reflect','-classpath',str(std),'-d',str(p/'test.jar'),str(p/'Test.kt'),str(r/'app/src/main/java/t/mma/hooks/core/FeatureResourceScope.kt')],check=True,timeout=60)
- subprocess.run(['java','-cp',f'{p/"test.jar"}:{std}','t.mma.hooks.core.TestKt'],check=True,timeout=15)
+ subprocess.run(['java','-Xmx256m','-cp',os.pathsep.join(map(str,libs.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-nowarn','-no-stdlib','-no-reflect','-classpath',str(std),'-d',str(p/'test.jar'),str(p/'Test.kt'),str(r/'app/src/main/java/t/mma/hooks/core/FeatureResourceScope.kt')],check=True,timeout=60)
+ subprocess.run(['java','-cp',os.pathsep.join(map(str,[p/'test.jar',std])),'t.mma.hooks.core.TestKt'],check=True,timeout=15)

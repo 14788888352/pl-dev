@@ -29,17 +29,13 @@ import android.widget.AbsListView
 import android.widget.ImageView
 import android.widget.ScrollView
 import de.robv.android.xposed.XC_MethodHook
-import t.mma.dexkit.DexMethodCache
-import t.mma.event.Events
 import t.mma.hooks.api.core.WeChatApis
 import t.mma.hooks.core.BaseFeature
-import t.mma.hooks.core.DexInstallScheduler
 import t.mma.hooks.core.FeatureContext
 import t.mma.hooks.core.HookRegistry
+import t.mma.hooks.items.globalbackground.ChatBackgroundInit
 import t.mma.preferences.HchatStorage
 import t.mma.utils.KavaReflector
-import org.luckypray.dexkit.query.FindMethod
-import org.luckypray.dexkit.query.matchers.MethodMatcher
 import java.lang.ref.WeakReference
 import java.lang.reflect.Member
 import java.util.ArrayDeque
@@ -72,9 +68,6 @@ class BackgroundBeautyFeature : BaseFeature() {
         installed.install()
         WeChatApis.chatPage()?.let { api ->
             trackSubscription(api.subscribe { event -> installed.onChatPageChanged(event.isEnter()) })
-        }
-        subscribe(Events.DexReady::class.java) {
-            installed.scheduleChatBackground()
         }
     }
 
@@ -250,10 +243,6 @@ private class BackgroundBeautyRuntime(
         const val CONTACTS_FRAGMENT = "com.tencent.mm.ui.contact.address.MvvmAddressUIFragment"
         const val DISCOVER_FRAGMENT = "com.tencent.mm.ui.FindMoreFriendsUI"
         const val ME_FRAGMENT = "com.tencent.mm.ui.MoreTabUI"
-        const val METHOD_CACHE_PREFS = "Hchat_background_beauty_method_cache"
-        const val CACHE_CHAT_BACKGROUND_COMPONENT = "chat_background_component_init"
-        const val CHAT_BACKGROUND_COMPONENT_TAG = "MicroMsg.ChattingUI.ChattingBackgroundComponent"
-        const val CHAT_BACKGROUND_COMPONENT_INIT = "initBackground:"
         const val MAX_INITIAL_REFRESHES = 2
         const val MAX_LAUNCHER_BITMAPS = 4
         const val MAX_SCAN_NODES = 1200
@@ -334,7 +323,6 @@ private class BackgroundBeautyRuntime(
         context.hostContext(),
         BackgroundBeautySettings.PREFS_NAME
     )
-    private val methodPrefs = DexMethodCache.prefs(context.hostContext(), METHOD_CACHE_PREFS)
     private val main = Handler(Looper.getMainLooper())
     private val loader = ThreadPoolExecutor(
         1, 1, 30L, TimeUnit.SECONDS, LinkedBlockingQueue(),
@@ -358,10 +346,7 @@ private class BackgroundBeautyRuntime(
     )
     private val hookedMembers = ConcurrentHashMap.newKeySet<Member>()
     private val hookResources = t.mma.hooks.core.FeatureResourceScope { HLog.e("$TAG 资源释放失败", it) }
-    private val chatInstallation = DexInstallScheduler.installation("${BackgroundBeautyFeature.ID}:chat_background", "沉浸式背景")
-    fun scheduleChatBackground() {
-        if (!destroyed) chatInstallation.schedule { installChatBackgroundComponentHook(allowDexSearch = true) }
-    }
+    private var chatBackgroundObserver: AutoCloseable? = null
     private fun ownHook(handle: XC_MethodHook.Unhook) {
         hookResources.register { HookRegistry.get().unhook(handle) }
     }
@@ -414,13 +399,28 @@ private class BackgroundBeautyRuntime(
         main.post(::refreshAll)
         return true
     }
+    @Synchronized
     private fun updateBackgroundHooks() {
+        if (destroyed) return
         configuredBackgroundSlots = BackgroundBeautySettings.Slot.values().filterTo(LinkedHashSet()) {
             BackgroundBeautyStore.hasImage(context.hostContext(), it)
         }
         backgroundRenderingEnabled = BackgroundBeautySettings.needsRendering(
             prefs.getBoolean(BackgroundBeautySettings.KEY_ENABLE, BackgroundBeautySettings.DEFAULT_ENABLE)
         ) { it in configuredBackgroundSlots }
+        // Only the chat slot needs this source. Dimming owns an independent
+        // subscription, so changing the wallpaper must never tear down its hook.
+        if (backgroundRenderingEnabled && BackgroundBeautySettings.Slot.CHAT in configuredBackgroundSlots) {
+            if (chatBackgroundObserver == null) {
+                chatBackgroundObserver = ChatBackgroundInit.observe(context) { component ->
+                    if (!destroyed && backgroundRenderingEnabled && BackgroundBeautySettings.Slot.CHAT in configuredBackgroundSlots)
+                        bindNativeChatBackground(component)
+                }
+            }
+        } else {
+            chatBackgroundObserver?.close()
+            chatBackgroundObserver = null
+        }
         if (!backgroundRenderingEnabled || backgroundHooksInstalled) return
         backgroundHooksInstalled = true
         val installed = installActivityHooks() or
@@ -428,8 +428,6 @@ private class BackgroundBeautyRuntime(
             installFragmentHooks() or
             installSurfaceHooks() or installBackgroundWriteHook() or installWechatVerifiedPaths()
         installChatChromeLifecycle()
-        installChatBackgroundComponentHook(allowDexSearch = false)
-        scheduleChatBackground()
         if (!installed) HLog.e("$TAG 未安装任何页面 Hook")
     }
     @Synchronized fun destroy() {
@@ -439,7 +437,8 @@ private class BackgroundBeautyRuntime(
             try { block() } catch (error: Throwable) { HLog.e("$TAG 资源恢复失败", error) }
         }
         release { conversationWindowProbe.close() }
-        release { chatInstallation.close() }
+        release { chatBackgroundObserver?.close() }
+        chatBackgroundObserver = null
         release { hookResources.close() }
         release { prefs.unregisterOnSharedPreferenceChangeListener(preferenceListener) }
         release { main.removeCallbacksAndMessages(null) }
@@ -1722,56 +1721,6 @@ private class BackgroundBeautyRuntime(
             }
         }
 
-    }
-
-    @Synchronized
-    fun installChatBackgroundComponentHook(allowDexSearch: Boolean): Boolean {
-        if (!backgroundRenderingEnabled) return false
-        if (destroyed) return false
-        val runtimeKey = DexMethodCache.runtimeKey(context.hostContext(), context.hostClassLoader())
-        val cached = DexMethodCache.load(
-            methodPrefs,
-            runtimeKey,
-            context.hostClassLoader(),
-            CACHE_CHAT_BACKGROUND_COMPONENT
-        )?.takeIf { it.returnType == Void.TYPE && it.parameterTypes.isEmpty() }
-        val method = cached ?: run {
-            DexMethodCache.clear(methodPrefs, runtimeKey, CACHE_CHAT_BACKGROUND_COMPONENT)
-            if (!allowDexSearch) return false
-            val candidates = runCatching {
-                context.dexKitManager().withCurrentBridge { bridge ->
-                    bridge.findMethod(FindMethod().apply {
-                    matcher(MethodMatcher().apply {
-                        usingStrings(
-                            listOf(
-                                CHAT_BACKGROUND_COMPONENT_TAG,
-                                CHAT_BACKGROUND_COMPONENT_INIT
-                            )
-                        )
-                    })
-                }).asSequence()
-                    .mapNotNull { data ->
-                        runCatching { data.getMethodInstance(context.hostClassLoader()) }.getOrNull()
-                    }
-                    .filter { candidate ->
-                        candidate.returnType == Void.TYPE && candidate.parameterTypes.isEmpty()
-                    }
-                    .distinctBy { candidate -> candidate.toGenericString() }
-                    .toList()
-                }
-            }.getOrElse {
-                HLog.e("$TAG 定位聊天原生背景初始化失败: ${it.message}", it)
-                emptyList()
-            }
-            val located = candidates.singleOrNull()
-            if (located == null) {
-                HLog.e("$TAG 未找到唯一聊天原生背景初始化入口: count=${candidates.size}")
-                return false
-            }
-            DexMethodCache.save(methodPrefs, runtimeKey, CACHE_CHAT_BACKGROUND_COMPONENT, located)
-            located
-        }
-        return hookOnce(method, after = { param -> bindNativeChatBackground(param.thisObject) })
     }
 
     private fun bindNativeChatBackground(component: Any?) {
@@ -3322,6 +3271,7 @@ private class BackgroundBeautyRuntime(
     // equality to an arbitrary WeChat object or replace its original tag.
     private fun isFloatingBottomBar(view: View): Boolean {
         val tag = view.tag
+        if (tag is t.mma.hooks.items.custombottombar.FloatingBottomBarTouchState) return true
         return tag is String &&
             tag == t.mma.hooks.items.custombottombar.CustomBottomBarFeature.FLOATING_BOTTOM_BAR_TAG
     }

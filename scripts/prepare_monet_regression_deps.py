@@ -26,6 +26,17 @@ ARTIFACTS = (
     (GOOGLE, 'androidx/compose/ui/ui-util-android/1.11.2/ui-util-android-1.11.2.aar'),
     (GOOGLE, 'androidx/compose/material3/material3-android/1.5.0-alpha17/material3-android-1.5.0-alpha17.aar'),
     (GOOGLE, 'androidx/collection/collection-jvm/1.5.0/collection-jvm-1.5.0.jar'),
+    # Compile the group-bar consumer with the actual Compose plugin and Android APIs.
+    (CENTRAL, 'org/jetbrains/kotlin/kotlin-compose-compiler-plugin-embeddable/2.4.0/kotlin-compose-compiler-plugin-embeddable-2.4.0.jar'),
+    (GOOGLE, 'androidx/core/core/1.16.0/core-1.16.0.aar'),
+    (GOOGLE, 'androidx/core/core-ktx/1.16.0/core-ktx-1.16.0.aar'),
+    (GOOGLE, 'androidx/compose/runtime/runtime-annotation-android/1.11.2/runtime-annotation-android-1.11.2.aar'),
+    (GOOGLE, 'androidx/lifecycle/lifecycle-common-jvm/2.9.4/lifecycle-common-jvm-2.9.4.jar'),
+    *((GOOGLE, f'androidx/compose/{section}/{name}-android/1.11.2/{name}-android-1.11.2.aar')
+      for section, names in (('animation', ('animation-core', 'animation')),
+                             ('foundation', ('foundation', 'foundation-layout')),
+                             ('ui', ('ui', 'ui-geometry', 'ui-text')))
+      for name in names),
 )
 
 

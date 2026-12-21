@@ -41,7 +41,7 @@ files = [
     'payment/fakebalance/FakeWalletBalanceFeature.kt',
     'fakevoiceduration/FakeVoiceDurationFeature.kt',
     'fakescancamera/FakeScanCameraFeature.kt',
-    'backgroundbeauty/BackgroundBeautyFeature.kt',
+    'globalbackground/BackgroundEntry.kt',
     'selectedmessages/SelectedMessagesFeature.kt',
     'payment/transfer/TransferReceiveAccountStore.kt',
     'messageforward/ChatLivePhotoResolver.kt',
@@ -176,6 +176,8 @@ fun isNativeGroupMenuClickMethod(m: Method) = true
 fun isAvatarDoubleClickMethod(m: Method) = true
 fun isTickerTextMethod(m: Method) = true
 fun isRecorderDurationMethod(m: Method) = true
+fun matcherForTarget() = MethodMatcher()
+fun matches(m: Method) = true
 '''
     names = set(re.findall(r'\b[A-Z][A-Z_]+\b', '\n'.join(scopes))) - {'R', 'ERR', 'MODERN_BIND_ANCHORS', 'LEGACY_BIND_ANCHORS', 'MODERN_CONVERSATION_BIND_ANCHORS'}
     prelude += 'val MODERN_CONVERSATION_BIND_ANCHORS = listOf("anchor")\n'
@@ -198,6 +200,10 @@ fun isRecorderDurationMethod(m: Method) = true
     types += ['List<Method>', 'Method?', 'Method?']
     types += ['Method?', 'Method?', 'List<Method>', 'List<Method>', 'Class<*>?', 'List<Method>', 'Class<*>?']
     types += ['Method?'] * 7
+    # The shared image background source detaches one validated Method, not the full candidate list.
+    shared = [i for i,scope in enumerate(scopes) if 'matcherForTarget()' in scope]
+    assert len(shared) == 1
+    types[shared[0]] = 'Method'
     assert len(types) == len(scopes)
     body = '\n'.join(f'fun query{i}(): {t} {{ val strings = {"listOf" if i == 54 or i >= 64 else "arrayOf"}("anchor"); val matcher = {"MethodMatcher" if i == 11 else "ClassMatcher"}(); return {s} }}'
                      for i, (s, t) in enumerate(zip(scopes, types)))

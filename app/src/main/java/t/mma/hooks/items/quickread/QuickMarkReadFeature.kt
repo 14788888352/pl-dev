@@ -216,13 +216,14 @@ private class QuickMarkReadDragController(
 
     private fun findUnreadTargetAt(root: ViewGroup, rawX: Float, rawY: Float): DragTarget? {
         val bottomNav = findBottomBarAt(root, eventX = rawX, eventY = rawY) ?: return null
-        if (bottomNav.tag == CustomBottomBarFeature.FLOATING_BOTTOM_BAR_TAG) {
-            val floatingBar = bottomNav
-            findFloatingHomeRegion(root, floatingBar, rawX, rawY)?.let { homeRegion ->
-                return syntheticDotTarget(root, homeRegion, rawX, rawY)
-            }
-            return null
+        val managed = CustomBottomBarFeature.touchStateFor(bottomNav)
+        if (managed != null) {
+            val hit = managed.hit(rawX, rawY) ?: return null
+            hit.nativeView?.let { return dragTargetFromView(it) }
+            val bounds = hit.screen
+            return syntheticDotTarget(root, ScreenRect(bounds.left, bounds.top, bounds.right, bounds.bottom), rawX, rawY)
         }
+        if (CustomBottomBarFeature.FLOATING_BOTTOM_BAR_TAG == bottomNav.tag) return null
         val homeRegion = findBottomTabRegion(bottomNav, HOME_TAB_LABEL) ?: return null
         if (!homeRegion.contains(rawX, rawY)) return null
         val matches = ArrayList<BadgeHit>()
@@ -253,16 +254,21 @@ private class QuickMarkReadDragController(
     private fun findBottomBarAt(view: View, eventX: Float, eventY: Float): ViewGroup? {
         data class Hit(val bar: ViewGroup? = null, val blocked: Boolean = false)
         val visible = android.graphics.Rect()
+        val origin = IntArray(2)
+        view.rootView.getLocationOnScreen(origin)
+        val x = eventX - origin[0]
+        val y = eventY - origin[1]
         fun search(node: View): Hit {
             if (!node.isShown || node.visibility != View.VISIBLE || node.alpha <= 0f) return Hit()
             if (!node.getGlobalVisibleRect(visible) ||
-                eventX < visible.left || eventX >= visible.right ||
-                eventY < visible.top || eventY >= visible.bottom) return Hit()
-            if (node.tag == HCHAT_SETTINGS_PAGE_TAG ||
+                x < visible.left || x >= visible.right || y < visible.top || y >= visible.bottom) return Hit()
+            val tag = node.tag
+            if (HCHAT_SETTINGS_PAGE_TAG == tag ||
                 node.javaClass.name == "com.tencent.mm.pluginsdk.ui.chat.ChattingUILayout") return Hit(blocked = true)
             val group = node as? ViewGroup
             if (group != null) {
-                if (node.tag == CustomBottomBarFeature.FLOATING_BOTTOM_BAR_TAG ||
+                if (CustomBottomBarFeature.FLOATING_BOTTOM_BAR_TAG == tag ||
+                    tag is FloatingBottomBarTouchState ||
                     node.javaClass.name == "com.tencent.mm.ui.LauncherUIBottomTabView") return Hit(bar = group)
                 val children = (0 until group.childCount).sortedWith(
                     compareByDescending<Int> { group.getChildAt(it).z }.thenByDescending { it }
@@ -277,44 +283,8 @@ private class QuickMarkReadDragController(
         return search(view).bar
     }
 
-    private fun findFloatingHomeRegion(
-        root: ViewGroup,
-        floatingBar: ViewGroup,
-        rawX: Float,
-        rawY: Float
-    ): ScreenRect? {
-        val touchState = (0 until floatingBar.childCount)
-            .asSequence()
-            .mapNotNull { floatingBar.getChildAt(it).tag as? FloatingBottomBarTouchState }
-            .firstOrNull()
-            ?: return null
-        val bounds = touchState.snapshot() ?: return null
-        val rootScreenLocation = IntArray(2)
-        val rootWindowLocation = IntArray(2)
-        root.getLocationOnScreen(rootScreenLocation)
-        root.getLocationInWindow(rootWindowLocation)
-        val rawWindowX = rawX - rootScreenLocation[0] + rootWindowLocation[0]
-        val rawWindowY = rawY - rootScreenLocation[1] + rootWindowLocation[1]
-        val barRect = ScreenRect(
-            left = bounds.left,
-            top = bounds.top,
-            right = bounds.right,
-            bottom = bounds.bottom
-        )
-        if (!barRect.contains(rawWindowX, rawWindowY)) return null
-        val screenOffsetX = rootScreenLocation[0] - rootWindowLocation[0]
-        val screenOffsetY = rootScreenLocation[1] - rootWindowLocation[1]
-        val homeRegion = ScreenRect(
-            left = barRect.left + screenOffsetX,
-            top = barRect.top + screenOffsetY,
-            right = barRect.left + barRect.width() / BOTTOM_TAB_LABELS.size + screenOffsetX,
-            bottom = barRect.bottom + screenOffsetY
-        )
-        return homeRegion.takeIf { it.contains(rawX, rawY) }
-    }
-
     private fun isUnreadBadgeCandidate(view: View): Boolean {
-        if (!view.isShown || view.visibility != View.VISIBLE) return false
+        if (!view.isShown || view.visibility != View.VISIBLE || view.alpha <= 0f) return false
         val width = viewWidth(view)
         val height = viewHeight(view)
         if (width <= 0 || height <= 0) return false

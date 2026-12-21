@@ -1,42 +1,38 @@
+/* Adapted from Ujhhgtg/WeKit SuperConversationPinning.kt, e09e52aabbfbf8370c1b149371821c76258c6c5d (GPL-3.0). */
 package t.mma.ui.miuix
 
+import android.app.Activity
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import t.mma.hooks.api.core.WeChatApis
-import t.mma.hooks.items.conversationgroup.ConversationGroup
-import t.mma.hooks.items.conversationgroup.ConversationGroupStore
+import kotlin.math.roundToInt
 import t.mma.hooks.items.globalprioritypin.GlobalPriorityPinSettings
 import t.mma.ui.FeatureSettingsProvider
-import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
-import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.extra.WindowDialog
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+
+private const val SUPER_PIN_HELP = "优先级越高，在同一置顶状态内越靠前。0 为微信默认排序。"
 
 @Composable
 internal fun GlobalPriorityPinMiuixPage(
@@ -44,155 +40,71 @@ internal fun GlobalPriorityPinMiuixPage(
     provider: FeatureSettingsProvider,
     onBack: () -> Unit
 ) {
-    var accountKey by remember { mutableStateOf(GlobalPriorityPinSettings.currentAccountKey()) }
-    var priorityIds by remember(accountKey) {
-        mutableStateOf(GlobalPriorityPinSettings.load(context, accountKey))
-    }
-    var managing by remember { mutableStateOf(false) }
-    var displayNames by remember { mutableStateOf(emptyMap<String, String>()) }
-    val pickerGroup = remember(accountKey, priorityIds) {
-        ConversationGroup(
-            id = PICKER_GROUP_ID,
-            name = "全局置顶",
-            conversationIds = priorityIds
-        )
-    }
-    val pickerGroups = remember(accountKey, pickerGroup) {
-        ConversationGroupStore.loadForAccount(context, accountKey)
-    } + pickerGroup
-
+    fun readSwitch() = GlobalPriorityPinSettings.read(context, includePriorities = false)
+    var state by remember(context) { mutableStateOf(readSwitch()) }
     SideEffect {
-        val current = GlobalPriorityPinSettings.currentAccountKey()
-        if (current != accountKey) {
-            accountKey = current
-            managing = false
-        }
+        if (state.account != GlobalPriorityPinSettings.currentAccountKey()) state = readSwitch()
     }
-
-    LaunchedEffect(accountKey, priorityIds) {
-        displayNames = if (priorityIds.isEmpty()) {
-            emptyMap()
+    Reference1970Page(provider.title(), onBack) {
+        if (state.account.isBlank()) {
+            Text("请先登录微信，再设置对话优先级。", color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
         } else {
-            withContext(Dispatchers.IO) {
-                priorityIds.associateWith { id ->
-                    runCatching { WeChatApis.conversations()?.getConversationTitle(id) }
-                        .getOrNull().orEmpty().ifBlank { id }
-                }
-            }
-        }
-    }
-
-    if (managing) {
-        ConversationGroupSettingsUi.ConversationGroupConversationPickerPage(
-            context = context,
-            group = pickerGroup,
-            groups = pickerGroups,
-            onBack = { managing = false },
-            onConfirm = { selected ->
-                val normalized = selected.distinct()
-                val current = GlobalPriorityPinSettings.currentAccountKey()
-                if (current != accountKey) {
-                    accountKey = current
-                    managing = false
-                    Toast.makeText(context, "微信账号已切换，请重新选择置顶会话", Toast.LENGTH_SHORT).show()
-                } else if (GlobalPriorityPinSettings.save(context, normalized, accountKey)) {
-                    priorityIds = normalized
-                    managing = false
-                } else {
-                    Toast.makeText(context, "当前微信账号不可用，清单未保存", Toast.LENGTH_SHORT).show()
-                }
-            }
-        )
-        return
-    }
-
-    val scrollBehavior = MiuixScrollBehavior()
-    PageScaffold(
-        title = provider.title(),
-        largeTitle = provider.title(),
-        scrollBehavior = scrollBehavior,
-        onBack = onBack,
-        bottomBar = { BottomActionBar(primaryText = "返回", onPrimaryClick = onBack) }
-    ) { padding ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
-            contentPadding = PaddingValues(
-                top = padding.calculateTopPadding() + 8.dp,
-                bottom = padding.calculateBottomPadding() + 12.dp
-            ),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            item {
-                SettingsCard {
-                    ActionRow(
-                        title = "管理置顶会话",
-                        summary = "${priorityIds.size} 项 · 选择会话并调整优先顺序"
-                    ) { managing = true }
-                }
-            }
-            item {
-                SmallTitle(text = "置顶顺序")
-            }
-            if (priorityIds.isEmpty()) {
-                item {
-                    SettingsCard { EmptyText("还没有置顶会话，点上方管理入口添加") }
-                }
-            } else {
-                itemsIndexed(priorityIds, key = { _, id -> id }) { index, id ->
-                    SettingsCard {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    text = displayNames[id] ?: "会话名称暂不可用",
-                                    color = MiuixTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "优先级 ${index + 1}",
-                                    fontSize = 12.sp,
-                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary
-                                )
-                            }
-                            Column(horizontalAlignment = Alignment.End) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    TextButton(text = "上移", onClick = {
-                                        if (index > 0) {
-                                            priorityIds = priorityIds.toMutableList().apply {
-                                                add(index - 1, removeAt(index))
-                                            }.let { persistPriorityIds(context, accountKey, it) }
-                                        }
-                                    })
-                                    Spacer(Modifier.width(4.dp))
-                                    TextButton(text = "下移", onClick = {
-                                        if (index < priorityIds.lastIndex) {
-                                            priorityIds = priorityIds.toMutableList().apply {
-                                                add(index + 1, removeAt(index))
-                                            }.let { persistPriorityIds(context, accountKey, it) }
-                                        }
-                                    })
-                                }
-                                TextButton(text = "移除", onClick = {
-                                    priorityIds = priorityIds.filterNot { it == id }
-                                        .let { persistPriorityIds(context, accountKey, it) }
-                                })
-                            }
-                        }
+            Reference1970Card {
+                Reference1970Switch(provider.title(), provider.subtitle(), state.enabled) { checked ->
+                    if (!GlobalPriorityPinSettings.setEnabled(context, state.account, checked)) {
+                        Toast.makeText(context, "保存失败，请检查当前账号", Toast.LENGTH_SHORT).show()
                     }
+                    state = readSwitch()
                 }
             }
-            item {
-                SmallTitle(
-                    text = "会话优先顺序在首页和已支持的聊天分组列表中保持一致；未置顶会话沿用微信当前顺序。"
+            if (state.enabled) {
+                Text(
+                    "在微信首页长按对话，选择「设置优先级」。$SUPER_PIN_HELP",
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(horizontal = 12.dp)
                 )
             }
         }
     }
 }
 
-private const val PICKER_GROUP_ID = "hchat_global_priority_pin_picker"
-
-private fun persistPriorityIds(context: Context, accountKey: String, ids: List<String>): List<String> =
-    ids.takeIf { GlobalPriorityPinSettings.save(context, it, accountKey) }
-        ?: GlobalPriorityPinSettings.load(context)
+/** This is the home conversation action, not a second settings window. */
+internal fun showSuperPinPriority(
+    activity: Activity,
+    initial: Int,
+    onDismiss: () -> Unit,
+    onConfirm: (Int) -> Unit
+): VoiceForwardMiuixDialog.DialogHandle = VoiceForwardMiuixDialog.show(activity, onDismiss) { close ->
+    var priority by remember { mutableIntStateOf(initial.coerceIn(0, 10)) }
+    val colors = MiuixTheme.colorScheme
+    WindowDialog(show = true, title = "设置优先级", onDismissRequest = close) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("置顶优先级：$priority", color = colors.onSurface)
+            Slider(
+                value = priority.toFloat(),
+                onValueChange = { priority = it.roundToInt().coerceIn(0, 10) },
+                valueRange = 0f..10f,
+                steps = 9,
+                modifier = Modifier.fillMaxWidth().semantics {
+                    contentDescription = "置顶优先级"
+                    stateDescription = priority.toString()
+                },
+                colors = SliderDefaults.colors(
+                    thumbColor = colors.primary, activeTrackColor = colors.primary,
+                    inactiveTrackColor = colors.primary.copy(alpha = .22f),
+                    activeTickColor = colors.onPrimary, inactiveTickColor = colors.primary
+                )
+            )
+            Text(SUPER_PIN_HELP, color = colors.onSurfaceVariantSummary, fontSize = 14.sp)
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(text = "取消", modifier = Modifier.weight(1f), onClick = close)
+                TextButton(text = "确定", modifier = Modifier.weight(1f), onClick = {
+                    val chosen = priority
+                    close()
+                    onConfirm(chosen)
+                })
+            }
+        }
+    }
+}

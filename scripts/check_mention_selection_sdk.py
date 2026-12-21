@@ -30,6 +30,8 @@ PRODUCTION_SOURCES = [MAIN / relative for relative in (
     "hooks/items/hiddenat/HiddenAtState.kt",
     "hooks/items/hiddenat/HiddenAtText.kt",
     "hooks/items/mentionextension/MentionMemberDirectory.kt",
+    "hooks/items/mentionextension/NativeMentionDraft.kt",
+    "hooks/api/ui/NativeChatInputFocus.kt",
     "hooks/items/mentionextension/MentionSelectionMemory.kt",
     "hooks/items/emojiat/EmojiAtRuntime.kt",
     "hooks/items/emojiat/EmojiAtFeature.kt",
@@ -90,15 +92,25 @@ object HchatStorage {
     fun runtimePreferences(context: Context, name: String): SharedPreferences = TODO()
 }
 ''',
+    "ProjectSend.kt": '''package t.mma.hooks.items.script
+object ScriptSendButtonHook {
+    class Subscription { fun unsubscribe() {} }
+    fun installDraftClick(context: t.mma.hooks.core.FeatureContext): Boolean = TODO()
+    fun draftButton(footer: android.view.View): android.view.View? = TODO()
+    fun bindDraft(footer: android.view.View, send: () -> Boolean): Subscription? = TODO()
+}
+''',
     "ProjectWeChatApis.kt": '''package t.mma.hooks.api.core
 import android.app.Activity
 import t.mma.hooks.api.model.WeChatContact
 object WeChatApis {
+    fun version(): VersionApi? = TODO()
     fun contact(): ContactDomain = TODO()
     fun messages(): MessageApi? = TODO()
     fun chatPage(): ChatPageApi? = TODO()
     fun currentActivity(): CurrentActivityApi? = TODO()
 }
+class VersionApi { fun versionName(): String = TODO(); fun versionCode(): Long = TODO() }
 class ContactDomain {
     fun account(): AccountApi? = TODO()
     fun contacts(): ContactApi? = TODO()

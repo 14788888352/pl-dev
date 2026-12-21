@@ -15,14 +15,24 @@ for full in classes:
 used={}
 for full,name in refs.items():
  if not full.startswith("t.mma.hooks.items."):continue
- if name in ('MeEntryVisibility','ExtraEntryVisibility'):continue
+ if name in ('MeEntryVisibility','ExtraEntryVisibility','CustomBottomBarSettings','FloatingBottomBarSettings'):continue
  attrs=set(re.findall(re.escape(name)+r'\.(\w+)',reg));text=classes.get(full,'');const=[]
  for attr in attrs:
   if name=='MonetEngineSettings' and attr=='isEnabled':
    const.append('var supported=true\nfun isEnabled(context:android.content.Context)=supported && t.mma.preferences.HchatStorage.preferences(context,PREFS_NAME).getBoolean(KEY_ENABLED,false)')
    continue
+  ui1970={('GlobalBackgroundSettings','enabled'):('Hchat_global_background_config','enable'),
+           ('GlobalBackgroundSettings','dimmingDisabled'):('Hchat_global_background_config','disable_chat_background_dimming'),
+           ('GlobalPriorityPinSettings','isEnabled'):('Hchat_global_priority_pin','enabled_fixture'),
+           ('FloatingFooterSettings','enabled'):('Hchat_floating_footer_config','enabled')}
+  if (name,attr)==('NavBarPrefs','enabled'):
+   const.append('fun enabled(custom:t.mma.preferences.HchatStorage.Prefs,floating:t.mma.preferences.HchatStorage.Prefs)=custom.getBoolean("enable",false)||floating.getBoolean("custom_bottom_bar_enable",false)')
+   continue
+  if (name,attr) in ui1970:
+   store,key=ui1970[name,attr]
+   const.append(f'fun {attr}(context:android.content.Context)=t.mma.preferences.HchatStorage.preferences(context,"{store}").getBoolean("{key}",false)')
+   continue
   if attr in ['enabled','isEnabled']:const.append('fun '+attr+'(context:android.content.Context)=false');continue
-  if name=='GlobalPriorityPinSettings' and attr=='load':const.append('fun load(context:android.content.Context):List<String> = emptyList()');continue
   if attr=='Entry':continue
   m=re.search(r'const val '+attr+r'\s*=\s*("[^"]*"|true|false)',text)
   if m:const.append('const val '+attr+' = '+m[1])
@@ -51,8 +61,46 @@ for fid,pref,key,default in mappings:
  main+=f'check(FeatureToggleRegistry.isEnabled(context,"{fid}")=={default or "false"})\n'
  main+=f'put("{pref}","{key}",true);check(FeatureToggleRegistry.isEnabled(context,"{fid}"));put("{pref}","{key}",false);check(!FeatureToggleRegistry.isEnabled(context,"{fid}"))\n'
 main+='''
- put("Hchat_global_config","unregistered_tool_enabled",true)
- check(!FeatureToggleRegistry.isEnabled(context,"unregistered_tool"))
+  put("Hchat_global_config","unregistered_tool_enabled",true)
+  check(!FeatureToggleRegistry.isEnabled(context,"unregistered_tool"))
+  registry.registerProvider(provider("custom_bottom_bar")){FeatureToggleRegistry.isEnabled(context,"custom_bottom_bar")}
+  registry.registerProvider(provider("floating_bottom_bar")){FeatureToggleRegistry.isEnabled(context,"floating_bottom_bar")}
+  put("Hchat_native_bottom_bar_config","enable",true)
+  check(FeatureToggleRegistry.isEnabled(context,"custom_bottom_bar")) { "legacy native bottom bar should be the sole enabled provider" }
+  check(!FeatureToggleRegistry.isEnabled(context,"floating_bottom_bar")) { "legacy native bottom bar must suppress floating provider" }
+  check(enabledFeatureProviders(listOf(provider("custom_bottom_bar"),provider("floating_bottom_bar"))).map{it.featureId()}==listOf("custom_bottom_bar")) { "native bottom bar aggregation should be unique" }
+  put("Hchat_native_bottom_bar_config","enable",false)
+  put("Hchat_custom_bottom_bar_config","custom_bottom_bar_enable",true)
+  check(!FeatureToggleRegistry.isEnabled(context,"custom_bottom_bar")) { "legacy floating bottom bar should suppress native provider" }
+  check(FeatureToggleRegistry.isEnabled(context,"floating_bottom_bar")) { "legacy floating bottom bar should be enabled" }
+  check(enabledFeatureProviders(listOf(provider("custom_bottom_bar"),provider("floating_bottom_bar"))).map{it.featureId()}==listOf("floating_bottom_bar")) { "floating bottom bar aggregation should be unique" }
+  put("Hchat_native_bottom_bar_config","enable",true)
+  val bars = listOf(provider("custom_bottom_bar"),provider("floating_bottom_bar"))
+  check(enabledFeatureProviders(bars).single().featureId()=="custom_bottom_bar") { "old conflicting switches prefer native" }
+  for (style in listOf("NATIVE","DOCKED","HIDDEN","FLOATING","LIQUID_GLASS","unknown")) {
+   t.mma.preferences.HchatStorage.strings["Hchat_native_bottom_bar_config:nav_bar_style"]=style
+   val expected=if(style=="FLOATING" || style=="LIQUID_GLASS") "floating_bottom_bar" else "custom_bottom_bar"
+   check(enabledFeatureProviders(bars).single().featureId()==expected) { "wrong provider for $style" }
+  }
+  t.mma.preferences.HchatStorage.strings.remove("Hchat_native_bottom_bar_config:nav_bar_style")
+  put("Hchat_native_bottom_bar_config","enable",false)
+  put("Hchat_custom_bottom_bar_config","custom_bottom_bar_enable",false)
+  check(enabledFeatureProviders(bars).isEmpty())
+ val changes = listOf(
+  Triple("global_background", "Hchat_global_background_config", "enable"),
+  Triple("disable_chat_background_dimming", "Hchat_global_background_config", "disable_chat_background_dimming"),
+  Triple("global_priority_pin", "Hchat_global_priority_pin", "enabled_fixture"),
+  Triple("floating_footer", "Hchat_floating_footer_config", "enabled"),
+  Triple("conversation_list_beauty", "Hchat_conversation_list_beauty_config", "enable"),
+ )
+ for ((id,store,key) in changes) {
+  registry.registerProvider(provider(id)){FeatureToggleRegistry.isEnabled(context,id)}
+  check(!FeatureToggleRegistry.isEnabled(context,id))
+  put(store,key,true)
+  check(changes.filter { FeatureToggleRegistry.isEnabled(context,it.first) }.single().first==id)
+  check(refreshedFeatureGroup(FeatureGroupEntry("已开启功能", emptyList())).providers.single().featureId()==id)
+  put(store,key,false)
+ }
  val monet=MonetEngineFeature.ID
  val items=listOf(provider("chat_toolbar"),provider("member_title",FeatureSettingsProvider.CATEGORY_ENTERTAINMENT),provider("script_plugin",FeatureSettingsProvider.CATEGORY_ENHANCE),provider(monet))
  for(p in items)registry.registerProvider(p){FeatureToggleRegistry.isEnabled(context,p.featureId())}
@@ -101,6 +149,12 @@ object HchatStorage {
  fun preferences(c:android.content.Context,n:String)=Prefs(n)
  class Prefs(val n:String){fun getBoolean(k:String,d:Boolean)=booleans[n+":"+k]?:d;fun getString(k:String,d:String?)=strings[n+":"+k]?:d}
 }
+''')
+ # Both settings objects declare PREFS_NAME and KEY_ENABLE in the same file.
+ # Compile the real objects instead of applying the first constant to both.
+ sources.append(str(root/'hooks/items/custombottombar/CustomBottomBarSettings.kt'))
+ write('Icons.kt','''package t.mma.hooks.items.custombottombar
+object CustomBottomBarIconStore {const val TAB_WECHAT="wechat";const val TAB_CONTACTS="contacts";const val TAB_DISCOVER="discover";const val TAB_ME="me"}
 ''')
  for i,text in enumerate(used.values()):write(f'Dep{i}.kt',text)
  write('Main.kt',main)

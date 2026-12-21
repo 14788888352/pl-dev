@@ -955,6 +955,8 @@ internal class SettingsBackHandlerRegistry {
 }
 
 internal val LocalSettingsBackHandlerRegistry = staticCompositionLocalOf<SettingsBackHandlerRegistry?> { null }
+/** 首页实时编辑器必须退出整个设置宿主，不能只退回上一级详情。 */
+internal val LocalCloseSettings = staticCompositionLocalOf<() -> Unit> { {} }
 
 @Composable
 internal fun RegisterSettingsBackHandler(onBack: (() -> Unit)?) {
@@ -1189,7 +1191,8 @@ object MiuixSettingsPage {
                 val featureGroupListStates = remember { mutableMapOf<String, LazyListState>() }
                 CompositionLocalProvider(
                     LocalNavigationEventDispatcherOwner provides owner,
-                    LocalSettingsBackHandlerRegistry provides settingsBackHandlers
+                    LocalSettingsBackHandlerRegistry provides settingsBackHandlers,
+                    LocalCloseSettings provides { closePage() }
                 ) {
                     HchatMiuixTheme(activity) {
                         readmeDialogPlugin.value?.let { plugin ->

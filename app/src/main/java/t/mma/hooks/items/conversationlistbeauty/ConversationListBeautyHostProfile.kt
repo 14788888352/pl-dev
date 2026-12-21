@@ -1,86 +1,126 @@
+/*
+ * Adapter contracts adapted from Ujhhgtg/WeKit WeConversationListViewApi.kt,
+ * e09e52aabbfbf8370c1b149371821c76258c6c5d. GPL-3.0; see
+ * docs/third_party/monet-engine-module-generator-GPL-3.0.txt.
+ */
 package t.mma.hooks.items.conversationlistbeauty
 
+import android.view.View
+import android.widget.BaseAdapter
+import android.widget.ListView
 import java.lang.reflect.Field
 import java.lang.reflect.Method
-import java.util.List
-import t.mma.utils.KavaReflector
+import t.mma.hooks.api.conversation.ConversationListViewBridge
+import t.mma.utils.KavaReflector as Reflect
 
-/**
- * ABI gate for the homepage conversation rows.
- *
- * The 8.0.80 RecyclerView path is intentionally kept separate from the older
- * ListView path.  A profile is returned only after every descriptor used by
- * the runtime has been checked against the host ClassLoader.
- */
-internal data class ConversationListBeautyHostProfile(
-    val versionName: String,
-    val versionCode: Long,
-    val rowClass: Class<*>,
-    val unreadField: Field,
-    val conversationRecyclerClass: Class<*>
+/** Verified against the two APKs in docs/features/beautify/list-1970.md. No DexKit scan on startup. */
+internal class ConversationListBeautyHostProfile private constructor(
+    private val loader: ClassLoader,
+    private val modelName: String,
+    private val listAdapterName: String,
+    private val recyclerAdapterName: String,
+    private val binderName: String,
+    private val recyclerPackage: String,
+    private val rowTagName: String,
 ) {
     companion object {
-        private const val VERSION_NAME = "8.0.80"
-        private const val VERSION_CODE = 3220L
-        private const val RECYCLER = "com.tencent.mm.ui.conversation.recycler.ConversationRecyclerView"
-        private const val RECYCLER_BASE = "com.tencent.mm.view.recyclerview.WxRecyclerView"
-        private const val ADAPTER_RETURN = "androidx.recyclerview.widget.f2"
-        private const val ROW = "com.tencent.mm.storage.l4"
-        private const val CONVERSATION_BASE = "lm.j2"
+        private const val CONVERSATION = "com.tencent.mm.ui.conversation."
+        private const val ANDROIDX = "androidx.recyclerview.widget."
+        private val INT = Integer.TYPE
+        private val VOID = Void.TYPE
 
-        fun from(hostVersionName: String, hostVersionCode: Long, loader: ClassLoader): ConversationListBeautyHostProfile? {
-            if (hostVersionName != VERSION_NAME || hostVersionCode != VERSION_CODE) return null
-            return runCatching {
-                val recycler = Class.forName(RECYCLER, false, loader)
-                check(recycler.superclass?.name == RECYCLER_BASE) {
-                    "ConversationRecyclerView superclass=${recycler.superclass?.name}"
-                }
-                val adapter = recycler.getMethod("getAdapter")
-                check(adapter.returnType.name == ADAPTER_RETURN) {
-                    "ConversationRecyclerView.getAdapter=${adapter.toGenericString()}"
-                }
-                check(recycler.getDeclaredField("Y2").type == List::class.java) {
-                    "ConversationRecyclerView.Y2 type=${recycler.getDeclaredField("Y2").type.name}"
-                }
-                val row = Class.forName(ROW, false, loader)
-                check(row.superclass?.name == "yp.a" && row.superclass?.superclass?.name == CONVERSATION_BASE) {
-                    "storage.l4 parent chain=${row.superclass?.name}->${row.superclass?.superclass?.name}"
-                }
-                val conversation = row.superclass?.superclass ?: error("storage.l4 conversation superclass missing")
-                val parent = KavaReflector.findFieldRecursive(conversation, "field_parentRef")
-                    ?: error("storage.l4 field_parentRef missing")
-                check(parent.type == String::class.java) { "field_parentRef type=${parent.type.name}" }
-                val unread = KavaReflector.findFieldRecursive(conversation, "field_unReadCount")
-                    ?: error("storage.l4 field_unReadCount missing")
-                check(unread.type == Integer.TYPE) { "field_unReadCount type=${unread.type.name}" }
-                val h1 = KavaReflector.findMethodRecursive(conversation, "h1")
-                    ?: error("conversation.h1 missing")
-                check(h1.parameterTypes.isEmpty() && h1.returnType == String::class.java) {
-                    "conversation.h1=${h1.toGenericString()}"
-                }
-                val a0 = KavaReflector.findMethodRecursive(row, "A0")
-                    ?: error("storage.l4.A0 missing")
-                check(a0.parameterTypes.isEmpty() && a0.returnType == String::class.java) {
-                    "storage.l4.A0=${a0.toGenericString()}"
-                }
-                ConversationListBeautyHostProfile(
-                    VERSION_NAME,
-                    VERSION_CODE,
-                    row,
-                    unread.apply { isAccessible = true },
-                    recycler
-                )
-            }.getOrNull()
+        fun from(name: String, code: Long, loader: ClassLoader) = when {
+            name == "8.0.78" && code == 3180L -> ConversationListBeautyHostProfile(
+                loader, "com.tencent.mm.storage.k4", "jo5.y0", "po5.u", "po5.o", "vv5", "jo5.s",
+            )
+            name == "8.0.80" && code == 3220L -> ConversationListBeautyHostProfile(
+                loader, "com.tencent.mm.storage.l4", "cp5.a1", "ip5.v", "ip5.o", "qw5", "cp5.s",
+            )
+            else -> null
         }
+    }
 
-        fun descriptor(method: Method): String = buildString {
-            append(method.declaringClass.name)
-            append('#')
-            append(method.name)
-            append('(')
-            method.parameterTypes.joinTo(this, ",") { it.name }
-            append(')')
-            append(method.returnType.name)
+    class ListBinding(val container: Class<*>, val bind: Method)
+    class Measurement(val measure: Method, val exactHeight: Field)
+    class RecyclerBinding(
+        val container: Class<*>, val adapter: Class<*>, val bind: Method,
+        val row: Field, val holderAdapter: Field, val holderRecycler: Field,
+        val getCount: Method, val getItem: Method, val getAdapter: Method,
+        val headers: Method, val footers: Method, val itemCount: Method,
+        val refresh: Method, val rangeChanged: Method, val updates: List<Method>,
+        val footerCandidates: List<Field>,
+    )
+
+    private fun type(name: String) = checkNotNull(Reflect.loadClass(name, loader)) { "class $name" }
+
+    private fun Class<*>.field(name: String, expected: Class<*>): Field = checkNotNull(
+        Reflect.findFieldRecursive(this, name)?.takeIf { !Reflect.isStatic(it) && it.type == expected },
+    ) { "${this.name}.$name:${expected.name}" }
+
+    private val declaredByOwner = HashMap<Class<*>, List<Method>>()
+
+    // getItem(int) on the MVVM ListView also has an Object bridge. Match the return descriptor.
+    private fun Class<*>.method(name: String, result: Class<*>, vararg params: Class<*>): Method {
+        val found = generateSequence<Class<*>>(this) { it.superclass }.firstNotNullOfOrNull { owner ->
+            declaredByOwner.getOrPut(owner) { Reflect.declaredMethods(owner) }.singleOrNull { method ->
+                method.name == name && method.returnType == result && method.parameterTypes.contentEquals(params)
+            }
         }
+        return checkNotNull(found?.takeIf { !Reflect.isStatic(it) && !Reflect.isAbstract(it) }) {
+            "${this.name}.$name(${params.joinToString { it.name }}):${result.name}"
+        }
+    }
+
+    fun flag(): Field = type(modelName).field("field_flag", java.lang.Long.TYPE)
+    fun unread(): Field = type(modelName).field("field_unReadCount", INT)
+
+    fun measurement(): Measurement {
+        val folder = type(CONVERSATION + "ConversationFolderItemView")
+        val measure = folder.method("onMeasure", VOID, INT, INT)
+        check(measure.declaringClass == folder) { "Unexpected inherited onMeasure: $measure" }
+        return Measurement(measure, type(rowTagName).field("p", INT))
+    }
+
+    fun list(): ListBinding {
+        val container = type(CONVERSATION + "ConversationListView").asSubclass(ListView::class.java)
+        val adapter = type(listAdapterName).asSubclass(BaseAdapter::class.java)
+        adapter.method("getItem", type(modelName), INT)
+        adapter.method("getCount", INT)
+        return ListBinding(container, ConversationListViewBridge.resolve(adapter))
+    }
+
+    fun recycler(): RecyclerBinding {
+        val recycler = type(ANDROIDX + "RecyclerView")
+        val framework = type(ANDROIDX + "f2")
+        val container = type(CONVERSATION + "recycler.ConversationRecyclerView").asSubclass(recycler)
+        val adapter = type(recyclerAdapterName).asSubclass(framework)
+        val holder = type("$recyclerPackage.s0")
+        val binder = type(binderName)
+        val bind = binder.method(
+            "h", VOID, holder, type("$recyclerPackage.c"), INT, INT, java.lang.Boolean.TYPE, List::class.java,
+        )
+        check(bind.declaringClass == binder) { "Unexpected inherited conversation bind: $bind" }
+        val changed = framework.method("notifyItemRangeChanged", VOID, INT, INT, Any::class.java)
+        // Include both single-item and range notifications, deduplicated on the UI thread.
+        val updates = listOf(
+            changed,
+            framework.method("notifyItemRangeChanged", VOID, INT, INT),
+            framework.method("notifyItemRangeInserted", VOID, INT, INT),
+            framework.method("notifyItemRangeRemoved", VOID, INT, INT),
+            framework.method("notifyItemMoved", VOID, INT, INT),
+            framework.method("notifyItemChanged", VOID, INT),
+            framework.method("notifyItemChanged", VOID, INT, Any::class.java),
+            framework.method("notifyItemInserted", VOID, INT),
+            framework.method("notifyItemRemoved", VOID, INT),
+        )
+        return RecyclerBinding(
+            container, adapter, bind,
+            holder.field("itemView", View::class.java), holder.field("f", framework), holder.field("m", recycler),
+            adapter.method("getCount", INT), adapter.method("getItem", type(modelName), INT),
+            container.method("getAdapter", framework), container.method("getHeaderViewsCount", INT),
+            container.method("getFooterViewsCount", INT), adapter.method("getItemCount", INT),
+            framework.method("notifyDataSetChanged", VOID), changed, updates,
+            Reflect.declaredFields(container).filter { !Reflect.isStatic(it) && it.type == View::class.java },
+        )
     }
 }

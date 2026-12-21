@@ -20,6 +20,11 @@ TOOLS = runpy.run_path(str(Path(__file__).with_name("test_quote_ai_runtime.py"))
 SDK = runpy.run_path(str(Path(__file__).with_name("test_quote_ai_sdk.py")))
 
 COMMON = {
+    "Surfaces.kt": '''package t.mma.hooks.items.monetengine
+data class SurfaceColors(val page:Int,val surface:Int,val surfaceHigh:Int,val divider:Int,
+                         val primary:Int,val primaryContainer:Int,val onPrimaryContainer:Int)
+object MonetSurfaces { fun current(dark:Boolean):SurfaceColors? = null }
+''',
     "Core.kt": '''package t.mma.hooks.core
 import de.robv.android.xposed.XC_MethodHook
 import java.lang.reflect.Member

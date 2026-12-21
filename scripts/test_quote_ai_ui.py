@@ -294,11 +294,10 @@ def registry_stubs() -> dict[str, str]:
         members = []
         feature_type = "Feature" in name
         for attr in set(re.findall(re.escape(name) + r"\.(\w+)", registry)):
-            if attr in ("enabled", "isEnabled"):
+            if (name, attr) == ("NavBarPrefs", "enabled"):
+                members.append("fun enabled(custom:android.content.SharedPreferences,floating:android.content.SharedPreferences)=false")
+            elif attr in ("enabled", "isEnabled", "dimmingDisabled"):
                 members.append("fun " + attr + "(context:android.content.Context)=false")
-            elif name == "GlobalPriorityPinSettings" and attr == "load":
-                # The current WeChat account is outside this quote-AI UI fixture.
-                members.append("fun load(context:android.content.Context):List<String> = emptyList()")
             elif attr != "Entry":
                 match = re.search(r"const val " + attr + r'\s*=\s*("[^"]*"|true|false)', classes.get(full, ""))
                 assert match, (full, attr)

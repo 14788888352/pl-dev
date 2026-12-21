@@ -28,8 +28,10 @@ sources += [r/'app/src/main/java/t/mma/hooks/items/moments'/n for n in ['Moments
 sources += list((r/'app/src/main/java/t/mma/hooks/items/homeextension').glob('*.kt'))
 sources += list((r/'app/src/main/java/t/mma/hooks/items/floatingchat').glob('*.kt'))
 sources += list((r/'app/src/main/java/t/mma/hooks/items/floatingshortcut').glob('*.kt'))
-sources += [r/'app/src/main/java/t/mma/hooks/items/custombottombar'/n for n in ['CustomBottomBarFeature.kt','CustomBottomBarIconStore.kt','CustomBottomBarIconPicker.kt']]
-sources += [r/'app/src/main/java/t/mma/ui/miuix/CustomBottomBarMiuixPage.kt']
+for folder in ['custombottombar','globalprioritypin','conversationlistbeauty','globalbackground','floatingfooter','messagemenuaggregate']:
+ sources += list((r/'app/src/main/java/t/mma/hooks/items'/folder).glob('*.kt'))
+sources += [r/'app/src/main/java/t/mma/hooks'/n for n in ['api/conversation/ConversationListViewBridge.kt','api/ui/NativeChatInputFocus.kt','items/script/ScriptSendButtonHook.kt']]
+sources += [r/'app/src/main/java/t/mma/ui/miuix'/n for n in ['Reference1970.kt','CustomBottomBarMiuixPage.kt','GroupBarDialogs.kt','GroupBarMiuixPage.kt','GlobalPriorityPinMiuixPage.kt','GlobalBackgroundMiuixPage.kt','FloatingFooterMiuixPage.kt','ConversationListBeautyMiuixPage.kt','MentionSelectionDialogs.kt']]
 sources += list((r/'app/src/main/java/t/mma/hooks/items/fakelocation').glob('*.kt'))
 sources += list((r/'app/src/main/java/t/mma/hooks/items/gameemoji').glob('*.kt'))
 sources += list((r/'app/src/main/java/t/mma/hooks/items/miniprogrambaselib').glob('*.kt'))
@@ -53,7 +55,7 @@ sources += [r/'app/src/main/java/t/mma/hooks/core/ResourceMemoryCallbacks.kt']
 java_sources += [r/'app/src/main/java/t/mma/ModuleEntry.java']
 java_sources += [r/'app/src/main/java/t/mma/utils/StartupSyncRetryGuard.java',r/'app/src/main/java/t/mma/dexkit/DexFinder.java',r/'app/src/main/java/t/mma/dexkit/DexBridgeHolder.java']
 java_sources += [r/"app/src/main/java/t/mma/hooks/api/contact/WeChatContactApi.java"]
-sources+=java_sources
+sources=list(dict.fromkeys([*sources,*java_sources]))
 with tempfile.TemporaryDirectory() as td:
  # Generate compile-only ids from current declarations; cached R.jar may predate source.
  resource = Path(td)/'R.java'

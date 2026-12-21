@@ -71,12 +71,13 @@ object MentionSelectionDialogs {
     fun showComposer(activity: Activity, initialMembers: List<Member>, loadMembers: () -> List<Member>,
         isValid: () -> Boolean, onSend: (String, List<Member>) -> Boolean, onDismiss: () -> Unit = {},
         memoryAccount: String = "", memoryTalker: String = "",
-        memoryKind: String = "anonymous", composerTitle: String = "匿名艾特"
+        memoryKind: String = "anonymous", composerTitle: String = "匿名艾特",
+        onNativeSelection: ((List<Member>) -> Unit)? = null
     ): VoiceForwardMiuixDialog.DialogHandle {
         val anchor = MentionDialogAnchor(activity)
         return VoiceForwardMiuixDialog.show(activity, onDismiss) { close ->
             Composer(activity, initialMembers, loadMembers, isValid, onSend, close,
-                memoryAccount, memoryTalker, memoryKind, composerTitle, anchor)
+                memoryAccount, memoryTalker, memoryKind, composerTitle, anchor, onNativeSelection)
         }
     }
 
@@ -113,7 +114,7 @@ object MentionSelectionDialogs {
     @Composable private fun Composer(activity: Activity, initial: List<Member>, load: () -> List<Member>,
         valid: () -> Boolean, send: (String, List<Member>) -> Boolean, close: () -> Unit,
         memoryAccount: String, memoryTalker: String, memoryKind: String, composerTitle: String,
-        anchor: MentionDialogAnchor) {
+        anchor: MentionDialogAnchor, onNativeSelection: ((List<Member>) -> Unit)? = null) {
         var members by remember { mutableStateOf(emptyList<Member>()) }
         var selected by remember { mutableStateOf(emptyList<Member>()) }
         var pending by remember { mutableStateOf(emptyList<Member>()) }
@@ -121,7 +122,7 @@ object MentionSelectionDialogs {
         var failed by remember { mutableStateOf(false) }
         var error by remember { mutableStateOf("") }
         var draft by remember { mutableStateOf("") }
-        var choosing by remember { mutableStateOf(false) }
+        var choosing by remember { mutableStateOf(onNativeSelection != null) }
         var sending by remember { mutableStateOf(false) }
         var saving by remember { mutableStateOf(false) }
         val scope = rememberCoroutineScope()
@@ -139,6 +140,7 @@ object MentionSelectionDialogs {
                 else restoreSelection(initial, snapshot, remembered)
                 members = orderedMembers(restored, snapshot)
                 selected = restored
+                if (onNativeSelection != null) pending = restored
                 loading = false
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (cause: Throwable) {
@@ -148,7 +150,7 @@ object MentionSelectionDialogs {
         }
         fun back() {
             if (saving || sending) return
-            if (choosing) { choosing = false; pending = emptyList(); error = "" } else close()
+            if (choosing && onNativeSelection == null) { choosing = false; pending = emptyList(); error = "" } else close()
         }
         NavigationBackHandler(state = rememberNavigationEventState(currentInfo = NavigationEventInfo.None),
             isBackEnabled = true, onBackCompleted = { back() })
@@ -166,7 +168,12 @@ object MentionSelectionDialogs {
                                     persistSelection(activity, memoryKind, memoryAccount, memoryTalker, confirmed)
                                     ensureActive()
                                     if (!activity.isFinishing && !activity.isDestroyed && runCatching { valid() }.getOrDefault(false)) {
-                                        selected = confirmed; choosing = false; error = ""
+                                        if (onNativeSelection != null) {
+                                            if (confirmed.isNotEmpty()) onNativeSelection(confirmed)
+                                            close()
+                                        } else {
+                                            selected = confirmed; choosing = false; error = ""
+                                        }
                                     }
                                 } finally { saving = false }
                             }

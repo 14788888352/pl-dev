@@ -7,13 +7,13 @@ import t.mma.ui.FeatureSettingsProvider
 import t.mma.ui.SimpleFeatureSettingsProvider
 
 class GroupBarSettingsProvider : SimpleFeatureSettingsProvider(
-    GroupBarStore.ID, "分组横栏", "在首页标题栏下切换独立会话分组",
+    GroupBarStore.ID, "对话分组", "向主页顶部添加 Tab 栏, 将对话分组",
     FeatureSettingsProvider.CATEGORY_ENHANCE, true
 )
 class GroupBarFeature : BaseFeature() {
     private var runtime: GroupBarRuntime? = null
     override fun featureId() = GroupBarStore.ID
-    override fun name() = "分组横栏"
+    override fun name() = "对话分组"
     override fun onFeatureInit(context: FeatureContext) { registerSettingsProvider(GroupBarSettingsProvider()) }
     override fun onFeatureInstall(context: FeatureContext) {
         val lock = Any()

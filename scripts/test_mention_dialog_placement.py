@@ -261,7 +261,8 @@ fun main(){
 
 def main() -> None:
     before = SOURCE.read_bytes()
-    text = before.decode("utf-8")
+    # The extraction delimiters use LF; retain original bytes for SDK compilation + evidence.
+    text = before.decode("utf-8").replace("\r\n", "\n")
     anchor = block(text, "internal class MentionDialogAnchor(")
     geometry = block(text, "internal object MentionDialogGeometry {")
     report = ROOT / "build/reports/mention-dialog-placement"
@@ -280,7 +281,7 @@ def main() -> None:
     effect_end = text.index("\n    }", effect_start) + len("\n    }")
     effect = text[effect_start:effect_end]
     (fixture_dir / "LifecycleRegression.kt").write_text(LIFECYCLE.replace("EFFECT_BODY", effect), encoding="utf-8")
-    toolchain = sdk.discover_toolchain()
+    toolchain = Path(os.environ["MENTION_TOOLCHAIN"]).resolve() if os.environ.get("MENTION_TOOLCHAIN") else sdk.discover_toolchain()
     java = toolchain / "jdk-21.0.13+9/bin" / ("java.exe" if os.name == "nt" else "java")
     lib = toolchain / "folded-kotlin"
     stdlib = next(lib.glob("kotlin-stdlib-*.jar"))

@@ -41,6 +41,12 @@ for suite in (
     "test_quote_ai_menu", "test_quote_ai_prompt", "test_chat_input_menu",
     "test_mention_highlight_capsule", "tests/config_backup/archive",
     "check_wechat_8080_compatibility_matrix", "test_unified_release", "test_monet_engine",
+    "test_ui1970_integration", "test_superpin_1970", "test_group_bar", "test_grouping_1970",
+    "test_listbeauty_1970", "test_globalbackground_1970", "check_background_tag_safety_static",
+    "test_floatingfooter_1970", "test_navigation_1970", "test_custom_bottom_owner",
+    "test_enabled_features", "test_home_title_quickread_scope", "test_mention_snapshot_bottom_scope",
+    "test_chat_input_focus_1970", "test_mention_member_runtime", "test_mention_selection_ui_memory",
+    "test_text_hidden_at_avatar_selection",
 ):
     script = f"scripts/{suite}.py"
     assert (ROOT / script).is_file(), script

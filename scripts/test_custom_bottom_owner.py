@@ -1,6 +1,6 @@
 """Extract production runtime gates and host queue; synthetic host, not device acceptance."""
 from pathlib import Path
-import subprocess,tempfile
+import os,subprocess,tempfile
 r=Path(__file__).resolve().parents[1]
 s=(r/'app/src/main/java/t/mma/hooks/items/custombottombar/CustomBottomBarFeature.kt').read_text()
 def block(needle):
@@ -53,8 +53,8 @@ fun main(){
  println("PASS 200 exact runtime owner sequences; hook dedup/unhook failure isolation; preferences; 64 runtime/16 host caps; rejected posts; no late execution")
 }
 '''
-libs=Path('/tmp/pl-kotlin-libs');std=next(libs.glob('kotlin-stdlib-[0-9]*.jar'))
+libs=Path(os.environ.get('KOTLIN_LIB_DIR','/tmp/pl-kotlin-libs'));std=next(libs.glob('kotlin-stdlib-[0-9]*.jar'))
 with tempfile.TemporaryDirectory() as td:
  p=Path(td);(p/'Test.kt').write_text(code)
- subprocess.run(['java','-Xmx256m','-cp',':'.join(map(str,libs.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-nowarn','-classpath',str(std),'-d',str(p/'test.jar'),str(p/'Test.kt')],check=True,timeout=90)
- subprocess.run(['java','-cp',str(p/'test.jar')+':'+str(std),'TestKt'],check=True,timeout=30)
+ subprocess.run(['java','-Xmx256m','-cp',os.pathsep.join(map(str,libs.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-nowarn','-classpath',str(std),'-d',str(p/'test.jar'),str(p/'Test.kt')],check=True,timeout=90)
+ subprocess.run(['java','-cp',str(p/'test.jar')+os.pathsep+str(std),'TestKt'],check=True,timeout=30)

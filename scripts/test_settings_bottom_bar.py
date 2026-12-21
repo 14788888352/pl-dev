@@ -79,6 +79,14 @@ family=['DynamicBadge','MessageMenuExtension','HomeExtension','HomeSidePanel','H
 for name in family:
  path=repo/'app/src/main/java/t/mma/ui/miuix'/f'{name}MiuixPage.kt'
  text=path.read_text()
+ if name=='CustomBottomBar':
+  # The editor is a bounded modal, not a PageScaffold with a bottom slot.
+  assert 'Reference1970Page(' in text and 'PageScaffold(' not in text,path
+  modal=(path.parent/'Reference1970.kt').read_text().split('internal fun Reference1970Card(')[0]
+  assert 'windowInsetsPadding(WindowInsets.safeDrawing).imePadding()' in modal
+  assert '.heightIn(max = maxHeight' in modal and '.weight(1f, fill = false).verticalScroll(' in modal
+  assert modal.index('verticalScroll(')<modal.index('Text("关闭"') and 'onClick = onBack' in modal
+  continue
  assert 'calculateBottomPadding()' in text, path
  assert 'calculateBottomPadding() + 84.dp' not in text and 'calculateBottomPadding()+84.dp' not in text,path
 print('PASS: new-feature list pages use shared measured bottom padding')

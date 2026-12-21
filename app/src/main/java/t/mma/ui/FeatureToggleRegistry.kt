@@ -8,6 +8,15 @@ import t.mma.hooks.items.chattoolbar.ChatToolbarSettings
 import t.mma.hooks.items.conversationlistbeauty.ConversationListBeautySettings
 import t.mma.hooks.items.dpioverride.DpiOverrideFeature
 import t.mma.hooks.items.dpioverride.DpiOverrideSettings
+import t.mma.hooks.items.custombottombar.CustomBottomBarFeature
+import t.mma.hooks.items.custombottombar.CustomBottomBarSettings
+import t.mma.hooks.items.custombottombar.FloatingBottomBarSettings
+import t.mma.hooks.items.custombottombar.NavBarPrefs
+import t.mma.hooks.items.floatingfooter.FloatingFooterFeature
+import t.mma.hooks.items.floatingfooter.FloatingFooterSettings
+import t.mma.hooks.items.globalbackground.DisableChatBackgroundDimmingFeature
+import t.mma.hooks.items.globalbackground.GlobalBackgroundFeature
+import t.mma.hooks.items.globalbackground.GlobalBackgroundSettings
 import t.mma.hooks.items.groupautomute.GroupAutoMuteFeature
 import t.mma.hooks.items.groupautomute.GroupAutoMuteSettings
 import t.mma.hooks.items.globalprioritypin.GlobalPriorityPinSettings
@@ -60,7 +69,6 @@ object FeatureToggleRegistry {
         "auto_view_original" to Toggle("Hchat_auto_view_original_config", "auto_view_original_enable"),
         "background_beauty" to Toggle("Hchat_background_beauty_config", "enable"),
         "call_media_limit" to Toggle("Hchat_call_media_limit_config", "call_media_limit_enable"),
-        "custom_bottom_bar" to Toggle("Hchat_native_bottom_bar_config", "enable"),
         "dynamic_badge" to Toggle("Hchat_dynamic_badge_config", "dynamic_badge_enable"),
         "call_ringtone_block" to Toggle("Hchat_call_media_limit_config", "call_media_limit_enable"),
         "custom_friend_avatar" to Toggle("Hchat_custom_friend_avatar_config", "enable"),
@@ -143,8 +151,7 @@ object FeatureToggleRegistry {
                     t.mma.hooks.items.backgroundbeauty.ExtraEntryVisibility.keys.any { sp.getBoolean(it, false) }
             }
             "floating_chat_header" -> global(context, featureId)
-            "floating_bottom_bar" -> boolean(context, "Hchat_custom_bottom_bar_config", "custom_bottom_bar_enable") &&
-                string(context, "Hchat_custom_bottom_bar_config", "custom_bottom_bar_style") == "floating"
+            CustomBottomBarFeature.ID, FloatingBottomBarSettings.FEATURE_ID -> bottomBarEnabled(context, featureId)
             "mention_extension" -> boolean(context, t.mma.hooks.items.mentionall.MentionAllSettings.PREFS, t.mma.hooks.items.mentionall.MentionAllSettings.ENABLE) ||
                 boolean(context, "Hchat_hidden_at_config", "enable") ||
                 boolean(context, "Hchat_hidden_at_config", "text_enable") ||
@@ -157,7 +164,10 @@ object FeatureToggleRegistry {
                 sp.getBoolean("enabled", false) || sp.getBoolean("link", false)
             }
             "conversation_group" -> boolean(context, ConversationGroupStore.PREFS_NAME, ConversationGroupStore.KEY_ENABLE, ConversationGroupStore.DEFAULT_ENABLE)
-            GlobalPriorityPinSettings.ID -> GlobalPriorityPinSettings.load(context).isNotEmpty()
+            GlobalPriorityPinSettings.ID -> GlobalPriorityPinSettings.isEnabled(context)
+            GlobalBackgroundFeature.ID -> GlobalBackgroundSettings.enabled(context)
+            DisableChatBackgroundDimmingFeature.ID -> GlobalBackgroundSettings.dimmingDisabled(context)
+            FloatingFooterFeature.ID -> FloatingFooterSettings.enabled(context)
             SendCardVoiceSettings.ID -> boolean(
                 context,
                 SendCardVoiceSettings.PREFS_NAME,
@@ -217,6 +227,21 @@ object FeatureToggleRegistry {
 
     private fun global(context: Context, featureId: String): Boolean =
         boolean(context, "Hchat_global_config", "${featureId}_enabled")
+
+    private fun bottomBarEnabled(context: Context, featureId: String): Boolean {
+        val custom = HchatStorage.preferences(context, CustomBottomBarSettings.PREFS_NAME)
+        val floating = HchatStorage.preferences(context, FloatingBottomBarSettings.PREFS_NAME)
+        if (!NavBarPrefs.enabled(custom, floating)) return false
+        val savedStyle = custom.getString("nav_bar_style", null).orEmpty()
+        val oldNative = custom.getBoolean(CustomBottomBarSettings.KEY_ENABLE, false)
+        val oldFloating = floating.getBoolean(FloatingBottomBarSettings.KEY_ENABLE, false)
+        val isFloating = when (savedStyle) {
+            "FLOATING", "LIQUID_GLASS" -> true
+            "NATIVE", "DOCKED", "HIDDEN" -> false
+            else -> !oldNative && oldFloating
+        }
+        return if (featureId == FloatingBottomBarSettings.FEATURE_ID) isFloating else !isFloating
+    }
 
     private fun boolean(context: Context, prefsName: String, key: String, defaultValue: Boolean = false): Boolean =
         HchatStorage.preferences(context, prefsName).getBoolean(key, defaultValue)

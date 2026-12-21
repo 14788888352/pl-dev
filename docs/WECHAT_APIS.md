@@ -49,7 +49,7 @@ WeChatApis.payment()
 - 设置 UI 里需要联系人数据时优先复用 `ContactPickerPage`，不要每个功能重复查好友、群聊、公众号和头像。
 - 主设置页底部导航统一由 `MiuixSettingsPage.kt` 管理，四个 tab 是 实用、娱乐、插件、设置，右侧最后一个 tab 固定为 设置。
 - 当前主设置页分为 `实用`、`娱乐`、`插件`、`设置`；实用和娱乐页签首页展示可点击的大分组入口，进入分组二级菜单后再展示功能项。实用页分组顺序固定为 `聊天`、`红包转账`、`增强`、`群组`、`朋友圈`、`美化`、`界面`、`杂项`。
-- 全局 UI 开关 `悬浮底栏` / `液态玻璃` 存在 `Hchat_miuix_ui`，功能代码不要重复定义。
+- 这里的 `悬浮底栏` / `液态玻璃` 是 **Hchat 设置页** 的 UI 开关，存在 `Hchat_miuix_ui`。微信首页的[美化底部导航栏](UI_1970.md#美化底部导航栏)另由 `NavBarConfig` 与 `NavBarPrefs` 管理，不复用这两个设置页开关。
 - `液态玻璃` 依赖 Android 13 的 `RuntimeShader`。Android 13 以下自动回退普通底栏，并在设置页禁用该开关。
 - 液态玻璃使用 compose-miuix-ui `miuix-blur`，只在统一底栏里接入。`layerBackdrop(...)` 只能记录页面内容层，底栏作为 overlay 调用 KSU 风格 `drawBackdrop(...)` / `lens(...)` / `vibrancy(...)`，避免把底栏录进自己的 backdrop。
 - 底栏慢滑时的主色跟随依赖隐藏的 primary-tinted content layer。不要在 visible icon/text 层按 selected item 直接切主色，否则会变成滑完才变色。
@@ -72,6 +72,23 @@ hooks/api/model         公共数据模型
 ```
 
 新增 API 时按这个目录放置；业务功能仍放在 `hooks/items/...`。
+
+## 首页与聊天界面的内部共享入口
+
+这些是进程内协作接口，不是新增的 `WeChatApis` 公共方法或脚本 API。配置、迁移和设备验收详见[1970 首页与聊天界面适配](UI_1970.md)。
+
+| 入口 | 职责与边界 |
+| --- | --- |
+| [`ConversationListViewBridge`](../app/src/main/java/t/mma/hooks/api/conversation/ConversationListViewBridge.kt) | 仅解析 `jo5.y0`（8.0.78/3180）及 `cp5.a1`（8.0.80/3220）声明的非静态、非抽象 `BaseAdapter.getView(int,View,ViewGroup):View`。每个方法共用一处 Hook；`subscribe` 返回退订函数，最后一个订阅释放时卸载。 |
+| [`NativeChatInputFocus`](../app/src/main/java/t/mma/hooks/api/ui/NativeChatInputFocus.kt) | `footerFor` 从锚点窗口查唯一可见 `ChatFooter`，`capture` 验证 `m`、`bkk` 和可编辑正文。`Target.request` 在引用成功或已确认选人的窗口关闭后触发，复核窗口、焦点和业务归属，保留当前选区并有限次请求 IME。不代替微信发送消息。 |
+| [`SingleMessageMenuAggregateApi`](../app/src/main/java/t/mma/hooks/api/message/SingleMessageMenuAggregateApi.kt) | 从单条消息现有菜单提取符合条件的模块、脚本操作。`MessageMenuAggregateDialog` 负责展示；取消和行回收不分发，选择后复核原消息及窗口再分发一次。 |
+| [`ChatBackgroundInit`](../app/src/main/java/t/mma/hooks/items/globalbackground/ChatBackgroundInit.kt) | 原有沉浸式背景和禁用压暗共用的内部初始化订阅。全局图片另按 Activity 生命周期挂载；选择全局图片不是关闭压暗的前置条件。 |
+
+**列表顺序。** 超级对话置顶扩展 MVVM 行比较，保留原生置顶分区。对话分组只读成员及未读快照，不接管首页 SQL 或 Cursor；ListView 筛选回调先换算可见位置，美化回调再按可见相邻项绘制。同一次绑定固定订阅快照，收尾逆序执行，单个订阅异常独立记录。RecyclerView 使用单独的 MVVM 列表路径，不走 `getView` 桥。上述处理不改变 `conversations()` 的读取、排序或删除语义。
+
+**首页导航。** `CustomBottomBarFeature` 订阅 `WeChatApis.chatPage()` 并同步初始状态，聊天页隐藏悬浮及液态玻璃导航，返回后恢复。`FloatingBottomBarTouchState` 按逻辑首页的实际可见未读角标计算屏幕命中范围，供快捷已读使用；重排、缩放或隐藏后不得按固定槽位推算。聊天页或编辑器打开时不参与命中。
+
+**输入归属。** 隐藏艾特与文本隐藏艾特在选人前捕获当前原生输入目标，缺少可靠目标时保留正文弹窗。确认非空名单后，`NativeMentionDraft` 在同一输入栏复用 `ScriptSendButtonHook` 优先处理该草稿；已有原生引用或公开艾特时不自动改写正文。失焦、切页或停用后解绑，其他输入栏继续原有发送流程。`FloatingFooterFeature` 只调整原输入栏布局，不创建第二套编辑器。
 
 ## API Status
 

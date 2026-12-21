@@ -126,6 +126,20 @@ class Contacts {
  fun getContactsByIds(ids:List<String>):List<Profile>{State.batches+=ids.toList();if(State.switchAccount)State.self="other";return ids.map{Profile(it,if(it=="u3")"" else "昵称-$it","avatar-$it","backup-$it")}}
 }
 ''',
+    'Draft.kt': '''package t.mma.hooks.items.mentionextension
+import t.mma.ui.miuix.VoiceForwardMiuixDialog
+class NativeMentionDraft(val valid:()->Boolean,val finish:()->Unit):VoiceForwardMiuixDialog.DialogHandle {
+ companion object {
+  var available=false;var last:NativeMentionDraft?=null
+  fun install(c:t.mma.hooks.core.FeatureContext)=true
+  fun capture(v:android.view.View,valid:()->Boolean,finish:()->Unit)=if(!available)null else NativeMentionDraft(valid,finish).also{last=it}
+ }
+ var resumed=false;var closed=false;var recipients=0;var label="";var send:((String)->Boolean)?=null
+ fun resume(title:String,count:Int,submit:(String)->Boolean){check(!resumed&&valid());resumed=true;recipients=count;label=title;send=submit}
+ override fun isShowing()=resumed&&!closed
+ override fun close(){if(!closed){closed=true;finish()}}
+}
+''',
     'Dialogs.kt': '''package t.mma.ui.miuix
 import android.app.Activity
 object VoiceForwardMiuixDialog {interface DialogHandle {fun close();fun isShowing():Boolean}}
@@ -134,14 +148,15 @@ object MentionSelectionDialogs {
  class Session(val activity:Activity,val initial:List<Member>,val load:()->List<Member>,val valid:()->Boolean,
    val send:(String,List<Member>)->Boolean,val dismiss:()->Unit,
    val memoryAccount:String,val memoryTalker:String,val memoryKind:String,val composerTitle:String):VoiceForwardMiuixDialog.DialogHandle {
-  var showing=true
+   var pick:((List<Member>)->Unit)?=null
+   var showing=true
   override fun isShowing()=showing
   override fun close(){if(showing){showing=false;dismiss()}}
  }
  val sessions=mutableListOf<Session>()
  fun showComposer(activity:Activity,initialMembers:List<Member>,loadMembers:()->List<Member>,isValid:()->Boolean,
-  onSend:(String,List<Member>)->Boolean,onDismiss:()->Unit,memoryAccount:String="",memoryTalker:String="",memoryKind:String="anonymous",composerTitle:String="匿名艾特"):VoiceForwardMiuixDialog.DialogHandle=
-  Session(activity,initialMembers,loadMembers,isValid,onSend,onDismiss,memoryAccount,memoryTalker,memoryKind,composerTitle).also{sessions+=it}
+  onSend:(String,List<Member>)->Boolean,onDismiss:()->Unit,memoryAccount:String="",memoryTalker:String="",memoryKind:String="anonymous",composerTitle:String="匿名艾特",onNativeSelection:((List<Member>)->Unit)?=null):VoiceForwardMiuixDialog.DialogHandle=
+  Session(activity,initialMembers,loadMembers,isValid,onSend,onDismiss,memoryAccount,memoryTalker,memoryKind,composerTitle).also{it.pick=onNativeSelection;sessions+=it}
 }
 ''',
     'Memory.kt': '''package t.mma.hooks.items.mentionextension
@@ -158,6 +173,7 @@ import t.mma.hooks.api.core.State
 import t.mma.hooks.core.*
 import t.mma.hooks.items.hideavatar.ChatAvatarBinding as Avatar
 import t.mma.hooks.items.mentionextension.MentionMemberDirectory as Directory
+import t.mma.hooks.items.mentionextension.NativeMentionDraft as Draft
 import t.mma.ui.miuix.MentionSelectionDialogs as Ui
 fun main(){
  // All eligible members remain selectable; only SQL IN batches are bounded.
@@ -215,13 +231,25 @@ fun main(){
  check(textSession.send("文本卡片",listOf(Ui.Member("bob","Bob"))))
  check(sender.sent.last().textCard&&sender.sent.last().text=="文本卡片"&&sender.sent.last().users==listOf("bob"))
  check(!sender.sent.first().textCard)
- textSession.close();check(avatar.performLongClick());val textStale=Ui.sessions.last()
- Store.prefs.toggle(true) // Conflicting restored flags prefer original mode.
+  textSession.close();Draft.available=true
+  check(avatar.performLongClick());Ui.sessions.last().close();check(Draft.last?.resumed==false)
+  check(avatar.performLongClick());val chosen=Ui.sessions.last();val draft=Draft.last!!
+  val ids=mutableListOf(Ui.Member("alice","群昵称"),Ui.Member("bob","同名"));chosen.pick!!(ids);ids.clear()
+  check(!draft.resumed&&sender.sent.size==2);chosen.close();check(draft.resumed&&draft.recipients==2&&sender.sent.size==2)
+  check(draft.label=="文本隐藏艾特"&&draft.send!!("原生草稿")&&!draft.send!!("重复点击"));draft.close()
+  check(sender.sent.last()==HiddenAtRuntime.Sent("room@chatroom","原生草稿",listOf("alice","bob"),true))
+  check(avatar.performLongClick());val textStale=Ui.sessions.last();textStale.pick!!(textStale.initial);textStale.close()
+  val staleDraft=Draft.last!!;check(staleDraft.isShowing())
+  Store.prefs.toggle(true) // Conflicting restored flags prefer original mode.
+  check(staleDraft.closed&&!staleDraft.send!!("失效"))
  check(!textStale.valid()&&!textStale.showing)
  check(DexInstallScheduler.tickets.last().run()==true)
  Avatar.emit(avatar,"room@chatroom","bob");check(avatar.performLongClick());val finalSession=Ui.sessions.last()
- check(finalSession.memoryKind=="anonymous"&&finalSession.composerTitle=="匿名艾特")
- owner.destroy();owner.destroy();Tasks.drain()
+  check(finalSession.memoryKind=="anonymous"&&finalSession.composerTitle=="匿名艾特")
+  finalSession.pick!!(finalSession.initial);finalSession.close();val last=Draft.last!!
+  check(last.label=="匿名艾特"&&last.send!!(""));check(sender.sent.last()==HiddenAtRuntime.Sent("room@chatroom","",listOf("bob"),false))
+  owner.destroy();owner.destroy();Tasks.drain()
+  check(last.closed&&!last.send!!("关闭"));println("PASS native selection: resume after dismissal only, immutable recipient IDs, cancel, no auto-send, empty text, mode change, single submit, destroy")
  check(!finalSession.showing&&!finalSession.valid()&&Avatar.subscribers.isEmpty()&&app.callbacks.isEmpty()&&Store.prefs.listeners.isEmpty())
  check(avatar.mListenerInfo.mOnLongClickListener===native&&!avatar.isLongClickable)
  println("PASS complete Composer: captured memory account/room, private passthrough, no roster work on bind, selected-only send, account/group change/cancel/pause/disable stale callbacks, old-generation cleanup preserves fresh session, native listener/flag restore, idempotent cleanup")

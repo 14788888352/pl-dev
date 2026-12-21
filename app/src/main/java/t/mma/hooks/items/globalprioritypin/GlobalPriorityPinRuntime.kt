@@ -1,297 +1,216 @@
+/* Adapted from Ujhhgtg/WeKit SuperConversationPinning.kt, e09e52aabbfbf8370c1b149371821c76258c6c5d (GPL-3.0). */
 package t.mma.hooks.items.globalprioritypin
 
-import android.content.Context
-import android.database.Cursor
-import android.database.MatrixCursor
-import android.os.Build
+import android.app.Activity
+import android.app.Application
+import android.content.SharedPreferences
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
+import android.view.ContextMenu
+import android.view.MenuItem
+import android.widget.AdapterView
+import android.widget.Toast
 import de.robv.android.xposed.XC_MethodHook
-import de.robv.android.xposed.callbacks.XCallback
-import org.luckypray.dexkit.query.FindMethod
-import org.luckypray.dexkit.query.enums.StringMatchType
-import org.luckypray.dexkit.query.matchers.MethodMatcher
-import t.mma.dexkit.DexMethodCache
 import t.mma.hooks.core.FeatureContext
+import t.mma.hooks.core.FeatureResourceScope
 import t.mma.hooks.core.HookRegistry
+import t.mma.hooks.items.quickcontactedit.ConversationMenuLocator
+import t.mma.ui.miuix.VoiceForwardMiuixDialog
+import t.mma.ui.miuix.showSuperPinPriority
 import t.mma.utils.HLog
+import t.mma.utils.KavaReflector
+import java.lang.ref.WeakReference
 import java.lang.reflect.Method
-import java.lang.reflect.Modifier
 import java.util.concurrent.atomic.AtomicLong
 
-internal class GlobalPriorityPinRuntime(
-    private val context: FeatureContext
-) {
+internal class GlobalPriorityPinRuntime(private val context: FeatureContext) {
     private companion object {
-        const val TAG = "[Hchat:GlobalPriorityPin]"
-        const val METHOD_CACHE_PREFS = "Hchat_global_priority_pin_method_cache"
-        const val CACHE_MAIN_QUERY = "main_conversation_query_v1"
-        const val CACHE_GROUP_QUERY = "fold_group_conversation_query_v1"
-        const val QUERY_ANCHOR =
-            "select unReadCount, status, isSend, conversationTime, rconversation.username, content"
-        const val GROUP_QUERY_ANCHOR = "select * from rconversation where"
-        const val GROUP_PARENT_ANCHOR = "parentRef = '"
-        const val CONVERSATION_TOP_FLAG = 1L shl 62
-        const val LOG_COOLDOWN_MS = 10_000L
+        const val MENU_ITEM_ID = 777021
+        const val TAG = "[Hchat:SuperPin]"
     }
 
-    private data class Row(
-        val talker: String,
-        val originalIndex: Int,
-        val values: Array<Any?>,
-        val priority: Int?
+    private data class Binding(
+        val item: WeakReference<MenuItem>,
+        val activity: WeakReference<Activity>,
+        val account: String,
+        val talker: String
     )
 
-    private val hooks = ArrayList<XC_MethodHook.Unhook>()
-    private val lastCursorErrorAt = AtomicLong(0L)
-    @Volatile private var hostAbi: GlobalPriorityPinHostAbi? = null
-    @Volatile private var installed = false
-    @Volatile private var unsupported = false
-    @Volatile private var destroyed = false
+    private val resources = FeatureResourceScope { log("资源释放异常", it) }
+    private val main = Handler(Looper.getMainLooper())
+    private val lastError = AtomicLong(-10_000L)
+    private val hooks = HashSet<Method>()
+    private var installed = false
+    private var notifier: GlobalPriorityPinHostAbi.Refresh? = null
+    private var binding: Binding? = null
+    private var dialog: VoiceForwardMiuixDialog.DialogHandle? = null
+    private var dialogOwner: WeakReference<Activity>? = null
+    @Volatile private var state = GlobalPriorityPinSettings.State()
+
+    private val reload = Runnable { syncSettings() }
+    private val preferenceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+        if (!resources.isClosed()) {
+            main.removeCallbacks(reload)
+            main.post(reload)
+        }
+    }
+    private val lifecycle = object : Application.ActivityLifecycleCallbacks {
+        override fun onActivityResumed(activity: Activity) {
+            if (!resources.isClosed() && GlobalPriorityPinSettings.currentAccountKey() != state.account) {
+                syncSettings()
+            }
+        }
+        override fun onActivityDestroyed(activity: Activity) {
+            if (binding?.activity?.get() === activity) binding = null
+            if (dialogOwner?.get() === activity) dismissDialog()
+        }
+        override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+        override fun onActivityStarted(activity: Activity) = Unit
+        override fun onActivityPaused(activity: Activity) = Unit
+        override fun onActivityStopped(activity: Activity) = Unit
+        override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+    }
 
     @Synchronized
     fun install(): Boolean {
-        if (destroyed || installed || unsupported) return true
-        val host = context.hostContext()
-        val packageInfo = runCatching {
-            host.packageManager.getPackageInfo(host.packageName, 0)
-        }.getOrElse {
-            HLog.e("$TAG 读取微信版本失败，保持关闭", it)
-            unsupported = true
-            return true
-        }
-        @Suppress("DEPRECATION")
-        val versionCode = if (Build.VERSION.SDK_INT >= 28) {
-            packageInfo.longVersionCode
-        } else {
-            packageInfo.versionCode.toLong()
-        }
-        val versionName = packageInfo.versionName.orEmpty()
-        val verifiedAbi = GlobalPriorityPinHostAbi.from(
-            versionName,
-            versionCode,
-            context.hostClassLoader()
-        )
-        if (verifiedAbi == null) {
-            HLog.w("$TAG 未核验微信 ABI，停止安装：$versionName/$versionCode")
-            unsupported = true
-            return true
-        }
-        hostAbi = verifiedAbi
-
-        val mainQuery = locateMainQuery() ?: return false
-        val groupQuery = locateGroupQuery() ?: return false
-        if (mainQuery == groupQuery) {
-            HLog.e("$TAG 首页与分组查询入口意外相同，保持关闭")
-            return false
-        }
-
-        return try {
-            hooks += HookRegistry.get().hook(mainQuery, reorderHook("首页会话"))
-            hooks += HookRegistry.get().hook(groupQuery, reorderHook("分组会话"))
+        if (installed || resources.isClosed()) return true
+        return runCatching {
+            val app = context.hostContext().applicationContext as? Application ?: return false
+            val create = ConversationMenuLocator.menuCreateMethod(context, ::log) ?: return false
+            val host = GlobalPriorityPinHostAbi.resolve(context, create) ?: run {
+                log("首页会话比较器或菜单签名不匹配", null)
+                return false
+            }
+            // A missing refresh endpoint must not prevent future native comparisons.
+            notifier = runCatching { GlobalPriorityPinHostAbi.refresh(context) }
+                .onFailure { log("定位会话刷新入口失败", it) }.getOrNull()
+            hook(host.compare, object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    val priorities = state.priorities
+                    if (priorities.isEmpty() || resources.isClosed()) return
+                    val other = param.args?.getOrNull(0) ?: return
+                    host.order(param.thisObject, other, priorities)?.let { param.result = it }
+                }
+            })
+            hook(create, object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    if (resources.isClosed() || param.hasThrowable()) return
+                    val menu = param.args?.getOrNull(0) as? ContextMenu ?: return
+                    val listener = param.thisObject ?: return
+                    val info = param.args?.getOrNull(2) as? AdapterView.AdapterContextMenuInfo
+                    runCatching { addMenu(host, menu, listener, info?.position ?: 0) }
+                        .onFailure { log("创建优先级菜单失败", it) }
+                }
+            })
+            val prefs = GlobalPriorityPinSettings.preferences(app)
+            prefs.registerOnSharedPreferenceChangeListener(preferenceListener)
+            resources.register { prefs.unregisterOnSharedPreferenceChangeListener(preferenceListener) }
+            app.registerActivityLifecycleCallbacks(lifecycle)
+            resources.register { app.unregisterActivityLifecycleCallbacks(lifecycle) }
             installed = true
-            HLog.i("$TAG 已挂接 ${verifiedAbi.versionName}/${verifiedAbi.versionCode} 首页和分组会话查询")
+            main.post(reload)
             true
-        } catch (error: Throwable) {
-            clearHooks()
-            HLog.e("$TAG 安装会话排序 Hook 失败：${verifiedAbi.versionName}/${verifiedAbi.versionCode}", error)
-            false
+        }.onFailure { log("安装首页对话优先级失败", it) }.getOrDefault(false)
+    }
+
+    /** Resolve the account on transitions, never inside compareTo's hot path. */
+    private fun syncSettings() {
+        if (resources.isClosed()) return
+        val previous = state
+        val next = GlobalPriorityPinSettings.read(context.hostContext())
+        if (previous == next || resources.isClosed()) return
+        state = next
+        if (previous.account != next.account || !next.enabled) {
+            binding = null
+            dismissDialog()
         }
+        if ((previous.enabled || next.enabled) && next.account.isNotBlank()) {
+            runCatching { notifier?.reload() }.onFailure { log("刷新首页会话失败", it) }
+        }
+    }
+
+    private fun addMenu(host: GlobalPriorityPinHostAbi, menu: ContextMenu, listener: Any, group: Int) {
+        if (GlobalPriorityPinSettings.currentAccountKey() != state.account) syncSettings()
+        val active = state
+        if (!active.enabled || menu.findItem(MENU_ITEM_ID) != null) return
+        val target = host.target(listener) ?: return
+        hook(target.click, selection)
+        val item = menu.add(group, MENU_ITEM_ID, 0, "设置优先级") ?: return
+        binding = Binding(WeakReference(item), WeakReference(target.activity), active.account, target.talker)
+        item.icon = target.activity.getDrawable(android.R.drawable.ic_menu_edit)
+    }
+
+    private val selection = object : XC_MethodHook() {
+        override fun beforeHookedMethod(param: MethodHookParam) {
+            if (resources.isClosed()) return
+            val item = param.args?.getOrNull(0) as? MenuItem ?: return
+            if (item.itemId != MENU_ITEM_ID) return
+            val target = binding?.takeIf { it.item.get() === item } ?: return
+            binding = null
+            param.result = null
+            main.post {
+                if (!resources.isClosed()) {
+                    runCatching { open(target) }.onFailure { log("打开优先级弹窗失败", it) }
+                }
+            }
+        }
+    }
+
+    private fun open(target: Binding) {
+        val activity = target.activity.get() ?: return
+        if (activity.isFinishing || activity.isDestroyed) return
+        syncSettings()
+        val active = state
+        if (!active.enabled || target.account != active.account) return
+        dismissDialog()
+        dialogOwner = WeakReference(activity)
+        dialog = showSuperPinPriority(
+            activity,
+            initial = active.priorities[target.talker] ?: 0,
+            onDismiss = { dialog = null; dialogOwner = null },
+            onConfirm = { value ->
+                if (!resources.isClosed() && !activity.isDestroyed && !activity.isFinishing) {
+                    if (!GlobalPriorityPinSettings.setPriority(activity, target.account, target.talker, value)) {
+                        Toast.makeText(activity, "保存失败，请检查当前账号和开关", Toast.LENGTH_SHORT).show()
+                    }
+                    syncSettings()
+                }
+            }
+        )
+    }
+
+    private fun dismissDialog() {
+        dialog?.close()
+        dialog = null
+        dialogOwner = null
+    }
+
+    @Synchronized
+    private fun hook(method: Method, callback: XC_MethodHook) {
+        if (method in hooks || resources.isClosed()) return
+        val handle = HookRegistry.get().hook(KavaReflector.accessible(method) ?: method, callback)
+        hooks.add(method)
+        resources.register { HookRegistry.get().unhook(handle) }
     }
 
     @Synchronized
     fun destroy() {
-        if (destroyed) return
-        destroyed = true
-        clearHooks()
-        installed = false
-        hostAbi = null
-    }
-
-    private fun reorderHook(label: String) = object : XC_MethodHook(XCallback.PRIORITY_HIGHEST) {
-        override fun afterHookedMethod(param: MethodHookParam) {
-            if (destroyed || !installed) return
-            val cursor = param.result as? Cursor ?: return
-            val orderedTalkers = GlobalPriorityPinSettings.load(context.hostContext())
-            if (orderedTalkers.isEmpty()) return
-            param.result = reorderCursor(cursor, orderedTalkers, label)
-        }
-    }
-
-    private fun reorderCursor(cursor: Cursor, orderedTalkers: List<String>, label: String): Cursor {
-        if (runCatching { cursor.isClosed }.getOrDefault(true)) return cursor
-        val originalPosition = runCatching { cursor.position }.getOrDefault(-1)
-        var replacement: MatrixCursor? = null
-        try {
-            val count = cursor.count
-            if (count == 0) return cursor
-            val columns = cursor.columnNames
-            val usernameIndex = cursor.getColumnIndex("username")
-            val flagIndex = cursor.getColumnIndex("flag")
-            if (usernameIndex < 0) {
-                throw IllegalStateException("会话游标缺少 username 列")
-            }
-            val priorityRanks = orderedTalkers.withIndex().associate { it.value to it.index }
-            val rows = ArrayList<Row>(count)
-            cursor.moveToPosition(-1)
-            var index = 0
-            while (cursor.moveToNext()) {
-                if (cursor.getType(usernameIndex) != Cursor.FIELD_TYPE_STRING) {
-                    throw IllegalStateException("会话游标 username 类型不匹配")
-                }
-                val talker = cursor.getString(usernameIndex)?.trim().orEmpty()
-                val values = Array(columns.size) { column -> cursorValue(cursor, column) }
-                if (flagIndex >= 0) {
-                    val flagType = cursor.getType(flagIndex)
-                    if (flagType != Cursor.FIELD_TYPE_INTEGER && flagType != Cursor.FIELD_TYPE_NULL) {
-                        throw IllegalStateException("会话游标 flag 类型不匹配")
-                    }
-                }
-                val priority = priorityRanks[talker]
-                if (priority != null && flagIndex >= 0) {
-                    val originalFlag = (values[flagIndex] as? Number)?.toLong() ?: 0L
-                    values[flagIndex] = originalFlag or CONVERSATION_TOP_FLAG
-                }
-                rows += Row(talker, index++, values, priority)
-            }
-            if (rows.none { it.priority != null }) {
-                cursor.moveToPosition(originalPosition)
-                return cursor
-            }
-
-            val sorted = rows.sortedWith(
-                compareBy<Row> { if (it.priority == null) 1 else 0 }
-                    .thenBy { it.priority ?: 0 }
-                    .thenBy { it.originalIndex }
-            )
-            val result = MatrixCursor(columns, sorted.size)
-            replacement = result
-            sorted.forEach { result.addRow(it.values) }
-            copyCursorMetadata(cursor, result)
-            runCatching { cursor.close() }
-            replacement = null
-            return result
-        } catch (error: Throwable) {
-            runCatching { replacement?.close() }
-            runCatching { cursor.moveToPosition(originalPosition) }
-            logCursorFailure(label, error)
-            return cursor
-        }
-    }
-
-    private fun copyCursorMetadata(source: Cursor, target: MatrixCursor) {
-        target.setExtras(Bundle(source.extras))
-        val resolver = context.hostContext().contentResolver
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val uris = source.notificationUris
-            if (!uris.isNullOrEmpty()) {
-                target.setNotificationUris(resolver, uris)
-                return
-            }
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            source.notificationUri?.let { target.setNotificationUri(resolver, it) }
-        }
-    }
-
-    private fun cursorValue(cursor: Cursor, column: Int): Any? = when (cursor.getType(column)) {
-        Cursor.FIELD_TYPE_NULL -> null
-        Cursor.FIELD_TYPE_INTEGER -> cursor.getLong(column)
-        Cursor.FIELD_TYPE_FLOAT -> cursor.getDouble(column)
-        Cursor.FIELD_TYPE_BLOB -> cursor.getBlob(column)
-        Cursor.FIELD_TYPE_STRING -> cursor.getString(column)
-        else -> throw IllegalStateException("未知的会话游标字段类型: ${cursor.getType(column)}")
-    }
-
-    private fun logCursorFailure(label: String, error: Throwable) {
-        val now = SystemClock.uptimeMillis()
-        while (true) {
-            val previous = lastCursorErrorAt.get()
-            if (now - previous < LOG_COOLDOWN_MS) return
-            if (lastCursorErrorAt.compareAndSet(previous, now)) break
-        }
-        HLog.e("$TAG $label 游标结构不匹配，保留微信原始顺序", error)
-    }
-
-    private fun locateMainQuery(): Method? = resolveQuery(
-        CACHE_MAIN_QUERY,
-        FindMethod().apply {
-            matcher(MethodMatcher().apply {
-                declaredClass("com.tencent.mm.storage.", StringMatchType.Contains, false)
-                usingStrings(listOf(QUERY_ANCHOR, "parentRef is null", "message_fold"))
-            })
-        },
-        ::isMainQuery
-    )
-
-    private fun locateGroupQuery(): Method? = resolveQuery(
-        CACHE_GROUP_QUERY,
-        FindMethod().apply {
-            matcher(MethodMatcher().apply {
-                declaredClass("com.tencent.mm.storage.", StringMatchType.Contains, false)
-                usingStrings(listOf(GROUP_QUERY_ANCHOR, GROUP_PARENT_ANCHOR))
-            })
-        },
-        ::isGroupQuery
-    )
-
-    private fun resolveQuery(
-        key: String,
-        query: FindMethod,
-        predicate: (Method) -> Boolean
-    ): Method? {
-        val host = context.hostContext()
-        val loader = context.hostClassLoader()
-        val prefs = DexMethodCache.prefs(host, METHOD_CACHE_PREFS)
-        val runtimeKey = DexMethodCache.runtimeKey(host, loader)
-        DexMethodCache.load(prefs, runtimeKey, loader, key)?.takeIf(predicate)?.let { return it }
-
-        val located = runCatching {
-            context.dexKitManager().withCurrentBridge { bridge ->
-                bridge.findMethod(query).asSequence()
-                    .mapNotNull { runCatching { it.getMethodInstance(loader) }.getOrNull() }
-                    .filter(predicate)
-                    .distinctBy(Method::toGenericString)
-                    .singleOrNull()
-            }
-        }.onFailure {
-            HLog.e("$TAG 定位微信会话查询失败 key=$key", it)
-        }.getOrNull()
-        if (located == null) {
-            DexMethodCache.clear(prefs, runtimeKey, key)
-        } else {
-            DexMethodCache.save(prefs, runtimeKey, key, located)
-        }
-        return located
-    }
-
-    private fun isMainQuery(method: Method): Boolean {
-        val types = method.parameterTypes
-        return isStorageMethod(method) && isCursorReplacementCompatible(method) &&
-            types.size == 5 && types[0] == Integer.TYPE &&
-            java.util.List::class.java.isAssignableFrom(types[1]) &&
-            types[2] == String::class.java && types[3] == java.lang.Boolean.TYPE &&
-            types[4] == String::class.java
-    }
-
-    private fun isGroupQuery(method: Method): Boolean {
-        val types = method.parameterTypes
-        return isStorageMethod(method) && isCursorReplacementCompatible(method) &&
-            types.size == 4 && types[0] == Integer.TYPE &&
-            java.util.List::class.java.isAssignableFrom(types[1]) &&
-            types[2] == String::class.java && types[3] == Integer.TYPE
-    }
-
-    private fun isCursorReplacementCompatible(method: Method): Boolean =
-        Cursor::class.java.isAssignableFrom(method.returnType) &&
-            method.returnType.isAssignableFrom(MatrixCursor::class.java)
-
-    private fun isStorageMethod(method: Method): Boolean =
-        method.declaringClass.name.startsWith("com.tencent.mm.storage.") &&
-            !Modifier.isStatic(method.modifiers) && !Modifier.isAbstract(method.modifiers)
-
-    private fun clearHooks() {
-        hooks.toList().forEach { handle -> runCatching { HookRegistry.get().unhook(handle) } }
+        if (resources.isClosed()) return
+        resources.close()
+        main.removeCallbacksAndMessages(null)
         hooks.clear()
+        state = GlobalPriorityPinSettings.State()
+        notifier = null
+        binding = null
+        if (Looper.myLooper() == Looper.getMainLooper()) dismissDialog() else main.post { dismissDialog() }
+    }
+
+    private fun log(message: String, error: Throwable?) {
+        val last = lastError.get()
+        val now = SystemClock.elapsedRealtime()
+        if (now - last < 10_000L || !lastError.compareAndSet(last, now)) return
+        if (error == null) HLog.e("$TAG $message") else HLog.e("$TAG $message", error)
     }
 }

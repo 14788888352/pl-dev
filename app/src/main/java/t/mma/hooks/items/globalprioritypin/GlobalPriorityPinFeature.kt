@@ -11,9 +11,9 @@ class GlobalPriorityPinFeature : BaseFeature() {
 
     override fun featureId(): String = GlobalPriorityPinSettings.ID
 
-    override fun name(): String = "全局会话优先级置顶"
+    override fun name(): String = "超级对话置顶"
 
-    // The per-account priority list controls behavior; an empty list is a no-op.
+    // Keep the entry available for live switching, including the first (empty) account.
     override fun isEnabled(context: FeatureContext): Boolean = true
 
     override fun onFeatureInit(context: FeatureContext) {

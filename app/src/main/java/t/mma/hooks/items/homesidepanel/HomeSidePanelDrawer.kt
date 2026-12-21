@@ -574,6 +574,12 @@ internal class HomeSidePanelDrawer(
     private fun rebuild() { renderPage() }
     private fun onEdgeTouch(event: MotionEvent): Boolean {
         if (!enabled || !edgeEnabled) return false
+        // The edge strip sits above the pager. Release DOWN, not MOVE, so the
+        // conversation group receives an intact gesture and can cancel it normally.
+        if (!opened && event.actionMasked == MotionEvent.ACTION_DOWN) {
+            val decor = activity.window.decorView as? ViewGroup
+            if (decor != null && t.mma.hooks.items.groupbar.ConversationGrouping.shouldDeferHomeSidePanel(decor, event)) return false
+        }
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> { if (!opened) prepareMainPage(); downX = event.rawX; lastX = downX; dragging = false; return true }
             MotionEvent.ACTION_MOVE -> {

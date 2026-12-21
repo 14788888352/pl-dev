@@ -1287,6 +1287,9 @@ internal fun practicalFeatureGroups(
             title = "美化",
             providers = practicalProviders.filterByIds(
                 MonetEngineFeature.ID,
+                t.mma.hooks.items.globalbackground.GlobalBackgroundFeature.ID,
+                t.mma.hooks.items.globalbackground.DisableChatBackgroundDimmingFeature.ID,
+                t.mma.hooks.items.floatingfooter.FloatingFooterFeature.ID,
                 t.mma.hooks.items.backgroundbeauty.MeEntryVisibilityFeature.ID,
                 MessageBubbleFeature.ID,
                 t.mma.hooks.items.encryptedbadge.EncryptedMessageBadgeFeature.ID,
@@ -2003,11 +2006,14 @@ internal fun matchedFeatureSubTerms(query: String, provider: FeatureSettingsProv
 internal fun featureSubSearchTerms(featureId: String): List<String> {
     return when (featureId) {
         "me_entry_visibility" -> listOf("主页电脑登录", "隐藏电脑登录状态", "输入框语音图标", "隐藏输入框语音图标", "Windows", "收藏", "朋友圈", "作品", "小店与卡包", "表情")
-        "conversation_group_bar" -> listOf("分组横栏", "顶部聊天分组", "标准分组", "悬浮分组", "管理分组")
-        ConversationListBeautySettings.ID -> listOf("会话列表美化", "对话列表美化", "聊天列表美化", "岛式布局", "未读突出", "未读高亮", "会话分隔线", "分隔线")
+        "conversation_group_bar" -> listOf("对话分组", "分组横栏", "顶部聊天分组", "全宽度标签栏", "浮动岛", "固定分组标签", "接管横向滑动", "记忆滑动状态", "未读消息", "公众号未读", "管理分组")
+        ConversationListBeautySettings.ID -> listOf("美化对话列表", "会话列表美化", "对话列表美化", "聊天列表美化", "美化布局", "圆角岛", "突出未读会话", "未读高亮", "隐藏分隔线")
         GroupAutoMuteFeature.ID -> listOf("加入群聊自动免打扰", "群聊自动免打扰", "入群免打扰", "群聊勿扰", "新群免打扰", "自动设置免打扰", "自动勿扰")
         DpiOverrideFeature.ID -> listOf("微信 DPI 修改", "DPI", "显示密度", "屏幕密度", "densityDpi", "缩放", "字体大小")
-        GlobalPriorityPinSettings.ID -> listOf("全局会话置顶", "超级对话置顶", "全局优先级", "超级置顶", "优先级置顶", "会话优先级", "置顶排序", "跨分组置顶", "会话顺序")
+        GlobalPriorityPinSettings.ID -> listOf("超级对话置顶", "全局会话优先级置顶", "全局会话置顶", "全局优先级", "超级置顶", "优先级置顶", "会话优先级", "置顶排序", "会话顺序")
+        t.mma.hooks.items.globalbackground.GlobalBackgroundFeature.ID -> listOf("应用全局背景", "微信背景", "背景图片", "选择图片", "透明度", "状态栏背景透明")
+        t.mma.hooks.items.globalbackground.DisableChatBackgroundDimmingFeature.ID -> listOf("禁用聊天背景压暗", "暗色模式", "夜间模式", "聊天背景图片", "背景变暗")
+        t.mma.hooks.items.floatingfooter.FloatingFooterFeature.ID -> listOf("悬浮输入框", "悬浮输入栏", "菜单显示在输入框上方", "圆角半径", "侧边距", "底部间距", "阴影强度")
         MonetEngineFeature.ID -> listOf(
             "莫奈引擎", "动态取色", "壁纸取色", "主题颜色", "调色板", "种子颜色", "微信绿", "Monet",
             "资源绑定", "重新分析微信资源", "气泡样式", "现代圆角气泡", "经典微信气泡", "Pro 圆角气泡",
@@ -2151,10 +2157,10 @@ internal fun featureSubSearchTerms(featureId: String): List<String> {
         ChatTimeStyleFeature.ID -> listOf("会话时间样式", "聊天时间", "微信时间", "自定义时间", "隐藏时间", "时间格式")
         HideChatAvatarFeature.ID -> listOf("隐藏头像", "隐藏自己头像", "隐藏对方头像", "聊天头像", "群聊头像", "私聊头像")
         CustomBottomBarFeature.ID -> listOf(
-            "自定义底栏", "底部导航", "微信首页", "修改图标", "修改标题", "隐藏标题", "隐藏底栏"
+            "美化底部导航栏", "自定义底栏", "底部导航", "微信首页", "微信原生图标", "图标和文本", "页面管理", "页面顺序", "显示角标", "自动隐藏", "缩放", "切换动画"
         )
         FloatingBottomBarSettings.FEATURE_ID -> listOf(
-            "悬浮底栏", "底部导航", "微信首页", "液态玻璃", "模糊半径", "透明度", "不透明度", "隐藏标签", "显示角标", "振动反馈", "振动强度"
+            "悬浮底栏", "美化底部导航栏", "底部导航", "微信首页", "悬浮样式", "自动隐藏", "隐藏标签", "显示角标", "页面管理"
         )
         RoundAvatarFeature.ID -> listOf("圆角头像", "圆形头像", "头像圆角", "头像弧度", "朋友圈头像", "公众号头像", "通知头像")
         SettingsFeature.ID -> listOf(

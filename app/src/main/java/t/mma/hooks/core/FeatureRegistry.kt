@@ -121,6 +121,8 @@ object FeatureRegistry {
             // Visual hooks must precede optional toolbar/sidebar installation.
             // Keep the public API first so the chat-page subscription is available.
             .register(BackgroundBeautyFeature())
+            .register(t.mma.hooks.items.globalbackground.GlobalBackgroundFeature())
+            .register(t.mma.hooks.items.globalbackground.DisableChatBackgroundDimmingFeature())
             .register(t.mma.hooks.items.backgroundbeauty.MeEntryVisibilityFeature())
             .register(ChatToolbarFeature())
             .register(SendCardVoiceFeature())
@@ -137,6 +139,7 @@ object FeatureRegistry {
             .register(t.mma.hooks.items.emojiat.EmojiAtFeature())
             .register(FloatingShortcutFeature())
             .register(FloatingChatHeaderFeature())
+            .register(t.mma.hooks.items.floatingfooter.FloatingFooterFeature())
             .register(t.mma.hooks.items.floatingchat.GroupMemberStatisticsFeature())
             .register(CustomBottomBarFeature())
             .register(DynamicBadgeFeature())

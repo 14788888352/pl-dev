@@ -1,215 +1,154 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// WeKit 1970 WeConversationListViewApi / ConversationGrouping, adapted for Hchat's two verified ABIs.
 package t.mma.hooks.items.groupbar
 
+import android.content.Context
+import android.graphics.Rect
+import android.os.Build
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.widget.BaseAdapter
+import android.widget.HeaderViewListAdapter
 import android.widget.ListView
-import java.lang.reflect.Method
-import java.util.List
+import java.util.concurrent.atomic.AtomicInteger
+import t.mma.utils.KavaReflector
 
-/**
- * Static APK profiles for the conversation home surface.
- *
- * 8.0.78 keeps the verified jo5.e native query source.  8.0.80 moved the
- * default path to a RecyclerView and a storage.l4 row model.  Its homepage
- * source instance and RecyclerView offset/selection path have a dedicated
- * profile and runtime coordinator.
- */
-internal enum class GroupBarHostProfile(
-    val versionName: String,
-    val versionCode: Long,
-    val nativeSourceOwner: String?,
-    val rowOwner: String,
-    val nativeLoadDescriptor: String?,
-    val nativeMembershipDescriptor: String?,
-    val probeOnly: Boolean,
-) {
-    WX_8078(
-        versionName = "8.0.78",
-        versionCode = 3180L,
-        nativeSourceOwner = "jo5.e",
-        rowOwner = "jo5.z",
-        nativeLoadDescriptor = "Ljo5/e;->g(Ljo5/m0;):Ljo5/n0;",
-        nativeMembershipDescriptor = "Ljo5/e;->l(Ljo5/z;):Z",
-        probeOnly = false,
-    ),
-    WX_8080(
-        versionName = "8.0.80",
-        versionCode = 3220L,
-        nativeSourceOwner = "cp5.e",
-        rowOwner = "cp5.a0",
-        nativeLoadDescriptor = "Lcp5/e;->g(Lcp5/n0;):Lcp5/o0;",
-        nativeMembershipDescriptor = "Lcp5/e;->l(Lcp5/a0;):Z",
-        probeOnly = false,
-    );
-
-    companion object {
-        fun from(versionName: String, versionCode: Long): GroupBarHostProfile? =
-            entries.firstOrNull { it.versionName == versionName && it.versionCode == versionCode }
-
-        /** Validate the exact 8.0.80 homepage source, row, and RecyclerView offset ABI. */
-        fun probe8080(loader: ClassLoader): String {
-            fun type(name: String): Class<*> = Class.forName(name, false, loader)
-            fun method(owner: Class<*>, name: String, vararg args: Class<*>): Method =
-                owner.getDeclaredMethod(name, *args).apply { isAccessible = true }
-            fun constructor(owner: Class<*>, vararg args: Class<*>) =
-                owner.getDeclaredConstructor(*args).apply { isAccessible = true }
-            fun field(owner: Class<*>, name: String, expected: Class<*>): java.lang.reflect.Field =
-                owner.getDeclaredField(name).apply {
-                    isAccessible = true
-                    check(this.type == expected) { "${owner.name}.$name type=${this.type.name}" }
-                }
-            fun inheritedField(owner: Class<*>, name: String): java.lang.reflect.Field {
-                var current: Class<*>? = owner
-                while (current != null && current != Any::class.java) {
-                    val currentOwner = current ?: break
-                    val found = try {
-                        currentOwner.getDeclaredField(name)
-                    } catch (_: NoSuchFieldException) {
-                        null
-                    }
-                    found?.let {
-                        it.isAccessible = true
-                        return it
-                    }
-                    current = currentOwner.superclass
-                }
-                error("${owner.name}.$name field missing from superclass chain")
-            }
-
-            val list = type("com.tencent.mm.ui.conversation.ConversationListView")
-            check(list.superclass == ListView::class.java) {
-                "ConversationListView superclass=${list.superclass?.name}"
-            }
-
-            val recycler = type("com.tencent.mm.ui.conversation.recycler.ConversationRecyclerView")
-            check(recycler.superclass?.name == "com.tencent.mm.view.recyclerview.WxRecyclerView") {
-                "ConversationRecyclerView superclass=${recycler.superclass?.name}"
-            }
-            check(recycler.getMethod("getAdapter").returnType.name == "androidx.recyclerview.widget.f2") {
-                "ConversationRecyclerView.getAdapter=${recycler.getMethod("getAdapter").toGenericString()}"
-            }
-            check(recycler.getDeclaredField("Y2").type == List::class.java) {
-                "ConversationRecyclerView.Y2 type=${recycler.getDeclaredField("Y2").type.name}"
-            }
-
-            val main = type("com.tencent.mm.ui.conversation.MainUI")
-            check(method(main, "onCreate", android.os.Bundle::class.java).returnType == Void.TYPE) {
-                "MainUI.onCreate descriptor changed"
-            }
-            check(main.getDeclaredField("w").type.name == "com.tencent.mm.ui.conversation.r") {
-                "MainUI.w type=${main.getDeclaredField("w").type.name}"
-            }
-            check(main.getDeclaredField("x").type.name == "com.tencent.mm.ui.conversation.b6") {
-                "MainUI.x type=${main.getDeclaredField("x").type.name}"
-            }
-
-            val queryOwner = type("cp5.e")
-            val query = method(queryOwner, "g", type("cp5.n0"))
-            check(query.returnType.name == "cp5.o0") {
-                "cp5.e.g descriptor changed: ${query.toGenericString()}"
-            }
-            val rowOwner = type("cp5.a0")
-            check(method(queryOwner, "l", rowOwner).returnType == Boolean::class.javaPrimitiveType) {
-                "cp5.e.l descriptor changed"
-            }
-            check(field(rowOwner, "d", type("com.tencent.mm.storage.l4")).type.name == "com.tencent.mm.storage.l4")
-
-            val source = type("ip5.l")
-            check(source.superclass == queryOwner) {
-                "ip5.l superclass=${source.superclass?.name}"
-            }
-            constructor(source, android.content.Context::class.java)
-            val adapter = type("ip5.v")
-            val adapterSource = field(adapter, "M", source)
-            check(adapterSource.type == source)
-            constructor(
-                adapter,
-                type("androidx.fragment.app.FragmentActivity"),
-                type("com.tencent.mm.ui.conversation.b6"),
-                type("cp5.l0"),
-                source,
-                type("ip5.m"),
-            )
-
-            val l4 = type("com.tencent.mm.storage.l4")
-            check(l4.superclass?.name == "yp.a" && l4.superclass?.superclass?.name == "lm.j2") {
-                "storage.l4 parent chain=${l4.superclass?.name}->${l4.superclass?.superclass?.name}"
-            }
-            val conversation = l4.superclass?.superclass
-                ?: error("storage.l4 conversation superclass missing")
-            check(conversation.getDeclaredField("field_parentRef").type == String::class.java)
-            check(conversation.getDeclaredField("field_unReadCount").type == Integer.TYPE)
-            check(method(conversation, "h1").returnType == String::class.java)
-            check(method(l4, "A0").returnType == String::class.java)
-
-            val recyclerView = type("com.tencent.mm.ui.conversation.recycler.ConversationRecyclerView")
-            val taskBarController = type("com.tencent.mm.plugin.taskbar.ui.r")
-            val taskBarControllerBase = type("com.tencent.mm.plugin.taskbar.ui.b0")
-            val taskBarContract = type("com.tencent.mm.plugin.taskbar.ui.s")
-            val taskBarContainer = type("com.tencent.mm.plugin.taskbar.ui.TaskBarContainer")
-            check(taskBarControllerBase.isAssignableFrom(taskBarController)) {
-                "TaskBar controller ${taskBarController.name} does not inherit ${taskBarControllerBase.name}"
-            }
-            val controllerOffset = inheritedField(taskBarController, "n")
-            check(controllerOffset.declaringClass == taskBarControllerBase && controllerOffset.type == Integer.TYPE) {
-                "TaskBar controller n field=${controllerOffset.declaringClass.name}.${controllerOffset.name}:${controllerOffset.type.name}"
-            }
-            check(taskBarContract.isInterface && taskBarContainer.interfaces.contains(taskBarContract)) {
-                "TaskBarContainer does not implement ${taskBarContract.name}"
-            }
-            check(recyclerView.superclass?.name == "com.tencent.mm.view.recyclerview.WxRecyclerView") {
-                "ConversationRecyclerView superclass=${recyclerView.superclass?.name}"
-            }
-            check(recyclerView.getMethod("getAdapter").returnType.name == "androidx.recyclerview.widget.f2") {
-                "ConversationRecyclerView.getAdapter=${recyclerView.getMethod("getAdapter").toGenericString()}"
-            }
-            val recyclerAdapter = type("androidx.recyclerview.widget.f2")
-            check(method(recyclerAdapter, "notifyDataSetChanged").returnType == Void.TYPE)
-            method(recyclerAdapter, "notifyItemRangeChanged", Integer.TYPE, Integer.TYPE)
-            method(recyclerAdapter, "notifyItemRangeInserted", Integer.TYPE, Integer.TYPE)
-            method(recyclerAdapter, "notifyItemRangeRemoved", Integer.TYPE, Integer.TYPE)
-            method(recyclerAdapter, "notifyItemMoved", Integer.TYPE, Integer.TYPE)
-            check(recyclerView.getMethod("getChildAdapterPosition", android.view.View::class.java).returnType == Integer.TYPE)
-            check(field(recyclerView, "Y2", List::class.java).type == List::class.java)
-            field(recyclerView, "w2", Integer.TYPE)
-            field(recyclerView, "a3", taskBarController)
-            field(recyclerView, "Z2", taskBarContract)
-            field(recyclerView, "d3", Boolean::class.javaPrimitiveType!!)
-            field(recyclerView, "e3", Boolean::class.javaPrimitiveType!!)
-            field(recyclerView, "c3", Boolean::class.javaPrimitiveType!!)
-            field(recyclerView, "H2", Integer.TYPE)
-            field(recyclerView, "h3", Boolean::class.javaPrimitiveType!!)
-            check(method(recyclerView, "x1").returnType == Void.TYPE)
-            check(method(recyclerView, "m").returnType == Void.TYPE)
-            check(method(recyclerView, "p", Integer.TYPE, Integer.TYPE).returnType == Void.TYPE)
-            check(method(recyclerView, "setSelectionWithOffset", Integer.TYPE).returnType == Void.TYPE)
-            check(method(recyclerView, "u1").returnType == Void.TYPE)
-            check(method(recyclerView, "j1", Integer.TYPE, Integer.TYPE, Boolean::class.javaPrimitiveType!!).returnType == Float::class.javaPrimitiveType)
-            check(method(taskBarContainer, "s", Integer.TYPE).returnType == Void.TYPE)
-            field(taskBarControllerBase, "n", Integer.TYPE)
-            val statusBar = type("com.tencent.mm.ui.ol")
-            check(method(statusBar, "a", android.content.Context::class.java).returnType == Integer.TYPE)
-            check(method(statusBar, "h", android.content.Context::class.java).returnType == Integer.TYPE)
-
-            return listOf(
-                "Lcom/tencent/mm/ui/conversation/MainUI;->onCreate(Landroid/os/Bundle;):V",
-                "Lcom/tencent/mm/ui/conversation/MainUI;->w:Lcom/tencent/mm/ui/conversation/r;",
-                "Lcom/tencent/mm/ui/conversation/MainUI;->x:Lcom/tencent/mm/ui/conversation/b6;",
-                "Lcom/tencent/mm/ui/conversation/recycler/ConversationRecyclerView;->getAdapter():Landroidx/recyclerview/widget/f2;",
-                "Lcom/tencent/mm/ui/conversation/recycler/ConversationRecyclerView;->Y2:Ljava/util/List;",
-                "Lip5/l; extends Lcp5/e;",
-                "Lip5/v;->M:Lip5/l;",
-                "Lcp5/e;->g(Lcp5/n0;):Lcp5/o0;",
-                "Lcp5/e;->l(Lcp5/a0;):Z",
-                "Lcp5/a0;->d:Lcom/tencent/mm/storage/l4;",
-                "Lcom/tencent/mm/storage/l4;->A0():Ljava/lang/String;",
-                "Llm/j2;->h1():Ljava/lang/String;",
-                "Llm/j2;->field_parentRef:Ljava/lang/String;",
-                "Llm/j2;->field_unReadCount:I",
-                "Lcom/tencent/mm/ui/conversation/recycler/ConversationRecyclerView;->x1():V",
-                "Landroidx/recyclerview/widget/f2; RecyclerView adapter update methods and getChildAdapterPosition(View) verified",
-                "ConversationRecyclerView.w2/a3/Z2(interface s)/c3/e3/H2/h3 fields verified; a3 controller inherits b0.n:int; TaskBarContainer implements s",
-                "TaskBarContainer.s(I)V receives native status-bar height",
-                "ConversationRecyclerView.m()/p(II) control e3 header-open state",
-            ).joinToString(", ")
+/** Resolve one complete, typed profile before registering anything. Never mix a page from
+ * one profile with an actor or a pending-list callback from the other. */
+internal class GroupBarHostProfile(context: Context, private val loader: ClassLoader) {
+    private val modern: Boolean
+    init {
+        val info = context.packageManager.getPackageInfo(context.packageName, 0)
+        @Suppress("DEPRECATION")
+        val code = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
+        modern = when (info.versionName to code) {
+            "8.0.78" to 3180L -> false
+            "8.0.80" to 3220L -> true
+            else -> error("对话分组尚未核验 ${info.versionName}/$code")
         }
+    }
+
+    private fun type(name: String) = requireNotNull(KavaReflector.loadClass(name, loader)) { name }
+    private fun method(owner: Class<*>, name: String, vararg args: Class<*>) =
+        requireNotNull(KavaReflector.findMethodRecursive(owner, name, *args)) { "${owner.name}.$name" }
+    private fun typed(owner: Class<*>, name: String, type: Class<*>) =
+        requireNotNull(KavaReflector.findFieldRecursive(owner, name)?.takeIf { it.type == type }) { "${owner.name}.$name" }
+    private fun fieldOfType(owner: Class<*>, type: Class<*>) =
+        KavaReflector.declaredFields(owner).single { it.type == type && !KavaReflector.isStatic(it) }
+
+    val launcher = type("com.tencent.mm.ui.LauncherUI")
+    val mainUi = type("com.tencent.mm.ui.conversation.MainUI")
+    val listView = type("com.tencent.mm.ui.conversation.ConversationListView")
+    val recycler = type("com.tencent.mm.ui.conversation.recycler.ConversationRecyclerView")
+    val pager = type("com.tencent.mm.ui.base.CustomViewPager")
+    val dispatch = method(pager, "dispatchTouchEvent", MotionEvent::class.java)
+    val intercept = method(pager, "onInterceptTouchEvent", MotionEvent::class.java)
+    val pageScrolled = method(type("com.tencent.mm.ui.mogic.WxViewPager"), "onPageScrolled",
+        Integer.TYPE, java.lang.Float.TYPE, Integer.TYPE)
+    val resume = method(mainUi, "onResume")
+    val destroy = method(mainUi, "onDestroy")
+    val launcherResume = method(launcher, "onResume")
+    private val mainHost = requireNotNull(KavaReflector.findDeclaredField(mainUi, "o"))
+    private val hostInterface = mainHost.type
+    private val sourceView = KavaReflector.declaredMethods(hostInterface).single {
+        it.parameterTypes.isEmpty() && it.returnType == View::class.java
+    }
+    private val add = method(hostInterface, "addHeaderView", View::class.java)
+    private val remove = method(hostInterface, "removeHeaderView", View::class.java)
+    // These delegates only store the RecyclerView in field a. A late install can therefore
+    // use the exact same add/remove implementation before the next MainUI.onResume.
+    private val recyclerDelegate = type(if (modern) "ip5.n0" else "po5.m0")
+    private val wrap = requireNotNull(KavaReflector.findConstructor(recyclerDelegate, recycler))
+    private val listAction = typed(listView, "C", View::class.java)
+    private val recyclerAction = typed(recycler, if (modern) "I2" else "H2", View::class.java)
+    private val headerCount = method(recycler, "getHeaderViewsCount")
+    private val firstPosition = method(recycler, "getFirstVisiblePosition")
+    private val getAdapter = method(recycler, "getAdapter")
+    private val empty = method(listView, "h")
+    private val calculate = method(recycler, "k1")
+    private val apply = method(recycler, if (modern) "a" else "i1", java.lang.Float.TYPE, java.lang.Boolean.TYPE)
+    private val onScrolledOwner = type(if (modern) "ip5.z" else "po5.y")
+    private val scrollListener = fieldOfType(recycler, onScrolledOwner)
+    private val scrolled = method(onScrolledOwner, "onScrolled", type("androidx.recyclerview.widget.RecyclerView"), Integer.TYPE, Integer.TYPE)
+    private val taskbars = listOf(listView, recycler).associateWith { owner ->
+        KavaReflector.declaredFields(owner).filter { it.type.name.startsWith("com.tencent.mm.plugin.taskbar.ui.") }
+    }
+
+    val listAdapter = type(if (modern) "cp5.a1" else "jo5.y0")
+    private val storage = type(if (modern) "com.tencent.mm.storage.l4" else "com.tencent.mm.storage.k4")
+    val getCount = method(listAdapter, "getCount")
+    val getItem = KavaReflector.declaredMethods(listAdapter).single {
+        it.name == "getItem" && it.returnType == storage && it.parameterTypes.contentEquals(arrayOf(Integer.TYPE))
+    }
+    val getView = method(listAdapter, "getView", Integer.TYPE, View::class.java, ViewGroup::class.java)
+    val recyclerAdapter = type(if (modern) "ip5.v" else "po5.u")
+    val recyclerSource = type(if (modern) "ip5.l" else "po5.l")
+    val recyclerRow = type(if (modern) "cp5.a0" else "jo5.z")
+    val rowConversation = typed(recyclerRow, "d", storage)
+    val dataSource = typed(recyclerAdapter, "M", recyclerSource)
+    val queryPage = method(recyclerSource, "g", type(if (modern) "cp5.n0" else "jo5.m0"))
+    val pageItems = typed(queryPage.returnType, "b", ArrayList::class.java)
+    private val mvvm = type("com.tencent.mm.plugin.mvvmlist.ConcurrentMvvmList")
+    val mvvmList = fieldOfType(requireNotNull(recyclerAdapter.superclass), mvvm)
+    val actorItems = typed(mvvm, "i", ArrayList::class.java)
+    val loading = typed(mvvm, "o", java.lang.Boolean.TYPE)
+    val loadCounter = typed(mvvm, "x", AtomicInteger::class.java)
+    val emitToUi = method(mvvm, "c", type(if (modern) "yt3.k0" else "zs3.l0"), java.lang.Boolean.TYPE)
+    val refreshAll = method(mvvm, "f", mvvm, type(if (modern) "yt3.q1" else "zs3.r1"), Integer.TYPE, Any::class.java)
+    private val pending = type(if (modern) "yt3.r1" else "zs3.s1")
+    val pendingItems = typed(pending, "a", List::class.java)
+    val applied = KavaReflector.declaredMethods(recyclerAdapter).single {
+        it.returnType == Void.TYPE && it.parameterTypes.contentEquals(arrayOf(pending))
+    }
+    init {
+        check(hostInterface.isAssignableFrom(recyclerDelegate))
+        check(queryPage.returnType.name == if (modern) "cp5.o0" else "jo5.n0")
+        check(KavaReflector.isStatic(refreshAll) && calculate.returnType == java.lang.Float.TYPE)
+        // 8.0.80 returns whether the spacer changed. 8.0.78 returns void.
+        check(apply.returnType == if (modern) java.lang.Boolean.TYPE else Void.TYPE)
+        check(KavaReflector.findFieldRecursive(storage, "field_username") != null)
+        check(KavaReflector.findFieldRecursive(storage, "field_unReadCount") != null)
+        check(KavaReflector.findFieldRecursive(storage, "field_unReadMuteCount") != null)
+    }
+
+    fun view(main: Any): ViewGroup? = mainHost.get(main)?.let { sourceView.invoke(it) as? ViewGroup }
+    fun addHeaderView(source: View, header: View) {
+        if (source is ListView) source.addHeaderView(header, null, false) else add.invoke(wrap.newInstance(source), header)
+    }
+    fun removeHeaderView(source: View, header: View) {
+        if (source is ListView) source.removeHeaderView(header) else remove.invoke(wrap.newInstance(source), header)
+    }
+    fun actionBarView(source: View): View? = (if (source is ListView) listAction else recyclerAction).get(source) as? View
+    fun headerCount(source: View) = if (source is ListView) source.headerViewsCount else headerCount.invoke(source) as Int
+    fun firstVisiblePosition(source: View) = if (source is ListView) source.firstVisiblePosition else firstPosition.invoke(source) as Int
+    fun adapter(source: View): Any? = if (source is ListView) {
+        val installed = source.adapter
+        ((installed as? HeaderViewListAdapter)?.wrappedAdapter ?: installed)?.takeIf { listAdapter.isInstance(it) }
+    } else getAdapter.invoke(source)?.takeIf { recyclerAdapter.isInstance(it) }
+
+    fun refreshContainer(source: View, resetListViewPosition: Boolean) {
+        val adapter = adapter(source) as? BaseAdapter ?: return
+        adapter.notifyDataSetChanged()
+        if (resetListViewPosition && source is ListView) {
+            empty.invoke(source)
+            source.setSelection(0)
+        }
+    }
+    fun updateRecyclerEmptyFooter(source: View) {
+        apply.invoke(source, calculate.invoke(source) as Float, true)
+    }
+    fun dispatchRecyclerScrolled(source: View) {
+        if (source !is ListView) scrollListener.get(source)?.let { scrolled.invoke(it, source, 0, 0) }
+    }
+    fun isRecentPageVisible(source: View): Boolean {
+        val header = taskbars[if (source is ListView) listView else recycler]?.firstNotNullOfOrNull { field ->
+            (field.get(source) as? View)?.takeIf { it.javaClass.name == "com.tencent.mm.plugin.taskbar.ui.TaskBarContainer" }
+        } ?: return false
+        val visible = Rect()
+        if (!header.isShown || !header.getGlobalVisibleRect(visible)) return false
+        val bar = actionBarView(source) ?: return true
+        val bounds = Rect()
+        return !bar.isShown || !bar.getGlobalVisibleRect(bounds) || visible.bottom > bounds.bottom
     }
 }

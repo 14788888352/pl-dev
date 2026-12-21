@@ -1,95 +1,164 @@
+/* Adapted from Ujhhgtg/WeKit SuperConversationPinning.kt, e09e52aabbfbf8370c1b149371821c76258c6c5d (GPL-3.0). */
 package t.mma.hooks.items.globalprioritypin
 
-import android.os.Bundle
-import android.widget.ListView
-import java.util.List
+import android.app.Activity
+import android.view.MenuItem
+import org.luckypray.dexkit.query.FindMethod
+import org.luckypray.dexkit.query.matchers.ClassMatcher
+import org.luckypray.dexkit.query.matchers.FieldMatcher
+import org.luckypray.dexkit.query.matchers.MethodMatcher
+import t.mma.dexkit.DexMethodCache
+import t.mma.hooks.api.core.WeChatApis
+import t.mma.hooks.core.DexInstallScheduler
+import t.mma.hooks.core.FeatureContext
+import t.mma.utils.KavaReflector
+import java.lang.reflect.Field
+import java.lang.reflect.Method
+import java.lang.reflect.Modifier
 
-/** Only host layouts whose conversation-list ABI has been checked are accepted. */
-internal enum class GlobalPriorityPinHostAbi(
-    val versionName: String,
-    val versionCode: Long
+/** Both the menu listener and the MVVM item must hold the same concrete conversation class. */
+internal class GlobalPriorityPinHostAbi private constructor(
+    val compare: Method,
+    private val conversation: Field,
+    private val username: Field,
+    private val flag: Field,
+    private val menuActivity: Field,
+    private val menuName: Field,
+    private val menuConversation: Field,
+    private val menuCallback: Field
 ) {
-    WX_8078("8.0.78", 3180L),
-    WX_8080("8.0.80", 3220L);
+    fun order(current: Any?, other: Any?, priorities: Map<String, Int>): Int? {
+        if (priorities.isEmpty() || !compare.declaringClass.isInstance(other)) return null
+        val left = KavaReflector.readField(conversation, current) ?: return null
+        val right = KavaReflector.readField(conversation, other) ?: return null
+        return SuperPinOrdering.compare(
+            priorities,
+            KavaReflector.readField(username, left) as? String,
+            KavaReflector.readField(flag, left) as? Long ?: return null,
+            KavaReflector.readField(username, right) as? String,
+            KavaReflector.readField(flag, right) as? Long ?: return null
+        )
+    }
 
-    companion object {
-        private const val TAG = "[Hchat:GlobalPriorityPin]"
+    data class MenuTarget(val activity: Activity, val talker: String, val click: Method)
 
-        fun from(versionName: String, versionCode: Long, loader: ClassLoader): GlobalPriorityPinHostAbi? {
-            val profile = entries.firstOrNull {
-                it.versionName == versionName && it.versionCode == versionCode
-            } ?: return null
-            return runCatching {
-                profile.verify(loader)
-                profile
-            }.onFailure {
-                t.mma.utils.HLog.e("$TAG 微信 ABI 校验失败 ${profile.versionName}/${profile.versionCode}", it)
-            }.getOrNull()
+    fun target(listener: Any): MenuTarget? {
+        val activity = KavaReflector.readField(menuActivity, listener) as? Activity ?: return null
+        if (activity.isFinishing || activity.isDestroyed) return null
+        val name = (KavaReflector.readField(menuName, listener) as? String)?.trim() ?: return null
+        if (!GlobalPriorityPinSettings.validTalker(name)) return null
+        val row = KavaReflector.readField(menuConversation, listener) ?: return null
+        if (KavaReflector.readField(username, row) != name) return null
+        val callback = KavaReflector.readField(menuCallback, listener) ?: return null
+        val click = selection(callback.javaClass)?.takeIf {
+            it.concrete() && it.declaringClass.name.startsWith("com.tencent.mm.ui.conversation.")
+        } ?: return null
+        return MenuTarget(activity, name, click)
+    }
+
+    /** Use the concrete storage member solely to resolve its owner, never invoke it. */
+    class Refresh(private val storageMember: Method, private val notifyChanged: Method) {
+        fun reload() {
+            val storage = WeChatApis.database()?.storageObjectForMethod(storageMember) ?: return
+            // Event 5 with a real username means deletion to MVVM. Only publish the empty reload.
+            KavaReflector.invokeOrThrow(notifyChanged, storage, 5, storage, "")
         }
     }
 
-    private fun verify(loader: ClassLoader) {
-        fun type(name: String) = Class.forName(name, false, loader)
+    companion object {
+        private const val CACHE = "Hchat_super_conversation_pinning_method_cache"
+        private const val MVVM = "mvvm_compare_v1"
+        private const val STORAGE = "conversation_storage_v1"
 
-        when (this) {
-            WX_8078 -> {
-                val list = type("com.tencent.mm.ui.conversation.ConversationListView")
-                check(list.superclass == ListView::class.java) {
-                    "ConversationListView superclass=${list.superclass?.name}"
-                }
-                val queryOwner = type("jo5.e")
-                val query = queryOwner.getDeclaredMethod("g", type("jo5.m0"))
-                check(query.returnType.name == "jo5.n0") {
-                    "jo5.e.g descriptor=${query.toGenericString()}"
-                }
-                val membership = queryOwner.getDeclaredMethod("l", type("jo5.z"))
-                check(membership.returnType == Boolean::class.javaPrimitiveType) {
-                    "jo5.e.l descriptor=${membership.toGenericString()}"
-                }
+        fun resolve(context: FeatureContext, create: Method): GlobalPriorityPinHostAbi? {
+            if (!create.concrete()) return null
+            val fields = KavaReflector.declaredFields(create.declaringClass).filterNot { KavaReflector.isStatic(it) }
+            val activity = fields.singleOrNull { it.type == Activity::class.java } ?: return null
+            val name = fields.singleOrNull { it.type == String::class.java && !Modifier.isFinal(it.modifiers) }
+                ?: return null
+            val row = fields.singleOrNull { it.type.name.startsWith("com.tencent.mm.storage.") } ?: return null
+            val username = KavaReflector.findFieldRecursive(row.type, "field_username")
+                ?.takeIf { !KavaReflector.isStatic(it) && it.type == String::class.java } ?: return null
+            val flag = KavaReflector.findFieldRecursive(row.type, "field_flag")
+                ?.takeIf { !KavaReflector.isStatic(it) && it.type == java.lang.Long.TYPE } ?: return null
+            val callback = fields.singleOrNull { it.type.isInterface && selection(it.type) != null } ?: return null
+            return locate(context, MVVM, {
+                name("compareTo")
+                returnType("int")
+                paramTypes("java.lang.Object")
+                declaredClass(ClassMatcher().apply {
+                    superClass(ClassMatcher().apply {
+                        usingEqStrings("null cannot be cast to non-null type T of com.tencent.mm.plugin.mvvmlist.BaseMvvmListItem")
+                    })
+                    addField(FieldMatcher().apply {
+                        type(ClassMatcher().apply {
+                            className(row.type.name)
+                            usingEqStrings("MicroMsg.Conversation", "[%s}]get mmkv editmsg is [%s],get conv editmsg is [%s]")
+                        })
+                    })
+                })
+            }) { method ->
+                if (method.name != "compareTo" || method.returnType != Integer.TYPE ||
+                    !method.parameterTypes.contentEquals(arrayOf(Any::class.java)) ||
+                    method.declaringClass.superclass == Any::class.java
+                ) return@locate null
+                val modelRow = KavaReflector.declaredFields(method.declaringClass).singleOrNull {
+                    !KavaReflector.isStatic(it) && it.type == row.type
+                } ?: return@locate null
+                GlobalPriorityPinHostAbi(method, modelRow, username, flag, activity, name, row, callback)
             }
+        }
 
-            WX_8080 -> {
-                val list = type("com.tencent.mm.ui.conversation.ConversationListView")
-                check(list.superclass == ListView::class.java) {
-                    "ConversationListView superclass=${list.superclass?.name}"
-                }
-                val recycler = type("com.tencent.mm.ui.conversation.recycler.ConversationRecyclerView")
-                check(recycler.superclass?.name == "com.tencent.mm.view.recyclerview.WxRecyclerView") {
-                    "ConversationRecyclerView superclass=${recycler.superclass?.name}"
-                }
-                check(recycler.getMethod("getAdapter").returnType.name == "androidx.recyclerview.widget.f2") {
-                    "ConversationRecyclerView.getAdapter=${recycler.getMethod("getAdapter").toGenericString()}"
-                }
-                check(recycler.getDeclaredField("Y2").type == List::class.java) {
-                    "ConversationRecyclerView.Y2 type=${recycler.getDeclaredField("Y2").type.name}"
-                }
+        fun refresh(context: FeatureContext): Refresh? = locate(context, STORAGE, {
+            usingEqStrings("isPlacedTop failed")
+            returnType("boolean")
+            paramTypes("java.lang.String")
+        }) { member ->
+            if (member.returnType != java.lang.Boolean.TYPE ||
+                !member.parameterTypes.contentEquals(arrayOf(String::class.java)) ||
+                !member.declaringClass.name.startsWith("com.tencent.mm.storage.")
+            ) return@locate null
+            val base = member.declaringClass.superclass ?: return@locate null
+            val notify = KavaReflector.declaredMethods(base).singleOrNull {
+                it.concrete() && it.returnType == Void.TYPE &&
+                    it.parameterTypes.contentEquals(arrayOf(Integer.TYPE, base, Any::class.java))
+            } ?: return@locate null
+            Refresh(member, notify)
+        }
 
-                val main = type("com.tencent.mm.ui.conversation.MainUI")
-                check(main.getDeclaredMethod("u0", Bundle::class.java).returnType == Void.TYPE) {
-                    "MainUI.u0 descriptor changed"
-                }
-                check(main.getDeclaredField("w").type.name == "com.tencent.mm.ui.conversation.r") {
-                    "MainUI.w type=${main.getDeclaredField("w").type.name}"
-                }
-                check(main.getDeclaredField("x").type.name == "com.tencent.mm.ui.conversation.b6") {
-                    "MainUI.x type=${main.getDeclaredField("x").type.name}"
-                }
+        private fun selection(owner: Class<*>): Method? = KavaReflector.findDeclaredMethod(
+            owner, "onMMMenuItemSelected", MenuItem::class.java, Integer.TYPE
+        )?.takeIf { it.returnType == Void.TYPE && !KavaReflector.isStatic(it) }
 
-                val nativeQuery = type("cp5.e").getDeclaredMethod("g", type("cp5.n0"))
-                check(nativeQuery.returnType.name == "cp5.o0") {
-                    "cp5.e.g descriptor=${nativeQuery.toGenericString()}"
-                }
+        private fun Method.concrete() = !declaringClass.isInterface && !KavaReflector.isStatic(this) &&
+            !KavaReflector.isAbstract(this) && !Modifier.isNative(modifiers)
 
-                val row = type("com.tencent.mm.storage.l4")
-                check(row.superclass?.name == "yp.a" && row.superclass?.superclass?.name == "lm.j2") {
-                    "storage.l4 parent chain=${row.superclass?.name}->${row.superclass?.superclass?.name}"
-                }
-                val conversation = row.superclass?.superclass ?: error("storage.l4 conversation superclass missing")
-                check(conversation.getDeclaredField("field_parentRef").type == String::class.java)
-                check(conversation.getDeclaredField("field_unReadCount").type == Integer.TYPE)
-                check(conversation.getDeclaredMethod("h1").returnType == String::class.java)
-                check(row.getDeclaredMethod("A0").returnType == String::class.java)
+        private fun <T : Any> locate(
+            context: FeatureContext,
+            key: String,
+            matcher: MethodMatcher.() -> Unit,
+            validate: (Method) -> T?
+        ): T? = DexInstallScheduler.queryDexKit {
+            val loader = context.hostClassLoader()
+            val host = context.hostContext()
+            val prefs = DexMethodCache.prefs(host, CACHE)
+            val runtimeKey = DexMethodCache.runtimeKey(host, loader)
+            val cached = DexMethodCache.load(prefs, runtimeKey, loader, key)
+            if (cached != null) {
+                if (cached.concrete()) validate(cached)?.let { return@queryDexKit it }
+                DexMethodCache.clear(prefs, DexMethodCache.runtimeKey(host, loader), key)
             }
+            val query = FindMethod().apply { matcher(MethodMatcher().apply(matcher)) }
+            val located = context.dexKitManager().withCurrentBridge { bridge ->
+                bridge.findMethod(query).mapNotNull { data ->
+                    val method = data.getMethodInstance(loader).takeIf { it.concrete() } ?: return@mapNotNull null
+                    validate(method)?.let { method to it }
+                }.singleOrNull()
+            } ?: return@queryDexKit null
+            val currentKey = DexMethodCache.runtimeKey(host, loader)
+            if (currentKey != runtimeKey) return@queryDexKit null
+            DexMethodCache.save(prefs, currentKey, key, located.first)
+            located.second
         }
     }
 }

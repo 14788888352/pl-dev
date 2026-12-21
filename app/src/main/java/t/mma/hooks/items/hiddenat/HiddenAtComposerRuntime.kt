@@ -15,6 +15,7 @@ import t.mma.hooks.core.DexInstallScheduler
 import t.mma.hooks.core.FeatureContext
 import t.mma.hooks.items.hideavatar.ChatAvatarBinding
 import t.mma.hooks.items.mentionextension.MentionMemberDirectory
+import t.mma.hooks.items.mentionextension.NativeMentionDraft
 import t.mma.ui.miuix.MentionSelectionDialogs
 import t.mma.ui.miuix.VoiceForwardMiuixDialog
 import t.mma.utils.HLog
@@ -86,7 +87,7 @@ internal class HiddenAtComposerRuntime(private val context: FeatureContext, priv
         ticket.schedule {
             synchronized(this) {
                 if (!alive || !enabled || epoch != generation) true
-                else ChatAvatarBinding.subscribe(context, this, ::bind)
+                else ChatAvatarBinding.subscribe(context, this, ::bind) && NativeMentionDraft.install(context)
             }
         }
     }
@@ -124,16 +125,16 @@ internal class HiddenAtComposerRuntime(private val context: FeatureContext, priv
                 val activity = activity(pressed.context)
                     ?: return@OnLongClickListener state.original?.onLongClick(pressed) == true
                 if (activity.isFinishing || activity.isDestroyed) return@OnLongClickListener false
-                if (open(activity, state.talker, state.member)) true
+                if (open(activity, pressed, state.talker, state.member)) true
                 else state.original?.onLongClick(pressed) == true
             }
             bindings[view] = Binding(talker, member, generation, original, view.isLongClickable, installed)
             view.setOnLongClickListener(installed)
         }
     }
-    private fun open(activity: Activity, talker: String, member: String): Boolean {
+    private fun open(activity: Activity, pressed: View, talker: String, member: String): Boolean {
         if (dialog?.isShowing() == true) {
-            if (dialogEpoch == generation) return true
+            if (dialogEpoch == generation && dialog !is NativeMentionDraft && host.get() === activity) return true
             closeDialog()
         }
         val self = WeChatApis.contact().account()?.selfWxId().orEmpty()
@@ -142,30 +143,45 @@ internal class HiddenAtComposerRuntime(private val context: FeatureContext, priv
         val selectedMode = mode
         val token = Any()
         var submitted = false
-        fun valid() = session === token && !submitted && alive && enabled && mode == selectedMode &&
+        fun currentOwner() = session === token && alive && enabled && mode == selectedMode &&
             HiddenAtSettings.mode(prefs) == selectedMode && epoch == generation && !activity.isFinishing && !activity.isDestroyed &&
             WeChatApis.chatPage()?.currentTalker() == talker && WeChatApis.contact().account()?.selfWxId() == self
+        fun valid() = !submitted && currentOwner()
         val initial = if (MentionMemberDirectory.validId(member, self))
             listOf(MentionSelectionDialogs.Member(member, member)) else emptyList()
+        val title = if (selectedMode == 1) "文本隐藏艾特" else "匿名艾特"
+        fun finish() {
+            if (session === token) { session = null; dialog = null; dialogEpoch = -1; host.clear() }
+        }
+        fun send(text: String, members: List<MentionSelectionDialogs.Member>): Boolean {
+            val sent = valid() && sender.sendSelected(talker, text, members.map { it.id }, textCard = selectedMode == 1)
+            if (sent) submitted = true
+            Toast.makeText(activity, if (sent) "已提交发送" else "发送失败，已保留正文，请检查当前群聊和功能开关", Toast.LENGTH_SHORT).show()
+            return sent
+        }
         return try {
             host = WeakReference(activity)
             dialogEpoch = epoch
             session = token
+            val native = NativeMentionDraft.capture(pressed, ::currentOwner, ::finish)
+            var recipients = emptyList<MentionSelectionDialogs.Member>()
             dialog = MentionSelectionDialogs.showComposer(activity, initial,
                 loadMembers = { MentionMemberDirectory.load(talker) }, isValid = { valid() },
-                onSend = { text, members ->
-                    val sent = valid() && sender.sendSelected(talker, text, members.map { it.id }, textCard = selectedMode == 1)
-                    if (sent) submitted = true
-                    Toast.makeText(activity, if (sent) "已提交发送" else "发送条件已变化，请确认当前群聊和功能开关", Toast.LENGTH_SHORT).show()
-                    sent
-                }, onDismiss = {
-                    if (session === token) { session = null; dialog = null; dialogEpoch = -1; host.clear() }
+                onSend = ::send, onDismiss = {
+                    // Only after the picker has disposed its Compose owner and removed the old window.
+                    if (native != null && recipients.isNotEmpty() && valid()) {
+                        dialog = native
+                        native.resume(title, recipients.size) { text -> send(text, recipients) }
+                    } else finish()
                 }, memoryAccount = self, memoryTalker = talker,
                 memoryKind = if (selectedMode == 1) "text_hidden" else "anonymous",
-                composerTitle = if (selectedMode == 1) "文本隐藏艾特" else "匿名艾特")
+                composerTitle = title,
+                onNativeSelection = if (native == null) null else { selected ->
+                    if (valid()) recipients = selected.toList()
+                })
             dialog?.isShowing() == true
         } catch (error: Throwable) {
-            if (session === token) { session = null; dialog = null; dialogEpoch = -1; host.clear() }
+            finish()
             report("显示输入界面失败", error)
             false
         }

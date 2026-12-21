@@ -22,11 +22,16 @@ fun main(){
 '''
 with tempfile.TemporaryDirectory() as td:
  p=Path(td);(p/'Check.kt').write_text(main);jar=p/'check.jar'
- cmd=['java','-Xmx384m','-cp',':'.join(map(str,lib.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-classpath',str(std),'-d',str(jar),str(p/'Check.kt'),str(r/'app/src/main/java/t/mma/hooks/api/model/WeChatMessage.kt'),str(r/'app/src/main/java/t/mma/hooks/api/model/WeChatMessageTypes.kt')]
- subprocess.run(cmd,check=True,timeout=60);subprocess.run(['java','-cp',f'{jar}:{std}','CheckKt'],check=True,timeout=15)
+ cmd=['java','-Xmx384m','-cp',os.pathsep.join(map(str,lib.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-classpath',str(std),'-d',str(jar),str(p/'Check.kt'),str(r/'app/src/main/java/t/mma/hooks/api/model/WeChatMessage.kt'),str(r/'app/src/main/java/t/mma/hooks/api/model/WeChatMessageTypes.kt')]
+ subprocess.run(cmd,check=True,timeout=60);subprocess.run(['java','-cp',f'{jar}{os.pathsep}{std}','CheckKt'],check=True,timeout=15)
 # Guarded updates and actual chat gate must be present together.
 bottom=(r/'app/src/main/java/t/mma/hooks/items/custombottombar/CustomBottomBarFeature.kt').read_text()
-assert 'if (!applied.get() || !shouldShowOverlay()) return' in bottom
-assert 'if (overlayActive.value) CustomBottomBarRoot(' in bottom
-assert 'WeChatApis.chatPage()?.isInChatPage() != true' in bottom
-print('PASS source checks: chat-page gate, hidden sync guard, conditional composition')
+session=(r/'app/src/main/java/t/mma/hooks/items/custombottombar/NavBarSession.kt').read_text()
+assert 'if (!enabled && !pendingEditor) return' in bottom
+assert 'trackSubscription(chatPage?.subscribe { owner.onChatPageChanged(it.isEnter) })' in bottom
+assert 'chatVisible = WeChatApis.chatPage()?.isInChatPage == true' in bottom
+assert 'liveSessions().forEach { it.updateChatVisibility() }' in bottom
+assert 'if (runtime.config.style.isFloating && runtime.chatVisible) View.INVISIBLE else View.VISIBLE' in session
+assert 'if (style.usesComposeBar) installOwner(composeBar)' in session
+assert 'else -> (composeBar.parent as? ViewGroup)?.removeView(composeBar)' in session
+print('PASS source checks: initial and live chat gate, guarded sync, conditional bar mount')
