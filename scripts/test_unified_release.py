@@ -1,6 +1,7 @@
 """Guard the single main release and the settings shared by both host versions."""
 from pathlib import Path
 import re
+import shlex
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "app/src/main/java/t/mma"
@@ -18,16 +19,56 @@ def once(text: str, pattern: str) -> str:
     return matches[0].group()
 
 
+def verify_ci_build_budget(workflow: str) -> None:
+    step = workflow.split("      - name: 构建当前频道 APK\n", 1)[1].split("\n      - name:", 1)[0]
+    command = once(step, r"^        run: >-\n(?:          .+\n?)+")
+    args = shlex.split(" ".join(command.splitlines()[1:]))
+    assert args[:3] == ["sh", "./gradlew", ":app:assembleRelease"]
+    for flag in ("--build-cache", "--parallel", "--max-workers=2", "--no-watch-fs",
+                 "-Pkotlin.compiler.execution.strategy=in-process"):
+        assert args.count(flag) == 1, flag
+    assert [arg for arg in args if arg.startswith("-Dorg.gradle.jvmargs=")] == [
+        "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"]
+    assert [arg for arg in args if arg.startswith("-Pkotlin.compiler.execution.strategy=")] == [
+        "-Pkotlin.compiler.execution.strategy=in-process"]
+    assert args[-2:] == ["-x", "lintVitalAnalyzeRelease"]
+
+
 workflow = read(WORKFLOWS / "android-single.yml")
+verify_ci_build_budget(workflow)
+for old, new in (
+    ("-Xmx4g", "-Xmx2g"),
+    ("--max-workers=2", "--max-workers=8"),
+    ("-Pkotlin.compiler.execution.strategy=in-process", "-Pkotlin.compiler.execution.strategy=daemon"),
+    ("--build-cache --parallel", "--build-cache"),
+):
+    assert old in workflow, old
+    try:
+        verify_ci_build_budget(workflow.replace(old, new))
+    except (AssertionError, IndexError):
+        pass
+    else:
+        raise AssertionError("CI memory guard accepted mutation: " + new)
+local_properties = read(ROOT / "gradle.properties")
+once(local_properties, r"^org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8$")
+assert "kotlin.compiler.execution.strategy" not in local_properties
+print("PASS CI-only shared 4GiB JVM, 1GiB metaspace, two workers; four negative mutations rejected; local 2GiB unchanged")
 once(workflow, r"^  push:\n    branches:\n      - main\n(?=  workflow_dispatch:)")
 once(workflow, r"^  build:\n    if: github\.ref == 'refs/heads/main'$")
 once(workflow, r"^  group: android-single-release\n  cancel-in-progress: false$")
+once(workflow, r"uses: gradle/actions/setup-gradle@v4")
 once(workflow, r":app:assembleRelease\b")
 once(workflow, r'gh release create "\$tag"')
 once(workflow, r'"\$\{apk_path\}#\$\{HCAT_APK_NAME\}"')
 assert re.findall(r'^\s*apk_name="([^"]+)"', workflow, re.MULTILINE) == [APK]
 assert "github.event_name == 'workflow_dispatch' && inputs.notify_telegram" in workflow
 assert 'Hchat-release-mapping-${GITHUB_SHA}.txt.gz' in workflow
+gradle_build = read(ROOT / "app/build.gradle.kts")
+once(gradle_build, r"isMinifyEnabled = true")
+once(gradle_build, r"isShrinkResources = true")
+once(gradle_build, r'abiFilters \+= listOf\("arm64-v8a", "armeabi-v7a"\)')
+for abi in ("arm64-v8a", "armeabi-v7a"):
+    once(workflow, rf"grep -Eq '\^lib/{abi}/\[\^/\]\+\\.so\$'")
 for path in WORKFLOWS.glob("*.y*ml"):
     if path.name != "android-single.yml":
         other = read(path)

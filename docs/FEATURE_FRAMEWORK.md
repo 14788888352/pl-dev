@@ -74,6 +74,7 @@ APK、正式签名、R8 与自动版本计算保持 6.0.2 规则；基线专项�
 - 正式工作流只检出触发提交，校验 `HEAD` 与 `GITHUB_SHA` 一致，只执行一次 `:app:assembleRelease`。仓库级 `android-single-release` 并发组覆盖版本选择到发布全过程。
 - `versionName` 从 `5.5.6`、全仓 Release 和版本 tag 取最高值后递增，patch/minor 超过 9 时向上进位；`versionCode = 491 + GITHUB_RUN_NUMBER`，已取消的运行号不再复用。发布标题仅显示版本号并标记为 Latest。
 - `android-verify.yml` 仅供手动验证，不负责发布。正式构建使用 `gradle/actions/setup-gradle`、`--build-cache --parallel`，保留主线全部回归和签名、双 ABI 验证。
+- 单频道 Actions 的 APK 构建命令单独设置 `org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8`、`kotlin.compiler.execution.strategy=in-process` 与 `--max-workers=2`，让 Kotlin/Compose 与后续 R8 共用有界 JVM，避免 Gradle 与 Kotlin 两套大堆叠加。4 GiB 堆为受限 Ubuntu runner 留出本地进程、native 和 AAPT2 空间。此配置只作用于该 CI 命令，仓库本地默认仍为 2 GiB；不关闭 R8、资源压缩、缓存或任务并行。`scripts/test_unified_release.py` 校验参数分组、核心发布属性和四项负向变异。
 - Release notes 只列出上一个发行版之后的提交标题列表，不显示模块版本、版本 Code、构建提交、构建编号或提交哈希；模块关于页和脚本变量 `moduleVer` 只显示 `versionName`，不主动拼接 `versionCode`。
 - 首次打开模块设置页必须弹出使用协议与免责声明，确认按钮显示 30 秒倒计时，倒计时结束且用户输入“我同意”后才写入同意状态；取消只关闭配置页，不写入同意状态，下次打开仍需弹出协议。未同意前普通功能不安装，只保留设置入口，避免用户绕过协议直接启用模块。协议状态必须同步提交并立即回读；如果用户在微信进程存活期间从外部删除 FastKV 配置文件，确认时要关闭旧映射、重建配置实例后再写入，不能只更新已脱离磁盘文件的内存实例。协议内容变更需要提升 `TermsGate.TERMS_VERSION`，让旧用户重新确认。
 - 设置页关于区域除版本、宿主、作者外，还应在其后显示“配置”分组，提供模块配置导入/导出；再显示“群组”分组，包含可点击跳转的 Telegram Channel `Hchat_ci` 和 Telegram Group `Hchat_Group`；并显示“致谢”分组，只列出实际依赖或明确参考的项目：KavaRef、DexKit、FastKV、WeChat Pad、LSPosed、Miuix、BeanShell-Android、Silk Codec。

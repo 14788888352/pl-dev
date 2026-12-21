@@ -140,7 +140,7 @@ test -f "$WECHAT_APK" && ls -lh "$WECHAT_APK"
 - 默认 APK 走 GitHub Actions 构建，本地 Gradle 仍须用户明确要求本地编译或本地构建。
 - Telegram 等外部消息只在用户明确要求时发送；正式构建默认只发布仓库产物。
 - `.github/workflows/android-single.yml` 只在 `main` 发布，每个 Release 仅含一个 `Hchat-release-signed.apk` 和同一提交的压缩映射。推送后跟踪对应 SHA 的运行，不再手工补触发。`android-verify.yml` 仅作手动验证。
-- 保留 `gradle/actions/setup-gradle`、构建缓存、并行任务及仓库级发布并发组。正式 `versionCode` 按 `491 + GITHUB_RUN_NUMBER` 递增，版本名取全仓正式版本与标签的最高值进位，更新说明只取当前提交可达的最近版本以来的变更。
+- 保留 `gradle/actions/setup-gradle`、构建缓存、并行任务及仓库级发布并发组。正式 APK 构建使用 CI 专属受限 JVM：Gradle `-Xmx4g`、metaspace `1g`、Kotlin `in-process`、最多 2 个 worker；不要把该预算加进本地 `gradle.properties`。正式 `versionCode` 按 `491 + GITHUB_RUN_NUMBER` 递增，版本名取全仓正式版本与标签的最高值进位，更新说明只取当前提交可达的最近版本以来的变更。
 - GitHub Actions 生成 `versionName` 时三段都按 0-9 进位，`minor` 超过 9 必须进到 `major`，不要生成 `1.10.x` 这类未归一化版本。
 - 常用命令：
 

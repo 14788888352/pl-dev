@@ -384,7 +384,13 @@ jobs:
           HCAT_STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           HCAT_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           HCAT_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: sh ./gradlew :app:assembleRelease --build-cache --parallel --no-watch-fs -x lintVitalAnalyzeRelease
+        # Compose 编译与 R8 共用受限 JVM，避免两套大堆叠加；不改本地默认内存。
+        run: >-
+          sh ./gradlew :app:assembleRelease
+          --build-cache --parallel --max-workers=2 --no-watch-fs
+          '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8'
+          -Pkotlin.compiler.execution.strategy=in-process
+          -x lintVitalAnalyzeRelease
 
       - name: 核对正式包签名与版本
         run: |
