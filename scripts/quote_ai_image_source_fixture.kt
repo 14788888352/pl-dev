@@ -31,9 +31,9 @@ private fun directory() = File(root, "case-${System.nanoTime()}").also { check(i
 private fun file(bytes: ByteArray, label: String = "source") = File(directory(), "$label.png").also { it.writeBytes(bytes) }
 // Default to an actual sent group image; received-policy cases opt in with send=0.
 private fun msg(path: String = "THUMBNAIL://message-token", send: Int = 1, big: String = "original-cdn",
-    hd: Int = original.size, mid: String = "medium-cdn", key: String = "aes-secret", id: Long = 123,
+    hd: Int = original.size, mid: String = "medium-cdn", key: String = "aes-secret", id: Long = 123, svr: Long = 987,
     normal: Int = 0, thumbKey: String = "", thumbLength: Int = 0, thumb: String = "thumbnail-cdn") = WeChatMessage(
-    id, 987, 3, 2, send, 1, "room@chatroom",
+    id, svr, 3, 2, send, 1, "room@chatroom",
     "<msg><img md5=\"image-md5\" cdnbigimgurl=\"$big\" cdnmidimgurl=\"$mid\" cdnthumburl=\"$thumb\" aeskey=\"$key\" cdnthumbaeskey=\"$thumbKey\" hdlength=\"$hd\" length=\"$normal\" cdnthumblength=\"$thumbLength\" /></msg>",
     path, "", "", 0
 )
@@ -469,6 +469,25 @@ fun main(args: Array<String>) {
         expect(api.nativeRequests.isEmpty() && api.requests.isEmpty(), "local complete sent image only")
         eq(api.imageTokenModes.size, 0, "outgoing does not enter received normal token branch")
         eq(api.tokenCalls, 0, "outgoing never uses generic preview resolver")
+    }
+    test("outgoing local id with no server id refreshes and submits native HD", filter) {
+        val host = file(original, "outgoing-local-id-original")
+        api.nativeReady = true
+        api.nativeInfo = ImageDownloadInfo(17, 29, 0, 0, 0, original.size.toLong())
+        api.sourceInfo = sourceInfo()
+        val actual = WeChatMessage(123, 987, 3, 2, 1, 1, "room@chatroom",
+            msg(big = "real-HD", key = "real-key").content, "", "", "", 0, "", "me")
+        WeChatApis.messages.storeApi.current = actual
+        api.nativeOriginalBeforeDownload = {
+            api.nativeInfo = ImageDownloadInfo(17, 29, 0, 0, original.size.toLong(), original.size.toLong())
+            api.sourceInfo = sourceInfo(originalPath = host.absolutePath)
+        }
+        val selected = msg(svr = 0, send = 1)
+        bytes(received(selected, timeoutMillis = 3_000))
+        eq(api.nativeModes.toList(), listOf(true), "local id reaches native original mode before server id exists")
+        expect(api.nativeRequests.single().msgId == 123L && api.nativeRequests.single().msgSvrId == 987L,
+            "local refresh selects same sent row and picks up its published server id")
+        expect(api.requests.isEmpty(), "validated native original wins without CDN fallback")
     }
     test("outgoing self quote waits for a matching sent group row and ignores its own untrusted XML", filter) {
         val store = WeChatApis.messages.storeApi

@@ -276,6 +276,28 @@ object SingleMessageMenuAggregateApi {
     }
 
     private fun addGroup(menu: Menu, groupId: Int, customIcon: Drawable?): MenuItem {
+        // WeChat's ContextMenu has a drawable-aware item-add overload.  Its integer
+        // parameter is the item ID (the group is always zero), and it assigns the
+        // drawable before appending to the backing list, so the native adapter
+        // cannot snapshot a placeholder resource as the final icon.
+        // The five-argument overload below is retained for older hosts, but its
+        // resource icon is only a fallback when the drawable overload is absent.
+        if (customIcon != null) {
+            findDrawableAddMethod(menu)?.let { addDrawable ->
+                runCatching {
+                    KavaReflector.invokeOrThrow(
+                        addDrawable,
+                        menu,
+                        GROUP_ITEM_ID,
+                        GROUP_TITLE,
+                        customIcon,
+                    )
+                }.getOrNull()?.let { item ->
+                    if (item is MenuItem) return item
+                    menu.findItem(GROUP_ITEM_ID)?.let { return it }
+                }
+            }
+        }
         val int = Integer.TYPE
         val icon = android.R.drawable.ic_menu_manage
         val add = KavaReflector.findMethodRecursive(menu.javaClass, "c", int, int, int, CharSequence::class.java, int)
@@ -288,5 +310,20 @@ object SingleMessageMenuAggregateApi {
             setIcon(icon)
             if (customIcon != null) this.icon = customIcon
         }
+    }
+
+    private fun findDrawableAddMethod(menu: Menu): Method? {
+        var type: Class<*>? = menu.javaClass
+        while (type != null && type != Any::class.java) {
+            type.declaredMethods.firstOrNull { method ->
+                !KavaReflector.isStatic(method) &&
+                    MenuItem::class.java.isAssignableFrom(method.returnType) &&
+                    method.parameterTypes.contentEquals(
+                        arrayOf(Integer.TYPE, CharSequence::class.java, Drawable::class.java)
+                    )
+            }?.let { return KavaReflector.accessible(it) ?: it }
+            type = type.superclass
+        }
+        return null
     }
 }

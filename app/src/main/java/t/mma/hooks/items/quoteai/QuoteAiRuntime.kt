@@ -196,9 +196,12 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
                                 47, quote.svrId, "", session.task.account)
                         }
                         publishProgress(session, revision, "读取引用原表情")
-                        image = QuoteAiEmojiSource.prepare(emoji, taskDirectory) { progress ->
-                            publishProgress(session, revision, progress)
-                        }
+                        image = QuoteAiEmojiSource.prepare(
+                            emoji,
+                            taskDirectory,
+                            onProgress = { progress -> publishProgress(session, revision, progress) },
+                            isActive = { validOrCancel(session, revision) }
+                        )
                     } else if (imageSource != null) {
                         publishProgress(session, revision, "准备引用原图")
                         image = QuoteAiImageSource.prepare(

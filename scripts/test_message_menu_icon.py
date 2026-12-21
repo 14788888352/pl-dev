@@ -1,4 +1,4 @@
-"""Verify the shipped cat's real alpha channel with the Python standard library."""
+"""Verify the shipped cat and the native drawable-first menu insertion path."""
 from pathlib import Path
 import hashlib
 import struct
@@ -81,9 +81,42 @@ def main():
     api = (ROOT / "app/src/main/java/t/mma/hooks/api/message/SingleMessageMenuAggregateApi.kt").read_text(encoding="utf-8")
     assert "createGroupIcon = {" in feature
     assert "context.moduleContext().resources.getDrawable(t.mma.R.drawable.hchat_message_menu_cat, null).mutate()" in feature
-    assert "customIcon: Drawable?" in api and "this.icon = customIcon" in api
+    assert "customIcon: Drawable?" in api
+    assert "findDrawableAddMethod(menu)" in api
+    assert "GROUP_ITEM_ID,\n                        GROUP_TITLE,\n                        customIcon" in api
+    assert "this.icon = customIcon" in api
+
+    # Reproduce the host's relevant behavior: the five-argument add path stores
+    # the wrench resource in the item before a late drawable replacement, while
+    # the native three-argument path stores the drawable before adapter binding.
+    class NativeItem:
+        def __init__(self, icon_res=0, drawable=None):
+            self.icon_res = icon_res
+            self.drawable = drawable
+
+        def set_icon_res(self, icon_res):
+            self.icon_res = icon_res
+
+        def set_icon_drawable(self, drawable):
+            self.drawable = drawable
+
+        def adapter_icon(self):
+            return self.drawable if self.drawable is not None else self.icon_res
+
+    wrench = "android.R.drawable.ic_menu_manage"
+    cat = "hchat_message_menu_cat.png"
+    late = NativeItem(icon_res=wrench)
+    # The old route can be snapshotted by a native adapter before the late write.
+    old_snapshot = late.adapter_icon()
+    late.set_icon_drawable(cat)
+    assert old_snapshot == wrench and late.adapter_icon() == cat
+
+    native = NativeItem()
+    native.set_icon_drawable(cat)
+    assert native.icon_res == 0 and native.adapter_icon() == cat
     print(f"PASS transparent white cat {width}x{height}: transparent={transparent}, opaque={opaque}, antialias={edge}; module resource and native menu provider wired")
     print(f"sha256={hashlib.sha256(ICON.read_bytes()).hexdigest()}")
+    print("PASS native menu fixture: late drawable replacement reproduces wrench snapshot; drawable-first insertion renders cat")
 
 
 if __name__ == "__main__":

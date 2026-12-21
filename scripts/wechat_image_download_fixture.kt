@@ -63,8 +63,8 @@ private lateinit var context: FeatureContext
 private lateinit var api: WeChatImageApi
 private val db get() = WeChatApis.db!!
 private val queue get() = WeChatApis.queue
-private fun message(id: Long = 123, svr: Long = 987, type: Int = 3, talker: String = "room@chatroom") =
-    WeChatMessage(id, svr, type, 2, 0, 1, talker, "<msg><img /></msg>", "", "", "", 0)
+private fun message(id: Long = 123, svr: Long = 987, type: Int = 3, talker: String = "room@chatroom", send: Int = 0) =
+    WeChatMessage(id, svr, type, 2, send, 1, talker, "<msg><img /></msg>", "", "", "", 0)
 private fun expect(value: Boolean, reason: String) { assertions++; check(value) { reason } }
 private fun setup() {
     WeChatApis.reset(); DexMethodCache.reset(); RuntimeLogStore.messages.clear(); RuntimeLogStore.errors.clear()
@@ -93,6 +93,22 @@ fun main() {
         expect(scene.callback.toString() == "HchatNativeImageDownload", "proxy string")
         expect(db.queries.first().second == listOf("987"), "ImgInfo2 looked up by server id")
         expect(db.closed == db.queries.size, "all query cursors closed")
+    }
+    test("sent local id submits native HD before its server id is published") {
+        val talker = "room@chatroom"
+        db.sent[listOf("123", talker)] = mapOf("id" to 41L, "msgSvrId" to 987L, "msglocalid" to 123L,
+            "msgTalker" to talker, "reserved1" to 42L, "offset" to 0L, "totalLen" to 12L)
+        db.sentParents["42"] = mapOf("id" to 42L, "msgSvrId" to 0L, "msglocalid" to 123L,
+            "msgTalker" to talker, "offset" to 0L, "totalLen" to 100L)
+        installed()
+        val selected = message(svr = 0, send = 1)
+        expect(api.downloadForMessage(selected), "message with local identity admits existing native HD path")
+        val scene = nativeScene()
+        expect(scene.imageId == 41L && scene.messageId == 123L && scene.talker == talker && scene.mode == 1,
+            "native constructor receives ImgInfo2 id, local message id, talker and HD mode")
+        expect(db.queries.first() == ("SELECT * FROM ImgInfo2 WHERE msglocalid=? AND msgTalker=?") to listOf("123", talker),
+            "local id plus conversation is first and authoritative")
+        expect(db.queries.none { it.second == listOf("0") }, "zero server id is never queried")
     }
     test("validated runtime cache bypasses DexKit lookup") {
         DexMethodCache.cached = NativeScene::class.java.declaredConstructors.single()

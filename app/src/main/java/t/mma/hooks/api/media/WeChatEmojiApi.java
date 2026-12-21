@@ -30,6 +30,8 @@ public final class WeChatEmojiApi {
     private final Context hostContext;
     private Method wxamToGifMethod;
     private boolean wxamToGifResolved;
+    private final java.util.concurrent.ConcurrentHashMap<String, Long> emojiDownloadRequests =
+            new java.util.concurrent.ConcurrentHashMap<>();
     private static final int MESSAGE_EMOJI_CATALOG = 0;
     private static final int TRANSIENT_SEND_EMOJI_CATALOG = 65;
     private static final int EMOJI_TYPE_STATIC = 1;
@@ -158,6 +160,71 @@ public final class WeChatEmojiApi {
             log("解码表情数据失败: " + e.getMessage());
         }
         return directBytes != null && directBytes.length > 0 ? directBytes : null;
+    }
+
+    /** Ask WeChat to materialize one already-known sticker without inserting a message. */
+    public boolean requestDownload(String emojiPathOrMd5) {
+        String md5 = normalizeMd5(emojiPathOrMd5);
+        if (TextUtils.isEmpty(md5)) return false;
+        if (!TextUtils.isEmpty(resolvePath(md5))) return true;
+        long now = System.currentTimeMillis();
+        Long previous = emojiDownloadRequests.putIfAbsent(md5, now);
+        if (previous != null && now - previous < 3_000L) return true;
+        if (previous != null) emojiDownloadRequests.put(md5, now);
+        try {
+            Object emojiInfo = getEmojiInfo(md5);
+            if (emojiInfo == null || !isHostEmojiInfo(emojiInfo)) {
+                emojiDownloadRequests.remove(md5, now);
+                return false;
+            }
+            Method download = findEmojiDownloadMethod(emojiInfo);
+            if (download == null) {
+                emojiDownloadRequests.remove(md5, now);
+                return false;
+            }
+            Object target = targetFor(download);
+            if (!KavaReflector.isStatic(download) && target == null) {
+                emojiDownloadRequests.remove(md5, now);
+                return false;
+            }
+            Object result = KavaReflector.invoke(download, target, emojiInfo);
+            if (result instanceof Boolean && !((Boolean) result)) {
+                emojiDownloadRequests.remove(md5, now);
+                return false;
+            }
+            return true;
+        } catch (Throwable error) {
+            emojiDownloadRequests.remove(md5, now);
+            log("请求原表情下载失败: " + error.getMessage());
+            return false;
+        }
+    }
+
+    private boolean isHostEmojiInfo(Object value) {
+        String name = value.getClass().getName();
+        return name.equals("com.tencent.mm.storage.emotion.EmojiInfo")
+                || name.endsWith(".storage.emotion.EmojiInfo");
+    }
+
+    private Method findEmojiDownloadMethod(Object emojiInfo) {
+        Class<?> infoType = emojiInfo.getClass();
+        Class<?>[] owners = new Class<?>[] {
+                dexFinder != null && dexFinder.emojiManagerSendMethod != null
+                        ? dexFinder.emojiManagerSendMethod.getDeclaringClass() : null,
+                dexFinder != null && dexFinder.emojiSendMethod != null
+                        ? dexFinder.emojiSendMethod.getDeclaringClass() : null
+        };
+        for (Class<?> owner : owners) {
+            if (owner == null) continue;
+            for (Method method : KavaReflector.declaredMethods(owner)) {
+                Class<?>[] params = method.getParameterTypes();
+                if (KavaReflector.isStatic(method) || !method.getName().equals("Oj")
+                        || method.getReturnType() != Boolean.TYPE || params.length != 1
+                        || !params[0].isAssignableFrom(infoType)) continue;
+                return KavaReflector.accessible(method);
+            }
+        }
+        return null;
     }
 
     public MassSendPayload prepareMassSendPayload(String emojiPathOrMd5) {

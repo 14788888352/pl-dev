@@ -80,25 +80,35 @@ class Network {val requests=mutableListOf<Any>();var accepted=true;var error:Thr
  fun sendRequest(scene:Any):Boolean {error?.let{throw it};requests+=scene;return accepted}
 }
 class Database {
- val images=mutableMapOf<String,LongArray>();val parents=mutableMapOf<String,LongArray>()
- val parentIdentities=mutableMapOf<String,LongArray>()
- val queries=mutableListOf<Pair<String,List<String>>>();var closed=0;var error:Throwable?=null
- fun rawQuery(sql:String,args:Array<String>):Cursor? {error?.let{throw it};queries+=sql to args.toList()
-  val row=when(sql){
-   "SELECT id, reserved1, offset, totalLen FROM ImgInfo2 WHERE msgSvrId=?"->images[args.single()]
-   "SELECT offset, totalLen FROM ImgInfo2 WHERE id=?"->parents[args.single()]
-   "SELECT id, msgSvrId, offset, totalLen FROM ImgInfo2 WHERE id=?"->parents[args.single()]?.let { progress ->
-    val identity=parentIdentities[args.single()] ?: longArrayOf(args.single().toLong(),0L)
-    longArrayOf(identity[0],identity[1],progress[0],progress[1])
-   }
-   else->error("unexpected SQL: $sql")}
-  return Cursor(row){closed++}
+  val images=mutableMapOf<String,LongArray>();val parents=mutableMapOf<String,LongArray>()
+  val parentIdentities=mutableMapOf<String,LongArray>()
+  val sent=mutableMapOf<List<String>,Map<String,Any?>>()
+  val sentParents=mutableMapOf<String,Map<String,Any?>>()
+  val queries=mutableListOf<Pair<String,List<String>>>();var closed=0;var error:Throwable?=null
+  fun rawQuery(sql:String,args:Array<String>):Cursor? {error?.let{throw it};queries+=sql to args.toList()
+   val row=when(sql){
+    "SELECT id, reserved1, offset, totalLen FROM ImgInfo2 WHERE msgSvrId=?"->images[args.single()]
+    "SELECT offset, totalLen FROM ImgInfo2 WHERE id=?"->parents[args.single()]
+    "SELECT id, msgSvrId, offset, totalLen FROM ImgInfo2 WHERE id=?"->parents[args.single()]?.let { progress ->
+     val identity=parentIdentities[args.single()] ?: longArrayOf(args.single().toLong(),0L)
+     longArrayOf(identity[0],identity[1],progress[0],progress[1])
+    }
+    "SELECT * FROM ImgInfo2 WHERE msglocalid=? AND msgTalker=?"->sent[args.toList()]
+    "SELECT * FROM ImgInfo2 WHERE id=?"->sentParents[args.single()]
+    else->error("unexpected SQL: $sql")}
+   return Cursor(row){closed++}
+  }
  }
-}
-class Cursor(private val row:LongArray?,private val done:()->Unit):Closeable {
- fun moveToFirst()=row!=null;fun getLong(index:Int)=row!![index]
- fun getColumnIndex(name:String):Int=-1
- fun getString(index:Int):String?=row!![index].toString()
+class Cursor(private val row:Any?,private val done:()->Unit):Closeable {
+  private val columns=(row as? Map<*,*>)?.keys?.map{it.toString()}.orEmpty()
+  fun moveToFirst()=row!=null
+  fun getLong(index:Int):Long=when(val value=row){
+   is LongArray->value[index]
+   is Map<*,*>->(value[columns[index]] as? Number)?.toLong() ?: 0L
+   else->error("missing row")
+  }
+  fun getColumnIndex(name:String):Int=columns.indexOf(name)
+  fun getString(index:Int):String?=when(val value=row){is Map<*,*>->value[columns[index]] as? String;is LongArray->value[index].toString();else->null}
  override fun close()=done()
 }
 ''',

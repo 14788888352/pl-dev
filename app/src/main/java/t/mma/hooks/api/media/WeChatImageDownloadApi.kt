@@ -87,7 +87,7 @@ internal class WeChatImageDownloadApi(private val context: FeatureContext) {
     }
 
     private fun validMessage(message: WeChatMessage): Boolean = message.isImage() &&
-        message.msgId > 0 && message.msgSvrId > 0 && message.talker.isNotBlank()
+        message.msgId > 0 && (message.isOutgoing() || message.msgSvrId > 0) && message.talker.isNotBlank()
 
     private fun validShape(types: Array<Class<*>>): Boolean = types.size == 6 &&
         types[0] == java.lang.Long.TYPE && types[1] == java.lang.Long.TYPE && types[2] == String::class.java &&

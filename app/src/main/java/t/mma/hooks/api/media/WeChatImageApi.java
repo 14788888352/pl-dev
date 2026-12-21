@@ -247,6 +247,7 @@ public final class WeChatImageApi {
         boolean parent = parentId > 0;
         boolean local = message.isOutgoing() && !parent;
         while (true) {
+            if (!parent && !local && message.msgSvrId <= 0) return null;
             String selector = parent ? "id=?" : local ? "msglocalid=? AND msgTalker=?" : "msgSvrId=?";
             String[] args = local ? new String[]{Long.toString(message.msgId), message.talker}
                     : new String[]{Long.toString(parent ? parentId : message.msgSvrId)};
@@ -263,14 +264,18 @@ public final class WeChatImageApi {
                 if (row.id <= 0 || (parent && row.id != parentId)) return null;
                 int server = cursor.getColumnIndex("msgSvrId");
                 long serverId = server >= 0 ? cursor.getLong(server) : 0L;
-                if (server >= 0 && serverId != message.msgSvrId && !((parent || local) && serverId == 0L)) return null;
+                boolean localIdentityMatches = false;
                 if (message.isOutgoing()) {
                     int msg = cursor.getColumnIndex("msglocalid"), room = cursor.getColumnIndex("msgTalker");
                     long localId = msg >= 0 ? cursor.getLong(msg) : 0L;
                     String talker = room >= 0 ? safeString(cursor.getString(room)) : "";
                     if (server < 0 || ((local || localId != 0) && localId != message.msgId)
                             || ((local || !talker.isEmpty()) && !talker.equals(message.talker))) return null;
+                    localIdentityMatches = msg >= 0 && room >= 0 && localId == message.msgId
+                            && talker.equals(message.talker);
                 }
+                if (server >= 0 && serverId != message.msgSvrId && !((parent || local) && serverId == 0L)
+                        && !(message.isOutgoing() && message.msgSvrId <= 0 && localIdentityMatches)) return null;
                 if (!parent) {
                     int link = cursor.getColumnIndex("reserved1");
                     row.originalId = link >= 0 ? cursor.getLong(link) : 0L;
@@ -302,7 +307,8 @@ public final class WeChatImageApi {
 
     /** Read fresh source fields for an actual image message, never a transient quote. */
     public ImageSourceInfo imageSourceInfoForMessage(WeChatMessage message) {
-        if (message == null || !message.isImage() || message.msgId <= 0 || message.msgSvrId <= 0
+        if (message == null || !message.isImage() || message.msgId <= 0
+                || (!message.isOutgoing() && message.msgSvrId <= 0)
                 || message.talker.trim().isEmpty()) return null;
         try {
             ImageRow row = readImageRow(message, 0, true);
@@ -377,7 +383,8 @@ public final class WeChatImageApi {
     }
 
     static ImageDownloadInfo readImageDownloadInfo(WeChatMessage message) {
-        if (message == null || !message.isImage() || message.msgId <= 0 || message.msgSvrId <= 0
+        if (message == null || !message.isImage() || message.msgId <= 0
+                || (!message.isOutgoing() && message.msgSvrId <= 0)
                 || message.talker.trim().isEmpty()) return null;
         if (message.isOutgoing()) {
             ImageRow row = readImageRow(message, 0, false);

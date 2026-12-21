@@ -152,23 +152,45 @@ internal object QuoteAiImageSource {
             // A message/ImgInfo row can be published before its CDN XML. Re-read only
             // the selected message, at most once per polling interval, never the current chat.
             val now = System.nanoTime()
-            if (message.msgSvrId > 0 && (lastMessageRefresh?.let { now - it >= MESSAGE_REFRESH_NANOS } != false)) {
+            if ((message.msgId > 0 || message.msgSvrId > 0) &&
+                (lastMessageRefresh?.let { now - it >= MESSAGE_REFRESH_NANOS } != false)) {
                 lastMessageRefresh = now
-                val latest = try {
-                    WeChatApis.message().store()?.getMessageBySvrId(message.talker, message.msgSvrId)
-                } catch (error: Exception) {
+                val store = try { WeChatApis.message().store() } catch (error: Exception) {
                     if (error is InterruptedIOException) throw error
                     null
                 }
                 checkActive()
-                if (latest != null && latest.isImage() && latest.isSend == message.isSend && latest.msgId > 0 &&
-                    latest.talker == message.talker && latest.msgSvrId == message.msgSvrId &&
-                    (currentMessage.msgId <= 0 || latest.msgId == currentMessage.msgId) &&
-                    (boundAccount.isBlank() || latest.selfWxId == boundAccount)) {
-                    if (boundAccount.isBlank()) boundAccount = latest.selfWxId
-                    currentMessage = latest
-                    latestImage = latest.getImageMsg()
-                    refreshReceivedTokens(latest)
+                fun sameSelectedMessage(latest: WeChatMessage?, byLocalId: Boolean): Boolean =
+                    latest != null && latest.isImage() && latest.isSend == message.isSend && latest.msgId > 0 &&
+                        latest.talker == message.talker &&
+                        (if (byLocalId) latest.msgId == message.msgId
+                            else currentMessage.msgId <= 0 || latest.msgId == currentMessage.msgId) &&
+                        (message.msgSvrId <= 0 || latest.msgSvrId == message.msgSvrId) &&
+                        (boundAccount.isBlank() || latest.selfWxId == boundAccount)
+                var latest = if (message.msgId > 0) try {
+                    store?.getMessageById(message.msgId)
+                } catch (error: Exception) {
+                    if (error is InterruptedIOException) throw error
+                    null
+                } else null
+                var matchedByLocalId = sameSelectedMessage(latest, byLocalId = true)
+                checkActive()
+                if (!matchedByLocalId && message.msgSvrId > 0) {
+                    latest = try {
+                        store?.getMessageBySvrId(message.talker, message.msgSvrId)
+                    } catch (error: Exception) {
+                        if (error is InterruptedIOException) throw error
+                        null
+                    }
+                    matchedByLocalId = false
+                }
+                checkActive()
+                val selected = latest?.takeIf { sameSelectedMessage(it, byLocalId = matchedByLocalId) }
+                if (selected != null) {
+                    if (boundAccount.isBlank()) boundAccount = selected.selfWxId
+                    currentMessage = selected
+                    latestImage = selected.getImageMsg()
+                    refreshReceivedTokens(selected)
                 }
             }
             if (currentMessage.msgId > 0) {
@@ -479,7 +501,7 @@ internal object QuoteAiImageSource {
                 checkActive()
                 val cycleOriginal = requireOriginal
                 val nativeWasStarted = nativeHdStarted
-                if (currentMessage.msgId > 0 && currentMessage.msgSvrId > 0 &&
+                if (currentMessage.msgId > 0 && (outgoing || currentMessage.msgSvrId > 0) &&
                     (incoming || requireOriginal && info?.originalRecordAvailable == true) && api.canDownloadForMessage()) {
                     val currentId = info?.imageId ?: 0L
                     if (requireOriginal) {
@@ -534,7 +556,8 @@ internal object QuoteAiImageSource {
                 // No queued transfer does not mean a selected image is unavailable:
                 // its row/XML/cache or installer may still be catching up. Keep read-only
                 // refreshes within the same deadline, but never hide an actual terminal result.
-                val awaitingMetadata = downloads.isEmpty() && !tooLarge && message.msgSvrId > 0
+                val awaitingMetadata = downloads.isEmpty() && !tooLarge &&
+                    (currentMessage.msgSvrId > 0 || outgoing && currentMessage.msgId > 0)
                 if (!pending && !awaitingMetadata) {
                     if (tooLarge) throw ImageTooLargeException()
                     throw IOException(if (!incoming && !failure.contains("原图")) "原图：$failure" else failure)

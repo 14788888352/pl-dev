@@ -46,16 +46,18 @@ class Media {
  fun images():Images?=if(WeChatApis.imageReady) WeChatApis.image else null
 }
 class Emoji {
- val resolveRequests=mutableListOf<String>();val decodeRequests=mutableListOf<String>()
- val paths=mutableMapOf<String,String>();val payloads=mutableMapOf<String,ByteArray>()
- var beforeDecode:((String)->Unit)?=null;var error:Exception?=null
- fun resolvePath(identity:String):String {resolveRequests+=identity;return paths[identity].orEmpty()}
- fun decodeData(identity:String):ByteArray? {
-  decodeRequests+=identity;beforeDecode?.invoke(identity);error?.let {throw it}
-  return payloads[identity]
+  val resolveRequests=mutableListOf<String>();val decodeRequests=mutableListOf<String>()
+  val paths=mutableMapOf<String,String>();val payloads=mutableMapOf<String,ByteArray>()
+  val downloadRequests=mutableListOf<String>();var downloadAccepted=false
+  var beforeDecode:((String)->Unit)?=null;var error:Exception?=null
+  fun resolvePath(identity:String):String {resolveRequests+=identity;return paths[identity].orEmpty()}
+  fun requestDownload(identity:String):Boolean {downloadRequests+=identity;return downloadAccepted}
+  fun decodeData(identity:String):ByteArray? {
+   decodeRequests+=identity;beforeDecode?.invoke(identity);error?.let {throw it}
+   return payloads[identity]
+  }
+  fun reset() {resolveRequests.clear();decodeRequests.clear();downloadRequests.clear();downloadAccepted=false;paths.clear();payloads.clear();beforeDecode=null;error=null}
  }
- fun reset() {resolveRequests.clear();decodeRequests.clear();paths.clear();payloads.clear();beforeDecode=null;error=null}
-}
 class Images {
  val requests=mutableListOf<String>();val paths=mutableMapOf<String,String>()
  var beforeRead:((String)->Unit)?=null
@@ -137,6 +139,15 @@ fun main(args:Array<String>) {
   expect(W.emoji.decodeRequests==listOf(A,A),"same MD5 passed to existing emoji decoder")
   expect(W.image.requests.isEmpty(),"native success performs no image fallback")
  }
+  test("uncached emoji requests native download and polls the same MD5",filter) {
+   W.emoji.downloadAccepted=true
+   var decodes=0
+   W.emoji.beforeDecode={ if(++decodes>=2) W.emoji.payloads[A]=gif }
+   val notices=mutableListOf<String>();exact(prepare(progress=notices::add),gif)
+   expect(W.emoji.downloadRequests==listOf(A),"one native download request owns selected MD5")
+   expect(notices.contains("正在下载原表情"),"download stage is visible")
+   expect(W.image.requests.isEmpty(),"native download never falls through to a foreign image")
+  }
  test("WXAM decoded GIF from existing API is accepted without MD5 rehash",filter) {
   val wxam=file("encrypted-wxam",byteArrayOf(0x57,0x58,0x41,0x4d,9))
   W.emoji.paths[A]=wxam.absolutePath;W.emoji.payloads[A]=gif
@@ -483,7 +494,7 @@ fun main(args:Array<String>) {
  }
  test("missing native and image services with MD5 report useful local failure",filter) {
   W.emojiReady=false;W.imageReady=false
-  expect(failure().message?.contains("原表情及同源图片")==true,"honest local-cache failure")
+  expect(failure().message?.contains("原表情下载未完成")==true,"honest local-cache failure")
   expect(outputCount()==0,"no fabricated fallback")
  }
  println("RESULT $cases cases / $assertions assertions / ${failures.size} failures")

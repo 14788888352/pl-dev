@@ -45,6 +45,7 @@ class Store {
     var current:t.mma.hooks.api.model.WeChatMessage?=null
     var beforeRead:((Int)->Unit)?=null
     var reads=0
+    fun getMessageById(id:Long):t.mma.hooks.api.model.WeChatMessage? { beforeRead?.invoke(++reads);return current?.takeIf { it.msgId==id } }
     fun getMessageBySvrId(talker:String,id:Long):t.mma.hooks.api.model.WeChatMessage? { beforeRead?.invoke(++reads);return current }
     fun reset() { current=null;beforeRead=null;reads=0 }
 }

@@ -117,6 +117,7 @@ object WeChatApis {
     fun emojis() = this
     fun images() = this
     fun resolvePath(id:String):String = error("menu performed media IO")
+    fun requestDownload(id:String):Boolean = error("menu performed media IO")
     fun resolveReadableImagePath(id:String):String = error("menu performed media IO")
     fun decodeData(id:String):ByteArray = error("menu performed media IO")
 }

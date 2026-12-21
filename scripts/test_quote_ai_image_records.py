@@ -269,10 +269,28 @@ fun main(args:Array<String>){
    expect(source.normalPath=="normal-big.jpg" && source.originalMetadata==HD_XML,"real local row and parent win")
    expect(status.completeLength(false)==12L && status.completeLength(true)==0L,"normal complete and partial parent remain distinct")
    expect(db.queries.map{it.second}==listOf(key,listOf("29"),key,listOf("29")),"same parameterized identity for progress and paths")
-   db.parents["29"]=hd(svr=987).apply{put("totalLen",100L);put("offset",100L)}
-   expect(api.originalLengthForMessage(message)==100L,"fresh completed linked original")
-  }
-  test("sent server fallback only on missing local row rejects conflicting identities"){
+    db.parents["29"]=hd(svr=987).apply{put("totalLen",100L);put("offset",100L)}
+    expect(api.originalLengthForMessage(message)==100L,"fresh completed linked original")
+   }
+   test("sent local id remains authoritative when the message has no server id"){
+    val room="local-only-'?@chatroom";val message=msg(svr=0,send=1,talker=room);val key=listOf("123",room)
+    db.sent[key]=received(svr=987).apply{put("msglocalid",123L);put("msgTalker",room);put("totalLen",12L);put("offset",12L)}
+    db.parents["29"]=hd(svr=0).apply{put("msglocalid",123L);put("msgTalker",room);put("totalLen",100L);put("offset",0L)}
+    val source=api.imageSourceInfoForMessage(message)!!;val status=api.imageDownloadInfoForMessage(message)!!
+    expect(source.normalPath=="normal-big.jpg" && source.originalPath=="HD-big.jpg","local row and linked HD parent survive delayed server id")
+    expect(status.completeLength(false)==12L && status.originalRecordAvailable && status.completeLength(true)==0L,
+      "validated parent permits native HD while partial bytes remain pending")
+    expect(db.queries.map{it.second}==listOf(key,listOf("29"),key,listOf("29")),"no server-id zero query or fallback")
+   }
+   test("serverless sent local match still rejects a foreign linked parent"){
+    val room="room";val message=msg(svr=0,send=1,talker=room);val key=listOf("123",room)
+    db.sent[key]=received(svr=987).apply{put("msglocalid",123L);put("msgTalker",room)}
+    db.parents["29"]=hd(svr=987)
+    val source=api.imageSourceInfoForMessage(message)!!;val status=api.imageDownloadInfoForMessage(message)!!
+    expect(source.originalPath.isEmpty() && source.originalMetadata.isEmpty(),"positive parent server id requires matching local ownership")
+    expect(!status.originalRecordAvailable,"do not admit native original from an unbound parent")
+   }
+   test("sent server fallback only on missing local row rejects conflicting identities"){
    val message=msg(send=1);val key=listOf("123","room")
    db.images["987"]=received(parent=0).apply{put("totalLen",12L);put("offset",12L)}
    expect(info(message).normalPath=="normal-big.jpg" && api.imageDownloadInfoForMessage(message)!!.completeLength(false)==12L,"exact server fallback")

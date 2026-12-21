@@ -191,7 +191,8 @@ object QuoteAiEmojiSource {
  val prepared=CopyOnWriteArrayList<WeChatMessage>()
  @Volatile var failure:Exception?=null
  fun identity(message:WeChatMessage)=message.imagePath.ifBlank{WeChatMessage.currentEmojiMd5(message.bodyContent()).orEmpty()}
- fun prepare(message:WeChatMessage,dir:File,onProgress:(String)->Unit={}):File {
+ fun prepare(message:WeChatMessage,dir:File,onProgress:(String)->Unit={},timeoutMillis:Long=45_000,isActive:()->Boolean={true}):File {
+  if(!isActive())throw java.io.InterruptedIOException("表情读取已取消")
   prepared+=message;failure?.let{throw it};onProgress("源图：原表情 · 123KB")
   return File(dir,"quoted-emoji").also{it.writeText("original emoji bytes")}
  }

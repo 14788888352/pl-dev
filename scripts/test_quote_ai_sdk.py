@@ -71,6 +71,7 @@ public final class WeChatMediaApi {public WeChatImageApi images(){return null;} 
     "WeChatEmojiApi.java": """package t.mma.hooks.api.media;
 public final class WeChatEmojiApi {
  public String resolvePath(String emojiPathOrMd5){return null;}
+ public boolean requestDownload(String emojiPathOrMd5){return false;}
  public byte[] decodeData(String emojiPathOrMd5){return null;}
 }
 """,
@@ -120,7 +121,7 @@ public final class WeChatMessageApi {public boolean sendText(String talker,Strin
 """,
     "WeChatMessageStoreApi.java": """package t.mma.hooks.api.message;
 import t.mma.hooks.api.model.WeChatMessage;
-public final class WeChatMessageStoreApi {public WeChatMessage getMessageBySvrId(String talker,long msgSvrId){return null;}}
+public final class WeChatMessageStoreApi {public WeChatMessage getMessageById(long msgId){return null;} public WeChatMessage getMessageBySvrId(String talker,long msgSvrId){return null;}}
 """,
     "WeChatDatabaseApi.java": """package t.mma.hooks.api.runtime;
 public final class WeChatDatabaseApi {public Object nativeMessageById(long msgId){return null;}}
