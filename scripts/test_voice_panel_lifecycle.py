@@ -303,7 +303,7 @@ def player_fixture():
         'onCheckedChange = { value ->', 'fun checkedChange(value: Boolean) {', 1)
     clock = source[source.index('private fun time(ms: Int)'):source.index('private fun seconds(ms: Int)')].strip()
     assert 'mutableStateOf(initialTakeover)' not in source
-    assert 'Switch(checked = takeover, onCheckedChange' in source
+    assert 'Switch(checked = takeover, colors = HchatSwitchColors(), onCheckedChange' in source
     assert 'enabled = takeover' not in source
     assert 'if (value != takeover)' in switch and 'onTakeoverChanged(value)' in switch
     assert 'finally {' in switch and 'syncTakeoverFromPreferences()' in switch

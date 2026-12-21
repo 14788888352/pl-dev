@@ -564,7 +564,7 @@ def main():
     parser.add_argument('--report-dir', type=Path, default=REPORT)
     report = parser.parse_args().report_dir.resolve()
     before = SOURCE.read_bytes()
-    source = before.decode('utf-8')
+    source = before.decode('utf-8').replace('\r\n', '\n')
     blocks = verify_layout(source)
     vertical_center = verify_vertical_centers(source)
     mutations = (
