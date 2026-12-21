@@ -677,19 +677,20 @@ private class SwipeQuoteAdapter(
         fun focusChatInput() = input?.request {
             !resources.isClosed() && isQuoteEnabled() && WeChatApis.chatPage()?.currentTalker() == talker
         }
-        if (invokeQuoteInfoMethod(footer, target.nativeMessage)) {
-            invokeQuoteIdMethod(footer, target.msgId)
-            refreshQuoteUi(footer)
-            refreshLegacyFooterComponent(footer, target.msgId)
+        val preview = SwipeQuotePreview.current()
+        if (preview != null) {
+            if (!preview.bind(footer, talker, target.msgId, logger)) return false
             focusChatInput()
             return true
         }
-        if (invokeNewQuoteMethod(footer, talker, target.msgId, target.nativeMessage)) {
+        val hasInfo = invokeQuoteInfoMethod(footer, target.nativeMessage)
+        if (!hasInfo && invokeNewQuoteMethod(footer, talker, target.msgId, target.nativeMessage)) {
             refreshQuoteUi(footer)
             focusChatInput()
             return true
         }
-        if (invokeQuoteIdMethod(footer, target.msgId)) {
+        val hasId = invokeQuoteIdMethod(footer, target.msgId)
+        if (hasInfo || hasId) {
             refreshQuoteUi(footer)
             refreshLegacyFooterComponent(footer, target.msgId)
             focusChatInput()

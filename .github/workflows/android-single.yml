@@ -97,6 +97,10 @@ jobs:
           python3 scripts/test_voice_panel_encrypted.py
           python3 scripts/test_voice_api_owner.py
           python3 scripts/test_voice_message_path.py
+          python3 scripts/test_quote_ai_reference_metadata.py
+          python3 scripts/test_quote_ai_emoji_source.py
+          python3 scripts/test_quote_ai_image_records.py
+          python3 scripts/test_quote_ai_image_discovery.py
           python3 scripts/test_quote_ai_image_source.py
           python3 scripts/test_wechat_image_download.py
           python3 scripts/test_quote_ai_original.py
@@ -111,6 +115,7 @@ jobs:
           python3 scripts/test_quote_ai_ui.py
           python3 scripts/test_quote_ai_presets_ui.py
           python3 scripts/test_quote_ai_menu.py
+          python3 scripts/test_message_menu_icon.py
           python3 scripts/test_quote_ai_prompt.py
           python3 scripts/test_chat_toolbar_new_message_chip.py --negative-controls
           python3 scripts/test_native_new_message_chip_position.py
@@ -136,6 +141,7 @@ jobs:
           export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar"
           python3 scripts/test_ui1970_integration.py
           python3 scripts/test_superpin_1970.py
+          python3 scripts/test_superpin_native_menu.py
           python3 scripts/test_group_bar.py
           python3 scripts/test_grouping_1970.py
           python3 scripts/test_listbeauty_1970.py
@@ -165,6 +171,34 @@ jobs:
           export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar"
           python3 scripts/prepare_monet_regression_deps.py --output "$MONET_TEST_DEPS"
           python3 scripts/test_monet_engine.py
+
+      - name: 回归负一屏与设置开关
+        env:
+          KOTLIN_LIB_DIR: /tmp/hchat-voice-regression
+          JSON_JAR: /tmp/hchat-voice-json.jar
+          OKHTTP_JAR: /tmp/hchat-quote-okhttp.jar
+          OKIO_JAR: /tmp/hchat-quote-okio.jar
+          FASTJSON_JAR: /tmp/hchat-panel-fastjson.jar
+          MONET_TEST_DEPS: /tmp/hchat-monet-regression
+          COROUTINES_JAR: /tmp/hchat-voice-regression/kotlinx-coroutines-core-jvm-1.8.0.jar
+          HCHAT_TEST_TMP: /tmp/hchat-panel-regression
+        run: |
+          set -euo pipefail
+          export JAVA="$JAVA_HOME/bin/java"
+          export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar"
+          mkdir -p "$HCHAT_TEST_TMP"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://repo.maven.apache.org/maven2/com/alibaba/fastjson2/fastjson2/2.0.61.android8/fastjson2-2.0.61.android8.jar -o "$FASTJSON_JAR"
+          python3 scripts/test_settings_bottom_bar.py
+          python3 scripts/test_settings_switch_sdk.py
+          python3 scripts/test_home_side_panel_1970.py
+          python3 scripts/test_home_side_panel_sdk.py
+          python3 scripts/test_home_side_panel_hooks.py
+          python3 scripts/test_home_side_panel_lifecycle.py
+          python3 scripts/test_panel_data.py
+          python3 scripts/test_panel_layout.py
+          python3 scripts/test_panel_actions.py
+          python3 scripts/test_panel_editor.py
 
       - name: 回归微信双版本 ABI 与生命周期
         env:

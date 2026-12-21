@@ -18,8 +18,11 @@ STORE = ROOT / 'app/src/main/java/t/mma/hooks/items/groupbar/GroupBarStore.kt'
 STUBS = {
     'Context.kt': '''package android.content
 class Context(val prefs: Prefs = Prefs())
+typealias SharedPreferences = Prefs
 class Prefs(val data: MutableMap<String, String> = mutableMapOf()) {
     var writes = 0
+    fun getBoolean(key: String, fallback: Boolean) = data[key]?.toBooleanStrict() ?: fallback
+    fun getInt(key: String, fallback: Int) = data[key]?.toInt() ?: fallback
     fun getString(key: String, fallback: String?) = data[key] ?: fallback
     fun edit() = Editor()
     inner class Editor {
@@ -155,7 +158,41 @@ private fun corruptInput() {
     }
 }
 
+private fun liveOptionsAndViewport() {
+    val prefs = Prefs()
+    val defaults = GroupBarOptions(false, false, true, true, false, true, false)
+    check(GroupBarOptions.read(prefs) == defaults)
+    prefs.data.putAll(mapOf(Store.ENABLE to "true", Store.STYLE to "1", Store.PIN to "false",
+        Store.SWIPE to "false", Store.REMEMBER to "true", Store.UNREAD to "false", Store.OFFICIAL to "true"))
+    check(GroupBarOptions.read(prefs) == GroupBarOptions(true, true, false, false, true, false, true))
+    prefs.data.clear()
+    check(GroupBarOptions.read(prefs) == defaults)
+    for (base in listOf(-7, 0, 40)) for (title in listOf(70, 130, 320)) {
+        val viewport = GroupBarViewport()
+        var margin = base
+        for (height in listOf(48, 62, 48, 96)) {
+            margin = viewport.margin(margin, height)
+            check(margin == base + height)
+            repeat(500) { check(viewport.margin(margin, height) == margin) }
+            check(viewport.top(title, null, false) == title)
+            for (scroll in listOf(-90, 0, 14, height, 1000)) {
+                val first = title + margin - base - scroll
+                check(viewport.top(title, first, true) == title)
+                check(viewport.top(title, first, false) == title - maxOf(scroll, 0))
+                if (scroll == 0) check(first == viewport.top(title, first, true) + height)
+            }
+        }
+        check(viewport.margin(margin, 0) == base)
+        check(viewport.margin(base, 0) == base)
+        check(viewport.margin(base, 48) == base + 48)
+        check(viewport.margin(123, 48) == 171)
+        check(viewport.margin(171, 0) == 123)
+    }
+    println("PASS production seven live options and viewport: pin, scroll, resize, reset, host replacement, teardown")
+}
+
 fun main() {
+    liveOptionsAndViewport()
     migration()
     edits()
     capacity()
@@ -173,7 +210,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix='groupbar-store-', dir=os.getenv('HCHAT_TEST_TMP')) as folder:
         temp = Path(folder)
         fixtures = write_stubs(temp, {**STUBS, 'Test.kt': TEST})
-        java, stdlib, classes = compile_kotlin(temp, [STORE, *fixtures], [json_jar])
+        java, stdlib, classes = compile_kotlin(temp, [STORE, STORE.with_name('GroupBarOptions.kt'),
+            STORE.with_name('GroupBarViewport.kt'), *fixtures], [json_jar])
         classpath = os.pathsep.join(map(str, [classes, stdlib, json_jar]))
         subprocess.run([java, '-cp', classpath, 't.mma.hooks.items.groupbar.TestKt'],
                        check=True, timeout=15)

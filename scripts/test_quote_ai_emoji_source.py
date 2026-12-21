@@ -210,10 +210,32 @@ fun main(args:Array<String>) {
   expect(W.emoji.decodeRequests==listOf(A,A),"current emoji owns both identities")
   expect(W.image.requests.isEmpty(),"decoys never reach image materializer")
  }
- test("emoji-owned XML MD5 works with group prefix and mixed case",filter) {
-  val upper=A.uppercase();W.emoji.payloads[upper]=png
-  exact(prepare(msg("", "<msg><emoji md5='$upper'/></msg>")),png)
-  expect(W.emoji.decodeRequests==listOf(upper),"XML emoji MD5 retained")
+ test("native and XML MD5 share a normalized menu and decode identity",filter) {
+  val upper=A.uppercase();W.emoji.payloads[A]=png
+  val rows=listOf(msg(" $upper ","<emoji md5='$B'/>"),msg("", "<msg><emoji md5='$upper'/></msg>"),
+   msg(B,"<emoji md5='$upper'/>",type=0x1002f,localId=0))
+  for(row in rows)expect(QuoteAiEmojiSource.identity(row)==A,"menu identifies selected sticker")
+  expect(W.emoji.resolveRequests.isEmpty() && W.emoji.decodeRequests.isEmpty() && W.image.requests.isEmpty(),"menu check performs no media IO")
+  for(row in rows)exact(prepare(row),png)
+  expect(W.emoji.resolveRequests==List(3){A} && W.emoji.decodeRequests==List(3){A},"one lowercase identity per row")
+ }
+ test("non-emoji owners and lookalike attributes do not grant a sticker identity",filter) {
+  val decoys=listOf("<emoji-cover md5='$B'/>","<emoji thumb-md5='$B'/>","<emoji info='ignored md5=\"$B\"'/>",
+   "<img><emoji md5='$B'/></img>","<cover><emoji md5='$B'/></cover>","<appmsg><emoji md5='$B'/></appmsg>",
+   "<msgsource><emoji md5='$B'/></msgsource>","<title><![CDATA[<emoji md5='$B'/>]]></title>")
+  W.emoji.payloads[B]=gif
+  for(localId in listOf(99L,0L)) for(decoy in decoys) {
+   val row=msg("","<msg>$decoy</msg>",localId=localId)
+   expect(QuoteAiEmojiSource.identity(row).isEmpty(),"not a sticker: $decoy")
+   failure(row)
+  }
+  expect(W.emoji.resolveRequests.isEmpty() && W.emoji.decodeRequests.isEmpty() && W.image.requests.isEmpty(),"foreign metadata stops at admission")
+ }
+ test("only exact emoji md5 beats a decoy attribute",filter) {
+  val xml="<msg><emoji thumb-md5='$B' description='other md5=\"$B\"' md5=\"$A\"/></msg>"
+  W.emoji.payloads[A]=png;W.emoji.payloads[B]=gif
+  for(localId in listOf(99L,0L))exact(prepare(msg("",xml,localId=localId)),png)
+  expect(W.emoji.decodeRequests==listOf(A,A),"only the standalone md5 attribute supplies the identity")
  }
  test("raw escaped and CDATA quote metadata retain selected identity only",filter) {
   fun escape(x:String)=x.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"","&quot;")
@@ -262,6 +284,23 @@ fun main(args:Array<String>) {
   exact(prepare(msg(vfs,"<msg/>")),gif)
   expect(W.emoji.decodeRequests==listOf(vfs) && W.image.requests==listOf(vfs),"only selected VFS original read")
  }
+ test("native stored paths with an MD5 basename can use the emoji cache without XML",filter) {
+  val source=file("stored-md5/${A.uppercase()}",png)
+  W.emoji.payloads[A]=gif
+  for(path in listOf(source.absolutePath,"vfs://selected/${A.uppercase()}"))exact(prepare(msg(path,"<msg/>")),gif)
+  expect(W.emoji.decodeRequests==listOf(A,A) && W.image.requests.isEmpty(),"original MD5 is tried before path fallback")
+ }
+ test("materialized WXAM and same-name local WXAM use the native file decoder",filter) {
+  val bytes=byteArrayOf(0x57,0x58,0x41,0x4d,9)
+  val local=file("stored-wxam/$A",bytes);val vfs="vfs://selected/$A";val copy=file("image_vfs_cache.jpg",bytes)
+  W.emoji.payloads[local.absolutePath]=gif;W.emoji.payloads[copy.absolutePath]=png;W.image.paths[vfs]=copy.absolutePath
+  exact(prepare(msg(local.absolutePath)),gif)
+  W.emoji.paths[A]=vfs
+  exact(prepare(msg("",localId=0)),png)
+  expect(W.emoji.decodeRequests==listOf(A,local.absolutePath,A,copy.absolutePath),"only materialized originals passed to file decoder")
+  expect(W.image.requests==listOf(local.absolutePath,vfs),"no image2 or unrelated paths")
+  expect(local.readBytes().contentEquals(bytes) && copy.readBytes().contentEquals(bytes),"host files retained unchanged")
+ }
  test("MD5 identity allows same-name absolute and VFS fallback",filter) {
   val source=file("same-md5/$A",png)
   exact(prepare(msg(source.absolutePath)),png)
@@ -309,10 +348,45 @@ fun main(args:Array<String>) {
   exact(prepare(msg(source.absolutePath,"<msg/>")),png)
   expect(W.image.requests==listOf(source.absolutePath),"native absolute source inside ThumbArt accepted")
  }
- test("transient emoji MD5 allows matching original basename under ThumbArt",filter) {
+ test("transient imagePath never grants a file read even with the selected MD5 basename",filter) {
   val source=file("ThumbArt/matching/$A",gif)
-  exact(prepare(msg(source.absolutePath,localId=0)),gif)
-  expect(W.emoji.decodeRequests==listOf(A) && W.image.requests==listOf(source.absolutePath),"selected md5 validates same-name original path")
+  val vfs="vfs://selected/$A";W.image.paths[vfs]=source.absolutePath
+  for(path in listOf(source.absolutePath,vfs)) {
+   val body="<msg><emoji md5='$A'/><img imgpath='$path'/></msg>"
+   val row=WeChatMessage.fromTransient("room@chatroom","member",body,100,false,47,88,"","account-a",path)
+   failure(row,"same name is not proof of provenance")
+  }
+  expect(W.emoji.decodeRequests==listOf(A,A) && W.image.requests.isEmpty() && outputCount()==0,"only the selected MD5 reaches media APIs")
+  W.emoji.paths[A]=source.absolutePath
+  exact(prepare(msg(vfs,localId=0)),gif)
+  expect(W.image.requests==listOf(source.absolutePath),"the native emoji resolver may supply that same original")
+ }
+ test("preview files and other MD5s never reach native file decoding or image fallback",filter) {
+  val previews=listOf("thumb_cache/$A","thumbnail_cache/$A","cover/$A","preview/$A","preview.png","emoji-cover.gif")
+  for(name in previews) {
+   val source=file("foreign/$name",gif)
+   failure(msg(source.absolutePath,"<msg/>"))
+   failure(msg("vfs://foreign/$name","<msg/>"))
+  }
+  expect(W.emoji.resolveRequests.isEmpty() && W.emoji.decodeRequests.isEmpty() && W.image.requests.isEmpty(),"non-original stored path is not a sticker")
+  for(name in previews+listOf(B,"${B.uppercase()}.gif")) {
+   W.emoji.paths[A]=file("foreign/$name",gif).absolutePath
+   W.emoji.payloads[A]=gif
+   failure(msg("",localId=0))
+  }
+  expect(W.emoji.decodeRequests.isEmpty() && W.image.requests.isEmpty() && outputCount()==0,"decodeData may read resolved files itself; reject invalid paths first")
+ }
+ test("materialized file with another emoji MD5 is never selected",filter) {
+  val vfs="vfs://chosen/$A";W.emoji.paths[A]=vfs
+  for(name in listOf(B,"$B.png")) {
+   W.image.paths[vfs]=file("foreign-cache/$name",gif).absolutePath
+   failure(msg("",localId=0))
+  }
+  expect(W.emoji.decodeRequests==listOf(A,A) && W.image.requests==listOf(vfs,vfs) && outputCount()==0,"materialization cannot switch the source")
+  val matching=file("own-cache/${A.uppercase()}.gif",gif)
+  W.image.paths[vfs]=matching.absolutePath
+  exact(prepare(msg("",localId=0)),gif)
+  exact(prepare(msg(matching.absolutePath,"<msg/>")),gif)
  }
  test("missing selected source fails without guessed URL or metadata download",filter) {
   failure(msg(A,"<emoji md5=\"$A\" cdnurl='opaque' aeskey='secret' thumburl='preview'/>"))
@@ -343,7 +417,10 @@ fun main(args:Array<String>) {
   val source=File(root,"oversized-fallback")
   RandomAccessFile(source,"rw").use {it.setLength(LIMIT.toLong()+1)}
   expect(failure(msg(source.absolutePath,"<msg/>")).message?.contains("20MB")==true,"fallback size failure")
-  expect(outputCount()==0,"no oversized output snapshot")
+  expect(W.emoji.decodeRequests.isEmpty() && outputCount()==0,"direct path size checked even if resolver returns nothing")
+  val vfs="vfs://selected/$A";W.emoji.paths[A]=vfs;W.image.paths[vfs]=source.absolutePath
+  expect(failure(msg("",localId=0)).message?.contains("20MB")==true,"materialized file size failure")
+  expect(W.emoji.decodeRequests==listOf(A) && outputCount()==0,"never pass oversize materialization to native decoder")
  }
  test("declared excessive dimensions and pixels are rejected before bitmap allocation",filter) {
   for((width,height) in listOf(16385 to 1,10000 to 9000)) {
@@ -377,6 +454,16 @@ fun main(args:Array<String>) {
   val vfs="vfs://cancelled/source";W.image.beforeRead={Thread.currentThread().interrupt()}
   expect(failure(msg(vfs,"<msg/>")) is InterruptedIOException,"VFS cancel preserved")
   expect(outputCount()==0,"VFS cancellation leaves no task files")
+ }
+ test("interrupted native conversion of a materialized file stops before stored path fallback",filter) {
+  val vfs="vfs://selected/$A";val stored=file("cancel-retry/$A",png)
+  val copy=file("image_vfs_cancel.jpg",byteArrayOf(0x57,0x58,0x41,0x4d,1))
+  W.emoji.paths[A]=vfs;W.image.paths[vfs]=copy.absolutePath
+  W.emoji.beforeDecode={if(it==copy.absolutePath)throw InterruptedException("fixture interruption")}
+  expect(failure(msg(stored.absolutePath)) is InterruptedIOException,"native interruption is cancellation, not a fallback signal")
+  expect(Thread.currentThread().isInterrupted,"decoder interrupt restored")
+  expect(W.emoji.decodeRequests==listOf(A,copy.absolutePath) && W.image.requests==listOf(vfs),"skip remaining candidates")
+  expect(outputCount()==0 && copy.isFile && stored.isFile,"no output or host cache changes")
  }
  test("cancel after validation recycles bitmap and leaves no output",filter) {
   W.emoji.payloads[A]=png

@@ -14,7 +14,10 @@ class HomeSidePanelFeature : BaseFeature() {
 
     override fun featureId(): String = ID
 
-    override fun name(): String = "首页侧边栏"
+    override fun name(): String = "负一屏"
+
+    // Install the preference owner even while the switch is off, so enabling is immediate.
+    override fun isEnabled(context: FeatureContext): Boolean = true
 
     override fun onFeatureInit(context: FeatureContext) {
         registerSettingsProvider(
@@ -50,7 +53,7 @@ class HomeSidePanelFeature : BaseFeature() {
             return
         }
         if (runningResources != null) return
-        val resources = FeatureResourceScope { logError("侧边栏运行时释放失败", it) }
+        val resources = FeatureResourceScope { logError("负一屏运行时释放失败", it) }
         runningResources = resources
         try {
             // Shared read-marker service has other consumers and is not released with this feature.
@@ -71,7 +74,7 @@ class HomeSidePanelFeature : BaseFeature() {
             t.mma.hooks.api.core.WeChatApis.currentActivity()?.currentActivity()?.let(installed::attach)
         } catch (error: Throwable) {
             stopRuntime()
-            logError("侧边栏运行时启动失败", error)
+            logError("负一屏运行时启动失败", error)
         }
     }
     private fun registerSubscription(resources: FeatureResourceScope, subscription: Any?) {
@@ -91,8 +94,8 @@ class HomeSidePanelFeature : BaseFeature() {
 
 private class HomeSidePanelSettingsProvider : SimpleFeatureSettingsProvider(
     HomeSidePanelFeature.ID,
-    "首页侧边栏",
-    "左边缘右划或点击微信首页头像昵称，打开快捷面板",
+    "负一屏",
+    "微信首页右划或点头像，打开可编辑卡片负一屏",
     FeatureSettingsProvider.CATEGORY_PRACTICAL,
     true
 )

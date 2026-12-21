@@ -19,6 +19,7 @@ ARTIFACTS = (
     (CENTRAL, 'com/highcapable/kavaref/kavaref-extension/1.1.0/kavaref-extension-1.1.0.jar'),
     (CENTRAL, 'com/materialkolor/material-kolor-android/5.0.0/material-kolor-android-5.0.0.aar'),
     (CENTRAL, 'com/materialkolor/material-color-utilities-android/5.0.0/material-color-utilities-android-5.0.0.aar'),
+    (CENTRAL, 'top/yukonga/miuix/kmp/miuix-android/0.8.8/miuix-android-0.8.8.aar'),
     (GOOGLE, 'androidx/annotation/annotation-jvm/1.10.0/annotation-jvm-1.10.0.jar'),
     (GOOGLE, 'androidx/compose/runtime/runtime-android/1.11.2/runtime-android-1.11.2.aar'),
     (GOOGLE, 'androidx/compose/ui/ui-graphics-android/1.11.2/ui-graphics-android-1.11.2.aar'),
@@ -32,6 +33,8 @@ ARTIFACTS = (
     (GOOGLE, 'androidx/core/core-ktx/1.16.0/core-ktx-1.16.0.aar'),
     (GOOGLE, 'androidx/compose/runtime/runtime-annotation-android/1.11.2/runtime-annotation-android-1.11.2.aar'),
     (GOOGLE, 'androidx/lifecycle/lifecycle-common-jvm/2.9.4/lifecycle-common-jvm-2.9.4.jar'),
+    (GOOGLE, 'androidx/navigationevent/navigationevent-android/1.0.2/navigationevent-android-1.0.2.aar'),
+    (GOOGLE, 'androidx/navigationevent/navigationevent-compose-android/1.0.2/navigationevent-compose-android-1.0.2.aar'),
     *((GOOGLE, f'androidx/compose/{section}/{name}-android/1.11.2/{name}-android-1.11.2.aar')
       for section, names in (('animation', ('animation-core', 'animation')),
                              ('foundation', ('foundation', 'foundation-layout')),

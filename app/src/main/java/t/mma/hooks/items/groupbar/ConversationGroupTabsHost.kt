@@ -9,12 +9,11 @@ import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.widget.FrameLayout
-import android.widget.ListView
 import android.content.Context
 import kotlin.math.roundToInt
 import kotlin.math.abs
 
-/** One interactive tab bar, with a same-height header preserving the host's list geometry. */
+/** A title-anchored sibling, never an adapter header appended after calendar/device cards. */
 internal class ConversationGroupTabsHost(
     private val host: GroupBarHostProfile,
     private val conversationView: ViewGroup,
@@ -22,20 +21,16 @@ internal class ConversationGroupTabsHost(
     private var pinned: Boolean,
     private val onContentOverlapChanged: (Boolean) -> Unit = {},
 ) : FrameLayout(conversationView.context), ViewTreeObserver.OnPreDrawListener {
-    private val spacer = View(context)
-    private val header = FrameLayout(context).apply {
-        // WeChat's getFirstHeaderVisible() requires a visible first child.
-        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        addView(spacer, LayoutParams(LayoutParams.MATCH_PARENT, 0))
-    }
-    private var headerPosition = 0
+    private val viewport = GroupBarViewport()
     private var observer: ViewTreeObserver? = null
     private val hostLocation = IntArray(2)
     private val parentLocation = IntArray(2)
-    private val headerLocation = IntArray(2)
     private val actionBarLocation = IntArray(2)
     private val touchLocation = IntArray(2)
     private val visibleBounds = Rect()
+    private val recentBounds = Rect()
+    private val barBounds = Rect()
+    private var reservedHeight = 0
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private val capsuleVerticalInset = ConversationGrouping.CAPSULE_VERTICAL_INSET_DP.dpToPx(context)
     private var contentOverlap = false
@@ -53,8 +48,7 @@ internal class ConversationGroupTabsHost(
     }
 
     fun install() {
-        host.addHeaderView(conversationView, header)
-        headerPosition = host.headerCount(conversationView) - 1
+        check(conversationView.layoutParams is ViewGroup.MarginLayoutParams)
         (conversationView.parent as ViewGroup).addView(
             this,
             ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
@@ -62,11 +56,17 @@ internal class ConversationGroupTabsHost(
     }
 
     fun dispose() {
+        reserve(0)
         (parent as? ViewGroup)?.removeView(this)
-        // Even a host refusing removal must not keep a nonzero gap or hold Compose.
-        header.visibility = GONE
-        spacer.layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, 0)
-        host.removeHeaderView(conversationView, header)
+    }
+
+    fun recentPageVisible(
+        header: View? = host.recentHeader(conversationView),
+        bar: View? = host.actionBarView(conversationView),
+    ): Boolean {
+        if (header == null || !header.isShown || !header.getGlobalVisibleRect(recentBounds)) return false
+        return bar == null || !bar.isShown || !bar.getGlobalVisibleRect(barBounds) ||
+            recentBounds.bottom > barBounds.bottom + reservedHeight
     }
 
     fun setPinned(enabled: Boolean) {
@@ -96,11 +96,30 @@ internal class ConversationGroupTabsHost(
         super.onDetachedFromWindow()
     }
 
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        super.onSizeChanged(w, h, oldw, oldh)
-        if (spacer.layoutParams.height != h) {
-            spacer.layoutParams = spacer.layoutParams.apply { height = h }
+    private fun reserve(pixels: Int): Boolean {
+        val params = conversationView.layoutParams as? ViewGroup.MarginLayoutParams ?: return false
+        val resized = pixels != reservedHeight
+        reservedHeight = pixels
+        val margin = viewport.margin(params.topMargin, pixels)
+        if (margin == params.topMargin) return false
+        params.topMargin = margin
+        conversationView.layoutParams = params
+        return resized
+    }
+
+    // Both hosts may keep the recent-mini-program container attached above the first
+    // visible header. Ignore that container (including RecyclerView's wrapper), not the
+    // ordinary headers after it. Never assume a fixed number of calendar/device rows.
+    private fun firstContentTop(header: View?): Int? {
+        var recent = header
+        while (recent != null && recent.parent !== conversationView) recent = recent.parent as? View
+        for (index in 0 until conversationView.childCount) {
+            val child = conversationView.getChildAt(index)
+            if (child !== recent && child.visibility == VISIBLE && child.height > 0) {
+                return hostLocation[1] + child.top - conversationView.scrollY
+            }
         }
+        return null
     }
 
     override fun onPreDraw(): Boolean {
@@ -112,14 +131,11 @@ internal class ConversationGroupTabsHost(
             hideTabs()
             return true
         }
-        val headerAttached = header.isAttachedToWindow && header.isShown
-        if (headerAttached && conversationView is ListView) {
-            val position = conversationView.getPositionForView(header)
-            if (position >= 0) headerPosition = position
-        }
-        val scrolledPastHeader = host.firstVisiblePosition(conversationView) > headerPosition
-        if (!headerAttached && (!pinned || !scrolledPastHeader)) {
-            // A missing header can also be BELOW the viewport while the recent page is open.
+        // Defer this draw only when the newly measured bar changes the viewport. The
+        // next layout has room for the first row even for an empty/short adapter.
+        if (reserve(height)) return false
+        val recent = host.recentHeader(conversationView)
+        if (recentPageVisible(recent, actionBar)) {
             hideTabs()
             return true
         }
@@ -129,16 +145,14 @@ internal class ConversationGroupTabsHost(
         parentView.getLocationInWindow(parentLocation)
         actionBar.getLocationInWindow(actionBarLocation)
         val actionBarBottom = actionBarLocation[1] + actionBar.height
-        val headerTop = if (headerAttached) {
-            header.getLocationInWindow(headerLocation)
-            headerLocation[1]
-        } else {
-            actionBarBottom
+        val firstTop = firstContentTop(recent)
+        if (!pinned && host.firstVisiblePosition(conversationView) > host.headerCount(conversationView)) {
+            hideTabs()
+            return true
         }
-        val top = if (pinned) maxOf(headerTop, actionBarBottom) else headerTop
+        val top = viewport.top(actionBarBottom, firstTop, pinned)
         val contentWidth = conversationView.width - conversationView.paddingLeft - conversationView.paddingRight
-        val clipTop = (maxOf(actionBarBottom, hostLocation[1] + conversationView.paddingTop) - top)
-            .coerceAtLeast(0)
+        val clipTop = (actionBarBottom - top).coerceAtLeast(0)
         val clipBottom = minOf(height, hostLocation[1] + conversationView.height - conversationView.paddingBottom - top)
         if (contentWidth <= 0 || clipBottom <= clipTop) {
             hideTabs()
@@ -153,14 +167,8 @@ internal class ConversationGroupTabsHost(
         clipBounds = visibleBounds
         alpha = actionBar.alpha
         visibility = VISIBLE
-        // The header reserves this overlay's full height. Its transparent bottom inset must
-        // scroll away before the visible capsule actually overlaps the conversations below.
         val capsuleBottom = minOf(height - capsuleVerticalInset, clipBottom)
-        val overlapsConversations = if (headerAttached) {
-            top + capsuleBottom > headerTop + height
-        } else {
-            scrolledPastHeader
-        }
+        val overlapsConversations = firstTop != null && top + capsuleBottom > firstTop
         updateContentOverlap(
             pinned && capsuleBottom > maxOf(capsuleVerticalInset, clipTop) && overlapsConversations,
         )

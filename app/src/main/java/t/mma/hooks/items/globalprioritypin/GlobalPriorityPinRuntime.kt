@@ -43,6 +43,7 @@ internal class GlobalPriorityPinRuntime(private val context: FeatureContext) {
     private val lastError = AtomicLong(-10_000L)
     private val hooks = HashSet<Method>()
     private var installed = false
+    private var comparisonInstalled = false
     private var notifier: GlobalPriorityPinHostAbi.Refresh? = null
     private var binding: Binding? = null
     private var dialog: VoiceForwardMiuixDialog.DialogHandle? = null
@@ -75,42 +76,51 @@ internal class GlobalPriorityPinRuntime(private val context: FeatureContext) {
 
     @Synchronized
     fun install(): Boolean {
-        if (installed || resources.isClosed()) return true
+        if (resources.isClosed()) return true
         return runCatching {
             val app = context.hostContext().applicationContext as? Application ?: return false
             val create = ConversationMenuLocator.menuCreateMethod(context, ::log) ?: return false
             val host = GlobalPriorityPinHostAbi.resolve(context, create) ?: run {
-                log("首页会话比较器或菜单签名不匹配", null)
+                log("首页会话菜单签名不匹配", null)
                 return false
             }
-            // A missing refresh endpoint must not prevent future native comparisons.
-            notifier = runCatching { GlobalPriorityPinHostAbi.refresh(context) }
-                .onFailure { log("定位会话刷新入口失败", it) }.getOrNull()
-            hook(host.compare, object : XC_MethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) {
-                    val priorities = state.priorities
-                    if (priorities.isEmpty() || resources.isClosed()) return
-                    val other = param.args?.getOrNull(0) ?: return
-                    host.order(param.thisObject, other, priorities)?.let { param.result = it }
-                }
-            })
-            hook(create, object : XC_MethodHook() {
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    if (resources.isClosed() || param.hasThrowable()) return
-                    val menu = param.args?.getOrNull(0) as? ContextMenu ?: return
-                    val listener = param.thisObject ?: return
-                    val info = param.args?.getOrNull(2) as? AdapterView.AdapterContextMenuInfo
-                    runCatching { addMenu(host, menu, listener, info?.position ?: 0) }
-                        .onFailure { log("创建优先级菜单失败", it) }
-                }
-            })
-            val prefs = GlobalPriorityPinSettings.preferences(app)
-            prefs.registerOnSharedPreferenceChangeListener(preferenceListener)
-            resources.register { prefs.unregisterOnSharedPreferenceChangeListener(preferenceListener) }
-            app.registerActivityLifecycleCallbacks(lifecycle)
-            resources.register { app.unregisterActivityLifecycleCallbacks(lifecycle) }
-            installed = true
-            main.post(reload)
+            if (!installed) {
+                // A missing refresh endpoint must not prevent future native comparisons.
+                notifier = runCatching { GlobalPriorityPinHostAbi.refresh(context) }
+                    .onFailure { log("定位会话刷新入口失败", it) }.getOrNull()
+                hook(create, object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        if (resources.isClosed() || param.hasThrowable()) return
+                        val menu = param.args?.getOrNull(0) as? ContextMenu ?: return
+                        val listener = param.thisObject ?: return
+                        val info = param.args?.getOrNull(2) as? AdapterView.AdapterContextMenuInfo
+                        runCatching { addMenu(host, menu, listener, info?.position ?: 0) }
+                            .onFailure { log("创建优先级菜单失败", it) }
+                    }
+                })
+                val prefs = GlobalPriorityPinSettings.preferences(app)
+                prefs.registerOnSharedPreferenceChangeListener(preferenceListener)
+                resources.register { prefs.unregisterOnSharedPreferenceChangeListener(preferenceListener) }
+                app.registerActivityLifecycleCallbacks(lifecycle)
+                resources.register { app.unregisterActivityLifecycleCallbacks(lifecycle) }
+                installed = true
+                main.post(reload)
+            }
+            val compare = host.compare ?: run {
+                log("首页排序比较器未定位，优先级菜单入口已安装", null)
+                return false
+            }
+            if (!comparisonInstalled) {
+                hook(compare, object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        val priorities = state.priorities
+                        if (priorities.isEmpty() || resources.isClosed()) return
+                        val other = param.args?.getOrNull(0) ?: return
+                        host.order(param.thisObject, other, priorities)?.let { param.result = it }
+                    }
+                })
+                comparisonInstalled = true
+            }
             true
         }.onFailure { log("安装首页对话优先级失败", it) }.getOrDefault(false)
     }
@@ -200,6 +210,8 @@ internal class GlobalPriorityPinRuntime(private val context: FeatureContext) {
         if (resources.isClosed()) return
         resources.close()
         main.removeCallbacksAndMessages(null)
+        installed = false
+        comparisonInstalled = false
         hooks.clear()
         state = GlobalPriorityPinSettings.State()
         notifier = null

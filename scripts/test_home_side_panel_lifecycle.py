@@ -1,11 +1,12 @@
 """Run extracted production shutdown and callback gate with JVM host fixtures."""
 from pathlib import Path
-import subprocess, tempfile
+import os, subprocess, tempfile
+from test_home_side_panel_sdk import ROOT, toolchain
 r=Path(__file__).resolve().parents[1]
-s=(r/'app/src/main/java/t/mma/hooks/items/homesidepanel/HomeSidePanelRuntime.kt').read_text()
+s=(r/'app/src/main/java/t/mma/hooks/items/homesidepanel/HomeSidePanelRuntime.kt').read_text(encoding='utf-8')
 fields=s[s.index('    private val active ='):s.index('    private val HOME_TITLE')]
 destroy=s[s.index('    fun destroy() {'):s.index('    private fun isLauncher')]
-libs=Path('/tmp/pl-kotlin-libs');std=next(libs.glob('kotlin-stdlib-[0-9]*.jar'))
+libs,java=toolchain();std=next(libs.glob('kotlin-stdlib-[0-9]*.jar'))
 code='''import java.util.concurrent.*
 import java.util.concurrent.atomic.AtomicBoolean
 object HLog{fun e(s:String,t:Throwable){}}
@@ -16,7 +17,7 @@ class Session(val fail:Boolean=false){var detached=0;fun detach(){detached++;if(
 class Hook{var removed=0}
 object HookRegistry{fun get()=this;fun unhook(h:Hook){h.removed++}}
 class Runtime{
- val handler=Handler();val prefs=Prefs();val effectPrefs=Prefs();val listener=Any();val effectListener=Any()
+  val handler=Handler();val prefs=Prefs();val effectPrefs=Prefs();val listener=Any();val effectListener=Any();var hostProfile:Any?=Any()
  val sessions=linkedMapOf<Int,Session>();val scrollTitleSessions=mutableMapOf<Int,Session>();val hooks=mutableListOf<Hook>()
 '''+fields+destroy+'''
  fun submit(r:Runnable)=profileLoader.execute(r)
@@ -37,11 +38,12 @@ fun main(){
  println("PASS home panel: queued avatar dropped, running work not interrupted, callback gate, exception-isolated page cleanup, hooks/listeners released once")
 }
 '''
-with tempfile.TemporaryDirectory() as td:
- p=Path(td);(p/'Test.kt').write_text(code)
- subprocess.run(['java','-Xmx256m','-cp',':'.join(map(str,libs.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-nowarn','-no-stdlib','-no-reflect','-classpath',str(std),'-d',str(p/'test.jar'),str(p/'Test.kt')],check=True,timeout=45)
- subprocess.run(['java','-cp',f'{p/"test.jar"}:{std}','TestKt'],check=True,timeout=15)
-assert 'if (!active.get() || !isLauncher(activity) || activity.isFinishing' in s
+temporary=Path(os.environ.get('HCHAT_TEST_TMP',ROOT/'.toolchain'));temporary.mkdir(parents=True,exist_ok=True)
+with tempfile.TemporaryDirectory(prefix='home-side-panel-lifecycle-',dir=temporary) as td:
+ p=Path(td);(p/'Test.kt').write_text(code,encoding='utf-8')
+ subprocess.run([java,'-Xmx256m','-cp',str(libs/'*'),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-nowarn','-no-stdlib','-no-reflect','-classpath',str(std),'-d',str(p/'test.jar'),str(p/'Test.kt')],check=True,timeout=45)
+ subprocess.run([java,'-cp',os.pathsep.join(map(str,(p/'test.jar',std))),'TestKt'],check=True,timeout=15)
+assert 'if (!active.get() || hostProfile == null || !isLauncher(activity) || activity.isFinishing' in s
 assert 'if (!active.get() || !attached) return' in s
 avatar=s[s.index('        private fun loadAvatar()'):s.index('        private fun findActionBarContent')]
 assert 'handler.post {' not in avatar

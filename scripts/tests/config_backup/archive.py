@@ -200,9 +200,13 @@ private fun checkBackgroundAndFooter(base:File){
  println("PASS global background + floating footer: 12 settings and exact image ZIP round trip; temporary files and method caches excluded")
 }
 private fun checkListAndGroups(source:Context,target:Context,archive:File){
- // Re-save a restored legacy group list using the current typed format and user options.
- val legacy=GroupBarStore.load(source)
- check(legacy==listOf(ChatGroup("custom_1","家人",listOf("friend","room@chatroom")),ChatGroup(ALL_TAB_ID)))
+  // Re-save a restored legacy group list using the current typed format and user options.
+  GroupBarStore.prefs(source).edit().putString(GroupBarStore.GROUPS,
+   JSONArray().put(JSONObject().put("id","custom_1").put("name","家人").put("enabled",true)
+    .put("members",JSONArray().put("friend").put("room@chatroom")))
+    .put(JSONObject().put("id","all").put("name","全部").put("enabled",true)).toString()).commit()
+  val legacy=GroupBarStore.load(source)
+  check(legacy==listOf(ChatGroup("custom_1","家人",listOf("friend","room@chatroom")),ChatGroup(ALL_TAB_ID)))
  val groups=legacy+ChatGroup("wekit_group_unread",type=GroupType.PRESET_UNREAD)+
   ChatGroup("wekit_group_custom_2","工作",type=GroupType.SQL,whereClause="r.unReadCount > 1")
  GroupBarStore.save(source,groups)
@@ -533,8 +537,34 @@ fun main(args:Array<String>){
    check(JSONObject(File(Store.resourceDirectory(panelOut,"voice_panel"),"saved.json").readText()).getString("file")=="saved.wav")
    check("Hchat_voice_panel_method_cache" !in Store.backupPreferenceNames(panelOut))
  }
- println("PASS: voice panel four toggle combinations, saved audio/relative metadata archive round trip, runtime exclusion")
- val nick=Context(File(base,"nick-source"),"com.nick.source")
+  println("PASS: voice panel four toggle combinations, saved audio/relative metadata archive round trip, runtime exclusion")
+  // The 1970 home panel stores extensionless image IDs under side_panel/panel_1970.
+  // The temporary sibling .part and cache drafts are not user resources and must stay out of backup.
+  val homePanel=Context(File(base,"home-panel-source"),"com.home.panel.source")
+  val homePanelOut=Context(File(base,"home-panel-target"),"com.home.panel.target")
+  Store.preferences(homePanel,"Hchat_home_side_panel").edit().putBoolean("enable",true)
+   .putBoolean("show_profile",false).putBoolean("home_side_panel_hide_wechat_title",true).putString("home_side_panel_layout","1970").commit()
+  val panel1970=File(Store.storageDir(homePanel),"side_panel/panel_1970").apply{mkdirs()}
+  val panelImage=File(panel1970,"7b44cf9b-30a0-4028-9146-6eb2d6ef0b1f")
+  panelImage.writeBytes(byteArrayOf(0x89.toByte(),0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a))
+  File(panel1970,"7b44cf9b-30a0-4028-9146-6eb2d6ef0b1f.part").writeText("draft")
+  File(homePanel.cacheDir,"panel-draft").writeText("cache")
+  val homePanelZip=File(base,"home-panel-1970.zip")
+  val homePanelResult=HchatConfigBackup.exportToUri(homePanel,Uri(homePanelZip))
+  check(homePanelResult.resources==1 && homePanelResult.items==4)
+  ZipFile(homePanelZip).use { archive ->
+   check(archive.getEntry("resources/side_panel/panel_1970/${panelImage.name}")!=null)
+   check(archive.entries().asSequence().none { it.name.endsWith(".part") || it.name.contains("panel-draft") })
+  }
+  HchatConfigBackup.importFromUri(homePanelOut,Uri(homePanelZip))
+  val restoredPanel1970=File(Store.storageDir(homePanelOut),"side_panel/panel_1970")
+  check(File(restoredPanel1970,panelImage.name).readBytes().contentEquals(panelImage.readBytes()))
+  val homePanelRestored=Store.preferences(homePanelOut,"Hchat_home_side_panel")
+  check(homePanelRestored.getBoolean("enable",false) && !homePanelRestored.getBoolean("show_profile",true) &&
+   homePanelRestored.getBoolean("home_side_panel_hide_wechat_title",false) && homePanelRestored.getString("home_side_panel_layout","")=="1970")
+  check(!File(restoredPanel1970,"7b44cf9b-30a0-4028-9146-6eb2d6ef0b1f.part").exists())
+  println("PASS WeKit 1970 home panel: extensionless image archive round trip, prefs included, .part/cache drafts excluded")
+  val nick=Context(File(base,"nick-source"),"com.nick.source")
  val nickPrefs=Store.preferences(nick,"Hchat_group_nickname_width_config")
  check(!nickPrefs.getBoolean("enable",false))
  val nickOut=Context(File(base,"nick-dest"),"com.nick.dest");val nickZip=File(base,"nick.zip")
@@ -805,7 +835,7 @@ fun main(args:Array<String>){
 '''}
 with tempfile.TemporaryDirectory() as td:
  p=Path(td)
- for n,s in sources.items():(p/n).write_text(s)
+ for n,s in sources.items():(p/n).write_text(s,encoding='utf-8')
  jar=p/'test.jar'
  production=[repo/'app/src/main/java/t/mma'/path for path in (
   'hooks/items/screenshotforward/ScreenshotForwardSettings.kt',
@@ -836,5 +866,5 @@ with tempfile.TemporaryDirectory() as td:
    text=text.replace(before,after)
   host=p/'HchatConfigBackup.kt';host.write_text(text,encoding='utf-8');production[-1]=host
   print('Windows JVM host: three explicit separator adaptations in temporary copy; repository production untouched',flush=True)
- subprocess.run(['java','-Xmx384m','-cp',str(lib/'*'),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-classpath',os.pathsep.join(map(str,[stdlib,jsonjar])),'-d',str(jar),*[str(p/n) for n in sources],*map(str,production)],check=True,timeout=60)
+  subprocess.run(['java','-Xmx384m','-cp',str(lib/'*'),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-classpath',os.pathsep.join(map(str,[stdlib,jsonjar])),'-d',str(jar),*[str(p/n) for n in sources],*map(str,production)],check=True,timeout=60)
  subprocess.run(['java','-cp',os.pathsep.join(map(str,[jar,stdlib,jsonjar])),'t.mma.ui.miuix.MainKt',str(p/'data')],check=True,timeout=30)

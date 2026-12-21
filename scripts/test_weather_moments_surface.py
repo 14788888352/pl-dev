@@ -1,13 +1,14 @@
-"""Compiler-free source/evidence regression; not Android execution or device acceptance."""
+"""Preserve homepage/moments source evidence and execute replacement panel-data tests."""
 import argparse
 import ast
 import hashlib
 from pathlib import Path
+from test_sidebar_weather_refresh import run_panel_data
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = ROOT / 'app/src/main/java/t/mma'
-weather = (BASE / 'hooks/items/homeextension/HomeWeather.kt').read_text()
-card = (BASE / 'hooks/items/moments/MomentsCardFeature.kt').read_text()
+weather = (BASE / 'hooks/items/homeextension/HomeWeather.kt').read_text(encoding='utf-8')
+card = (BASE / 'hooks/items/moments/MomentsCardFeature.kt').read_text(encoding='utf-8')
 heading = weather.split('val heading = LinearLayout(context)', 1)[1].split('panel.addView(heading)', 1)[0]
 assert heading.index('cityRow.addView(android.widget.ImageButton') < heading.index('cityRow.addView(cityLabel')
 assert 'heading.addView(android.widget.ImageButton' not in heading
@@ -15,13 +16,13 @@ assert 'setOnClickListener { manualRefresh() }' in heading
 assert 'LinearLayout.LayoutParams(dp(48), dp(48))' in heading
 assert 'if (compact) orientation = LinearLayout.VERTICAL' in heading
 assert heading.index('labels.addView(cityRow') < heading.index('labels.addView(text(status')
-assert 'HomeWeather.card(ctx, compactCard)' in (BASE / 'hooks/items/homeextension/HomeExtensionRuntime.kt').read_text()
-assert 'HomeWeather.card(activity, settings = prefs, locateOnRefresh = false)' in (BASE / 'hooks/items/homesidepanel/HomeSidePanelDrawer.kt').read_text()
-print('PASS source: shared weather layout, icon before city, compact status below, 48dp refresh action retained')
-modern = card.split('if (!improveInstalled)', 1)[1].split('private fun style(', 1)[0]
+assert 'HomeWeather.card(ctx, compactCard)' in (BASE / 'hooks/items/homeextension/HomeExtensionRuntime.kt').read_text(encoding='utf-8')
+print('PASS source: homepage weather layout, icon before city, compact status below, 48dp refresh action retained')
+modern = card.split('private fun installImprove(', 1)[1].split('private fun requireHostClass(', 1)[0]
 assert 'param.result' not in modern
 assert 'if (closed || param.hasThrowable()) return' in modern
-assert 'style(view, divider.invoke(view) as? View)' in modern
+assert 'val dividerView = KavaReflector.invokeOrThrow(divider, view) as? View' in modern
+assert 'style(view, dividerView)' in modern
 assert 'private const val MAX_VIEWS = 192' in card
 assert 'view.background === old.installedBackground?.get()' in card
 assert 'view.setPadding(old.left, old.top, old.right, old.bottom)' in card
@@ -39,7 +40,7 @@ assert 'view.background = installed.original' in card
 assert 'view.removeOnAttachStateChangeListener(rowAttachListener)' in card
 assert 'listBackgrounds.clear()' in card
 assert 'MomentsCardSettings.CARD_BACKGROUND, null, original' in card
-settings = (BASE / 'hooks/items/moments/MomentsCardSettings.kt').read_text()
+settings = (BASE / 'hooks/items/moments/MomentsCardSettings.kt').read_text(encoding='utf-8')
 assert 'const val GAP_DP = 6' in settings
 assert 'const val STROKE_DP = 2' in settings
 assert 'const val CORNER_RADIUS_DP = 32' in settings
@@ -53,7 +54,7 @@ assert card.index('view.elevation, view.translationZ') < card.index('view.transl
 assert 'const val CARD_BACKGROUND = 0xFFF3F3F3.toInt()' in settings
 assert 'color = if (colors == null) fill else Color.WHITE' in card
 assert 'rect.height().coerceAtLeast(0f) / 2' in card
-page = (BASE / 'ui/miuix/MomentsCardMiuixPage.kt').read_text()
+page = (BASE / 'ui/miuix/MomentsCardMiuixPage.kt').read_text(encoding='utf-8')
 assert '卡片间距 6dp' in page and '添加 2dp 三色渐变描边' in page
 print('PASS source: opaque shader paint, light #F3F3F3 and theme-aware dark surfaces, 6dp gap, 2dp stroke, 32dp capsule-like corners')
 # Numeric geometry check only, not an execution of Kotlin/Android drawing.
@@ -67,21 +68,21 @@ for density in (1, 2, 3):
         assert padding == (37, 26, 39, 40)
     assert 0xFFFFFFFF != 0xFFF3F3F3
 print('PASS source/geometry: theme-aware timeline/gutters and cards, 6dp gap, no draw-time shader allocation')
-ast.parse((ROOT / 'scripts/test_moments_card.py').read_text())
+ast.parse((ROOT / 'scripts/test_moments_card.py').read_text(encoding='utf-8'))
 print('PASS Python syntax: updated Android synthetic harness (NOT compiled or executed)')
 parser = argparse.ArgumentParser()
 parser.add_argument('--native-dir', type=Path)
 args = parser.parse_args()
 if args.native_dir:
     native = args.native_dir
-    legacy = (native / 'com/tencent/mm/plugin/sns/ui/item/BaseTimeLineItem.smali').read_text()
-    modern = (native / 'fk4/m2.smali').read_text()
+    legacy = (native / 'com/tencent/mm/plugin/sns/ui/item/BaseTimeLineItem.smali').read_text(encoding='utf-8')
+    modern = (native / 'fk4/m2.smali').read_text(encoding='utf-8')
     p = modern.split('.method public p(Llk4/b;)Z', 1)[1].split('.end method', 1)[0]
     h = modern.split('.method public h(Lvv5/s0;Llk4/b;I)Z', 1)[1].split('.end method', 1)[0]
     assert 'isItemChanged' in p
     assert '->p(Llk4/b;)Z' in h and 'move-result v13' in h
     assert 'move/from16 v18, v13' in h and 'return v18' in h
-    caller = (native / 'com/tencent/mm/plugin/sns/ui/improve/component/y0.smali').read_text()
+    caller = (native / 'com/tencent/mm/plugin/sns/ui/improve/component/y0.smali').read_text(encoding='utf-8')
     assert '.method public h(Lvv5/s0;Lvv5/c;IIZLjava/util/List;)V' in caller
     assert 'Lfk4/w0;->h(Lvv5/s0;Llk4/b;I)Z' in caller
     assert '.method public n(Lcom/tencent/mm/plugin/sns/ui/item/BaseTimeLineItem$BaseViewHolder;' in legacy
@@ -91,3 +92,5 @@ if args.native_dir:
         print('SHA256', rel, hashlib.sha256((native / rel).read_bytes()).hexdigest())
 else:
     print('SKIP native evidence (supply --native-dir with targeted baksmali output)')
+run_panel_data()
+print('PASS legacy drawer weather path redirects to production panel-data SDK/JVM suite; homepage/moments surface assertions remain source-only')

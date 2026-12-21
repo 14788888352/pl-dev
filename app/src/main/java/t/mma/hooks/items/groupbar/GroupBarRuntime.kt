@@ -46,7 +46,7 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
     private lateinit var filter: GroupBarFilter
     private val sessions = mutableMapOf<ViewGroup, Home>()
     private val tabs = ConversationGroupTabs()
-    private var groups by mutableStateOf(GroupBarStore.load(app))
+    private var groups by mutableStateOf(emptyList<ChatGroup>())
     private var selected by mutableStateOf(ALL_TAB_ID)
     private var pinned = true
     private var swipe = true
@@ -59,11 +59,15 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
     @Volatile private var enabled = false
     @Volatile private var ready = false
     private val running get() = enabled && ready && !destroyed
-    val floating get() = running && tabs.usesFloatingTabs
+    private val showing get() = enabled && !destroyed
+    val floating get() = showing && tabs.usesFloatingTabs
     private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+        refreshPreferences()
+    }
+    private fun refreshPreferences() {
         if (!destroyed) {
             main.removeCallbacks(refresh)
-            main.post(refresh)
+            if (Looper.myLooper() == Looper.getMainLooper()) refresh.run() else main.post(refresh)
         }
     }
     private val refresh = Runnable { guarded { if (!destroyed) applyPreferences() } }
@@ -85,21 +89,23 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
             }
             filter.install()
             hooks.after(host.resume) {
+                if (!showing) return@after
                 val source = host.view(thisObject) ?: return@after
                 val owner = thisObject
-                main.post { guarded { attach(source, owner) } }
+                guarded { attach(source, owner) }
+                if (sessions.values.none { it.source === source }) startBootstrap()
             }
             hooks.before(host.destroy) {
                 val owner = thisObject
                 sessions.values.toList().filter { it.owner?.get() === owner }.forEach { it.close() }
             }
             hooks.after(host.launcherResume) {
-                if (running) startBootstrap()
+                if (showing && sessions.isEmpty()) startBootstrap()
             }
             installPagerHooks()
             prefs.registerOnSharedPreferenceChangeListener(listener)
             ConversationGrouping.bind(this)
-            main.post(refresh)
+            refreshPreferences()
             true
         } catch (error: Throwable) {
             HLog.e("[Hchat:GroupBar] 安装失败", error)
@@ -139,7 +145,8 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
 
     private fun applyPreferences() {
         val wasEnabled = enabled
-        enabled = prefs.getBoolean(GroupBarStore.ENABLE, false)
+        val options = GroupBarOptions.read(prefs)
+        enabled = options.enabled
         if (!enabled) {
             if (wasEnabled) stop()
             return
@@ -147,20 +154,23 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
         val oldGroups = groups
         val oldSwipe = swipe
         val oldRemember = remember
+        val layoutChanged = pinned != options.pinned || tabs.usesFloatingTabs != options.floating
         groups = GroupBarStore.load(app)
-        pinned = prefs.getBoolean(GroupBarStore.PIN, true)
-        swipe = prefs.getBoolean(GroupBarStore.SWIPE, true)
-        remember = prefs.getBoolean(GroupBarStore.REMEMBER, false)
-        tabs.usesFloatingTabs = prefs.getInt(GroupBarStore.STYLE, 0) == 1
-        tabs.showUnreadState.value = prefs.getBoolean(GroupBarStore.UNREAD, true)
-        tabs.countOfficialUnread = prefs.getBoolean(GroupBarStore.OFFICIAL, false)
+        pinned = options.pinned
+        swipe = options.swipe
+        remember = options.remember
+        tabs.usesFloatingTabs = options.floating
+        tabs.showUnreadState.value = options.unread
+        tabs.countOfficialUnread = options.official
         if (!wasEnabled) {
+            // Layout is independent of parentRef restoration. Gate filtering and paging only.
+            startBootstrap()
             prepareHandoff()
             return
         }
         sessions.values.toList().forEach { home ->
-            home.tabHost.setPinned(pinned)
-            if (oldGroups != groups || oldSwipe != swipe || oldRemember != remember) home.session?.cancelImmediately()
+            if (layoutChanged || oldGroups != groups || oldSwipe != swipe || oldRemember != remember) home.session?.cancelImmediately()
+            if (layoutChanged) home.tabHost.setPinned(pinned)
             if (!remember) home.session?.forgetScrollPositions()
         }
         if (running && oldGroups.firstOrNull { it.id == selected } != groups.firstOrNull { it.id == selected }) {
@@ -172,17 +182,29 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
     private fun prepareHandoff() {
         ready = false
         val token = ++handoff
+        // Finish notifying the mutual-exclusion listener before queuing database work.
+        main.post { if (showing && token == handoff) restore(token, 0) }
+    }
+
+    private fun restore(token: Long, attempt: Int) {
         ConversationGroupRuntime.afterDisabledRestore(app) { success ->
             main.post {
                 if (destroyed || !enabled || token != handoff) return@post
                 if (!success) {
+                    // During cold start the database/account can arrive after MainUI.
+                    if (attempt < 4) {
+                        main.postDelayed({ if (showing && token == handoff) restore(token, attempt + 1) }, 250L shl attempt)
+                        return@post
+                    }
                     prefs.edit().putBoolean(GroupBarStore.ENABLE, false).apply()
                     HLog.e("[Hchat:GroupBar] 未完成聊天分组恢复，已关闭对话分组", IllegalStateException("restore failed"))
                     return@post
                 }
                 ready = true
                 filter.setBindingEnabled(true)
-                startBootstrap()
+                sessions.values.toList().forEach { home -> guarded { filter.attach(home.source) } }
+                if (sessions.isEmpty()) startBootstrap()
+                refreshUnread()
                 guarded {
                     changes = WeChatApis.conversationChanges()?.subscribe { refreshUnread() }
                     contactChanges = WeChatApis.databaseChanges()?.run {
@@ -207,18 +229,20 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
     private fun startBootstrap() {
         attempts = 0
         main.removeCallbacks(bootstrapHomepage)
-        main.post(bootstrapHomepage)
+        bootstrapHomepage.run()
     }
     private val bootstrapHomepage = object : Runnable {
         override fun run() {
-            if (!running) return
+            if (!showing) return
             guarded {
                 val activity = WeChatApis.currentActivity()?.currentActivity() as? Activity ?: return@guarded
                 if (host.launcher.isInstance(activity) && !activity.isDestroyed && !activity.isFinishing) {
                     visit(activity.window.decorView)
                 }
             }
-            if (sessions.isEmpty() && ++attempts < 24 && running) main.postDelayed(this, 250L)
+            if (sessions.isEmpty() && ++attempts < 28 && showing) {
+                main.postDelayed(this, if (attempts <= 4) 16L else 250L)
+            }
         }
         private fun visit(view: View) {
             if (view !is ViewGroup) return
@@ -230,7 +254,7 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
         }
     }
     private fun attach(source: ViewGroup, owner: Any?) {
-        if (!running || !source.isAttachedToWindow || source.parent !is ViewGroup) return
+        if (!showing || !source.isAttachedToWindow || source.parent !is ViewGroup) return
         if (!host.listView.isInstance(source) && !host.recycler.isInstance(source)) return
         val pager = generateSequence(source.parent as? ViewGroup) { it.parent as? ViewGroup }
             .firstOrNull { host.pager.isInstance(it) } ?: return
@@ -238,7 +262,7 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
         val previous = sessions[pager]
         if (previous?.source === source) {
             if (owner != null) previous.owner = WeakReference(owner)
-            filter.attach(source)
+            if (running) filter.attach(source)
             refreshUnread()
             return
         }
@@ -265,7 +289,7 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
         val tabHost = ConversationGroupTabsHost(host, source, compose, pinned) { overlap = it }
 
         fun install() {
-            filter.attach(source)
+            if (running) filter.attach(source)
             source.addOnAttachStateChangeListener(this)
             lifecycle.install(compose)
             lifecycle.installComposition(compose)
@@ -282,7 +306,7 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
                 enabled = { running && !closed },
                 swipeEnabled = { swipe },
                 rememberScrollState = { remember },
-                canStart = { !sorting && dialog == null && source.hasWindowFocus() && !host.isRecentPageVisible(source) },
+                canStart = { !sorting && dialog == null && source.hasWindowFocus() && !tabHost.recentPageVisible() },
                 dispatchRecyclerScrolled = host::dispatchRecyclerScrolled,
                 prepareGroup = { id, completed -> filter.preparePagingGroup(source, id, completed) },
                 cancelPreparation = { filter.cancelPreparation(source) },
@@ -314,7 +338,8 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
                         selectedGroupId = selected,
                         containerColor = colors.background,
                         monetSurface = monet?.surface?.let(::Color),
-                        onTabSelected = { id ->
+                        onTabSelected = select@{ id ->
+                            if (!running) return@select
                             val handled = (swipe || remember) && session?.selectGroup(id, animate = swipe) == true
                             if (!handled) {
                                 filter.selectTab(id)

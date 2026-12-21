@@ -32,7 +32,7 @@ internal object MonetRuntimeTables {
             MonetThemeRenderer.Options(state.options.bubbleStyle, state.options.multiSceneCorners), color)
         val temp = File(dir, ".${file.name}.${UUID.randomUUID()}.tmp")
         try {
-            MonetRuntimePackageWriter.write(temp, bindings.typeNames, output.colors, output.drawables, "m${state.key}")
+            MonetRuntimePackageWriter.write(temp, bindings.typeNames, output.colors, output.drawables, "m${state.key}", output.layouts)
             check(valid(temp)) { "生成的莫奈资源表无效" }
             Files.move(temp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
         } finally {

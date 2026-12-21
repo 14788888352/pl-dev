@@ -190,6 +190,7 @@ class QuoteAiClient {
 object QuoteAiEmojiSource {
  val prepared=CopyOnWriteArrayList<WeChatMessage>()
  @Volatile var failure:Exception?=null
+ fun identity(message:WeChatMessage)=message.imagePath.ifBlank{WeChatMessage.currentEmojiMd5(message.bodyContent()).orEmpty()}
  fun prepare(message:WeChatMessage,dir:File,onProgress:(String)->Unit={}):File {
   prepared+=message;failure?.let{throw it};onProgress("源图：原表情 · 123KB")
   return File(dir,"quoted-emoji").also{it.writeText("original emoji bytes")}
@@ -545,18 +546,29 @@ fun testEmojiIsolation(){withRuntime("emoji-isolation") {runtime,_ ->
  expect(QuoteAiEmojiSource.prepared.last().content.contains("c".repeat(32))&&!QuoteAiEmojiSource.prepared.last().content.contains("outer-wrong"),"selected sibling emoji metadata supplements placeholder; outer emoji excluded")
  expect(meta.input?.emojiSource==true,"selected metadata emoji remains edit")
  metaUi.actions.cancel();idle(runtime)
+ val native=WeChatMessage(905,88,47,1,1,System.currentTimeMillis(),"source-chat","[表情]","a".repeat(32),"","",0,"","account-a")
+ for(row in listOf(null,original(type=47),native)){
+  WeChatApis.messages.storeApi.original=row
+  val chat=plan();val chatUi=panel(runtime,quote(title="#豆包 识别这个表情",type=47,quoteContent=content,
+   referExtra="<imgpath>/untrusted</imgpath><msgsource><emoji md5='${"d".repeat(32)}'/></msgsource>"));ready(runtime,chatUi)
+  val chosen=QuoteAiEmojiSource.prepared.last()
+  if(row===native)expect(chosen===row,"stored identity always wins") else expect(chosen.msgId==0L&&chosen.imagePath.isEmpty()&&chosen.msgSource.isEmpty()&&
+   QuoteAiEmojiSource.identity(chosen)=="c".repeat(32),"missing native identity accepts only selected sticker digest")
+  expect(chat.input==QuoteAiInput("识别这个表情","[引用图片]",chatUi.latest().originalImage,emojiSource=true)&&
+   chat.input!!.imageFile!!.readText()=="original emoji bytes"&&!chatUi.latest().imageTask,"chat sends original emoji on vision connection and reviews text")
+  chatUi.actions.cancel();idle(runtime)
+ }
  val prepared=QuoteAiEmojiSource.prepared.size
- val chat=plan();val chatUi=panel(runtime,quote(title="#豆包 识别这个表情",type=47,quoteContent=content));ready(runtime,chatUi)
- expect(chat.input?.emojiSource==false&&chat.input?.imageFile==null&&chat.input?.editImage==false,"chat emoji behavior unchanged")
- chatUi.actions.cancel();idle(runtime)
  val fresh=plan(Plan(result={dir->QuoteAiResult(images=listOf(output(dir,"fresh.png")))}));val freshUi=panel(runtime,quote(title="#豆饱 生新图 蓝色猫",type=47));ready(runtime,freshUi)
  expect(fresh.input?.generateImage==true&&fresh.input?.imageFile==null&&fresh.input?.emojiSource==false&&QuoteAiEmojiSource.prepared.size==prepared,"explicit fresh generation bypasses emoji")
  freshUi.actions.cancel();idle(runtime)
  QuoteAiEmojiSource.failure=java.io.IOException("原表情暂不可读")
- val before=QuoteAiClient.calls.size;val failed=panel(runtime,quote(title="#豆饱 修改表情",type=47,quoteContent=content))
- until("missing emoji fails"){failed.latest().phase==QuoteAiTaskPhase.FAILED};idle(runtime)
- expect(QuoteAiClient.calls.size==before&&failed.latest().error.contains("原表情"),"missing emoji never silently switches to text-to-image")
- failed.actions.cancel();Handler.drain()
+ for(title in listOf("#豆饱 修改表情","#豆包 这个表情是什么意思")){
+  val before=QuoteAiClient.calls.size;val failed=panel(runtime,quote(title=title,type=47,quoteContent=content))
+  until("missing emoji fails"){failed.latest().phase==QuoteAiTaskPhase.FAILED};idle(runtime)
+  expect(QuoteAiEmojiSource.prepared.last()===native&&QuoteAiClient.calls.size==before&&failed.latest().error.contains("原表情"),"unreadable native sticker never switches identity or degrades to text")
+  failed.actions.cancel();Handler.drain()
+ }
 }}
 fun testSourceQuality(){
  for((index,quality) in listOf("源图：高清原图 · 2048×1536 · 1234KB","源图：完整接收图 · 1280×960 · 456KB").withIndex()){
@@ -634,7 +646,7 @@ fun testMissingReferenceMetadata(){withRuntime("missing-reference-metadata") {ru
  for(stored in listOf<WeChatMessage?>(null,original(talker="foreign",type=3),original(account="account-b",type=3),original(svr=99,type=3))){
   WeChatApis.messages.storeApi.original=stored
   val p=plan(Plan(result={dir->QuoteAiResult(images=listOf(output(dir,"metadata.png")))}))
-  val ui=panel(runtime,quote(title="#豆饱 蓝色头发",type=3,talker=room,quoteContent="[图片]",referExtra=extra,cover=cover));ready(runtime,ui)
+  val ui=panel(runtime,quote(title="#豆饱 蓝色头发",type=3,talker=room,quoteContent="[图片]",referExtra=extra,cover=cover+"<img fromusername='account-a'/>"));ready(runtime,ui)
   val resolved=QuoteAiImageSource.prepared.last();val metadata=QuoteAiImageSource.quotedContents.last()
   expect(resolved.msgId==0L&&resolved.msgSvrId==88L&&resolved.isIncoming(),"missing/foreign stored image remains transient; no fabricated local ID")
   expect(resolved.talker==room&&resolved.selfWxId=="account-a"&&resolved.sendTalker()=="other-member","transient source keeps actual chat/account/quoted sender")
@@ -644,6 +656,12 @@ fun testMissingReferenceMetadata(){withRuntime("missing-reference-metadata") {ru
   expect(p.input?.editImage==true&&p.input?.imageFile?.isFile==true,"missing stored image still reaches edit client")
   ui.actions.cancel();idle(runtime)
  }
+ WeChatApis.messages.storeApi.original=null
+ plan(Plan(result={dir->QuoteAiResult(images=listOf(output(dir,"mine.png")))}))
+  val mine=panel(runtime,quote(title="#豆饱 改背景",type=3,talker=room,quoteContent="[图片]",referExtra=extra.replace("other-member","account-a"),cover=cover+"<emoji fromusername='other-member'/>"));ready(runtime,mine)
+ val pending=QuoteAiImageSource.prepared.last()
+ expect(!pending.isIncoming()&&pending.msgId==0L&&pending.msgSvrId==88L&&pending.talker==room,"own pending group image waits on outgoing path without a fabricated row id")
+ mine.actions.cancel();idle(runtime)
  val stored=WeChatMessage(903,88,3,1,0,System.currentTimeMillis(),room,"other-member:\n<msg><img /></msg>","native-token","","",0,"native-source","account-a")
  WeChatApis.messages.storeApi.original=stored
  plan(Plan(result={dir->QuoteAiResult(images=listOf(output(dir,"stored.png")))}))
@@ -979,6 +997,11 @@ private fun testLongPressMedia()=withRuntime("long-press-media"){runtime,_ ->
  expect(vision.input==QuoteAiInput("识别图上的字","[引用图片]",review.latest().originalImage)&&!review.latest().imageTask,"image recognition uses chat")
  expect(review.latest().sourceInfo==QuoteAiImageSource.sourceInfo,"source details go to existing review panel")
  review.actions.cancel();Handler.drain()
+ val meaning=plan();draft(runtime,emoji).submit("这个表情是什么意思",Mode.CHAT)
+ val recognized=QuoteAiTaskPanel.shown.last();ready(runtime,recognized)
+ expect(meaning.input==QuoteAiInput("这个表情是什么意思","[引用图片]",recognized.latest().originalImage,emojiSource=true)&&
+  recognized.latest().originalImage?.isFile==true&&!recognized.latest().imageTask,"manual sticker recognition uses chat and original bytes")
+ recognized.actions.cancel();Handler.drain()
  for(src in listOf(image,emoji)){
   val p=imagePlan();val d=draft(runtime,src)
   expect(d.emoji==src.isEmoji()&&d.image==src.isImage(),"distinct media options")
@@ -996,14 +1019,14 @@ private fun testLongPressMedia()=withRuntime("long-press-media"){runtime,_ ->
   expect(p.input==QuoteAiInput("按描述画日落","",generateImage=true)&&ui.latest().generationMode,"generation uses description only")
   ui.actions.cancel();Handler.drain()
  }
- expect(QuoteAiImageSource.prepared.toList()==listOf(image,image)&&QuoteAiEmojiSource.prepared.single()===emoji,"recognition, edit and sticker read only their sources")
+ expect(QuoteAiImageSource.prepared.toList()==listOf(image,image)&&QuoteAiEmojiSource.prepared.toList()==listOf(emoji,emoji),"recognition and edit read only their sources; fresh generation opens none")
  expect(sender.sent.isEmpty()&&images.sent.size==2&&WeChatApis.messages.storeApi.requests.isEmpty(),"no keyword or second reference lookup")
 }
 private fun testLongPressLifetime()=withRuntime("long-press-lifetime"){runtime,_ ->
  QuoteAiSettings.longPress=true;val a=WeChatApis.activityApi.value!!
  val old=draft(runtime);val active=draft(runtime);old.submit("stale",Mode.CHAT);active.submit("  \n",Mode.CHAT)
  expect(old.closed,"replaced draft dismissed")
- draft(runtime).submit("edit text",Mode.EDIT);draft(runtime,original(type=47)).submit("read sticker",Mode.CHAT)
+ draft(runtime).submit("edit text",Mode.EDIT);draft(runtime,original(type=47)).submit("  ",Mode.CHAT)
  val changed=draft(runtime);WeChatApis.accountApi.id="other";changed.submit("stale",Mode.CHAT);WeChatApis.accountApi.id="account-a"
  val moved=draft(runtime);WeChatApis.chatApi.talker="elsewhere";moved.submit("stale",Mode.CHAT);WeChatApis.chatApi.talker="source-chat"
  val paused=draft(runtime);WeChatApis.activityApi.value=null;paused.submit("stale",Mode.CHAT);WeChatApis.activityApi.value=a

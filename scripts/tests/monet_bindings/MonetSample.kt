@@ -8,6 +8,9 @@ import com.android.tools.smali.dexlib2.iface.reference.FieldReference
 import com.android.tools.smali.dexlib2.iface.reference.StringReference
 import java.io.File
 import java.util.zip.ZipFile
+import java.util.Base64
+import com.reandroid.apk.ApkModule
+import com.reandroid.arsc.chunk.xml.ResXmlDocument
 
 /**
  * JVM-only check for the one 1970 rule requiring DEX evidence. Use actual resource references and
@@ -87,6 +90,7 @@ fun main(args: Array<String>) {
         check(id in bindings.roles)
     }
     check(bindings.tints.isNotEmpty() && bindings.checkboxes.isNotEmpty())
+    verifyNativeSurfaces(apk, dir, bindings)
     when (args[1]) {
         "com.tencent.mm:8.0.78:3180" -> check(bindings.roles.size == 229 && bindings.unresolved.isEmpty())
         "com.tencent.mm:8.0.80:3220" -> check(bindings.roles.size == 225 && bindings.unresolved == listOf(
@@ -94,4 +98,60 @@ fun main(args: Array<String>) {
             "theme.color.system-surface-light--system-surface-dark.slot-07",
         ))
     }
+}
+
+/** Real resources + generated binary package, with every non-header XML attribute compared. */
+private fun verifyNativeSurfaces(apk: File, dir: File, bindings: MonetBindings) {
+    val graph = MonetApkResourceGraphLoader.load(listOf(apk), "com.tencent.mm")
+    fun color(id: Int, night: Boolean = false): Long {
+        val values = checkNotNull(graph.node(id)).values
+        val value = (values.firstOrNull { it.qualifiers == if (night) "-night" else "" } ?: values.first()).value
+        return when (value) {
+            is MonetResourceValue.Reference -> color(value.resourceId, night)
+            is MonetResourceValue.Literal -> value.data
+            else -> error("Not a color: $id $value")
+        }
+    }
+    check(color(0x7f060215) == 0xffffffffL && color(0x7f060215, true) == 0xffffffffL)
+    check(color(0x7f060216) == 0x1a000000L && color(0x7f060216, true) == 0x0dffffffL)
+    check(color(0x7f060217) == color(checkNotNull(graph.node(MonetResourceKey("color", "Brand_100"))).id))
+    val changedIds = bindings.roles.values.map { it.id } + bindings.tints.map { it.binding.id }
+    check(listOf(0x7f060215, 0x7f060216, 0x7f0600e3, 0x7f060100).none { it in changedIds })
+    val layoutNames = bindings.layouts.map { it.binding.name }.toSet()
+    check(layoutNames == setOf("de", "dg", "a8z")) { "Unexpected address book layouts: $layoutNames" }
+    check(bindings.layouts.all { it.configs.single().headerPaths == listOf(listOf(0)) })
+    fun source(name: String) = 0xff000000.toInt() or (name.hashCode() and 0xffffff)
+    val palette = MonetThemeRenderer.palette(::source)
+    val rendered = MonetThemeRenderer.render(bindings, palette,
+        MonetThemeRenderer.Options(MonetBubbleStyle.MODERN, true), ::source)
+    val output = File(dir, "header-verification.apk")
+    MonetRuntimePackageWriter.write(output, bindings.typeNames, emptyList(), emptyList(), "headercheck", rendered.layouts)
+    var compared = 0
+    ApkModule.loadApkFile(output).apply { setLoadDefaultFramework(false) }.use { module ->
+        val pkg = module.tableBlock.listPackages().single()
+        check(pkg.resources.asSequence().filterNot { it.isEmpty }.map { it.resourceId }.toSet() == bindings.layouts.map { it.binding.id }.toSet())
+        bindings.layouts.forEach { layout ->
+            val entries = pkg.getResource(layout.binding.id).asSequence().associateBy { it.resConfig.qualifiers }
+            for ((config, night) in MonetRuntimePackageWriter.configsFor(layout.binding, true)) {
+                val base = config.qualifiers.replace(Regex("(^|-)night(?=-|$)"), "").replace("--", "-")
+                val original = layout.configs.firstOrNull { it.qualifiers == config.qualifiers }
+                    ?: layout.configs.single { it.qualifiers == base }
+                val document = ResXmlDocument().apply { Base64.getDecoder().decode(original.binaryXml).inputStream().use(::readBytes) }
+                val before = MonetBinaryXmlReader.read(document).root
+                val after = MonetBinaryXmlReader.read(module.loadResXmlDocument(entries.getValue(config.qualifiers).resValue.valueAsString)).root
+                val expected = MonetResourceValue.Literal("COLOR_ARGB8", Integer.toUnsignedLong(if (night) palette.surfaceContainerDark else palette.surfaceContainerLight))
+                fun compare(a: MonetXmlElement, b: MonetXmlElement, path: List<Int>) {
+                    check(a.name == b.name && a.namespace == b.namespace && a.children.size == b.children.size)
+                    val target = path in original.headerPaths
+                    fun attrs(element: MonetXmlElement) = element.attributes.filterNot { target && it.name == "background" }.associateBy { it.name }
+                    check(attrs(a) == attrs(b)) { "Non-header attribute changed: ${layout.binding.name} $path" }
+                    if (target) { check(b.attributes.single { it.name == "background" }.value == expected); compared++ }
+                    a.children.zip(b.children).forEachIndexed { index, (aa, bb) -> compare(aa, bb, path + index) }
+                }
+                compare(before, after, emptyList())
+            }
+        }
+    }
+    check(compared == 6)
+    println("PASS ${apk.name}: native switch thumb/off/on colors and untouched off-state; ${bindings.layouts.size} category layouts, $compared day/night headers, all other XML intact")
 }

@@ -46,6 +46,10 @@ private fun uploaded(request: Seen, protocol: String): Pair<String, ByteArray> {
             .getJSONObject(1).getJSONObject("image_url").getString("url")
         "openai_responses" -> body.getJSONArray("input").getJSONObject(0).getJSONArray("content")
             .getJSONObject(1).getString("image_url")
+        "anthropic" -> body.getJSONArray("messages").getJSONObject(0).getJSONArray("content")
+            .getJSONObject(0).getJSONObject("source").let {
+                "data:${it.getString("media_type")};base64,${it.getString("data")}"
+            }
         else -> body.getJSONArray("contents").getJSONObject(0).getJSONArray("parts")
             .getJSONObject(1).getJSONObject("inlineData").let {
                 "data:${it.getString("mimeType")};base64,${it.getString("data")}"
@@ -162,11 +166,49 @@ internal fun runEmojiCases(filter: String) {
             eq(server.requests.size, 2, "no third inference")
         }
     }
-    for (mode in listOf("ordinary-image", "chat", "generate", "png")) test("emoji unchanged scope $mode", filter) {
+    for (protocol in listOf("openai_chat", "openai_responses", "anthropic", "gemini")) {
+        for ((mime, bytes) in listOf("image/gif" to EMOJI_GIF, "image/webp" to EMOJI_WEBP)) {
+            test("emoji recognition $protocol $mime keeps chat model across one fallback", filter) {
+                BitmapFactory.reset()
+                val attempts = AtomicInteger()
+                LocalHttp {
+                    if (attempts.incrementAndGet() == 1) formatError("Unsupported input image MIME type: $mime")
+                    else json(success(protocol))
+                }.use { server ->
+                    val input = emojiInput(bytes).copy(editImage = false)
+                    val result = QuoteAiClient().execute(config(server.url, protocol), input, output())
+                    eq(result.text, "第一段第二段", "vision returns reviewed text")
+                    expect(result.images.isEmpty(), "no generated image")
+                    eq(server.requests.size, 2, "one original and one PNG")
+                    for (request in server.requests) {
+                        eq(request.path, nativeSuffix(protocol), "chat endpoint")
+                        val body = request.json()
+                        if (protocol != "gemini") eq(body.getString("model"), "test-model", "chat model")
+                        expect(!body.has("tools") && !body.has("generationConfig"), "no image generation tools")
+                    }
+                    val (firstMime, original) = uploaded(server.requests.first(), protocol)
+                    eq(firstMime, mime, "original sticker format")
+                    expect(original.contentEquals(bytes), "full sticker uploaded for recognition")
+                    val (secondMime, png) = uploaded(server.requests.last(), protocol)
+                    eq(secondMime, "image/png", "recognition retry format")
+                    assertFrame(png)
+                    assertRecycled()
+                }
+            }
+        }
+        test("emoji recognition $protocol never retries auth failure", filter) {
+            LocalHttp { formatError(status = 401) }.use { server ->
+                val input = emojiInput().copy(editImage = false)
+                expect(runCatching { QuoteAiClient().execute(config(server.url, protocol), input, output()) }.isFailure, "auth fails")
+                only(server)
+            }
+        }
+    }
+    for (mode in listOf("ordinary-image", "ordinary-chat", "generate", "png")) test("emoji unchanged scope $mode", filter) {
         BitmapFactory.reset()
         val source = when (mode) {
             "ordinary-image" -> emojiInput(enabled = false)
-            "chat" -> emojiInput().copy(editImage = false)
+            "ordinary-chat" -> emojiInput(enabled = false).copy(editImage = false)
             "generate" -> emojiInput().copy(generateImage = true)
             else -> emojiInput(EMOJI_PNG)
         }

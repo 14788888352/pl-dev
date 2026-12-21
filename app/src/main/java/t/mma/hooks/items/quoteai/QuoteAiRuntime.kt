@@ -94,7 +94,7 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
                 if (!canAsk(owner, message, epoch) || accountSnapshot() != account) return@submit
                 val question = text.trim()
                 val edit = mode == QuoteAiTaskPanel.Mode.EDIT
-                if (question.isEmpty() || edit && !image && !emoji || emoji && mode == QuoteAiTaskPanel.Mode.CHAT) return@submit
+                if (question.isEmpty() || edit && !image && !emoji) return@submit
                 val command = QuoteAiTrigger.Command(question, edit, mode == QuoteAiTaskPanel.Mode.GENERATE)
                 start(owner, Task(account.wxid, account.generation, message.talker, message, command,
                     QuoteAiSettings.load(context), epoch))
@@ -177,15 +177,23 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
                         original?.isImage() == true -> original
                         quote != null && quote.type and 0xffff == 3 -> WeChatMessage.fromTransient(
                             session.task.talker, quote.sendTalker, quotedImageContent, session.task.source.createTime,
-                            false, 3, quote.svrId, quote.msgSource, session.task.account, quote.imagePath
+                            quote.sendTalker == session.task.account, 3, quote.svrId, quote.msgSource,
+                            session.task.account, quote.imagePath
                         )
                         else -> null
                     }
                     if (session.emojiSource) {
-                        // Only this new edit branch reads emoji assets; chat and image paths stay unchanged.
-                        val emoji = original?.takeIf { it.isEmoji() } ?: requireNotNull(quote).let {
-                            WeChatMessage.fromTransient(session.task.talker, it.sendTalker, quotedEmojiContent(it),
-                                session.task.source.createTime, false, 47, it.svrId, it.msgSource, session.task.account, it.imagePath)
+                        // A stored identity owns both recognition and editing. Only an absent identity may
+                        // be supplied by the selected reference; never forward its paths or a cover URL.
+                        val stored = original?.takeIf { it.isEmoji() }
+                        val emoji = if (quote == null || stored != null && QuoteAiEmojiSource.identity(stored).isNotBlank()) {
+                            checkNotNull(stored) { "引用表情已失效" }
+                        } else {
+                            val md5 = WeChatMessage.currentEmojiMd5(quote.imageMetadata)
+                            val content = md5?.let { "<emoji md5=\"$it\"/>" }.orEmpty()
+                            WeChatMessage.fromTransient(session.task.talker, quote.sendTalker, content,
+                                session.task.source.createTime, quote.sendTalker == session.task.account,
+                                47, quote.svrId, "", session.task.account)
                         }
                         publishProgress(session, revision, "读取引用原表情")
                         image = QuoteAiEmojiSource.prepare(emoji, taskDirectory) { progress ->
@@ -312,13 +320,6 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
             if (activity == null || !usable(activity)) { cancel(session); return@post }
             session.panel?.render(snapshot)
         }
-    }
-
-    private fun quotedEmojiContent(quote: WeChatQuoteMsg): String {
-        // Selected-reference metadata is already isolated by WeChatMessage. Only an emoji node
-        // may supplement a placeholder; an image cover's md5/path must never become a sticker.
-        val emoji = Regex("<emoji\\b[^>]*>", RegexOption.IGNORE_CASE)
-        return emoji.find(quote.imageMetadata)?.value.orEmpty()
     }
 
     private fun original(task: Task, quote: WeChatQuoteMsg): WeChatMessage? {
@@ -462,7 +463,7 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
     private class DirectoryLease(val revision: Long, val directory: File, var retained: Boolean)
 
     private class Session(val task: Task, val activity: WeakReference<Activity>, val state: QuoteAiTaskState) {
-        val emojiSource = task.command.editImage && task.sourceType == 47
+        val emojiSource = !task.command.generateImage && task.sourceType == 47
         @Volatile var ended = false
         @Volatile var panel: QuoteAiTaskPanel? = null
         var client: QuoteAiClient? = null

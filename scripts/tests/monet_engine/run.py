@@ -114,7 +114,7 @@ def main() -> None:
     extracted = [path for path in extra.glob("*.jar") if path.name.startswith(needed_fragments)]
     dependencies = [android, stdlib, coroutines, kolor, utilities, compose_graphics,
                     compose_material3, annotation, *extracted]
-    temp_root = TOOLS / "monet-1970/runtime-tests/tmp"
+    temp_root = Path(os.environ.get("HCHAT_TEST_TMP", TOOLS / "monet-1970/runtime-tests/tmp"))
     temp_root.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="monet-engine-", dir=temp_root) as temp:
         out = Path(temp) / "classes"

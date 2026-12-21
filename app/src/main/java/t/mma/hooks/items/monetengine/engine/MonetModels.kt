@@ -59,6 +59,11 @@ data class MonetCheckbox(
     val unchecked: Int,
 )
 
+/** Original compiled layout plus the exact category-header element paths to recolor. */
+data class MonetLayoutConfig(val qualifiers: String, val binaryXml: String, val headerPaths: List<List<Int>>)
+
+data class MonetLayout(val binding: MonetBinding, val configs: List<MonetLayoutConfig>)
+
 /** Semantic role → WeChat resource, cached per loaded WeChat resource set ([fingerprint]). */
 data class MonetBindings(
     val fingerprint: String,
@@ -68,6 +73,7 @@ data class MonetBindings(
     val unresolved: List<String>,
     val tints: List<MonetTint> = emptyList(),
     val checkboxes: List<MonetCheckbox> = emptyList(),
+    val layouts: List<MonetLayout> = emptyList(),
 )
 
 enum class MonetResolveStage {

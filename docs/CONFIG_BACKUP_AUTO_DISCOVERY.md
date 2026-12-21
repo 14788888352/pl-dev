@@ -20,7 +20,9 @@ HchatStorage.backupPreferenceNames 组合当前包已打开的缓存实例及 Hc
 ## 格式与资源
 新导出为 ZIP（application/zip），包含 config.json 和 resources/ 下的资源，清单版本为 2；旧 HchatConfigBackup 版本 1 JSON 可导入，旧版应用不支持新版 ZIP。
 
-支持已有资源目录：background_beauty、side_panel、home_profile、custom_friend_avatars、custom_bottom_bar_icons、message_bubbles、FloatingShortcut/icons。以后新增资源统一通过 HchatStorage.resourceDirectory(context, feature) 保存在 resources/<feature>/ 中，即自动收录。临时 .tmp/.import 文件不导出。
+支持已有资源目录：background_beauty、side_panel、home_profile、custom_friend_avatars、custom_bottom_bar_icons、message_bubbles、FloatingShortcut/icons。以后新增资源统一通过 HchatStorage.resourceDirectory(context, feature) 保存在 resources/<feature>/ 中，即自动收录。临时 .tmp/.import/.part 文件不导出。
+
+1970 负一屏沿用 `Hchat_home_side_panel` 用户配置库，布局随设置归档；图片资源位于 `side_panel/panel_1970/<小写规范UUID>`，无文件扩展名也作为普通受管理资源备份和恢复。天气、一言和请求状态只保存在负一屏实例内存，不写入用户配置或资源目录，不参与归档。归档专项覆盖布局字符串、无扩展名图片往返，以及缓存和 `.part` 的排除。
 
 不会扫描任意外部目录、脚本源码、下载媒体、日志或崩溃记录。仅保存路径的外部文件不等于已备份。归档带原模块根路径，恢复时对直接以原根路径开头的字符串及字符串集合做新根路径替换；任意 JSON 字符串内部或第三方外部路径不自动改写。背景图片、头像和模块图标按受管理目录恢复。
 

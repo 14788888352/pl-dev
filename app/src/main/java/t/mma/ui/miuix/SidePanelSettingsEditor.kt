@@ -1,199 +1,245 @@
 package t.mma.ui.miuix
 
 import android.app.Activity
-import kotlin.math.roundToInt
+import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import android.view.ViewGroup
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
+import android.widget.Toast
 import androidx.compose.runtime.*
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
-import androidx.compose.ui.unit.dp
 import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
-import t.mma.hooks.items.antirecall.DynamicRecallGradient
+import java.util.concurrent.Future
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import t.mma.hooks.items.homesidepanel.HomeSidePanelSettings
-import t.mma.hooks.items.homesidepanel.SidePanelAppearance
-import top.yukonga.miuix.kmp.basic.Slider
-import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.theme.MiuixTheme
-import top.yukonga.miuix.kmp.theme.darkColorScheme
-import top.yukonga.miuix.kmp.theme.lightColorScheme
+import t.mma.hooks.items.homesidepanel.HomeSidePanelPageLauncher
+import t.mma.hooks.items.homesidepanel.panel.*
+import t.mma.hooks.items.homesidepanel.panel.data.HomeSidePanelDataAdapter
+import t.mma.utils.HLog
 
-/** Embedded settings use the same components as the main Miuix settings pages. */
+/** One owner per opening. Serialize layout reads, commits and retirement across rapid reopen. */
 internal object SidePanelSettingsEditor {
-    fun mount(activity: Activity, parent: ViewGroup, backgroundChanged: () -> Unit,
-              pickBackground: () -> Unit, clearBackground: () -> Unit,
-              editShortcuts: () -> Unit, effectsChanged: () -> Unit, registerBack: ((() -> Boolean)?) -> Unit, pageChanged: (Boolean) -> Unit): () -> Unit {
-        val owner = EmbeddedComposeOwner()
-        val view = ComposeView(activity)
-        owner.install(view)
-        owner.attach()
-        owner.installComposition(view)
-        view.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
-        val prefs = HomeSidePanelSettings.preferences(activity)
-        view.setContent {
-            val dark = (activity.resources.configuration.uiMode and 0x30) == 0x20
-            CompositionLocalProvider(LocalNavigationEventDispatcherOwner provides owner) {
-                MiuixTheme(colors = if (dark) darkColorScheme() else lightColorScheme()) {
-                    var cardPage by remember { mutableStateOf(false) }
-                    var revision by remember { mutableStateOf(0) }
-                    DisposableEffect(Unit) {
-                        registerBack { if(cardPage) { cardPage=false;pageChanged(false);true } else false }
-                        onDispose { registerBack(null) }
-                    }
-                    AnimatedContent(targetState=cardPage,transitionSpec={
-                        (slideInHorizontally(tween(220)) { if(targetState) it else -it } + fadeIn(tween(220))) togetherWith
-                            (slideOutHorizontally(tween(180)) { if(targetState) -it else it } + fadeOut(tween(180)))
-                    },label="侧栏卡片设置") { cards ->
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                    if(cards) {
-                        Action("‹  卡片设置") { cardPage=false;pageChanged(false) }
-                        val extras=remember(revision) { SidePanelAppearance.extraPhotos(activity) }
-                        val entries=listOf("clock" to "时间卡片","photo" to "图片卡片","shortcuts" to "快捷卡片","hchat" to "Hchat卡片", "weather" to "天气卡片") + extras.mapIndexed { index,id -> id to "图片卡片 ${index+2}" }
-                        entries.forEach { (id,label) ->
-                            key(id) {
-                            SettingsCard {
-                                Column {
-                                    var cardEnabled by remember(id) { mutableStateOf(prefs.getBoolean(SidePanelAppearance.cardEnabled(id), id != "weather")) }
-                                    SwitchRow(cardEnabled, label, "关闭后侧边栏不显示此卡片") { cardEnabled = it; prefs.edit().putBoolean(SidePanelAppearance.cardEnabled(id), it).apply() }
-                                    if(id == "weather") WeatherCityEditor(activity)
-                                    PreferenceSlider("${label}透明度",SidePanelAppearance.cardOpacity(id),0f..1f,1f,true,prefs,{})
-                                    if(SidePanelAppearance.isPhoto(id)) {
-                                        PreferenceHeight(id,activity)
-                                        if(id == "photo") Action("添加卡片") { SidePanelAppearance.addPhoto(activity);revision++ }
-                                        else Action("移除卡片") { SidePanelAppearance.removePhoto(activity,id);revision++ }
-                                    }
-                                }
-                            }
-                            Spacer(Modifier.height(6.dp))
-                            }
-                        }
+    private val io = ThreadPoolExecutor(1, 1, 15, TimeUnit.SECONDS, LinkedBlockingQueue(),
+        java.util.concurrent.ThreadFactory { Thread(it, "Hchat-PanelStorage").apply { isDaemon = true } }
+    ).apply { allowCoreThreadTimeOut(true) }
+    // A cloud provider can ignore interrupts; never queue layout IO behind it.
+    private val imports = ThreadPoolExecutor(0, 2, 15, TimeUnit.SECONDS, SynchronousQueue(),
+        java.util.concurrent.ThreadFactory { Thread(it, "Hchat-PanelImport").apply { isDaemon = true } })
+    private val nextPicker = AtomicInteger()
+
+    fun mount(activity: Activity, parent: ViewGroup, closePanel: () -> Unit): Session {
+        val session = Session(activity, closePanel)
+        return try {
+            session.attach(parent)
+            session
+        } catch (error: Throwable) {
+            session.dispose()
+            throw error
+        }
+    }
+
+    class Session(val activity: Activity, private val closePanel: () -> Unit) {
+        private val owner = EmbeddedComposeOwner()
+        private val view = ComposeView(activity)
+        private val main = Handler(Looper.getMainLooper())
+        private val prefs = HomeSidePanelSettings.preferences(activity)
+        private val picker = PanelPicker()
+        private var disposed = false
+        private var version: String? = null
+        private var draftGeneration = 0L
+        private var importJob: Future<*>? = null
+        val images = PanelImages(activity.applicationContext)
+        val data = HomeSidePanelDataAdapter(activity)
+        private var activeState by mutableStateOf(true)
+        val active get() = activeState
+        var revision by mutableIntStateOf(0)
+            private set
+        var importing by mutableStateOf(false)
+            private set
+        var editor by mutableStateOf<PanelEditor?>(null)
+            private set
+
+        fun attach(parent: ViewGroup) {
+            owner.install(view)
+            owner.attach()
+            owner.installComposition(view)
+            view.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+            view.setContent {
+                CompositionLocalProvider(LocalNavigationEventDispatcherOwner provides owner) {
+                    HchatMiuixTheme(activity) { PanelContent(this@Session) }
+                }
+            }
+            parent.addView(view, ViewGroup.LayoutParams(-1, -1))
+            io.execute {
+                val raw = rawLayout()
+                val initial = PanelLayout.load(prefs)
+                main.post { if (!disposed) { version = raw; editor = PanelEditor(initial) } }
+            }
+        }
+
+        private fun rawLayout() = runCatching { prefs.getString(PanelLayout.KEY, null) }.getOrNull()
+        fun refresh() { if (!disposed) revision++ }
+        fun setActive(active: Boolean) {
+            if (disposed || this.active == active) return
+            activeState = active
+            if (active) refresh() else data.cancelAll()
+        }
+
+        fun update(change: PanelEditor.() -> PanelEditor) {
+            val state = editor ?: return
+            if (!disposed && !state.saving) editor = state.change()
+        }
+
+        fun canSwipeClose(): Boolean = editor?.let { it.page == PanelPage.HOME && !it.saving } ?: true
+
+        fun handleBack(): Boolean {
+            val state = editor ?: return false
+            if (disposed) return false
+            val next = state.back() ?: return false
+            if (state.draft != null && next.draft == null) discard() else editor = next
+            return true
+        }
+
+        private fun retire(ids: Set<String>) {
+            if (ids.isEmpty()) return
+            io.execute {
+                // A failed SharedPreferences commit may already have updated the in-memory map.
+                val raw = rawLayout()
+                val live = if (raw == null) emptySet() else runCatching {
+                    PanelLayout.decode(raw).mapNotNull { it.imageAssetId }.toSet()
+                }.getOrNull() ?: return@execute
+                for (id in ids - live) runCatching { images.delete(id) }
+                    .onFailure { HLog.e("[Hchat:HomeSidePanel] 清理图片失败", it) }
+            }
+        }
+
+        private fun cancelImport() {
+            draftGeneration++
+            picker.clear()
+            importJob?.cancel(true)
+            importJob = null
+            importing = false
+        }
+
+        fun discard() {
+            val state = editor ?: return
+            if (state.saving) return
+            cancelImport()
+            retire(state.draft?.imports.orEmpty())
+            editor = PanelEditor(state.saved)
+        }
+
+        fun save() {
+            val state = editor ?: return
+            val draft = state.draft ?: return
+            if (disposed || state.saving || importing || state.page != PanelPage.EDIT) return
+            draft.cards.firstNotNullOfOrNull { it.settings.validationMessage() }?.let { toast(it); return }
+            val expected = version
+            editor = state.copy(saving = true)
+            io.execute {
+                val conflict = rawLayout() != expected
+                val ok = !conflict && PanelLayout.save(prefs, draft.cards)
+                if (!ok && !conflict && rawLayout() != expected) {
+                    runCatching { prefs.edit().putString(PanelLayout.KEY, expected).commit() }
+                }
+                val stored = rawLayout()
+                if (ok) retire(draft.obsolete)
+                main.post {
+                    if (disposed) {
+                        if (!ok) retire(draft.imports)
                     } else {
-                        SettingsCard { Action("卡片设置") { cardPage=true;pageChanged(true) } }
-                        Spacer(Modifier.height(6.dp))
-
-                        SettingsCard {
-                            Column {
-                                PreferenceSlider("侧边栏透明度", SidePanelAppearance.OPACITY, 0f..1f, 1f, true,
-                                    prefs, backgroundChanged)
-                                Action("添加 / 更换背景图", pickBackground)
-                                Action("清除背景图", clearBackground)
-                            }
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        SettingsCard {
-                            Column {
-                                var enabled by remember { mutableStateOf(prefs.getBoolean(SidePanelAppearance.EFFECT,false)) }
-                                var kind by remember { mutableStateOf(prefs.getString(SidePanelAppearance.EFFECT_KIND,"heart").orEmpty()) }
-                                SwitchRow(enabled,"整体动态特效","侧边栏淡入淡出特效") {
-                                    enabled=it;prefs.edit().putBoolean(SidePanelAppearance.EFFECT,it).apply();effectsChanged()
-                                }
-                                if(enabled) PopupChoiceRow("特效样式","选择显示效果",
-                                    listOf(PopupChoice("粉色 ❤","heart"),PopupChoice("✨","sparkle")),kind,{
-                                        kind=it;prefs.edit().putString(SidePanelAppearance.EFFECT_KIND,it).apply();effectsChanged()
-                                    })
-                            }
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        SettingsCard {
-                            Column {
-                                var enabled by remember { mutableStateOf(prefs.getBoolean(SidePanelAppearance.LIGHTNING,false)) }
-                                var colors by remember { mutableStateOf(prefs.getString(SidePanelAppearance.COLORS,DynamicRecallGradient.DEFAULT).orEmpty()) }
-                                SwitchRow(enabled,"头像动态特效","围绕头像显示动态闪电") {
-                                    enabled=it;prefs.edit().putBoolean(SidePanelAppearance.LIGHTNING,it).apply();effectsChanged()
-                                }
-                                if(enabled) {
-                                    PreferenceSlider("闪电粗细",SidePanelAppearance.WIDTH,.5f..4f,1.5f,false,prefs,effectsChanged)
-                                    ColorPickerRow("闪电渐变颜色","起始色、中间色与结束色",colors,
-                                        threeColorGradient=true,onReset={
-                                            colors=DynamicRecallGradient.DEFAULT
-                                            prefs.edit().putString(SidePanelAppearance.COLORS,colors).apply();effectsChanged()
-                                        }) {
-                                        colors=it;prefs.edit().putString(SidePanelAppearance.COLORS,it).apply();effectsChanged()
-                                    }
-                                }
-                            }
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        SettingsCard { Action("快捷栏编辑",editShortcuts) }
-                    }
-                    }
+                        if (ok) version = stored
+                        editor = state.finishSave(ok)
+                        if (!ok) toast(if (conflict) "布局已在别处更新，请重新打开负一屏" else "保存失败，已保留草稿")
                     }
                 }
             }
         }
-        parent.addView(view,ViewGroup.LayoutParams(-1,-2))
-        return {
-            view.disposeComposition()
-            (view.parent as? ViewGroup)?.removeView(view)
-            owner.clear(view)
-            owner.destroy()
-        }
-    }
 
-    @Composable
-    private fun WeatherCityEditor(activity: Activity) {
-        val prefs = HomeSidePanelSettings.preferences(activity)
-        var city by remember { mutableStateOf(prefs.getString("weather_city", "").orEmpty()) }
-        var query by remember { mutableStateOf("") }
-        var busy by remember { mutableStateOf(false) }
-        InputRow(title = "天气城市", summary = city.ifBlank { "输入城市名称，点击搜索选择" }, value = query, onValueChange = { query = it.take(80) })
-        Action(if(busy) "正在搜索…" else "搜索并选择城市") {
-            if(!busy && query.isNotBlank()) {
-                busy = true
-                t.mma.hooks.items.homeextension.HomeWeather.search(query.trim()) { cities ->
-                    busy = false
-                    if(!activity.isFinishing && !activity.isDestroyed) {
-                        if(cities.isNullOrEmpty()) android.widget.Toast.makeText(activity, "未找到城市或网络暂不可用，请尝试拼音", android.widget.Toast.LENGTH_SHORT).show()
-                        else VoiceForwardMiuixDialog.showChoices(activity, "选择天气城市", "侧边栏城市独立保存", cities.map { it.name to "${it.latitude}, ${it.longitude}" }, onSelected = { index ->
-                            val selected = cities[index]; city = selected.name
-                            prefs.edit().putString("weather_city", selected.name).putString("weather_lat", selected.latitude.toString()).putString("weather_lon", selected.longitude.toString()).apply()
-                        }, onDismiss = {})
-                    }
-                }
+        @Suppress("DEPRECATION")
+        fun pick(card: PanelCard) {
+            if (!active || disposed || importing || editor?.current?.id != card.id) return
+            val code = 0x6a00 + (nextPicker.getAndIncrement() and 0xff)
+            if (!picker.begin(code, card.id)) return
+            try {
+                activity.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    type = "image/*"
+                }, code)
+            } catch (_: Exception) {
+                picker.clear()
+                toast("无法打开系统图片选择器")
             }
         }
-    }
-    @Composable
-    private fun PreferenceHeight(id:String,activity:Activity) {
-        val prefs=HomeSidePanelSettings.preferences(activity)
-        var height by remember(id) { mutableStateOf(SidePanelAppearance.photoHeight(activity,id).toFloat()) }
-        Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=12.dp)) {
-            Text("卡片高度 ${height.toInt()} dp",color=MiuixTheme.colorScheme.onSurface)
-            Slider(value=height,onValueChange={ height=it;prefs.edit().putInt("${id}_height",it.toInt()).apply() },valueRange=80f..500f,modifier=Modifier.fillMaxWidth())
+
+        fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
+            val id = picker.take(requestCode) ?: return false
+            val uri = data?.data
+            val card = editor?.draft?.cards?.find { it.id == id }
+            if (disposed || resultCode != Activity.RESULT_OK || uri == null || card == null) return true
+            importing = true
+            val generation = draftGeneration
+            try {
+                importJob = imports.submit {
+                    val image = runCatching { images.importImage(uri, card) }.getOrNull()
+                    main.post {
+                        if (disposed || generation != draftGeneration) {
+                            retire(setOfNotNull(image?.imageAssetId))
+                            return@post
+                        }
+                        importJob = null
+                        importing = false
+                        if (image == null) {
+                            toast("导入失败，请选择 50 MiB、5000 万像素以内的可读图片")
+                            return@post
+                        }
+                        val state = editor
+                        val draft = state?.draft?.attachImage(image)
+                        if (state == null || draft == null) retire(setOfNotNull(image.imageAssetId))
+                        else editor = state.copy(draft = draft)
+                    }
+                }
+            } catch (_: RejectedExecutionException) {
+                importing = false
+                toast("图片读取繁忙，请稍后重试")
+            }
+            return true
         }
-    }
 
-    @Composable
-    private fun Action(label:String, action:()->Unit) {
-        Text(text=label,color=MiuixTheme.colorScheme.onSurface,
-            modifier=Modifier.fillMaxWidth().clickable(onClick=action).padding(horizontal=16.dp,vertical=16.dp))
-    }
+        private fun toast(text: String) = Toast.makeText(activity, text, Toast.LENGTH_SHORT).show()
+        fun runAction(kind: PanelActionKind) {
+            if (active && !disposed && editor?.page == PanelPage.HOME) PanelActions.run(activity, kind, closePanel)
+        }
+        fun pay() {
+            if (!active || disposed || editor?.page != PanelPage.HOME) return
+            if (data.openPaymentCode(activity)) closePanel() else toast("收付款入口暂不可用")
+        }
+        fun profile(status: Boolean) {
+            if (!active || disposed || editor?.page != PanelPage.HOME) return
+            val opened = if (status) HomeSidePanelPageLauncher.openStatus(activity)
+                else HomeSidePanelPageLauncher.openPersonalProfile(activity)
+            if (opened) closePanel() else toast("当前微信版本暂时无法打开此页面")
+        }
 
-    @Composable
-    private fun PreferenceSlider(title:String,key:String,range:ClosedFloatingPointRange<Float>,default:Float,
-                                 percent:Boolean,prefs:android.content.SharedPreferences,changed:()->Unit) {
-        var value by remember(key) { mutableStateOf(prefs.getFloat(key,default).coerceIn(range.start,range.endInclusive)) }
-        Column(modifier=Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=12.dp)) {
-            val label=if(percent) "${((1f-value)*100).roundToInt()}%" else "${String.format(java.util.Locale.ROOT,"%.1f",value)} dp"
-            Text(text="$title  $label",color=MiuixTheme.colorScheme.onSurface)
-            Slider(value=if(percent) 1f-value else value,onValueChange={
-                value=if(percent) 1f-it else it
-                prefs.edit().putFloat(key,value).apply()
-                changed()
-            },valueRange=range,modifier=Modifier.fillMaxWidth())
+        fun dispose() {
+            if (disposed) return
+            disposed = true
+            activeState = false
+            cancelImport()
+            editor?.takeUnless { it.saving }?.draft?.let { retire(it.imports) }
+            editor = null
+            data.close()
+            runCatching { view.disposeComposition() }
+            runCatching { (view.parent as? ViewGroup)?.removeView(view) }
+            runCatching { owner.clear(view) }
+            runCatching { owner.destroy() }
         }
     }
 }

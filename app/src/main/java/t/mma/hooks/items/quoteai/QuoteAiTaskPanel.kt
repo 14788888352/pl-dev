@@ -248,14 +248,13 @@ internal class QuoteAiTaskPanel private constructor(
         description.ellipsize = TextUtils.TruncateAt.END
         description.visibility = if (sourceLabel.isBlank()) View.GONE else View.VISIBLE
         val modes = when {
-            emoji -> listOf(Mode.EDIT, Mode.GENERATE)
-            image -> listOf(Mode.CHAT, Mode.EDIT, Mode.GENERATE)
+            image || emoji -> listOf(Mode.CHAT, Mode.EDIT, Mode.GENERATE)
             else -> listOf(Mode.CHAT, Mode.GENERATE)
         }
         val modeRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
         val buttons = modes.associateWith { mode ->
             val label = when (mode) {
-                Mode.CHAT -> if (image) "识图" else "提问"
+                Mode.CHAT -> if (image || emoji) "识图" else "提问"
                 Mode.EDIT -> "改图"
                 Mode.GENERATE -> "生图"
             }
@@ -274,7 +273,7 @@ internal class QuoteAiTaskPanel private constructor(
                 button.background = rounded(if (button.isSelected) 0x754d8fdb else neutralColor, 80, 0x27ffffff)
             }
             promptInput.hint = when (mode) {
-                Mode.CHAT -> if (image) "想了解这张图片的什么？" else "输入你的问题"
+                Mode.CHAT -> if (emoji) "想了解这个表情的什么？" else if (image) "想了解这张图片的什么？" else "输入你的问题"
                 Mode.EDIT -> "描述想怎么修改这张图"
                 Mode.GENERATE -> "只按描述生成新图"
             }

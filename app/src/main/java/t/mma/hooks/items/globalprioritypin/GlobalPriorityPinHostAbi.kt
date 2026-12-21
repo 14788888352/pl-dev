@@ -11,6 +11,7 @@ import t.mma.dexkit.DexMethodCache
 import t.mma.hooks.api.core.WeChatApis
 import t.mma.hooks.core.DexInstallScheduler
 import t.mma.hooks.core.FeatureContext
+import t.mma.utils.HLog
 import t.mma.utils.KavaReflector
 import java.lang.reflect.Field
 import java.lang.reflect.Method
@@ -18,16 +19,19 @@ import java.lang.reflect.Modifier
 
 /** Both the menu listener and the MVVM item must hold the same concrete conversation class. */
 internal class GlobalPriorityPinHostAbi private constructor(
-    val compare: Method,
-    private val conversation: Field,
+    val compare: Method?,
+    private val conversation: Field?,
     private val username: Field,
-    private val flag: Field,
+    private val flag: Field?,
     private val menuActivity: Field,
     private val menuName: Field,
     private val menuConversation: Field,
     private val menuCallback: Field
 ) {
     fun order(current: Any?, other: Any?, priorities: Map<String, Int>): Int? {
+        val compare = compare ?: return null
+        val conversation = conversation ?: return null
+        val flag = flag ?: return null
         if (priorities.isEmpty() || !compare.declaringClass.isInstance(other)) return null
         val left = KavaReflector.readField(conversation, current) ?: return null
         val right = KavaReflector.readField(conversation, other) ?: return null
@@ -80,9 +84,11 @@ internal class GlobalPriorityPinHostAbi private constructor(
             val username = KavaReflector.findFieldRecursive(row.type, "field_username")
                 ?.takeIf { !KavaReflector.isStatic(it) && it.type == String::class.java } ?: return null
             val flag = KavaReflector.findFieldRecursive(row.type, "field_flag")
-                ?.takeIf { !KavaReflector.isStatic(it) && it.type == java.lang.Long.TYPE } ?: return null
+                ?.takeIf { !KavaReflector.isStatic(it) && it.type == java.lang.Long.TYPE }
             val callback = fields.singleOrNull { it.type.isInterface && selection(it.type) != null } ?: return null
-            return locate(context, MVVM, {
+            // Ordering is an optional capability. Dex/ART/cache failures here must not
+            // discard the independently verified native menu ABI above.
+            val ordering: Pair<Method, Field>? = runCatching { locate(context, MVVM, {
                 name("compareTo")
                 returnType("int")
                 paramTypes("java.lang.Object")
@@ -105,8 +111,12 @@ internal class GlobalPriorityPinHostAbi private constructor(
                 val modelRow = KavaReflector.declaredFields(method.declaringClass).singleOrNull {
                     !KavaReflector.isStatic(it) && it.type == row.type
                 } ?: return@locate null
-                GlobalPriorityPinHostAbi(method, modelRow, username, flag, activity, name, row, callback)
-            }
+                method to modelRow
+            } }.onFailure { HLog.e("[Hchat:SuperPin] 定位首页排序比较器失败，保留优先级菜单入口", it) }
+                .getOrNull()
+            return GlobalPriorityPinHostAbi(
+                ordering?.first, ordering?.second, username, flag, activity, name, row, callback
+            )
         }
 
         fun refresh(context: FeatureContext): Refresh? = locate(context, STORAGE, {
@@ -136,7 +146,7 @@ internal class GlobalPriorityPinHostAbi private constructor(
         private fun <T : Any> locate(
             context: FeatureContext,
             key: String,
-            matcher: MethodMatcher.() -> Unit,
+            configureMatcher: MethodMatcher.() -> Unit,
             validate: (Method) -> T?
         ): T? = DexInstallScheduler.queryDexKit {
             val loader = context.hostClassLoader()
@@ -148,7 +158,7 @@ internal class GlobalPriorityPinHostAbi private constructor(
                 if (cached.concrete()) validate(cached)?.let { return@queryDexKit it }
                 DexMethodCache.clear(prefs, DexMethodCache.runtimeKey(host, loader), key)
             }
-            val query = FindMethod().apply { matcher(MethodMatcher().apply(matcher)) }
+            val query = FindMethod().apply { matcher(MethodMatcher().apply(configureMatcher)) }
             val located = context.dexKitManager().withCurrentBridge { bridge ->
                 bridge.findMethod(query).mapNotNull { data ->
                     val method = data.getMethodInstance(loader).takeIf { it.concrete() } ?: return@mapNotNull null

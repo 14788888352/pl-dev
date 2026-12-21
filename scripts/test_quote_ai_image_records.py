@@ -37,19 +37,22 @@ class Network {val requests=mutableListOf<Any>();var accepted=true;var error:Thr
 }
 class Database {
  val images=mutableMapOf<String,Map<String,Any?>>()
+ val sent=mutableMapOf<List<String>,Map<String,Any?>>()
  val parents=mutableMapOf<String,Map<String,Any?>>()
  val queries=mutableListOf<Pair<String,List<String>>>()
  val requestedColumns=mutableListOf<String>()
  var created=0;var closed=0;var nullCursor=false
  var error:Throwable?=null;var parentError:Throwable?=null
  var cursorErrorStage="";var cursorErrorParent=false
- val known=setOf("id","reserved1","reserved3","msgSvrId","bigImgPath","midImgPath","thumbImgPath","cdnImgURL")
+ val known=setOf("id","reserved1","reserved3","msgSvrId","bigImgPath","midImgPath","thumbImgPath","cdnImgURL",
+     "msglocalid","msgTalker","offset","totalLen")
  fun rawQuery(sql:String,args:Array<String>):Cursor? {
   queries+=sql to args.toList()
   val parent=sql=="SELECT * FROM ImgInfo2 WHERE id=?"
   error?.let{throw it};if(parent)parentError?.let{throw it}
   val row=when(sql){
    "SELECT * FROM ImgInfo2 WHERE msgSvrId=?"->images[args.single()]
+   "SELECT * FROM ImgInfo2 WHERE msglocalid=? AND msgTalker=?"->sent[args.toList()]
    "SELECT * FROM ImgInfo2 WHERE id=?"->parents[args.single()]
    else->error("unexpected SQL: $sql")
   }
@@ -125,8 +128,8 @@ private const val NORMAL_XML="<msg><img aeskey='normal-aes' cdnmidimgurl='normal
 private const val NORMAL_RESERVED_XML="<msg><img aeskey='normal-reserved-aes' cdnmidimgurl='normal-reserved-url' length='12'/></msg>"
 private const val HD_RESERVED_XML="<msg><img aeskey='hd-reserved-aes' cdnbigimgurl='HD-reserved-url' hdlength='100'/></msg>"
 private const val HD_XML="<msg><img aeskey='hd-aes' cdnbigimgurl='HD-url' hdlength='100'/></msg>"
-private fun msg(id:Long=123,svr:Long=987,type:Int=3,talker:String="room")=
- WeChatMessage(id,svr,type,2,0,1,talker,"<msg><img aeskey='unrelated-message-aes'/></msg>",
+private fun msg(id:Long=123,svr:Long=987,type:Int=3,talker:String="room",send:Int=0)=
+ WeChatMessage(id,svr,type,2,send,1,talker,"<msg><img aeskey='unrelated-message-aes'/></msg>",
   "THUMBNAIL://message-thumb","<img aeskey='unrelated-reserved-aes'/>","",0)
 private fun received(parent:Long=29,svr:Long=987)=linkedMapOf<String,Any?>(
  "cdnImgURL" to NORMAL_XML,"thumbImgPath" to "THUMBNAIL_DIRPATH://normal-thumb",
@@ -254,8 +257,48 @@ fun main(args:Array<String>){
   expect(api.imageSourceInfoForMessage(msg())==null,"received zero server mismatch rejected")
   db.images["987"]=received().apply{put("msglocalid",999L);put("talker","historical-unused")};db.parents["29"]=hd()
   expect(info(msg(id=777,talker="room-with-'?-syntax")).normalMetadata==NORMAL_XML,"actual identity validates without unreliable local columns")
-  expect(db.queries.all{it.second.single() in setOf("987","29")},"actual server/id parameter values only")
- }
+   expect(db.queries.all{it.second.single() in setOf("987","29")},"actual server/id parameter values only")
+   expect(db.requestedColumns.none{it=="msglocalid" || it=="msgTalker"},"incoming does not rely on sent local columns")
+  }
+  test("sent group image uses real local id and conversation before server link is published"){
+   val room="group-'?@chatroom";val message=msg(talker=room,send=1);val key=listOf("123",room)
+   db.sent[key]=received(svr=0).apply{put("msglocalid",123L);put("msgTalker",room);put("totalLen",12L);put("offset",12L)}
+   db.parents["29"]=hd().apply{put("totalLen",100L);put("offset",99L)}
+   db.images["987"]=received(parent=0).apply{put("bigImgPath","secondary-selector.jpg")}
+   val source=info(message);val status=api.imageDownloadInfoForMessage(message)!!
+   expect(source.normalPath=="normal-big.jpg" && source.originalMetadata==HD_XML,"real local row and parent win")
+   expect(status.completeLength(false)==12L && status.completeLength(true)==0L,"normal complete and partial parent remain distinct")
+   expect(db.queries.map{it.second}==listOf(key,listOf("29"),key,listOf("29")),"same parameterized identity for progress and paths")
+   db.parents["29"]=hd(svr=987).apply{put("totalLen",100L);put("offset",100L)}
+   expect(api.originalLengthForMessage(message)==100L,"fresh completed linked original")
+  }
+  test("sent server fallback only on missing local row rejects conflicting identities"){
+   val message=msg(send=1);val key=listOf("123","room")
+   db.images["987"]=received(parent=0).apply{put("totalLen",12L);put("offset",12L)}
+   expect(info(message).normalPath=="normal-big.jpg" && api.imageDownloadInfoForMessage(message)!!.completeLength(false)==12L,"exact server fallback")
+   expect(db.queries.map{it.second}==listOf(key,listOf("987"),key,listOf("987")),"server selected only after empty local result")
+   for((name,value) in listOf("msglocalid" to 456L,"msgTalker" to "another","msgSvrId" to 988L)){
+    db.sent[key]=received().apply{put("msglocalid",123L);put("msgTalker","room");put(name,value)}
+    expect(api.imageSourceInfoForMessage(message)==null && api.imageDownloadInfoForMessage(message)==null,"conflicting local $name never falls through")
+    db.sent.clear();db.images["987"]=received().apply{put(name,value)}
+    expect(api.imageSourceInfoForMessage(message)==null && api.imageDownloadInfoForMessage(message)==null,"conflicting server $name rejected")
+    db.images["987"]=received()
+   }
+  }
+  test("sent parent never borrows another local message, group or server's original"){
+   val message=msg(send=1);seed()
+   for((name,value) in listOf("msglocalid" to 456L,"msgTalker" to "another","msgSvrId" to 988L,"id" to 30L)){
+    db.parents["29"]=hd().apply{put(name,value);put("totalLen",100L);put("offset",100L)}
+    val source=info(message);val status=api.imageDownloadInfoForMessage(message)!!
+    expect(source.originalPath.isEmpty() && source.originalMetadata.isEmpty(),"discard mismatched HD $name")
+    expect(!status.originalRecordAvailable && status.originalId==29L && status.completeLength(true)==0L,"keep HD requirement without foreign completion")
+   }
+  }
+  test("transient sent reference cannot select any records"){
+   seed();val message=msg(id=0,send=1)
+   expect(api.imageSourceInfoForMessage(message)==null && api.imageDownloadInfoForMessage(message)==null,"no transient image row")
+   expect(db.queries.isEmpty(),"transient reference issues no database query")
+  }
  test("HD parent accepts server zero or same identity and rejects foreign identity/id"){
   seed()
   for(svr in listOf(0L,987L)){db.parents["29"]=hd(svr=svr);expect(info().originalMetadata==HD_XML,"HD parent server=$svr accepted")}

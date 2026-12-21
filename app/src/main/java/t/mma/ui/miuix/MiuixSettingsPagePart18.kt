@@ -1861,6 +1861,7 @@ internal fun PathSwitchRow(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
+            colors = HchatSwitchColors(),
             modifier = Modifier.padding(start = 12.dp)
         )
     }
@@ -1929,6 +1930,7 @@ internal fun ScriptPluginRow(
         )
         Switch(
             checked = checked,
+            colors = HchatSwitchColors(),
             onCheckedChange = onCheckedChange
         )
     }

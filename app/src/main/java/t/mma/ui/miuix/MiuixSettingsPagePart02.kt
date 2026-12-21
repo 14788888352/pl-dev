@@ -515,6 +515,7 @@ import top.yukonga.miuix.kmp.basic.Slider
 import top.yukonga.miuix.kmp.extra.WindowDropdown
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Switch
+import top.yukonga.miuix.kmp.basic.SwitchDefaults
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TopAppBar
@@ -987,6 +988,19 @@ internal fun HchatMiuixTheme(context: Context, content: @Composable () -> Unit) 
     )
     MiuixTheme(colors = colors, content = content)
 }
+
+// Miuix 0.8.x uses secondary for an unchecked track; this theme reserves secondary as an accent.
+@Composable
+internal fun HchatSwitchColors() = SwitchDefaults.switchColors(
+    checkedThumbColor = MiuixTheme.colorScheme.onPrimary,
+    uncheckedThumbColor = MiuixTheme.colorScheme.outline,
+    disabledCheckedThumbColor = MiuixTheme.colorScheme.onPrimary.copy(alpha = 0.38f),
+    disabledUncheckedThumbColor = MiuixTheme.colorScheme.outline.copy(alpha = 0.38f),
+    checkedTrackColor = MiuixTheme.colorScheme.primary,
+    uncheckedTrackColor = MiuixTheme.colorScheme.surfaceContainerHighest,
+    disabledCheckedTrackColor = MiuixTheme.colorScheme.primary.copy(alpha = 0.38f),
+    disabledUncheckedTrackColor = MiuixTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f)
+)
 
 @OptIn(ExperimentalAnimationApi::class)
 @Composable
@@ -2025,7 +2039,7 @@ internal fun featureSubSearchTerms(featureId: String): List<String> {
         "group_nickname_width" -> listOf("解除群成员昵称长度限制", "群昵称宽度", "长昵称", "昵称截断", "240dp")
         "step_multiplier" -> listOf("步数倍增", "微信运动", "运动步数", "倍率", "步数")
         "auto_cache" -> listOf("自动缓存", "自动下载", "图片", "视频", "文件", "文档", "防过期", "适用聊天")
-        "home_side_panel" -> listOf("首页侧边栏", "快捷面板", "首页头像", "昵称头像", "左边缘右划", "侧边抽屉")
+        "home_side_panel" -> listOf("首页负一屏", "首页侧边栏", "快捷面板", "首页头像", "昵称头像", "首页右滑", "侧边抽屉", "隐藏微信标题", "编辑卡片", "一言")
         AntiRecallFeature.ID -> listOf(
             "动态撤回", "撤回信息颜色", "颜色覆盖强度", "渐变颜色", "描边旋转周期", "描边宽度", "私聊防撤回", "群聊防撤回", "公众号防撤回", "撤回提示", "自定义撤回提示", "发送时间", "撤回时间", "时间格式", "语音防撤回", "图片防撤回", "视频防撤回"
         )

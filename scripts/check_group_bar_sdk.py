@@ -18,6 +18,7 @@ MODERN = ROOT / 'app/src/modern/java/de/robv/android/xposed'
 # Java files supply production symbols to K2; this is not a javac or APK build.
 SOURCES = [
     *sorted((MAIN / 'hooks/items/groupbar').glob('*.kt')),
+    MAIN / 'hooks/items/conversationgroup/ConversationGroup.kt',
     MAIN / 'hooks/api/conversation/ConversationListViewBridge.kt',
     MAIN / 'hooks/api/conversation/WeChatConversationChangeApi.java',
     MAIN / 'hooks/api/core/WeChatApis.java',
@@ -33,6 +34,7 @@ SOURCES = [
     MAIN / 'ui/FeatureSettingsProvider.kt',
     MAIN / 'ui/SimpleFeatureSettingsProvider.kt',
     MAIN / 'ui/miuix/GroupBarDialogs.kt',
+    MAIN / 'ui/miuix/GroupBarMiuixPage.kt',
     MAIN / 'ui/miuix/ViewBackdrop.kt',
     MAIN / 'utils/HLog.java',
     MAIN / 'utils/KavaReflector.kt',
@@ -69,6 +71,9 @@ object ConversationGroupRuntime {
 }
 ''',
     'Theme.kt': '''package t.mma.ui.miuix
+import android.content.Context
+import androidx.compose.foundation.layout.ColumnScope
+import t.mma.hooks.items.conversationgroup.ConversationGroup
 import android.view.View
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.ComposeView
@@ -84,6 +89,21 @@ class EmbeddedComposeOwner : LifecycleOwner {
 }
 @Composable
 internal fun HchatMiuixTheme(context: android.content.Context, content: @Composable () -> Unit) = content()
+@Composable fun Reference1970Page(title: String, onBack: () -> Unit, content: @Composable ColumnScope.() -> Unit) {}
+@Composable fun Reference1970Card(content: @Composable ColumnScope.() -> Unit) {}
+@Composable fun Reference1970Section(title: String) {}
+@Composable fun Reference1970Switch(title: String, summary: String, checked: Boolean, onChange: (Boolean) -> Unit) {}
+@Composable fun Reference1970Choice(title: String, summary: String, selected: Boolean, onSelect: () -> Unit) {}
+@Composable fun Reference1970Action(title: String, summary: String, onClick: () -> Unit) {}
+@Composable fun Reference1970Action(title: String, summary: String, trailing: @Composable () -> Unit, onClick: () -> Unit) {}
+object ConversationGroupSettingsUi {
+    @Composable fun ConversationGroupConversationPickerPage(context: Context, group: ConversationGroup,
+        groups: List<ConversationGroup>, onBack: () -> Unit, onConfirm: (List<String>) -> Unit) {}
+}
+object VoiceForwardMiuixDialog {
+    fun showTextInput(activity: android.app.Activity, title: String, summary: String, initialValue: String,
+        placeholder: String, maxLength: Int, onConfirm: (String) -> Unit, onDismiss: () -> Unit) {}
+}
 ''',
 }
 
@@ -138,7 +158,9 @@ def main():
         for name in ('GroupBarFeature', 'GroupBarRuntime', 'ConversationGroupTabs', 'GroupBarFilter'):
             if not (output / 't/mma/hooks/items/groupbar' / f'{name}.class').is_file():
                 raise RuntimeError(f'Missing production class: {name}')
-    print('PASS production group bar store, feature and runtime Android SDK compile (API 36 + Compose)')
+        if not (output / 't/mma/ui/miuix/GroupBarMiuixPageKt.class').is_file():
+            raise RuntimeError('Missing production settings page')
+    print('PASS group bar store, feature, runtime and settings page Android SDK compile (API 36 + Compose)')
 
 
 if __name__ == '__main__':

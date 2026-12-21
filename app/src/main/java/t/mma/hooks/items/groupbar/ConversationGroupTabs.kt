@@ -181,19 +181,21 @@ internal class ConversationGroupTabs {
             // Older Android releases retain translucency without requiring RuntimeShader.
             Modifier.background(glassTint, CircleShape)
         }
-        var unreadCounts by remember { mutableStateOf<Map<String, ConversationUnreadState>>(emptyMap()) }
         val showUnreadEnabled = showUnreadState.value
-        LaunchedEffect(groups, showUnreadEnabled, countOfficialUnread) {
-            if (!showUnreadEnabled) {
-                unreadCounts = emptyMap()
-                return@LaunchedEffect
-            }
+        val includeOfficial = countOfficialUnread
+        var unreadCounts by remember(groups, showUnreadEnabled, includeOfficial) {
+            mutableStateOf<Map<String, ConversationUnreadState>>(emptyMap())
+        }
+        LaunchedEffect(groups, showUnreadEnabled, includeOfficial) {
+            if (!showUnreadEnabled) return@LaunchedEffect
+            var initial = true
             unreadRefreshVersion.collect {
-                // Coalesce bursts without postponing updates indefinitely during message sync.
-                delay(150L)
+                // Read a changed setting immediately; coalesce only subsequent database events.
+                if (!initial) delay(150L)
+                initial = false
                 if (WeChatApis.database() != null) {
                     val counts = withContext(Dispatchers.IO) {
-                        runCatching { GroupMembers.unread(groups, countOfficialUnread) }
+                        runCatching { GroupMembers.unread(groups, includeOfficial) }
                             .onFailure { HLog.e("[Hchat:GroupBar] failed to refresh group unread counts", it) }
                             .getOrNull()
                     }

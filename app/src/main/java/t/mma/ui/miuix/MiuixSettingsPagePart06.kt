@@ -1488,7 +1488,11 @@ internal fun FloatingShortcutSettingsItemRow(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Switch(checked = item.enabled, onCheckedChange = onEnabledChange)
+            Switch(
+                checked = item.enabled,
+                colors = HchatSwitchColors(),
+                onCheckedChange = onEnabledChange
+            )
         }
         Row(
             modifier = Modifier.fillMaxWidth().padding(top = 8.dp),

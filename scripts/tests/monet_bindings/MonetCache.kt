@@ -48,13 +48,18 @@ private fun checkCache(dir: File) = with(MonetResourceResolver) {
     val drawable = MonetBinding(0x7f020002, "drawable", "selector", listOf("-xxhdpi"), 0)
     val bare = MonetBindings(fp, listOf("color", "drawable"), mapOf("test" to color), listOf("missing"))
     val full = bare.copy(tints = listOf(MonetTint(color, 99, null), MonetTint(color, 128, 0)),
-        checkboxes = listOf(MonetCheckbox(drawable, 1, 2, 3)))
+        checkboxes = listOf(MonetCheckbox(drawable, 1, 2, 3)), layouts = listOf(MonetLayout(
+            MonetBinding(0x7f030003, "layout", "contact_row", listOf("", "-land"), 0x400), listOf(
+                MonetLayoutConfig("", "AAECAw==", listOf(listOf(0), listOf(1, 2))),
+                MonetLayoutConfig("-land", "BAUGBw==", listOf(emptyList())),
+            ),
+        )))
     val file = bindingsFile(dir, fp)
     check(file.name == "bindings-$fp.json")
     store(dir, bare)
     check(load(dir, fp) == bare)
     val json = JSONObject(file.readText())
-    check(!json.has("tints") && !json.has("checkboxes"))
+    check(!json.has("tints") && !json.has("checkboxes") && !json.has("layouts"))
     file.writeText(json.put("futureKey", 1).toString())
     check(load(dir, fp) == bare)
     store(dir, full)

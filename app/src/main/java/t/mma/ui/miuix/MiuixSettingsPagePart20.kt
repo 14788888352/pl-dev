@@ -1956,6 +1956,7 @@ public fun SwitchRow(
         }
         Switch(
             checked = checked,
+            colors = HchatSwitchColors(),
             onCheckedChange = {
                 checked = it
                 sp.edit().putBoolean(key, it).apply()
@@ -1990,6 +1991,8 @@ public fun SwitchRow(
         }
         Switch(
             checked = checked,
+            colors = HchatSwitchColors(),
+            enabled = enabled,
             onCheckedChange = { if (enabled) onCheckedChange(it) }
         )
     }

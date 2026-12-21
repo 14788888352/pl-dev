@@ -11,7 +11,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** Prefer verified HD; explicit normal-only receives retain their full bytes and honest quality label. */
+/** Prefer verified HD; label complete normal-only images without claiming they are HD. */
 internal object QuoteAiImageSource {
     private const val LIMIT = 20L * 1024 * 1024
     private const val MAX_ADMISSION_ATTEMPTS = 3
@@ -36,9 +36,8 @@ internal object QuoteAiImageSource {
         if (expectedAccount.isNotBlank() && message.selfWxId.isNotBlank() && message.selfWxId != expectedAccount) {
             throw IOException("引用图片账号不匹配")
         }
-        return if (message.isIncoming()) prepareReceived(message, directory, onProgress, quotedImageContent,
+        return prepareImage(message, directory, onProgress, quotedImageContent,
             timeoutMillis, expectedAccount, ::checkTaskActive)
-        else preparePrimary(message, directory, onProgress, quotedImageContent, ::checkTaskActive)
     }
 
     private data class Variant(val url: String, val key: String, val type: Int, val length: Long, val md5: String, val probe: Boolean = false)
@@ -50,8 +49,7 @@ internal object QuoteAiImageSource {
     }
     private data class Ready(val file: File, val original: Boolean, val width: Int, val height: Int, val label: String = if (original) "高清原图" else "完整接收图")
 
-    /** Separate verified HD from complete normal-only receives; thumbnails never certify either. */
-    private fun prepareReceived(
+    private fun prepareImage(
         message: WeChatMessage,
         directory: File,
         onProgress: (String) -> Unit,
@@ -65,10 +63,16 @@ internal object QuoteAiImageSource {
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
         fun expired() = deadline - System.nanoTime() <= 0
         if (!directory.isDirectory && !directory.mkdirs()) throw IOException("图片缓存目录创建失败")
-        val api = WeChatApis.media()?.images() ?: throw IOException("图片接口未就绪，请稍后重试")
+        val api = WeChatApis.media()?.images() ?: throw IOException("原图接口未就绪，请稍后重试")
+        val incoming = message.isIncoming()
+        val outgoing = message.isOutgoing()
+        // An outgoing quote is only a lookup key, not a local file/URL/AES credential.
+        // Even after the real sent message arrives, never merge in paths or XML from the quote.
+        val trustedQuote = if (incoming) quotedImageContent else ""
+        val trustedInitial = incoming || message.msgId > 0
         // Each document owns its URL/AES/length tuple. Field-wise fallback can pair a stored
         // URL with an unrelated quote AES key, even though both documents belong to this message.
-        val primary = message.getImageMsg()
+        val primary = if (trustedInitial) message.getImageMsg() else null
         var currentMessage = message
         // Unknown snapshots must never erase a known account. Initially unknown standalone
         // callers may bind once; Runtime supplies its immutable task account from the start.
@@ -83,10 +87,15 @@ internal object QuoteAiImageSource {
         val checkedCache = HashSet<String>()
         val knownOriginalPaths = LinkedHashSet<String>()
         val knownThumbPaths = LinkedHashSet<String>()
-        val quotedPathTokens = LinkedHashSet<String>().apply {
-            addImagePathTokens(this, message.bodyContent())
-            addImagePathTokens(this, quotedImageContent)
+        val quotedPathTokens = LinkedHashSet<String>()
+        fun refreshReceivedTokens(latest: WeChatMessage? = null) {
+            if (!incoming) return
+            quotedPathTokens.clear()
+            addImagePathTokens(quotedPathTokens, message.bodyContent())
+            if (latest != null) addImagePathTokens(quotedPathTokens, latest.bodyContent())
+            addImagePathTokens(quotedPathTokens, trustedQuote)
         }
+        refreshReceivedTokens()
         val closed = AtomicBoolean(false)
         val pause = CountDownLatch(1)
         var nativeHdStarted = false
@@ -136,11 +145,11 @@ internal object QuoteAiImageSource {
             return value("tphdurl").isNotBlank() || (length.toLongOrNull()?.let { it > 0 }
                 ?: (length.isNotEmpty() && length.all(Char::isDigit) && length.any { it != '0' }))
         }
-        val quoted = parsed(quotedImageContent)
+        val quoted = parsed(trustedQuote)
         var metadata = listOfNotNull(primary, quoted).distinct()
         fun refresh() {
             checkActive()
-            // A received message/ImgInfo row can be published before its CDN XML. Re-read only
+            // A message/ImgInfo row can be published before its CDN XML. Re-read only
             // the selected message, at most once per polling interval, never the current chat.
             val now = System.nanoTime()
             if (message.msgSvrId > 0 && (lastMessageRefresh?.let { now - it >= MESSAGE_REFRESH_NANOS } != false)) {
@@ -152,17 +161,14 @@ internal object QuoteAiImageSource {
                     null
                 }
                 checkActive()
-                if (latest != null && latest.isImage() && latest.isIncoming() && latest.msgId > 0 &&
+                if (latest != null && latest.isImage() && latest.isSend == message.isSend && latest.msgId > 0 &&
                     latest.talker == message.talker && latest.msgSvrId == message.msgSvrId &&
                     (currentMessage.msgId <= 0 || latest.msgId == currentMessage.msgId) &&
                     (boundAccount.isBlank() || latest.selfWxId == boundAccount)) {
                     if (boundAccount.isBlank()) boundAccount = latest.selfWxId
                     currentMessage = latest
                     latestImage = latest.getImageMsg()
-                    quotedPathTokens.clear()
-                    addImagePathTokens(quotedPathTokens, message.bodyContent())
-                    addImagePathTokens(quotedPathTokens, latest.bodyContent())
-                    addImagePathTokens(quotedPathTokens, quotedImageContent)
+                    refreshReceivedTokens(latest)
                 }
             }
             if (currentMessage.msgId > 0) {
@@ -175,12 +181,17 @@ internal object QuoteAiImageSource {
             metadata = listOfNotNull(primary, latestImage, quoted, parsed(records?.originalMetadata.orEmpty()), parsed(records?.normalMetadata.orEmpty())).distinct()
             hdRequired = hdRequired || metadata.any { it.bigLength > 0 || it.bigImgUrl.isNotBlank() } ||
                 (info?.originalId ?: 0L) > 0 || !records?.originalPath.isNullOrBlank() ||
-                listOf(message.bodyContent(), currentMessage.bodyContent(), quotedImageContent,
+                listOf(if (trustedInitial) message.bodyContent() else "",
+                    if (incoming || currentMessage.msgId > 0) currentMessage.bodyContent() else "", trustedQuote,
                     records?.originalMetadata.orEmpty(), records?.normalMetadata.orEmpty())
                     .any(::hasThirdPartyHd)
             // Newly discovered HD evidence upgrades this task permanently; an older normal
             // callback can no longer win. Missing/unknown metadata never opts in to normal mode.
-            requireOriginal = hdRequired || metadata.none { it.midLength > 0 } && (info?.normalLength ?: 0L) <= 0
+            requireOriginal = hdRequired || (!incoming && !outgoing) ||
+                metadata.none { it.midLength > 0 } && (info?.normalLength ?: 0L) <= 0
+            if (outgoing && (metadata.any { it.bigLength.toLong() > LIMIT } ||
+                    (info?.originalLength ?: 0L) > LIMIT ||
+                    !requireOriginal && (info?.normalLength ?: 0L) > LIMIT)) throw ImageTooLargeException()
             checkActive()
         }
         fun handOff(ready: Ready): File {
@@ -228,7 +239,9 @@ internal object QuoteAiImageSource {
         }
         fun cached(): Ready? {
             checkActive()
-            val originalPaths = LinkedHashSet<String>()
+            if (!incoming && currentMessage.msgId <= 0) return null
+            fun preview(value: String): Boolean = value.startsWith("THUMBNAIL", ignoreCase = true) ||
+                value == records?.thumbPath || outgoing && value == records?.secondaryPath
             fun addReadable(path: String, target: MutableSet<String>, storagePath: Boolean = true) {
                 if (path.isBlank()) return
                 checkActive()
@@ -241,10 +254,9 @@ internal object QuoteAiImageSource {
             }
             knownOriginalPaths.clear()
             knownThumbPaths.clear()
-            addReadable(records?.originalPath.orEmpty(), knownOriginalPaths)
-            originalPaths.addAll(knownOriginalPaths)
+            records?.originalPath?.takeUnless(::preview)?.let { addReadable(it, knownOriginalPaths) }
             addReadable(records?.thumbPath.orEmpty(), knownThumbPaths)
-            records?.thumbPath?.takeIf { it.isNotBlank() }?.let { thumb ->
+            records?.thumbPath?.takeIf { incoming && it.isNotBlank() }?.let { thumb ->
                 checkActive()
                 api.resolveOriginalPathToken(thumb).takeIf { it.isNotBlank() }?.let(knownThumbPaths::add)
                 checkActive()
@@ -253,35 +265,60 @@ internal object QuoteAiImageSource {
             val completeParentLength = info?.completeLength(true) ?: 0L
             val xmlHdLengths = metadata.map { it.bigLength.toLong() }.filter { it > 0 }.distinct()
             val hdLengths = (listOf(completeParentLength) + xmlHdLengths).filter { it > 0 }.distinct()
+            val thumbLengths = (metadata.map { it.thumbLength.toLong() } +
+                knownThumbPaths.map { File(it).length() }).filter { it > 0 }.toSet()
             // A completed parent certifies only its own original path, never a generic cache.
             for (length in hdLengths) {
-                for (path in originalPaths) {
+                if (outgoing && length in thumbLengths) continue
+                for (path in knownOriginalPaths) {
                     copy(path, length, true, cache = true)?.let { return it }
                 }
             }
-            if (requireOriginal && xmlHdLengths.isEmpty()) return null
-            fun thumbnailToken(value: String): Boolean = value.startsWith("THUMBNAIL", ignoreCase = true) ||
-                value == records?.thumbPath
+            if (requireOriginal && xmlHdLengths.isEmpty() && (!outgoing || completeParentLength <= 0 ||
+                    !records?.originalPath.isNullOrBlank())) return null
+            val completeNormalLength = info?.completeLength(false) ?: 0L
+            if (outgoing && !requireOriginal && (completeNormalLength <= 0 || completeNormalLength in thumbLengths ||
+                    metadata.any { it.midLength > 0 && it.midLength.toLong() != completeNormalLength })) return null
             val candidates = LinkedHashSet<String>()
-            for (path in listOf(records?.normalPath.orEmpty(), records?.secondaryPath.orEmpty())) {
-                if (!thumbnailToken(path)) addReadable(path, candidates)
+            for (path in listOfNotNull(records?.normalPath, records?.secondaryPath?.takeIf { incoming })) {
+                if (!preview(path)) addReadable(path, candidates)
             }
-            for (token in (listOf(currentMessage.imagePath, message.imagePath) + quotedPathTokens).filter { it.isNotBlank() }.distinct()) {
-                if (thumbnailToken(token)) continue
+            if (outgoing) {
+                // getBigPicPath may legitimately return the sent normal image. It is a path
+                // candidate only; exact HD or completed normal-row evidence is required below.
+                checkActive()
+                val native = WeChatApis.database()?.nativeMessageById(currentMessage.msgId)
+                checkActive()
+                val best = native?.let(api::resolveBestAvailablePath).orEmpty()
+                if (best.isNotBlank() && !preview(best)) {
+                    // Some local rows have no usable original path yet. Only the native path
+                    // of this message may then use its completed parent as length evidence.
+                    if (requireOriginal && xmlHdLengths.isEmpty() && best !in candidates &&
+                        completeParentLength !in thumbLengths) {
+                        return copy(best, completeParentLength, true, cache = true)
+                    }
+                    candidates.add(best)
+                }
+                if (requireOriginal && xmlHdLengths.isEmpty()) return null
+            }
+            val messagePaths = when {
+                incoming -> listOf(currentMessage.imagePath, message.imagePath) + quotedPathTokens
+                outgoing && requireOriginal -> listOf(currentMessage.imagePath)
+                else -> emptyList()
+            }
+            for (token in messagePaths.filter { it.isNotBlank() }.distinct()) {
+                if (preview(token)) continue
                 addReadable(token, candidates, storagePath = false)
                 checkActive()
                 // The branch alone does not certify quality. HD still requires independent
                 // hdlength; normal still requires this message's completed row and exact length.
                 val path = if (requireOriginal) api.resolveOriginalPathToken(token)
                     else api.resolveImagePathToken(token, false)
-                path.takeIf { it.isNotBlank() }?.let(candidates::add)
+                path.takeIf { it.isNotBlank() && !preview(it) }?.let(candidates::add)
                 checkActive()
             }
-            val thumbLengths = (metadata.map { it.thumbLength.toLong() } +
-                knownThumbPaths.map { File(it).length() }).filter { it > 0 }.toSet()
             // Some received originals remain on the message's own row before/without reserved1.
             // Normal completion/length is not used to certify HD: independent hdlength is required.
-            val completeNormalLength = info?.completeLength(false) ?: 0L
             val lengths = if (requireOriginal) xmlHdLengths else if (completeNormalLength > 0)
                 metadata.map { it.midLength.toLong() }.filter { it > 0 }.distinct()
                     .ifEmpty { listOf(completeNormalLength) }.filter { it == completeNormalLength } else emptyList()
@@ -292,11 +329,19 @@ internal object QuoteAiImageSource {
                         if (ready.original) return ready
                         var accepted = false
                         try {
+                            val rowId = info?.imageId
+                            val rowPath = records?.normalPath
+                            val thumbPath = records?.thumbPath
                             refresh()
-                            if (!requireOriginal) {
+                            val stable = !outgoing || (info?.imageId == rowId && info?.completeLength(false) == length &&
+                                records?.normalPath == rowPath && records?.thumbPath == thumbPath &&
+                                metadata.none { it.thumbLength.toLong() == length || it.midLength > 0 && it.midLength.toLong() != length })
+                            if (!requireOriginal && stable) {
                                 accepted = true
-                                return ready.copy(label = "完整接收图（当前无独立高清版本）")
+                                return ready.copy(label = if (outgoing) "完整发送图（当前无独立高清版本）"
+                                    else "完整接收图（当前无独立高清版本）")
                             }
+                            if (!requireOriginal) checkedCache.clear()
                             return null
                         } finally { if (!accepted) ready.file.delete() }
                     }
@@ -329,7 +374,9 @@ internal object QuoteAiImageSource {
                 if (download.completed.count != 0L) continue
                 download.checked = true
                 if (requireOriginal && download.variant.type != 1) continue
-                if (download.succeeded.get()) {
+                val thumbnail = outgoing && metadata.any { it.thumbUrl == download.variant.url ||
+                    it.thumbLength > 0 && it.thumbLength.toLong() == download.target.length() }
+                if (download.succeeded.get() && !thumbnail) {
                     var ready = copy(download.target.absolutePath, download.variant.length, download.variant.type == 1, cache = false)
                     if (ready != null && download.variant.probe && download.variant.length <= 0) {
                         ready = ready.copy(label = "完整尺寸图")
@@ -356,6 +403,7 @@ internal object QuoteAiImageSource {
         }
         fun startCdn() {
             checkActive()
+            if (!incoming && (currentMessage.msgId <= 0 || !requireOriginal)) return
             if (!api.canDownloadCdn()) return
             val explicitHd = metadata.any { it.bigImgUrl.isNotBlank() }
             val variants = metadata.flatMap { image -> buildList {
@@ -363,7 +411,7 @@ internal object QuoteAiImageSource {
                     add(Variant(image.bigImgUrl, image.key, 1, image.bigLength.coerceAtLeast(0).toLong(), image.md5))
                     // A fullsize probe is not an ordinary-image fallback. Keep its URL/AES/HD
                     // length within the same document and never invent an original fileid.
-                    if (!explicitHd && image.bigImgUrl.isBlank() && image.midImgUrl.isNotBlank() &&
+                    if (incoming && !explicitHd && image.bigImgUrl.isBlank() && image.midImgUrl.isNotBlank() &&
                         (image.bigLength > 0 || !hdRequired)) {
                         add(Variant(image.midImgUrl, image.key, 1, image.bigLength.coerceAtLeast(0).toLong(), image.md5, probe = true))
                     }
@@ -371,9 +419,16 @@ internal object QuoteAiImageSource {
                     add(Variant(image.midImgUrl, image.key, 2, image.midLength.toLong(), image.md5))
                 }
             } }.distinct().sortedWith(compareBy<Variant> { it.type }.thenBy { it.probe })
-            for (variant in variants) {
+            // The same sent HD transfer may be described by message and ImgInfo XML with
+            // different or late MD5/length fields. Prefer a complete tuple, never splice
+            // documents, and keep the original admission budget for that URL/key pair.
+            val candidates = if (outgoing) variants.sortedBy { it.length <= 0 }.distinctBy { it.url to it.key } else variants
+            for (candidate in candidates) {
                 checkActive()
-                if (variant.url.isBlank() || variant.key.isBlank()) continue
+                if (candidate.url.isBlank() || candidate.key.isBlank()) continue
+                if (outgoing && metadata.any { it.thumbUrl == candidate.url }) continue
+                val variant = if (outgoing) submitted.keys.firstOrNull { it.url == candidate.url && it.key == candidate.key }
+                    ?: candidate else candidate
                 val attempts = submitted[variant] ?: 0
                 if (attempts >= MAX_ADMISSION_ATTEMPTS || attempts > 0 && variant !in rejectedUntil) continue
                 if (rejectedUntil[variant]?.let { it - System.nanoTime() > 0 } == true) continue
@@ -423,7 +478,9 @@ internal object QuoteAiImageSource {
             while (true) {
                 checkActive()
                 val cycleOriginal = requireOriginal
-                if (currentMessage.msgId > 0 && currentMessage.msgSvrId > 0 && api.canDownloadForMessage()) {
+                val nativeWasStarted = nativeHdStarted
+                if (currentMessage.msgId > 0 && currentMessage.msgSvrId > 0 &&
+                    (incoming || requireOriginal && info?.originalRecordAvailable == true) && api.canDownloadForMessage()) {
                     val currentId = info?.imageId ?: 0L
                     if (requireOriginal) {
                         val parentId = info?.originalId ?: 0L
@@ -436,9 +493,12 @@ internal object QuoteAiImageSource {
                             (hdAttempts == 0 || nextHdAttempt - System.nanoTime() <= 0)) {
                             hdAttempts++
                             nextHdAttempt = System.nanoTime() + ADMISSION_RETRY_NANOS
-                            if (metadata.none { it.bigLength.toLong() > LIMIT }) nativeHdStarted = submitNative(true)
+                            if (metadata.none { it.bigLength.toLong() > LIMIT }) {
+                                if (outgoing) onProgress("正在自动下载引用原图")
+                                nativeHdStarted = submitNative(true)
+                            }
                         }
-                    } else {
+                    } else if (incoming) {
                         val key = listOf(currentMessage.msgId, currentId)
                         if (!nativeNormalStarted && key != normalAttemptKey) {
                             normalAttemptKey = key; normalAttempts = 0; nextNormalAttempt = 0L
@@ -454,24 +514,30 @@ internal object QuoteAiImageSource {
                         }
                     }
                 }
-                refresh()
-                cached()?.let { return handOff(it) }
+                if (incoming || nativeHdStarted && !nativeWasStarted) {
+                    refresh()
+                    cached()?.let { return handOff(it) }
+                }
+                val previousDownloads = downloads.size
                 startCdn()
                 collect()?.let { return handOff(it) }
-                // A native download may have created a new HD parent/path/XML in this round.
-                refresh()
-                cached()?.let { return handOff(it) }
+                // Check for a synchronous local winner on admission. In subsequent sent-image
+                // polls one cache/row read per interval is enough, even with a pending transfer.
+                if (incoming || downloads.size != previousDownloads) {
+                    refresh()
+                    cached()?.let { return handOff(it) }
+                }
                 if (!cycleOriginal && requireOriginal) continue
                 val pending = nativeHdStarted || (!requireOriginal && nativeNormalStarted) ||
                     downloads.any { !it.checked && eligible(it.variant) } ||
                     rejectedUntil.keys.any { eligible(it) && (submitted[it] ?: 0) < MAX_ADMISSION_ATTEMPTS }
-                // No queued transfer does not mean a selected received image is unavailable:
+                // No queued transfer does not mean a selected image is unavailable:
                 // its row/XML/cache or installer may still be catching up. Keep read-only
                 // refreshes within the same deadline, but never hide an actual terminal result.
                 val awaitingMetadata = downloads.isEmpty() && !tooLarge && message.msgSvrId > 0
                 if (!pending && !awaitingMetadata) {
                     if (tooLarge) throw ImageTooLargeException()
-                    throw IOException(failure)
+                    throw IOException(if (!incoming && !failure.contains("原图")) "原图：$failure" else failure)
                 }
                 if (!pending && awaitingMetadata && !readinessNoticeShown) {
                     readinessNoticeShown = true
@@ -482,179 +548,13 @@ internal object QuoteAiImageSource {
                 await(pause, minOf(remaining, TimeUnit.MILLISECONDS.toNanos(200)), TimeUnit.NANOSECONDS)
                 if (expired()) break
                 refresh()
+                if (!incoming) cached()?.let { return handOff(it) }
                 collect()?.let { return handOff(it) }
             }
             throw IOException(timeoutReason())
         } finally {
             closed.set(true)
             downloads.forEach { it.target.delete() }
-        }
-    }
-
-    private fun preparePrimary(
-        message: WeChatMessage,
-        directory: File,
-        onProgress: (String) -> Unit,
-        quotedImageContent: String,
-        checkActive: () -> Unit
-    ): File {
-        checkActive()
-        val api = WeChatApis.media()?.images() ?: throw IOException("原图接口未就绪，请稍后重试")
-        val image = message.getImageMsg(quotedImageContent)
-        val declaredHd = image?.bigLength?.coerceAtLeast(0)?.toLong() ?: 0L
-        val declaredNormal = image?.midLength?.coerceAtLeast(0)?.toLong() ?: 0L
-        checkActive()
-        var info = if (message.msgId > 0) api.imageDownloadInfoForMessage(message) else null
-        checkActive()
-        // Incoming images sent without the original checkbox have a complete normal payload but
-        // no HD URL/length/parent. Requesting mode=1 for them cannot manufacture a sender original.
-        // Unknown metadata and outgoing sources retain the original-only policy.
-        var requireOriginal = !message.isIncoming() || declaredHd > 0 ||
-            !image?.bigImgUrl.isNullOrBlank() || (info?.originalId ?: 0L) > 0 ||
-            (declaredNormal <= 0 && (info?.normalLength ?: 0L) <= 0)
-        fun expectedLength(): Long = if (requireOriginal) declaredHd else
-            declaredNormal.takeIf { it > 0 } ?: info?.normalLength?.coerceAtLeast(0) ?: 0L
-        if (expectedLength() > LIMIT) throw ImageTooLargeException()
-        if (!directory.isDirectory && !directory.mkdirs()) throw IOException("原图缓存目录创建失败")
-        checkActive()
-        var native = if (message.msgId > 0) WeChatApis.database()?.nativeMessageById(message.msgId) else null
-        val quotedPathTokens = LinkedHashSet<String>()
-        addImagePathTokens(quotedPathTokens, message.content)
-        addImagePathTokens(quotedPathTokens, message.bodyContent())
-        addImagePathTokens(quotedPathTokens, quotedImageContent)
-        var normalNoticeShown = false
-        fun reportNormal() {
-            if (!requireOriginal && !normalNoticeShown) {
-                normalNoticeShown = true
-                onProgress("发送者未上传原图，正在读取完整接收图片")
-            }
-        }
-        fun localSnapshot(source: File, length: Long): File? {
-            checkActive()
-            val result = snapshot(source, directory, length) ?: return null
-            try { checkActive() } catch (error: Throwable) { result.delete(); throw error }
-            return result
-        }
-        fun nativeSnapshot(): File? {
-            checkActive()
-            info = if (message.msgId > 0) api.imageDownloadInfoForMessage(message) else null
-            checkActive()
-            // A newly visible HD parent may upgrade quality, never downgrade it during a wait.
-            if ((info?.originalId ?: 0L) > 0) requireOriginal = true
-            val completeLength = info?.completeLength(requireOriginal) ?: 0L
-            val length = expectedLength().takeIf { it > 0 } ?: completeLength
-            if (length > LIMIT) throw ImageTooLargeException()
-            // A partial normal row is not a completed receive, even if a leftover image decodes.
-            if (!requireOriginal && info != null && completeLength <= 0) return null
-            if (length <= 0 && !message.isOutgoing()) return null
-            if (native == null && message.msgId > 0) native = WeChatApis.database()?.nativeMessageById(message.msgId)
-            val path = native?.let(api::resolveBestAvailablePath)
-            if (!path.isNullOrBlank()) localSnapshot(File(path), length)?.let {
-                reportNormal(); return it
-            }
-            // Both best-path and token materialization refresh VFS copies. Exact independent
-            // length plus decoding rejects thumbs; the generic thumb/medium resolver stays out.
-            if (length > 0) for (token in (listOf(message.imagePath) + quotedPathTokens).filter { it.isNotBlank() }.distinct()) {
-                checkActive()
-                val direct = File(token)
-                if (direct.isAbsolute) localSnapshot(direct, length)?.let {
-                    reportNormal(); return it
-                }
-                val resolved = if (requireOriginal) api.resolveOriginalPathToken(token)
-                    else api.resolveImagePathToken(token, false)
-                if (!resolved.isNullOrBlank()) localSnapshot(File(resolved), length)?.let {
-                    reportNormal(); return it
-                }
-            }
-            return null
-        }
-        nativeSnapshot()?.let { return it }
-        if (message.isOutgoing() && message.imagePath.isNotBlank()) {
-            val source = File(message.imagePath.trim())
-            if (source.isAbsolute) localSnapshot(source, declaredHd)?.let { return it }
-        }
-
-        checkActive()
-        // Native cache and the independent CDN share one budget. Normal fileType=2 is used
-        // only for the explicitly normal-only receive case; declared HD always uses type=1.
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(45)
-        reportNormal()
-        onProgress(if (requireOriginal) "正在自动下载引用原图" else "正在自动下载完整接收图片")
-        checkActive()
-        val nativeStarted = message.msgId > 0 && message.msgSvrId > 0 && api.canDownloadForMessage() &&
-            api.downloadForMessage(message, requireOriginal)
-        if (nativeStarted) nativeSnapshot()?.let { return it }
-        val completed = CountDownLatch(1)
-        val pause = CountDownLatch(1)
-        val succeeded = AtomicBoolean(false)
-        val closed = AtomicBoolean(false)
-        val cdnError = java.util.concurrent.atomic.AtomicReference("")
-        var downloaded: File? = null
-        var cdnStarted = false
-        var cdnChecked = false
-        var failure = if (requireOriginal) "原图下载信息未就绪，请稍后重试" else "完整图片下载信息未就绪，请稍后重试"
-        val cdnOriginal = requireOriginal
-        val cdnUrl = if (cdnOriginal) image?.bigImgUrl.orEmpty() else image?.midImgUrl.orEmpty()
-        val cdnLength = expectedLength()
-        try {
-            checkActive()
-            if (cdnUrl.isNotBlank() && !image?.key.isNullOrBlank()) {
-                failure = if (cdnOriginal) "原图下载接口未就绪，请稍后重试" else "完整图片下载接口未就绪，请稍后重试"
-                if (api.canDownloadCdn()) {
-                    checkActive()
-                    val target = File.createTempFile("quoted-download-", ".bin", directory)
-                    downloaded = target
-                    checkActive()
-                    cdnStarted = api.downloadCdn(image.md5, cdnUrl, image.key, target.absolutePath,
-                        if (cdnOriginal) 1 else 2, cdnLength.toInt(),
-                        object : WeChatImageApi.DownloadCallback {
-                            override fun onSuccess(file: File) {
-                                if (!closed.get() && file.absolutePath == target.absolutePath) succeeded.set(true)
-                                completed.countDown()
-                                if (closed.get()) target.delete()
-                            }
-                            override fun onError(message: String) {
-                                // Surface the native error code, without exposing an arbitrary host
-                                // callback string that may contain a CDN identifier or AES key.
-                                val code = Regex("errorCode=(-?\\d+)").find(message)?.groupValues?.get(1)
-                                val label = if (cdnOriginal) "原图" else "完整图片"
-                                cdnError.set(if (code != null) "${label}CDN下载失败（错误码$code），请重试" else "${label}CDN下载失败，请重试")
-                                completed.countDown()
-                                if (closed.get()) target.delete()
-                            }
-                        })
-                    failure = if (cdnOriginal) "原图下载提交失败，请重试" else "完整图片下载提交失败，请重试"
-                }
-            }
-            while (true) {
-                checkActive()
-                if (nativeStarted) nativeSnapshot()?.let { return it }
-                if (cdnStarted && !cdnChecked && completed.count == 0L) {
-                    cdnChecked = true
-                    if (succeeded.get() && cdnOriginal == requireOriginal) {
-                        localSnapshot(downloaded!!, cdnLength)?.let { return it }
-                    }
-                    failure = cdnError.get().ifBlank { "${if (cdnOriginal) "原图" else "完整图片"}缺失或长度/内容校验失败，请重试" }
-                }
-                if (!nativeStarted && (!cdnStarted || cdnChecked)) throw IOException(failure)
-                val remaining = deadline - System.nanoTime()
-                if (remaining <= 0) {
-                    val reason = when {
-                        cdnError.get().isNotBlank() -> "${cdnError.get()}；微信缓存仍未完成"
-                        nativeStarted && (!cdnStarted || cdnChecked) -> "微信原生${if (requireOriginal) "原图" else "完整图片"}下载超时，缓存仍未完成，请重试"
-                        nativeStarted -> "微信原图与CDN下载超时，均未取得完整图片，请重试"
-                        else -> "图片CDN下载超时，未收到完成回调，请重试"
-                    }
-                    throw IOException(reason)
-                }
-                await(if (cdnStarted && !cdnChecked) completed else pause,
-                    minOf(remaining, TimeUnit.MILLISECONDS.toNanos(250)), TimeUnit.NANOSECONDS)
-            }
-        } finally {
-            closed.set(true)
-            // Native scenes own WeChat's cache. Only our CDN file/snapshot belongs to this task;
-            // a late CDN callback also removes its output after cancellation, timeout or native win.
-            downloaded?.delete()
         }
     }
 

@@ -1,10 +1,74 @@
 """Execute production PageScaffold body with a measured-slot layout model; no device/Gradle."""
 from pathlib import Path
-import os,subprocess,tempfile
+import os,subprocess,tempfile,sys
 repo=Path(__file__).resolve().parents[1]
-s=(repo/'app/src/main/java/t/mma/ui/miuix/MiuixSettingsPagePart20.kt').read_text()
+s=(repo/'app/src/main/java/t/mma/ui/miuix/MiuixSettingsPagePart20.kt').read_text(encoding='utf-8')
+theme=(repo/'app/src/main/java/t/mma/ui/miuix/MiuixSettingsPagePart02.kt').read_text(encoding='utf-8')
+reference=(repo/'app/src/main/java/t/mma/ui/miuix/Reference1970.kt').read_text(encoding='utf-8')
 a=s.index('public fun PageScaffold(');b=s.index('@Composable\npublic fun SettingsCard',a)
 body=s[a:b].replace('@Composable ', '')
+# Miuix 0.8.8 uses secondary for the enabled unchecked track; map every Miuix
+# switch to the neutral surface palette and retain primary only for checked.
+colors_at=theme.index('internal fun HchatSwitchColors()')
+colors_end=theme.index('@OptIn(ExperimentalAnimationApi::class)',colors_at)
+switch_colors=theme[colors_at:colors_end]
+for token in (
+    'checkedTrackColor = MiuixTheme.colorScheme.primary',
+    'uncheckedTrackColor = MiuixTheme.colorScheme.surfaceContainerHighest',
+    'disabledCheckedTrackColor = MiuixTheme.colorScheme.primary.copy(alpha = 0.38f)',
+    'disabledUncheckedTrackColor = MiuixTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f)',
+):
+    assert token in switch_colors, token
+assert 'uncheckedThumbColor = MiuixTheme.colorScheme.outline' in switch_colors
+assert 'disabledUncheckedThumbColor = MiuixTheme.colorScheme.outline.copy(alpha = 0.38f)' in switch_colors
+assert 'checkedThumbColor = MiuixTheme.colorScheme.onPrimary' in switch_colors
+assert 'disabledCheckedThumbColor = MiuixTheme.colorScheme.onPrimary.copy(alpha = 0.38f)' in switch_colors
+assert 'checkedTrackColor = colors.primary' in reference
+assert 'uncheckedTrackColor = colors.surfaceContainerHighest' in reference
+
+# All Miuix Switch call sites must use the shared light/dark/disabled palette.
+import re
+def switch_calls(text):
+    for match in re.finditer(r'\bSwitch\s*\(', text):
+        depth=1; pos=match.end()
+        while depth and pos<len(text):
+            if text[pos]=='(': depth+=1
+            elif text[pos]==')': depth-=1
+            pos+=1
+        yield text[match.start():pos]
+miuix_root=repo/'app/src/main/java'
+miuix_switch_count=0
+for path in miuix_root.rglob('*.kt'):
+ text=path.read_text(encoding='utf-8')
+ if 'import top.yukonga.miuix.kmp.basic.Switch' not in text: continue
+ for call in switch_calls(text):
+  miuix_switch_count+=1
+  assert 'colors = HchatSwitchColors()' in call, f'{path}: Miuix Switch lacks Hchat colors'
+assert miuix_switch_count>=6, miuix_switch_count
+
+# A disabled SwitchRow blocks row taps, component taps and thumb dragging.
+row_start=s.index('public fun SwitchRow(\n    checked: Boolean')
+row_end=s.index('@Composable\ninternal fun OptionRow',row_start)
+controlled_row=s[row_start:row_end]
+assert 'if (enabled) {\n                Modifier.clickable' in controlled_row
+assert 'enabled = enabled' in controlled_row
+assert 'onCheckedChange = { if (enabled) onCheckedChange(it) }' in controlled_row
+
+# The preference-backed row changes Compose state before writing preferences.
+prefs_start=s.index('public fun SwitchRow(\n    sp: SharedPreferences')
+prefs_end=s.index('@Composable\npublic fun SwitchRow(\n    checked: Boolean',prefs_start)
+prefs_row=s[prefs_start:prefs_end]
+assert prefs_row.index('checked = !checked') < prefs_row.index('sp.edit().putBoolean(key, checked).apply()')
+assert prefs_row.index('checked = it') < prefs_row.index('sp.edit().putBoolean(key, it).apply()')
+
+# Main settings update Compose state before persisting the preference value.
+main_start=theme.index('internal fun MainSettingsPage(')
+main_page=theme[main_start:]
+assert main_page.index('floatingNav = it') < main_page.index('putBoolean(KEY_FLOATING_NAV, it)')
+assert main_page.index('glassNav = it') < main_page.index('putBoolean(KEY_GLASS_NAV, it)')
+if '--source-only' in sys.argv:
+    print('PASS: settings switch colors, disabled semantics, direct Miuix call sites, Reference1970 palette, and immediate preference state')
+    raise SystemExit(0)
 # The production body must use the real scaffold slot, not an unmeasured outer overlay.
 assert 'bottomBar = {}' not in body
 assert '.align(Alignment.BottomCenter)' not in body
@@ -78,11 +142,11 @@ with tempfile.TemporaryDirectory() as td:
 family=['DynamicBadge','MessageMenuExtension','HomeExtension','HomeSidePanel','HomeTextColor','CustomBottomBar','ChatToolbar','MentionExtension','AutoCache','StepMultiplier','MonetEngine','ConversationAnalysis']
 for name in family:
  path=repo/'app/src/main/java/t/mma/ui/miuix'/f'{name}MiuixPage.kt'
- text=path.read_text()
+ text=path.read_text(encoding='utf-8')
  if name=='CustomBottomBar':
   # The editor is a bounded modal, not a PageScaffold with a bottom slot.
   assert 'Reference1970Page(' in text and 'PageScaffold(' not in text,path
-  modal=(path.parent/'Reference1970.kt').read_text().split('internal fun Reference1970Card(')[0]
+  modal=(path.parent/'Reference1970.kt').read_text(encoding='utf-8').split('internal fun Reference1970Card(')[0]
   assert 'windowInsetsPadding(WindowInsets.safeDrawing).imePadding()' in modal
   assert '.heightIn(max = maxHeight' in modal and '.weight(1f, fill = false).verticalScroll(' in modal
   assert modal.index('verticalScroll(')<modal.index('Text("关闭"') and 'onClick = onBack' in modal

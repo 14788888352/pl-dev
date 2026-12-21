@@ -305,13 +305,14 @@ private fun checkAggregation() {
     var script:MenuItem?=null
     var hidden=emptySet<String>()
     val errors=mutableListOf<Throwable>()
+    val customIcon=android.graphics.drawable.Drawable()
     var openings=0; var closes=0
     var choices=emptyList<MenuItem>()
     var dismiss:(MenuItem?)->Unit={ error("missing dialog") }
     fun install()=SingleMessageMenuAggregateApi.install(context,{hidden},{ it===script },{ host,items,callback ->
         check(host===activity && items.isNotEmpty()); openings++; choices=items; dismiss=callback
         AutoCloseable { closes++ }
-    }) { _,error -> if(error!=null) errors+=error }
+    }, createGroupIcon={ customIcon }) { _,error -> if(error!=null) errors+=error }
     val replayed=mutableListOf<MenuItem>()
     SingleMessageMenuLocator.replay={ item,pos ->
         check(pos==17); replayed+=item; check(click(item)===item)
@@ -350,7 +351,7 @@ private fun checkAggregation() {
     grid.add(7,0x48435653,0,"保存语音")
     hidden=setOf("保存语音")
     mixed.open()
-    check(grid.entries==listOf(mixed.group(),native,foreign,other) && grid.icon==android.R.drawable.ic_menu_manage)
+    check(grid.entries==listOf(mixed.group(),native,foreign,other) && grid.icon==android.R.drawable.ic_menu_manage && mixed.group().icon===customIcon)
     mixed.show()
     check(choices.map { it.title }==listOf("复读","脚本","编辑","问豆包") && choices[2]===disabled)
     var consumed=0
@@ -506,6 +507,9 @@ def main():
     android = SDK["sdk_path"]()
     with tempfile.TemporaryDirectory(prefix="quote-menu-", dir=os.getenv("HCHAT_TEST_TMP")) as folder:
         root = Path(folder)
+        (root / "xposed").mkdir()
+        (root / "jvm").mkdir()
+        (root / "sdk").mkdir()
         subprocess.run([javac, "-encoding", "UTF-8", "-d", "xposed", XPOSED / "XC_MethodHook.java",
                         XPOSED / "callbacks/XCallback.java"], cwd=root, check=True, timeout=60)
         jvm = [java, "-Dfile.encoding=UTF-8", "-Xmx512m", "-cp"]

@@ -80,6 +80,7 @@ class ViewTreeObserver {
 open class View(val context:Context) {
  companion object {const val NO_ID=-1;const val VISIBLE=0}
  var id=NO_ID;val resources=context.resources;var isEnabled=true;var alpha=1f;var visibility=VISIBLE;var isAttachedToWindow=true
+ var tag:Any?=null
  var x=0f;var y=0f;var width=260;var height=60;var isFocusable=true;var elevation=0f;var background:Any?=null
  var parent:ViewGroup?=null;val rootView:View get()=parent?.rootView?:this
  val isShown:Boolean get()=visibility==VISIBLE&&isAttachedToWindow&&parent?.isShown!=false
@@ -119,6 +120,8 @@ class TextView(c:Context):View(c){
 }
 class Toast {fun show(){};companion object {const val LENGTH_SHORT=0;fun makeText(c:Context,t:String,d:Int)=Toast()}}
 ''',
+    'Partial78.kt': 'package p95\nclass i\n',
+    'Partial80.kt': 'package ga5\nclass i\n',
     'Host.kt': '''package com.tencent.mm.pluginsdk.ui.chat
 import android.content.Context
 import android.widget.*
@@ -142,9 +145,27 @@ class ChatFooter(c:Context):FrameLayout(c) {
  var quote:Any?=null;var at:String?=null;var users:List<String>?=null;var failRead=false
  fun getMode()=kind;fun getPanelType()=panel
  fun setMode(i:Int){check(i==1);kind=i;modeCalls++;m.visibility=VISIBLE}
- fun Q(i:Int,show:Boolean,delay:Int){check(i==1&&show&&delay==-1);panel=i;panelCalls++}
+ fun Q(i:Int,show:Boolean,delay:Int){check(i==1&&show&&delay==-1);panel=i;panelCalls++;trace+="keyboard"}
  fun getQuoteMsgInfo():Any? {check(!failRead);return quote}
  fun getAtSomebody()=at;fun getAtSomebodyList()=users
+ @JvmField val L=View(c);@JvmField val N=View(c)
+ val trace=mutableListOf<String>();var result="ok";var preview="";var thumb:Long?=null
+ private data class Tag(val room:String,val id:Long)
+ private val active get()=(L.tag?:N.tag) as? Tag
+ fun getLastQuoteMsgId()=active?.id?:0L
+ fun getLastQuoteMsgTalker()=active?.room?:""
+ fun V1(room:String,id:Long,partial:p95.i?){check(partial==null);trace+="lookup78";lookup(L,room,id)}
+ fun I1(room:String,id:Long,partial:ga5.i?){check(partial==null);trace+="lookup80";lookup(N,room,id)}
+ private fun lookup(view:View,room:String,id:Long){
+  view.tag=when(result){"missing"->null;"revoked"->return;"wrongId"->Tag(room,id+1);"other"->Tag("other",id);else->Tag(room,id)}
+ }
+ fun i2(show:Boolean,clear:Boolean){trace+="fill78";fill(L,show,clear)}
+ fun V1(show:Boolean,clear:Boolean){trace+="fill80";fill(N,show,clear)}
+ private fun fill(view:View,show:Boolean,clear:Boolean){
+  check(show!=clear)
+  if(clear){preview="";thumb=null;view.tag=null;return}
+  val tag=view.tag as Tag;check(result!="throw");preview="${tag.room}:${tag.id}";thumb=tag.id.takeIf{it==2L}
+ }
 }
 ''',
     'Core.kt': '''package t.mma.hooks.core
@@ -168,6 +189,7 @@ object KavaReflector {
  fun invokeMethod(v:Any,name:String)=runCatching {v.javaClass.getMethod(name).invoke(v)}.getOrNull()
  fun findMethodRecursive(clazz:Class<*>,name:String,vararg types:Class<*>)=runCatching {clazz.getMethod(name,*types)}.getOrNull()
  fun invokeOrThrow(m:Method?,v:Any,vararg args:Any?)=requireNotNull(m).invoke(v,*args)
+ fun invoke(m:Method?,v:Any,vararg args:Any?)=runCatching{invokeOrThrow(m,v,*args)}.getOrNull()
 }
 ''',
     'Main.kt': '''package test
@@ -198,13 +220,31 @@ private fun scenario(name:String,block:Screen.()->Unit){
  try{Screen().block()}catch(e:Throwable){throw AssertionError(name,e)};println("PASS $name")
 }
 fun main(){
- for(branch in 1..3)scenario("left swipe success route $branch: keep original selection, real editor and spans") {
+ for(branch in 1..3)scenario("legacy left swipe route $branch: keep original selection, real editor and spans") {
+  Api.code=3221;val data=editor.data;val span=data.span;data.start=4;data.end=1;footer.panel=2
+  val route=Route(branch);check(route.quote(row));check(ime.calls.single()===editor&&editor.data===data&&data.span===span&&data.start==4&&data.end==1)
+  check(footer.panelCalls==0&&footer.modeCalls==0&&root.focused===editor&&footer.trace.isEmpty())
+  check(route.legacy==when(branch){1->"info,id,show,component,";2->"info,lookup,show,";else->"info,lookup,id,show,component,"})
+ }
+ for(build in listOf(78,80))scenario("8.0.$build full native preview before IME, switch image/text and repeat") {
+  Api.version="8.0.$build";Api.code=if(build==78)3180L else 3220L
   val data=editor.data;val span=data.span;data.start=4;data.end=1;footer.panel=2
-  check(Route(branch).quote(row));check(ime.calls.single()===editor&&editor.data===data&&data.span===span&&data.start==4&&data.end==1)
-  check(footer.panelCalls==1&&footer.modeCalls==0&&root.focused===editor)
+  val route=Route(0);check(route.quote(row));check(footer.trace==listOf("lookup$build","fill$build","keyboard"))
+  check(footer.preview=="group:1"&&footer.thumb==null&&ime.calls.single()===editor&&editor.data===data&&data.span===span&&data.start==4&&data.end==1)
+  check(route.quote(row,2L)&&footer.preview=="group:2"&&footer.thumb==2L)
+  check(route.quote(row,2L)&&footer.thumb==2L);check(route.quote(row)&&footer.preview=="group:1"&&footer.thumb==null)
+  check(footer.panelCalls==1&&footer.modeCalls==0&&root.focused===editor&&route.legacy.isEmpty())
+ }
+ for(failure in listOf("missing","revoked","wrongId","other","throw"))scenario("$failure: no stale preview, IME or visibility fallback") {
+  val route=Route(3);check(route.quote(row,2L));ime.calls.clear();footer.trace.clear();footer.panel=2;footer.result=failure
+  check(!route.quote(row,if(failure=="revoked")2L else 1L));root.drain()
+  check(route.legacy.isEmpty()&&ime.calls.isEmpty()&&footer.panel==2)
+  if(failure=="revoked")check(footer.trace==listOf("lookup80")&&footer.preview=="group:2")
+  else check(footer.preview.isEmpty()&&footer.thumb==null&&footer.N.tag==null)
+  check(route.errors==(if(failure=="throw")1 else 0))
  }
  scenario("rejected, conflicting or cross-window quote never focuses") {
-  check(!Route(0).quote(row));Api.room="other";check(!Route(2).quote(row));Api.room="group"
+  check(!Route(0).quote(row,0L));Api.room="other";check(!Route(2).quote(row));Api.room="group"
   val other=ChatFooter(c);root.addView(other);check(!Route(1).quote(row));other.visibility=8
   root.windowFocus=false;check(!Route(1).quote(row));root.windowFocus=true;check(Focus.footerFor(row)===footer);check(ime.calls.isEmpty())
  }
@@ -304,16 +344,18 @@ object ScriptSendButtonHook {
 import android.view.View
 import t.mma.hooks.api.core.WeChatApis
 import t.mma.hooks.api.ui.NativeChatInputFocus
+import t.mma.hooks.items.swipequote.SwipeQuotePreview
 class Route(val branch:Int) {
  var enabled=true;private val resources=this
+ var legacy="";var errors=0;private val logger:(String,Throwable?)->Unit={_,_->errors++}
  private fun isClosed()=false;private fun isQuoteEnabled()=enabled
  class QuoteTarget(val talker:String="group",val msgId:Long=1,val nativeMessage:Any=Any())
- fun quote(row:View)=showNativeQuote(row,QuoteTarget())
- private fun invokeQuoteInfoMethod(v:View,m:Any)=branch==1
- private fun invokeNewQuoteMethod(v:View,t:String,id:Long,m:Any)=branch==2
- private fun invokeQuoteIdMethod(v:View,id:Long)=branch==3
- private fun refreshQuoteUi(v:View){}
- private fun refreshLegacyFooterComponent(v:View,id:Long){}
+ fun quote(row:View,id:Long=1L)=showNativeQuote(row,QuoteTarget(msgId=id))
+ private fun invokeQuoteInfoMethod(v:View,m:Any):Boolean{legacy+="info,";return branch==1}
+ private fun invokeNewQuoteMethod(v:View,t:String,id:Long,m:Any):Boolean{legacy+="lookup,";return branch==2}
+ private fun invokeQuoteIdMethod(v:View,id:Long):Boolean{legacy+="id,";return branch==3}
+ private fun refreshQuoteUi(v:View){legacy+="show,"}
+ private fun refreshLegacyFooterComponent(v:View,id:Long){legacy+="component,"}
 ''' + swipe[start:swipe.index('\n    }', start) + 6] + '\n}\n'
     return {'ButtonRegistry.kt': registry, 'Quote.kt': route}
 
@@ -322,7 +364,7 @@ def main():
     java = os.environ.get('VOICE_TEST_JAVA') or shutil.which('java')
     lib = Path(os.environ.get('KOTLIN_LIB_DIR', ROOT.parent / '.toolchain/folded-kotlin'))
     std = next(lib.glob('kotlin-stdlib-[0-9]*.jar'))
-    report = ROOT / 'build/reports/chat-input-focus'
+    report = Path(os.environ.get('HCHAT_TEST_TMP', ROOT / 'build/reports/chat-input-focus'))
     report.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=report) as temp:
         tmp = Path(temp)
@@ -332,6 +374,7 @@ def main():
         subprocess.run([java, '-Xmx512m', '-cp', str(lib / '*'), 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler',
                         '-no-stdlib', '-no-reflect', '-nowarn', '-classpath', str(std), '-d', str(jar),
                         str(HOOKS / 'api/ui/NativeChatInputFocus.kt'),
+                        str(HOOKS / 'items/swipequote/SwipeQuotePreview.kt'),
                         str(HOOKS / 'items/mentionextension/NativeMentionDraft.kt'),
                         *map(str, tmp.glob('*.kt'))], check=True, timeout=120)
         subprocess.run([java, '-cp', os.pathsep.join((str(jar), str(std))), 'test.MainKt'], check=True, timeout=30)

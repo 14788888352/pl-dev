@@ -7,6 +7,7 @@ package t.mma.hooks.items.monetengine.engine
 import t.mma.hooks.items.monetengine.engine.MonetRuntimePackageWriter.ColorTarget
 import t.mma.hooks.items.monetengine.engine.MonetRuntimePackageWriter.ColorValue
 import t.mma.hooks.items.monetengine.engine.MonetRuntimePackageWriter.DrawableTarget
+import t.mma.hooks.items.monetengine.engine.MonetRuntimePackageWriter.LayoutTarget
 import t.mma.hooks.items.monetengine.engine.MonetRuntimePackageWriter.XmlAttribute
 import t.mma.hooks.items.monetengine.engine.MonetRuntimePackageWriter.XmlNode
 import t.mma.hooks.items.monetengine.engine.MonetRuntimePackageWriter.XmlValue
@@ -47,7 +48,7 @@ object MonetThemeRenderer {
         val multiSceneCorners: Boolean,
     )
 
-    data class Output(val colors: List<ColorTarget>, val drawables: List<DrawableTarget>)
+    data class Output(val colors: List<ColorTarget>, val drawables: List<DrawableTarget>, val layouts: List<LayoutTarget> = emptyList())
 
     /**
      * @param color framework color name (e.g. `system_primary_light`) → encoded color, or `null`
@@ -121,7 +122,10 @@ object MonetThemeRenderer {
                 tint.nightAlpha?.let { tintColor(palette.primaryDark, it) },
             )
         }
-        return Output(colors, drawables.values.toList() + tints)
+        val layouts = bindings.layouts.map { layout ->
+            LayoutTarget(layout, resourceColor(palette.surfaceContainerLight), resourceColor(palette.surfaceContainerDark))
+        }
+        return Output(colors, drawables.values.toList() + tints, layouts)
     }
 
     /** Parses `theme.color.<light>--<night>.slot-NN` role IDs into light/night values. */

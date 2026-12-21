@@ -12,6 +12,8 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.security.MessageDigest
+import java.util.Base64
+import java.util.zip.ZipFile
 
 /**
  * Resolves Monet semantic roles to WeChat resource IDs and caches the result per loaded WeChat
@@ -21,7 +23,7 @@ import java.security.MessageDigest
 object MonetResourceResolver {
 
     /** Bump when binding extraction changes so stale caches are re-resolved. */
-    private const val VERSION = 6
+    private const val VERSION = 8
 
     fun fingerprint(apks: List<File>, hostKey: String): String = sha256(buildString {
         append("v").append(VERSION).append('\n')
@@ -51,7 +53,78 @@ object MonetResourceResolver {
             unresolved = resolution.unresolved,
             tints = brandTints(graph, roleIds),
             checkboxes = checkboxes(graph),
+            layouts = categoryLayouts(graph, apks),
         )
+    }
+
+    /**
+     * CategoryTipView's sibling text establishes the host's section-header style. Use that exact
+     * style/ID relation for modern and legacy rows; never recolor their shared separator 9-patch.
+     * Original compiled XML is retained so custom attributes, namespaces and strings stay intact.
+     */
+    fun categoryLayouts(graph: MonetResourceGraph, apks: List<File>): List<MonetLayout> {
+        fun MonetXmlElement.reference(name: String) =
+            (attributes.singleOrNull { it.name == name }?.value as? MonetResourceValue.Reference)?.resourceId
+        // The legacy twin has no CategoryTipView. Keep each modern row's ID/style tuple intact.
+        data class Header(val containerId: Int, val titleId: Int, val style: Int)
+        fun MonetXmlElement.header(containerId: Int): Header? {
+            if (name != "TextView") return null
+            return Header(containerId, reference("id") ?: return null, reference("style") ?: return null)
+        }
+        val headers = hashSetOf<Header>()
+        fun collect(element: MonetXmlElement) {
+            if (element.children.any { it.name == "com.tencent.mm.ui.contact.CategoryTipView" }) {
+                element.reference("id")?.let { id -> element.children.mapNotNullTo(headers) { it.header(id) } }
+            }
+            element.children.forEach(::collect)
+        }
+        val layouts = graph.nodes("layout")
+        layouts.forEach { graph.xmlTrees(it.id).forEach(::collect) }
+        if (headers.isEmpty()) return emptyList()
+        val styles = headers.mapTo(hashSetOf()) { it.style }
+        val enterpriseTexts = setOf("我的企业及企业联系人", "My Work & Work Contacts")
+        val enterpriseTextIds = graph.nodes("string").filter { node -> node.values.any { configured ->
+            (configured.value as? MonetResourceValue.Text)?.value in enterpriseTexts
+        } }.mapTo(hashSetOf(), MonetResourceNode::id)
+        fun paths(root: MonetXmlElement): List<List<Int>> = buildList {
+            fun walk(element: MonetXmlElement, path: List<Int>) {
+                val id = element.reference("id")
+                val isContainer = id != null && element.children.any { it.header(id) in headers }
+                val isEnterpriseLabel = element.name == "TextView" && element.reference("style") in styles &&
+                    element.reference("text") in enterpriseTextIds
+                if (isContainer || isEnterpriseLabel) add(path)
+                else element.children.forEachIndexed { index, child -> walk(child, path + index) }
+            }
+            walk(root, emptyList())
+        }
+        val selected = layouts.mapNotNull { node ->
+            if (styles.none { it in graph.outgoing(node.id) }) return@mapNotNull null
+            val trees = graph.xmlTrees(node.id)
+            // Check each raw config again below; a layout whose configs disagree about the
+            // category-header shape is left entirely to the host.
+            if (trees.none { paths(it).isNotEmpty() }) null else node
+        }
+        if (selected.isEmpty()) return emptyList()
+        val result = linkedMapOf<Int, MutableMap<String, MonetLayoutConfig>>()
+        apks.forEach { apk -> ZipFile(apk).use { zip ->
+            selected.forEach { node -> node.values.forEach config@{ configured ->
+                val file = configured.value as? MonetResourceValue.File ?: return@config
+                val entry = zip.getEntry(file.path) ?: return@config
+                val bytes = zip.getInputStream(entry).use { it.readBytes() }
+                val document = com.reandroid.arsc.chunk.xml.ResXmlDocument().apply {
+                    bytes.inputStream().use(::readBytes)
+                }
+                val tree = MonetBinaryXmlReader.read(document).root
+                if (tree !in graph.xmlTrees(node.id)) return@config
+                val targets = paths(tree)
+                if (targets.isNotEmpty()) result.getOrPut(node.id, ::linkedMapOf)[configured.qualifiers] =
+                    MonetLayoutConfig(configured.qualifiers, Base64.getEncoder().encodeToString(bytes), targets)
+            } }
+        } }
+        return selected.mapNotNull { node ->
+            val configs = result[node.id]?.values?.toList().orEmpty()
+            if (configs.size != node.values.size) null else MonetLayout(graph.binding(node), configs)
+        }
     }
 
     /** The selected SVG contains a literal green path, so recolor its enclosing selector. */
@@ -133,6 +206,15 @@ object MonetResourceResolver {
                     MonetCheckbox(getJSONObject("binding").binding(), get("disabledChecked") as Int,
                         get("disabledUnchecked") as Int, get("unchecked") as Int)
                 },
+                layouts = json.optionalList("layouts") {
+                    MonetLayout(getJSONObject("binding").binding(), optionalList("configs") {
+                        val paths = getJSONArray("headerPaths")
+                        MonetLayoutConfig(getString("qualifiers"), getString("binaryXml"), List(paths.length()) { i ->
+                            val path = paths.getJSONArray(i)
+                            List(path.length()) { path.getInt(it) }
+                        })
+                    })
+                },
             )
         } catch (e: Exception) {
             HLog.e("莫奈资源绑定缓存读取失败，将重新解析", e)
@@ -167,6 +249,12 @@ object MonetResourceResolver {
         if (checkboxes.isNotEmpty()) put("checkboxes", JSONArray(checkboxes.map {
             JSONObject().put("binding", it.binding.json()).put("disabledChecked", it.disabledChecked)
                 .put("disabledUnchecked", it.disabledUnchecked).put("unchecked", it.unchecked)
+        }))
+        if (layouts.isNotEmpty()) put("layouts", JSONArray(layouts.map { layout ->
+            JSONObject().put("binding", layout.binding.json()).put("configs", JSONArray(layout.configs.map {
+                JSONObject().put("qualifiers", it.qualifiers).put("binaryXml", it.binaryXml)
+                    .put("headerPaths", JSONArray(it.headerPaths.map(::JSONArray)))
+            }))
         }))
     }
 

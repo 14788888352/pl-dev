@@ -16,6 +16,23 @@ PIN = SRC / 'items/globalprioritypin'
 SOURCES = [PIN / f'{name}.kt' for name in (
     'GlobalPriorityPinSettings', 'SuperPinOrdering', 'GlobalPriorityPinRuntime', 'GlobalPriorityPinHostAbi'
 )] + [SRC / 'core/FeatureResourceScope.kt']
+FEATURE = ROOT / 'app/src/main/java/t/mma/hooks/items/globalprioritypin/GlobalPriorityPinFeature.kt'
+PAGE = ROOT / 'app/src/main/java/t/mma/ui/miuix/GlobalPriorityPinMiuixPage.kt'
+TOGGLE_REGISTRY = ROOT / 'app/src/main/java/t/mma/ui/FeatureToggleRegistry.kt'
+
+
+def verify_switch_install_sources():
+    feature = FEATURE.read_text(encoding='utf-8')
+    page = PAGE.read_text(encoding='utf-8')
+    toggles = TOGGLE_REGISTRY.read_text(encoding='utf-8')
+    runtime = (PIN / 'GlobalPriorityPinRuntime.kt').read_text(encoding='utf-8')
+    assert 'override fun isEnabled(context: FeatureContext): Boolean = true' in feature
+    assert 'registerSettingsProvider(GlobalPriorityPinSettingsProvider())' in feature
+    assert 'GlobalPriorityPinSettings.ID -> GlobalPriorityPinSettings.isEnabled(context)' in toggles
+    assert 'GlobalPriorityPinSettings.setEnabled(context, state.account, checked)' in page
+    assert 'if (!active.enabled || menu.findItem(MENU_ITEM_ID) != null) return' in runtime
+    assert 'val compare = host.compare ?: run {' in runtime
+    assert 'hook(create, object : XC_MethodHook()' in runtime
 
 # Keep production files intact: only Android, the framework and the two host entry points are faked.
 STUBS = {
@@ -193,7 +210,14 @@ fun showSuperPinPriority(activity: android.app.Activity, initial: Int, onDismiss
 }
 ''',
     'Query': '''package org.luckypray.dexkit.query
-class FindMethod { fun matcher(m: org.luckypray.dexkit.query.matchers.MethodMatcher) {} }
+class FindMethod {
+    var methodName = ""
+    var matcherConfigured = false
+    fun matcher(m: org.luckypray.dexkit.query.matchers.MethodMatcher) {
+        matcherConfigured = true
+        methodName = m.methodName
+    }
+}
 ''',
     'Matchers': '''package org.luckypray.dexkit.query.matchers
 class FieldMatcher { fun type(c: ClassMatcher) {} }
@@ -202,7 +226,8 @@ class ClassMatcher {
     fun addField(f: FieldMatcher) {}; fun className(name: String) {}
 }
 class MethodMatcher {
-    fun name(s: String) {}; fun returnType(t: String) {}; fun paramTypes(vararg names: String) {}
+    var methodName = ""
+    fun name(s: String) { methodName = s }; fun returnType(t: String) {}; fun paramTypes(vararg names: String) {}
     fun declaredClass(c: ClassMatcher) {}; fun usingEqStrings(vararg values: String) {}
 }
 ''',
@@ -218,11 +243,22 @@ object DexMethodCache {
 }
 object FakeBridge {
     var calls = 0
+    var comparisonAvailable = true
+    var comparisonThrows = false
     class Data(val method: Method) { fun getMethodInstance(loader: ClassLoader) = method }
     fun findMethod(query: Any): List<Data> {
         calls++
-        return listOf(Data(com.tencent.mm.ui.conversation.Model::class.java.getDeclaredMethod("compareTo", Any::class.java)),
-            Data(com.tencent.mm.storage.Storage::class.java.getDeclaredMethod("isTop", String::class.java)))
+        val configured = query as org.luckypray.dexkit.query.FindMethod
+        check(configured.matcherConfigured) { "the production matcher must be attached to FindMethod" }
+        if (comparisonThrows && configured.methodName == "compareTo") {
+            error("simulated comparator resolution failure")
+        }
+        val methods = mutableListOf<Data>()
+        if (comparisonAvailable) {
+            methods += Data(com.tencent.mm.ui.conversation.Model::class.java.getDeclaredMethod("compareTo", Any::class.java))
+        }
+        methods += Data(com.tencent.mm.storage.Storage::class.java.getDeclaredMethod("isTop", String::class.java))
+        return methods
     }
     fun <T> withCurrentBridge(action: (FakeBridge) -> T) = action(this)
 }
@@ -332,9 +368,25 @@ fun main() {
     }
     val ctx = FeatureContext(app)
     val runtime = GlobalPriorityPinRuntime(ctx)
-    check(runtime.install() && runtime.install())
+    FakeBridge.comparisonThrows = true
+    check(!runtime.install()) { "a comparator resolution error must keep menu installation alive" }
+    Handler.drain()
+    check(create().items.single().text == "设置优先级") {
+        "menu injection must survive a throwing comparison resolver"
+    }
+    FakeBridge.comparisonThrows = false
+    FakeBridge.comparisonAvailable = false
+    check(!runtime.install()) { "a missing comparator must leave install pending for scheduler retry" }
     Handler.drain()
     check(prefs.listeners.size == 1 && app.callbacks.size == 1 && WeChatApis.storage.events == 1)
+    check(HookRegistry.hooks.keys.map { it.name }.toSet() == setOf("onCreateContextMenu", "onMMMenuItemSelected")) {
+        "the real menu path must install before comparator discovery succeeds"
+    }
+    check(create().items.single().text == "设置优先级") {
+        "menu injection must survive a missing comparison method"
+    }
+    FakeBridge.comparisonAvailable = true
+    check(runtime.install() && runtime.install())
     val reads = Account.reads
     check(compare(0, 0) == -1 && compare(0, top) == 1 && compare(top, top) == -1)
     check(Account.reads == reads)
@@ -368,9 +420,11 @@ fun main() {
     click(create().items.single()); check(Dialog.shown)
     runtime.destroy(); runtime.destroy()
     check(!Dialog.shown && HookRegistry.hooks.isEmpty() && prefs.listeners.isEmpty())
-    check(app.callbacks.isEmpty() && Handler.queue.isEmpty() && FakeBridge.calls == 2)
+    check(app.callbacks.isEmpty() && Handler.queue.isEmpty() && FakeBridge.calls == 4)
     val cached = GlobalPriorityPinRuntime(ctx)
-    check(cached.install() && FakeBridge.calls == 2)
+    check(cached.install() && FakeBridge.calls == 4)
+    Handler.drain()
+    check(create().items.single().text == "设置优先级") { "priority menu must survive runtime restart" }
     cached.destroy(); check(Handler.queue.isEmpty())
     println("PASS: $pairs pairs + empty passthrough, account migration, menu identity, refresh, cache and teardown")
 }
@@ -378,6 +432,7 @@ fun main() {
 
 
 def main():
+    verify_switch_install_sources()
     with tempfile.TemporaryDirectory(prefix='superpin-', dir=os.getenv('HCHAT_TEST_TMP')) as temp:
         work = Path(temp)
         for name, content in {**STUBS, 'Test': TEST}.items():

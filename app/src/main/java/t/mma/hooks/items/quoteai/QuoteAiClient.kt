@@ -163,7 +163,7 @@ class QuoteAiClient {
                 progress("连接模型")
                 // Protocol names do not establish a model's animation capability. Preserve the
                 // complete sticker first; only an explicit input-format rejection admits one PNG try.
-                val fallback = input.emojiSource && editImage && image?.mime in setOf("image/gif", "image/webp", "image/jpeg")
+                val fallback = input.emojiSource && !input.generateImage && image?.mime in setOf("image/gif", "image/webp", "image/jpeg")
                 val json = try {
                     call(client, request(image), allowImageFormatFallback = fallback)
                 } catch (_: ImageFormatRejectedException) {

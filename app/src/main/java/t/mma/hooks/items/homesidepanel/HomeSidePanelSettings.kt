@@ -4,11 +4,12 @@ import android.content.Context
 import android.content.SharedPreferences
 import t.mma.preferences.HchatStorage
 
-/** Settings for the Hchat-native home side drawer. */
+/** Compatibility preferences retained while the 1970 layout lives in its own schema. */
 object HomeSidePanelSettings {
     const val PREFS_NAME = "Hchat_home_side_panel"
     const val KEY_ENABLE = "enable"
     const val KEY_SHOW_PROFILE = "show_profile"
+    const val KEY_HIDE_TITLE = "home_side_panel_hide_wechat_title"
     const val KEY_SIGNATURE = "signature"
     const val KEY_SHORTCUTS = "shortcuts"
     const val KEY_SIGNATURE_TIP_SHOWN = "signature_tip_shown"

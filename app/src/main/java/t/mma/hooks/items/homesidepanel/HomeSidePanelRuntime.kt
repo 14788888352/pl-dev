@@ -2,16 +2,17 @@ package t.mma.hooks.items.homesidepanel
 import t.mma.utils.HLog
 
 import android.app.Activity
+import android.content.Intent
 import android.graphics.BitmapFactory
 import android.graphics.Rect
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
@@ -29,6 +30,7 @@ import t.mma.hooks.core.HookRegistry
 import t.mma.utils.KavaReflector
 import java.util.Collections
 import java.util.WeakHashMap
+import java.lang.ref.WeakReference
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
@@ -54,9 +56,10 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
     private var restoringScrollTitles = false
     private val prefs = HomeSidePanelSettings.preferences(context.hostContext())
     private var hostProfile: HomeSidePanelHostProfile? = null
+    private var dispatchingCancel = false
     private val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key == HomeSidePanelSettings.KEY_SHOW_PROFILE || key == HomeSidePanelSettings.KEY_ENABLE || key == HomeSidePanelSettings.KEY_SIGNATURE || key == HomeSidePanelSettings.KEY_SHORTCUTS) {
-            postActive { sessions.values.toList().forEach { if (key == HomeSidePanelSettings.KEY_SHORTCUTS) it.refreshShortcuts(); it.refresh() } }
+        if (key == null || key == HomeSidePanelSettings.KEY_SHOW_PROFILE || key == HomeSidePanelSettings.KEY_HIDE_TITLE || key == HomeSidePanelSettings.KEY_ENABLE) {
+            postActive { sessions.values.toList().forEach { it.refreshContent(); it.refresh() } }
         }
     }
 
@@ -100,6 +103,7 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
         hook(launcher, "onPause", emptyArray()) { (it.thisObject as? Activity)?.let { activity -> sessions[activity]?.pauseEffect() } }
         hook(launcher, "onResume", emptyArray()) { (it.thisObject as? Activity)?.let { activity -> attach(activity); sessions[activity]?.resumeEffect() } }
         hook(launcher, "onDestroy", emptyArray()) { (it.thisObject as? Activity)?.let(::detach) }
+        installPanelHooks(launcher)
         hook(launcher, "onWindowFocusChanged", arrayOf(Boolean::class.javaPrimitiveType!!)) {
             (it.thisObject as? Activity)?.let { activity ->
                 if (it.args.firstOrNull() == true) { attach(activity); sessions[activity]?.resumeEffect() }
@@ -108,6 +112,70 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
         }
         bootstrapHomepage(launcher)
         return true
+    }
+
+    private fun installPanelHooks(launcher: Class<*>) {
+        val pagerClass = KavaReflector.loadClass("com.tencent.mm.ui.base.CustomViewPager", context.hostClassLoader())
+            ?: error("CustomViewPager missing")
+        fun before(owner: Class<*>, name: String, parameters: Array<out Class<*>>, action: (XC_MethodHook.MethodHookParam) -> Unit) {
+            val method = requireNotNull(KavaReflector.findMethodRecursive(owner, name, *parameters)) { "${owner.name}.$name missing" }
+            check(!KavaReflector.isAbstract(method)) { "Abstract host hook $name" }
+            hooks += HookRegistry.get().hook(method, object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) { if (active.get()) action(param) }
+            })
+        }
+        fun sessionFor(pager: Any?): Session? = sessions.values.toList().firstOrNull { it.ownsPager(pager) }
+        val dispatch = requireNotNull(KavaReflector.findMethodRecursive(pagerClass, "dispatchTouchEvent", MotionEvent::class.java))
+        hooks += HookRegistry.get().hook(dispatch, object : XC_MethodHook() {
+            override fun beforeHookedMethod(param: MethodHookParam) {
+                if (!active.get() || dispatchingCancel) return
+                val event = param.args.firstOrNull() as? MotionEvent ?: return
+                if (sessionFor(param.thisObject)?.onPagerTouch(event) == true) param.result = true
+            }
+            override fun afterHookedMethod(param: MethodHookParam) {
+                if (!active.get() || dispatchingCancel) return
+                val pager = param.thisObject as? ViewGroup ?: return
+                val event = param.args.firstOrNull() as? MotionEvent ?: return
+                if (sessionFor(pager)?.onPagerTouchDispatched(event) {
+                    // The modern HookRegistry has no invokeOriginal API: re-enter only this
+                    // exact pager under a guard, delivering CANCEL to the original child stream.
+                    val cancel = MotionEvent.obtain(event)
+                    try {
+                        cancel.action = MotionEvent.ACTION_CANCEL
+                        dispatchingCancel = true
+                        pager.dispatchTouchEvent(cancel)
+                    } finally { dispatchingCancel = false; cancel.recycle() }
+                } == true) param.result = true
+            }
+        })
+        before(pagerClass, "onInterceptTouchEvent", arrayOf(MotionEvent::class.java)) { param ->
+            if (dispatchingCancel) return@before
+            val event = param.args.firstOrNull() as? MotionEvent ?: return@before
+            if (sessionFor(param.thisObject)?.shouldDeferPagerInterception(event) == true) param.result = false
+        }
+        before(ViewGroup::class.java, "requestDisallowInterceptTouchEvent", arrayOf(Boolean::class.javaPrimitiveType!!)) { param ->
+            if (!dispatchingCancel && param.args.firstOrNull() == true) sessionFor(param.thisObject)?.onPagerChildClaimedGesture()
+        }
+        listOf("onBackPressed" to emptyArray<Class<*>>(), "moveTaskToBack" to arrayOf(Boolean::class.javaPrimitiveType!!)).forEach { (name, parameters) ->
+            before(launcher, name, parameters) { param ->
+                val activity = param.thisObject as? Activity ?: return@before
+                if (isLauncher(activity) && sessions[activity]?.handleBack() == true) param.result = if (name == "moveTaskToBack") false else null
+            }
+        }
+        before(launcher, "onActivityResult", arrayOf(Integer.TYPE, Integer.TYPE, Intent::class.java)) { param ->
+            val activity = param.thisObject as? Activity ?: return@before
+            if (!isLauncher(activity)) return@before
+            if (sessions[activity]?.onActivityResult(param.args[0] as Int, param.args[1] as Int, param.args[2] as? Intent) == true) param.result = null
+        }
+        val tabs = KavaReflector.loadClass("com.tencent.mm.ui.MainTabUI\$TabsAdapter", context.hostClassLoader())
+        if (tabs != null) {
+            hook(tabs, "onPageSelected", arrayOf(Integer.TYPE)) { param ->
+                sessions.values.toList().firstOrNull { it.ownsTabs(param.thisObject) }?.refresh()
+            }
+            hook(tabs, "onPageScrolled", arrayOf(Integer.TYPE, java.lang.Float.TYPE, Integer.TYPE)) { param ->
+                if ((param.args[1] as? Float ?: 0f) > .001f) sessions.values.toList().firstOrNull { it.ownsTabs(param.thisObject) }?.closePanel()
+            }
+        }
     }
 
     private fun verifyHomeAbi(profile: HomeSidePanelHostProfile): Boolean {
@@ -155,13 +223,15 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
     fun onActivityEvent(event: WeChatLifecycleApi.ActivityEvent) {
         if (!active.get() || hostProfile == null) return
         if (event.isResume()) attach(event.activity)
+        if (event.isPause()) postActive { sessions[event.activity]?.pauseEffect() }
         if (event.isDestroy()) detach(event.activity)
     }
 
     fun onChatPageChanged(event: WeChatChatPageApi.ChatPageEvent) {
         if (!active.get() || hostProfile == null) return
-        val activity = WeChatApis.currentActivity()?.currentActivity() ?: return
-        postActive { sessions[activity]?.setChatVisible(event.isEnter()) }
+        // ChattingUI can already be current when ENTER arrives; close the owned Launcher,
+        // not a session looked up by the newly foreground chatting Activity.
+        postActive { sessions.values.toList().forEach { it.setChatVisible(event.isEnter()) } }
     }
 
     fun attach(activity: Activity) {
@@ -176,12 +246,15 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
             it.recoverFromResume()
             return
         }
+        val session = Session(activity)
         runCatching {
-            val session = Session(activity)
             session.attach()
             sessions[activity] = session
             HLog.i("[Hchat:HomeSidePanel] sessionAttached activity=${activity.javaClass.name}")
-        }.onFailure { HLog.e("[Hchat:HomeSidePanel] attach failed", it) }
+        }.onFailure {
+            runCatching { session.detach() }.onFailure { cleanup -> HLog.e("[Hchat:HomeSidePanel] attach cleanup failed", cleanup) }
+            HLog.e("[Hchat:HomeSidePanel] attach failed", it)
+        }
     }
 
     private fun detach(activity: Activity) { postActive { sessions.remove(activity)?.detach() } }
@@ -208,15 +281,34 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
     }
     private fun isLauncher(activity: Activity): Boolean = activity.javaClass.name.endsWith(".LauncherUI") || activity.javaClass.name == "com.tencent.mm.ui.LauncherUI"
 
+    companion object {
+        private val pagerOwners = WeakHashMap<ViewGroup, WeakReference<HomeSidePanelDrawer>>()
+        fun blocksConversationGroupSwipe(pager: ViewGroup): Boolean =
+            pagerOwners[pager]?.get()?.blocksConversationGroupSwipe() == true
+    }
+
     private inner class Session(private val activity: Activity) {
         private val decor = activity.window.decorView as ViewGroup
-        private val drawer = HomeSidePanelDrawer(activity) { close() }
+        private val drawer = HomeSidePanelDrawer(activity)
+        private var pager: ViewGroup? = null
+        private var tabs: Any? = null
+        private var panelAttached = false
+        fun ownsPager(candidate: Any?): Boolean = candidate != null && pager === candidate
+        fun ownsTabs(candidate: Any?): Boolean = candidate != null && tabs === candidate
+        fun onPagerTouch(event: MotionEvent): Boolean = drawer.onPagerTouch(event)
+        fun onPagerTouchDispatched(event: MotionEvent, cancel: () -> Unit): Boolean = drawer.onPagerTouchDispatched(event, cancel)
+        fun shouldDeferPagerInterception(event: MotionEvent): Boolean = drawer.shouldDeferPagerInterception(event)
+        fun onPagerChildClaimedGesture() = drawer.onPagerChildClaimedGesture()
+        fun handleBack(): Boolean = drawer.handleBack()
+        fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean = drawer.onActivityResult(requestCode, resultCode, data)
+        fun closePanel() = drawer.close(false)
         private var header: ViewGroup? = null
         private var avatarEffect: AvatarHeaderEffect? = null
         private var effectTarget: View? = null
         private var effectContent: View? = null
         private val nativeTitles = WeakHashMap<View, android.graphics.drawable.Drawable?>()
         private fun showProfile(): Boolean = prefs.getBoolean(HomeSidePanelSettings.KEY_SHOW_PROFILE, true)
+        private fun hideTitle(): Boolean = showProfile() && prefs.getBoolean(HomeSidePanelSettings.KEY_HIDE_TITLE, false)
         private fun restoreNativeTitle() {
             if (nativeTitles.isEmpty()) return
             avatarEffect?.stop()
@@ -244,7 +336,7 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
             effectContent = text
             if (!nativeTitles.containsKey(target)) nativeTitles[target] = target.foreground
         }
-        fun refreshShortcuts() { drawer.refreshShortcuts() }
+        fun refreshContent() { titleScanAt = 0L; drawer.refresh() }
         private var effectPaused = false
         fun pauseEffect() { drawer.setActive(false); effectPaused = true; avatarEffect?.stop() }
         fun resumeEffect() { drawer.setActive(true); effectPaused = false; refreshEffect() }
@@ -270,7 +362,7 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
         }
         private val replacedTitles = WeakHashMap<View, Int>()
         private val scrollTitles = WeakHashMap<View, Int>()
-        fun hideScrollTitle(): Boolean = attached && isWechatTab() && HomeSidePanelSettings.enabled(activity)
+        fun hideScrollTitle(): Boolean = attached && isWechatTab() && HomeSidePanelSettings.enabled(activity) && hideTitle()
         fun recordScrollTitleVisibility(view: View, requested: Int) { scrollTitles[view] = requested }
         private fun restoreScrollTitles() {
             restoringScrollTitles = true
@@ -317,8 +409,7 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
             if (title.visibility != View.INVISIBLE) title.visibility = View.INVISIBLE
         }
         private fun updateScrollableTitle(visible: Boolean) {
-            if (!HomeSidePanelSettings.enabled(activity)) { restoreScrollTitles(); return }
-            if (!visible) return
+            if (!visible || !hideScrollTitle()) { restoreScrollTitles(); return }
             fun walk(view: View, inTaskBar: Boolean, depth: Int) {
                 if (depth > 24) return
                 val task = inTaskBar || view.javaClass.name == "com.tencent.mm.plugin.taskbar.ui.TaskBarContainer"
@@ -363,7 +454,11 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
             val buttonsId = hostResourceId("coz")
             val buttons = if (buttonsId != 0) host.findViewById<View>(buttonsId) else null
             val right = if (buttons != null && buttons.visibility == View.VISIBLE && buttons.width > 0) buttons.left - dp(8) else host.width - dp(14)
-            val available = (right - dp(14)).coerceAtLeast(dp(48))
+            // With the native title visible the profile occupies only its leading gutter.
+            val keepTitle = !hideTitle()
+            val title = if (keepTitle) host.findViewById<View>(hostResourceId("gp")) else null
+            val titleStart = title?.left?.takeIf { it > dp(54) } ?: (host.width / 2 - dp(40))
+            val available = (if (keepTitle) minOf(right, titleStart) - dp(4) else right - dp(14)).coerceAtLeast(dp(48))
             val textWidth = kotlin.math.ceil(nick.paint.measureText(nick.text.toString()).toDouble()).toInt()
             val statusWidth = status?.let { kotlin.math.ceil(it.paint.measureText(it.text.toString()).toDouble()).toInt() } ?: 0
             val desired = root.paddingLeft + dp(58) + dp(10) + maxOf(textWidth, statusWidth) + root.paddingRight
@@ -373,7 +468,7 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
                 lp.removeRule(RelativeLayout.CENTER_IN_PARENT)
                 lp.addRule(RelativeLayout.CENTER_VERTICAL)
                 lp.addRule(RelativeLayout.ALIGN_PARENT_START)
-                val left = ((host.width - width) / 2).coerceIn(dp(14), maxOf(dp(14), right - width))
+                val left = if (keepTitle) 0 else ((host.width - width) / 2).coerceIn(dp(14), maxOf(dp(14), right - width))
                 if (lp.width != width || lp.marginStart != left) {
                     lp.width = width
                     lp.marginStart = left
@@ -391,7 +486,6 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
         private val avatarLoading = AtomicBoolean(false)
         private var avatarUrl: String? = null
         private var retainedAvatar: android.graphics.Bitmap? = null
-        private var lastEdgeEnabled: Boolean? = null
         private val avatarRetry = Runnable { if (attached) loadAvatar() }
         private var loadedAvatarAccount: String? = null
         private var nextAvatarAttemptAt = 0L
@@ -412,7 +506,7 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
             attached = true
             decor.viewTreeObserver.addOnGlobalLayoutListener(layoutListener)
             decor.viewTreeObserver.addOnPreDrawListener(titleHandoffListener)
-            drawer.attachTo(decor)
+            chatVisible = WeChatApis.chatPage()?.isInChatPage == true
             refresh()
         }
         fun recoverFromResume() {
@@ -428,15 +522,13 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
         }
         fun refresh() {
             if (!attached) return
+            ensurePanelHost()
             val enabled = HomeSidePanelSettings.enabled(activity)
-            // LauncherUI 的首页标题在不同微信版本中可能由自定义 View/Compose 渲染，
-            // 不能依赖查找文本“微信”来决定边缘触摸层是否显示。
-            val homeVisible = enabled && !chatVisible
+            // Gesture ownership follows the native selected page, never a guessed title.
+            val homeVisible = enabled && !chatVisible && isWechatTab()
 
             val stateChanged = lastHomeVisible != homeVisible
             if (stateChanged) drawer.setEnabled(homeVisible)
-            val edgeEnabled = homeVisible && !showProfile()
-            drawer.setEdgeEnabled(edgeEnabled)
             if (header != null && header?.parent == null) header = null
             val headerVisible = enabled && isWechatTab() && (!chatVisible || retainsHomeTitle())
             if (headerVisible && !chatVisible) ensureHeader()
@@ -448,7 +540,7 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
                 else -> View.INVISIBLE
             }
             if (header?.visibility != targetVisibility) header?.visibility = targetVisibility
-            updateTitleSpace(profileVisible)
+            updateTitleSpace(profileVisible && headerReady && hideTitle())
             bindNativeTitle(headerVisible)
             if (profileVisible && effectTarget !== header) {
                 avatarEffect?.stop()
@@ -467,12 +559,6 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
                 titleScanAt = now + 1000L
                 updateScrollableTitle(headerVisible)
             }
-            if (Build.VERSION.SDK_INT >= 29 && lastEdgeEnabled != edgeEnabled) {
-                decor.setSystemGestureExclusionRects(
-                    if (edgeEnabled) listOf(Rect(0, 0, dp(64), decor.height.coerceAtLeast(1))) else emptyList()
-                )
-            }
-            lastEdgeEnabled = edgeEnabled
             lastHomeVisible = homeVisible
             refreshEffect()
         }
@@ -486,7 +572,6 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
         fun detach() {
             attached = false
             handler.removeCallbacks(avatarRetry)
-            if (Build.VERSION.SDK_INT >= 29) decor.setSystemGestureExclusionRects(emptyList())
             restoreNativeTitle()
             avatarEffect?.stop()
             avatarEffect = null
@@ -495,6 +580,10 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
                 decor.viewTreeObserver.removeOnPreDrawListener(titleHandoffListener)
             }
             drawer.detach()
+            pager?.let { pagerOwners.remove(it) }
+            panelAttached = false
+            pager = null
+            tabs = null
             effectTarget = null
             effectContent = null
             restoreScrollTitles()
@@ -507,6 +596,22 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
         }
 
         private fun close() { drawer.close(true) }
+
+        private fun ensurePanelHost() {
+            if (panelAttached) return
+            val getter = KavaReflector.declaredMethods(activity.javaClass).singleOrNull {
+                it.parameterCount == 0 && it.returnType.name == "com.tencent.mm.ui.MainTabUI" && !KavaReflector.isStatic(it)
+            } ?: return
+            val mainTab = KavaReflector.invoke(getter, activity) ?: return
+            val resolvedPager = KavaReflector.readField(mainTab, "mViewPager") as? ViewGroup ?: return
+            val resolvedTabs = KavaReflector.readField(mainTab, "mTabsAdapter") ?: return
+            if (drawer.attachTo(decor, resolvedPager)) {
+                pager = resolvedPager
+                tabs = resolvedTabs
+                panelAttached = true
+                pagerOwners[resolvedPager] = WeakReference(drawer)
+            }
+        }
 
         private fun ensureHeader() {
             val host = findActionBarContent(decor)
@@ -619,7 +724,6 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
             val url = runCatching { WeChatApis.contacts()?.getContact(wxid)?.avatarUrl.orEmpty() }.getOrDefault("")
             if (loadedAvatarAccount == wxid && retainedAvatar?.isRecycled == false) {
                 avatar?.setImageBitmap(retainedAvatar)
-                drawer.setAvatar(retainedAvatar)
                 avatarLoading.set(false)
                 return
             }
@@ -641,7 +745,6 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
                             if (active.get() && attached && WeChatApis.account()?.selfWxId() == wxid) {
                                 retainedAvatar = cached
                                 avatar?.setImageBitmap(cached)
-                                drawer.setAvatar(cached)
                                 loadedAvatarAccount = wxid
                                 HLog.i("[Hchat:HomeSidePanel] avatarCacheMs=${android.os.SystemClock.uptimeMillis() - started}")
                             }
@@ -666,7 +769,6 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
                                         if (active.get() && attached && WeChatApis.account()?.selfWxId() == wxid) {
                                             retainedAvatar = bitmap
                                             avatar?.setImageBitmap(bitmap)
-                                            drawer.setAvatar(bitmap)
                                             loadedAvatarAccount = wxid
                                             avatarUrl = url
                                         }

@@ -1,17 +1,22 @@
-"""Compiler-free source checks and Python reference models, NOT Kotlin/device execution."""
+"""Keep homepage county/schedule and moments source checks, then run real panel data.
+
+Python district/schedule reference models are still explicitly source-only; the
+replacement panel-data suite separately executes production Kotlin on the JVM.
+"""
 from pathlib import Path
 import ast
 import hashlib
+import os
 import re
 import xml.etree.ElementTree as ET
+from test_sidebar_weather_refresh import run_panel_data
 ROOT = Path(__file__).resolve().parents[1]
 BASE = ROOT / 'app/src/main/java/t/mma'
-w = (BASE / 'hooks/items/homeextension/HomeWeather.kt').read_text()
-c = (BASE / 'hooks/items/moments/MomentsCardFeature.kt').read_text()
+w = (BASE / 'hooks/items/homeextension/HomeWeather.kt').read_text(encoding='utf-8')
+c = (BASE / 'hooks/items/moments/MomentsCardFeature.kt').read_text(encoding='utf-8')
 assert 'private const val CACHE_TTL = 3 * 60 * 60_000L' in w
 assert '6 * 60 * 60_000L' not in w
-assert 'HomeWeather.card(ctx, compactCard)' in (BASE / 'hooks/items/homeextension/HomeExtensionRuntime.kt').read_text()
-assert 'HomeWeather.card(activity, settings = prefs, locateOnRefresh = false)' in (BASE / 'hooks/items/homesidepanel/HomeSidePanelDrawer.kt').read_text()
+assert 'HomeWeather.card(ctx, compactCard)' in (BASE / 'hooks/items/homeextension/HomeExtensionRuntime.kt').read_text(encoding='utf-8')
 assert 'if (!inFlight.add(requestKey))' in w
 assert 'failures[key] ?: 0L) < 5 * 60_000L' in w
 assert 'main.postDelayed(automaticUpdate, delay.coerceIn(60_000L, CACHE_TTL))' in w
@@ -65,7 +70,7 @@ assert delay(None, now) == 5 * 60_000
 assert delay(now + TTL * 10) == TTL
 print('PASS reference models: 7 district cases; fresh/expired/failure/clock-skew schedule bounds (not Android execution)')
 assert 'surround = Color.WHITE' in c
-assert 'ColorDrawable(Color.WHITE)' in c
+assert 'ColorDrawable(timelineColor(resources))' in c
 assert 'repeat(12)' in c and 'listBackgrounds.size >= 16' in c
 assert 'WeakHashMap<View, WeakReference<TimelineBackground>>' in c
 assert 'view.background === installed' in c and 'view.background = installed.original' in c
@@ -73,18 +78,20 @@ assert 'view.removeOnAttachStateChangeListener(rowAttachListener)' in c
 assert 'listBackgrounds.clear()' in c
 assert 'OnScrollListener' not in c
 # Do not alter prior card geometry or unrelated avatar refresh.
-assert 'const val CONTENT_INSET_DP = 12' in (BASE / 'hooks/items/moments/MomentsCardSettings.kt').read_text()
-assert 'checkedAt > 6L * 60L * 60L * 1000L' in (BASE / 'hooks/items/homesidepanel/HomeSidePanelRuntime.kt').read_text()
+assert 'const val CONTENT_INSET_DP = 12' in (BASE / 'hooks/items/moments/MomentsCardSettings.kt').read_text(encoding='utf-8')
+assert 'checkedAt > 6L * 60L * 60L * 1000L' in (BASE / 'hooks/items/homesidepanel/HomeSidePanelRuntime.kt').read_text(encoding='utf-8')
 for path in (ROOT / 'scripts/test_moments_card.py', Path(__file__)):
-    ast.parse(path.read_text())
+    ast.parse(path.read_text(encoding='utf-8'))
 print('PASS source: bounded white timeline ownership/restore, unchanged card geometry and avatar cadence; Python syntax')
-resources = Path('/sdcard/Download/wechat8078_decoded/res/layout')
+resources = Path(os.environ.get('WECHAT_NATIVE_LAYOUT_DIR', '/sdcard/Download/wechat8078_decoded/res/layout'))
 if resources.is_dir():
     for filename in ('emh.xml', 'bl3.xml'):
         p = resources / filename
-        tree = ET.fromstring(p.read_text())
+        tree = ET.fromstring(p.read_text(encoding='utf-8'))
         assert any(node.tag == 'com.tencent.mm.plugin.sns.ui.improve.view.ImproveRecyclerView' for node in tree.iter())
         print('PASS native resource', filename, 'SHA256', hashlib.sha256(p.read_bytes()).hexdigest())
 else:
     print('SKIP device-decoded native layout evidence (not available)')
-print('BOUNDARY: no Kotlin/SDK/Gradle compilation, no installation or device acceptance')
+print('BOUNDARY: above county/schedule/moments checks are source/reference models, not Android execution', flush=True)
+run_panel_data()
+print('PASS negative-one weather replacement: production adapter/parser/owner SDK + JVM suite; homepage county/schedule coverage retained')

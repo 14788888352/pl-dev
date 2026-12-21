@@ -533,7 +533,7 @@ object VoicePreviewPanelDialog {
                     .clip(RoundedCornerShape(15.dp)).background(tile).padding(horizontal = 12.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Text("接管微信语音播放", color = ink, fontSize = 15.sp, modifier = Modifier.weight(1f))
-                    Switch(checked = takeover, onCheckedChange = { value ->
+                    Switch(checked = takeover, colors = HchatSwitchColors(), onCheckedChange = { value ->
                         if (value != takeover) {
                             try {
                                 onTakeoverChanged(value)

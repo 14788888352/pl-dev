@@ -165,7 +165,7 @@ public final class WeChatImageApi {
         }
     }
 
-    /** One honest snapshot of the received normal row and its optional reserved1 HD parent. */
+    /** One snapshot of a message's normal row and its optional reserved1 HD parent. */
     public static final class ImageDownloadInfo {
         public final long imageId, originalId, normalOffset, normalLength, originalOffset, originalLength;
         /** Production snapshots set this only after reading a matching reserved1 parent row. */
@@ -200,24 +200,24 @@ public final class WeChatImageApi {
     }
 
     /**
-     * Raw source fields from one message-bound received row and its optional reserved1 HD parent.
+     * Raw source fields from one message-bound image row and its optional reserved1 HD parent.
      * A nonempty path is a path/token candidate, not evidence of readability or completed quality.
      * Use resolveReadableImagePath for an explicit absolute/VFS path. Token resolver boolean
      * branches alone do not certify HD/normal quality: always validate the selected source and
      * the corresponding ImageDownloadInfo length before using its materialized contents.
      */
     public static final class ImageSourceInfo {
-        /** HD parent's bigImgPath, never the received row or a readable thumbnail fallback. */
+        /** HD parent's bigImgPath, never the normal row or a readable thumbnail fallback. */
         public final String originalPath;
-        /** Received row's bigImgPath; a completed received image is still not certified HD. */
+        /** Normal row's bigImgPath; completion on this row alone does not certify HD. */
         public final String normalPath;
-        /** Received row's midImgPath, retained without assigning an unverified quality meaning. */
+        /** Normal row's midImgPath, retained without assigning an unverified quality meaning. */
         public final String secondaryPath;
-        /** Received row's thumbImgPath, which may be a THUMBNAIL scheme token. */
+        /** Normal row's thumbImgPath, which may be a THUMBNAIL scheme token. */
         public final String thumbPath;
         /** HD parent's raw cdnImgURL or validated reserved3 image XML. Contains secrets. */
         public final String originalMetadata;
-        /** Received row's raw cdnImgURL or validated reserved3 image XML. Contains secrets. */
+        /** Normal row's raw cdnImgURL or validated reserved3 image XML. Contains secrets. */
         public final String normalMetadata;
 
         private ImageSourceInfo(String originalPath, String normalPath, String secondaryPath,
@@ -231,74 +231,89 @@ public final class WeChatImageApi {
         }
     }
 
+    private static final class ImageRow {
+        long id, originalId, offset, length;
+        String big = "", mid = "", thumb = "", metadata = "";
+    }
+
     /**
-     * Read a fresh ImgInfo2 source snapshot, including rows/parents created during download polling.
-     * The actual image message identity is required; quoted XML, local-id guesses and thumbnail
-     * scans are deliberately not alternate selectors. Missing optional columns/NULL map to "".
+     * 8.0.78/80 getBigPicPath looks up sent images by the real local message first; their
+     * server id may still be zero. Use the conversation-bound selector, then the server id
+     * only on a miss. Enforce the same identity rules for paths, metadata and completion.
      */
+    private static ImageRow readImageRow(WeChatMessage message, long parentId, boolean paths) {
+        var database = WeChatApis.database();
+        if (database == null) return null;
+        boolean parent = parentId > 0;
+        boolean local = message.isOutgoing() && !parent;
+        while (true) {
+            String selector = parent ? "id=?" : local ? "msglocalid=? AND msgTalker=?" : "msgSvrId=?";
+            String[] args = local ? new String[]{Long.toString(message.msgId), message.talker}
+                    : new String[]{Long.toString(parent ? parentId : message.msgSvrId)};
+            try (var cursor = database.rawQuery("SELECT * FROM ImgInfo2 WHERE " + selector, args)) {
+                if (cursor == null) return null;
+                if (!cursor.moveToFirst()) {
+                    if (!local) return null;
+                    local = false;
+                    continue;
+                }
+                ImageRow row = new ImageRow();
+                int id = cursor.getColumnIndex("id");
+                row.id = id >= 0 ? cursor.getLong(id) : 0L;
+                if (row.id <= 0 || (parent && row.id != parentId)) return null;
+                int server = cursor.getColumnIndex("msgSvrId");
+                long serverId = server >= 0 ? cursor.getLong(server) : 0L;
+                if (server >= 0 && serverId != message.msgSvrId && !((parent || local) && serverId == 0L)) return null;
+                if (message.isOutgoing()) {
+                    int msg = cursor.getColumnIndex("msglocalid"), room = cursor.getColumnIndex("msgTalker");
+                    long localId = msg >= 0 ? cursor.getLong(msg) : 0L;
+                    String talker = room >= 0 ? safeString(cursor.getString(room)) : "";
+                    if (server < 0 || ((local || localId != 0) && localId != message.msgId)
+                            || ((local || !talker.isEmpty()) && !talker.equals(message.talker))) return null;
+                }
+                if (!parent) {
+                    int link = cursor.getColumnIndex("reserved1");
+                    row.originalId = link >= 0 ? cursor.getLong(link) : 0L;
+                    if (row.originalId == row.id) row.originalId = 0L;
+                }
+                if (!paths) {
+                    int offset = cursor.getColumnIndex("offset"), length = cursor.getColumnIndex("totalLen");
+                    row.offset = offset >= 0 ? cursor.getLong(offset) : 0L;
+                    row.length = length >= 0 ? cursor.getLong(length) : 0L;
+                    return row;
+                }
+                int big = cursor.getColumnIndex("bigImgPath"), metadata = cursor.getColumnIndex("cdnImgURL");
+                if (big >= 0) row.big = safeString(cursor.getString(big));
+                if (metadata >= 0) row.metadata = safeString(cursor.getString(metadata));
+                if (row.metadata.trim().isEmpty()) {
+                    // Historical ImgInfo2.gJC persists this row's CDN XML in reserved3.
+                    int index = cursor.getColumnIndex("reserved3");
+                    row.metadata = index >= 0 ? validatedReservedImageMetadata(cursor.getString(index)) : "";
+                }
+                if (!parent) {
+                    int mid = cursor.getColumnIndex("midImgPath"), thumb = cursor.getColumnIndex("thumbImgPath");
+                    if (mid >= 0) row.mid = safeString(cursor.getString(mid));
+                    if (thumb >= 0) row.thumb = safeString(cursor.getString(thumb));
+                }
+                return row;
+            }
+        }
+    }
+
+    /** Read fresh source fields for an actual image message, never a transient quote. */
     public ImageSourceInfo imageSourceInfoForMessage(WeChatMessage message) {
         if (message == null || !message.isImage() || message.msgId <= 0 || message.msgSvrId <= 0
                 || message.talker.trim().isEmpty()) return null;
         try {
-            var database = WeChatApis.database();
-            if (database == null) return null;
-            long imageId, originalId;
-            String[] received = {"", "", "", ""};
-            try (var cursor = database.rawQuery("SELECT * FROM ImgInfo2 WHERE msgSvrId=?",
-                    new String[]{Long.toString(message.msgSvrId)})) {
-                if (cursor == null || !cursor.moveToFirst()) return null;
-                int idColumn = cursor.getColumnIndex("id");
-                if (idColumn < 0 || (imageId = cursor.getLong(idColumn)) <= 0) return null;
-                int serverColumn = cursor.getColumnIndex("msgSvrId");
-                if (serverColumn >= 0 && cursor.getLong(serverColumn) != message.msgSvrId) return null;
-                int parentColumn = cursor.getColumnIndex("reserved1");
-                originalId = parentColumn >= 0 ? cursor.getLong(parentColumn) : 0L;
-                String[] columns = {"bigImgPath", "midImgPath", "thumbImgPath", "cdnImgURL"};
-                for (int i = 0; i < columns.length; i++) {
-                    int index = cursor.getColumnIndex(columns[i]);
-                    if (index >= 0) received[i] = safeString(cursor.getString(index));
-                }
-                if (received[3].trim().isEmpty()) {
-                    received[3] = "";
-                    // Historical ImgInfo2.gJC persists the target row's CDN XML in reserved3.
-                    // This one evidenced column is a fallback, never a scan of other reserved fields.
-                    int index = cursor.getColumnIndex("reserved3");
-                    if (index >= 0) received[3] = validatedReservedImageMetadata(cursor.getString(index));
-                }
+            ImageRow row = readImageRow(message, 0, true);
+            if (row == null) return null;
+            ImageRow hd = null;
+            if (row.originalId > 0) {
+                try { hd = readImageRow(message, row.originalId, true); }
+                catch (Throwable error) { imageSourceFailure("parent", error); }
             }
-            String originalPath = "", originalMetadata = "";
-            if (originalId > 0 && originalId != imageId) {
-                try (var cursor = database.rawQuery("SELECT * FROM ImgInfo2 WHERE id=?",
-                        new String[]{Long.toString(originalId)})) {
-                    if (cursor != null && cursor.moveToFirst()) {
-                        int idColumn = cursor.getColumnIndex("id");
-                        int serverColumn = cursor.getColumnIndex("msgSvrId");
-                        long serverId = serverColumn >= 0 ? cursor.getLong(serverColumn) : 0L;
-                        // Historical HD parent rows may have msgSvrId=0. Another message's parent
-                        // must not supply either a path or an AES-bearing metadata document.
-                        if ((idColumn < 0 || cursor.getLong(idColumn) == originalId)
-                                && (serverId == 0L || serverId == message.msgSvrId)) {
-                            int pathColumn = cursor.getColumnIndex("bigImgPath");
-                            int metadataColumn = cursor.getColumnIndex("cdnImgURL");
-                            if (pathColumn >= 0) originalPath = safeString(cursor.getString(pathColumn));
-                            if (metadataColumn >= 0) originalMetadata = safeString(cursor.getString(metadataColumn));
-                            if (originalMetadata.trim().isEmpty()) {
-                                originalMetadata = "";
-                                int index = cursor.getColumnIndex("reserved3");
-                                if (index >= 0) originalMetadata = validatedReservedImageMetadata(cursor.getString(index));
-                            }
-                        }
-                    }
-                } catch (Throwable error) {
-                    // Keep the validated received fields usable even if its new HD row is not ready.
-                    // Discard both parent fields together if reading/closing that cursor failed.
-                    originalPath = "";
-                    originalMetadata = "";
-                    imageSourceFailure("parent", error);
-                }
-            }
-            return new ImageSourceInfo(originalPath, received[0], received[1], received[2],
-                    originalMetadata, received[3]);
+            return new ImageSourceInfo(hd == null ? "" : hd.big, row.big, row.mid, row.thumb,
+                    hd == null ? "" : hd.metadata, row.metadata);
         } catch (Throwable error) {
             imageSourceFailure("received", error);
             return null;
@@ -364,6 +379,13 @@ public final class WeChatImageApi {
     static ImageDownloadInfo readImageDownloadInfo(WeChatMessage message) {
         if (message == null || !message.isImage() || message.msgId <= 0 || message.msgSvrId <= 0
                 || message.talker.trim().isEmpty()) return null;
+        if (message.isOutgoing()) {
+            ImageRow row = readImageRow(message, 0, false);
+            if (row == null) return null;
+            ImageRow hd = row.originalId > 0 ? readImageRow(message, row.originalId, false) : null;
+            return new ImageDownloadInfo(row.id, row.originalId, row.offset, row.length,
+                    hd == null ? 0 : hd.offset, hd == null ? 0 : hd.length, hd != null);
+        }
         var database = WeChatApis.database();
         if (database == null) return null;
         long id, originalId, offset, length;
@@ -1406,7 +1428,7 @@ public final class WeChatImageApi {
         return builder.toString();
     }
 
-    private String safeString(String value) {
+    private static String safeString(String value) {
         return value != null ? value : "";
     }
 

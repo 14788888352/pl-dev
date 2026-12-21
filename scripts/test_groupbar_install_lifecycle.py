@@ -166,10 +166,13 @@ def validate_groupbar_contracts(profile, runtime, tabs, session):
                   'method(recyclerSource, "g", type(if (modern) "cp5.n0" else "jo5.m0"))',
                   'check(queryPage.returnType.name == if (modern) "cp5.o0" else "jo5.n0")',
                   'check(apply.returnType == if (modern) java.lang.Boolean.TYPE else Void.TYPE)')
-    require_order(runtime, 'private val running get() = enabled && ready && !destroyed')
+    require_order(runtime, 'private val running get() = enabled && ready && !destroyed',
+                  'private val showing get() = enabled && !destroyed',
+                  'if (Looper.myLooper() == Looper.getMainLooper()) refresh.run() else main.post(refresh)')
     install = section(runtime, 'fun install(): Boolean', 'private fun installPagerHooks()')
     require_order(install, 'GroupBarHostProfile(app, context.hostClassLoader())', 'filter.install()',
-                  'hooks.after(host.resume)', 'hooks.before(host.destroy)', 'it.owner?.get() === owner',
+                  'hooks.after(host.resume)', 'guarded { attach(source, owner) }',
+                  'hooks.before(host.destroy)', 'it.owner?.get() === owner',
                   'installPagerHooks()', 'prefs.registerOnSharedPreferenceChangeListener(listener)',
                   'ConversationGrouping.bind(this)', 'catch (error: Throwable)', 'destroy()', 'false')
     pager = section(runtime, 'private fun installPagerHooks()', 'private fun applyPreferences()')
@@ -184,21 +187,28 @@ def validate_groupbar_contracts(profile, runtime, tabs, session):
                   'gesture.claimGroup()', 'cancellingHost = true', 'try {', 'cancelHost?.invoke()',
                   'finally {', 'cancellingHost = false', 'pager.requestDisallowInterceptTouchEvent(true)')
     preferences = section(runtime, 'private fun applyPreferences()', 'private fun refreshUnread()')
-    require_order(preferences, 'prefs.getBoolean(GroupBarStore.ENABLE, false)', 'if (!enabled)',
-                  'if (wasEnabled) stop()', 'prepareHandoff()', 'home.session?.cancelImmediately()',
+    require_order(preferences, 'GroupBarOptions.read(prefs)', 'enabled = options.enabled', 'if (!enabled)',
+                  'if (wasEnabled) stop()', 'pinned = options.pinned', 'swipe = options.swipe',
+                  'remember = options.remember', 'tabs.usesFloatingTabs = options.floating',
+                  'tabs.showUnreadState.value = options.unread', 'tabs.countOfficialUnread = options.official',
+                  'startBootstrap()', 'prepareHandoff()', 'home.session?.cancelImmediately()', 'home.tabHost.setPinned(pinned)',
                   'if (!remember) home.session?.forgetScrollPositions()', 'filter.selectTab(selected)',
                   'ready = false', 'val token = ++handoff', 'ConversationGroupRuntime.afterDisabledRestore(app)',
                   'if (destroyed || !enabled || token != handoff) return@post', 'if (!success)',
                   'putBoolean(GroupBarStore.ENABLE, false)', 'return@post', 'ready = true',
-                  'filter.setBindingEnabled(true)', 'startBootstrap()')
+                  'filter.setBindingEnabled(true)', 'filter.attach(home.source)', 'startBootstrap()')
+    require_order(section(runtime, 'private fun startBootstrap()', 'private fun attach(source:'),
+                  'bootstrapHomepage.run()', 'if (!showing) return', '++attempts < 28', 'if (attempts <= 4) 16L else 250L')
     attach = section(runtime, 'private fun attach(source:', 'private inner class Home(')
-    require_order(attach, 'if (!running || !source.isAttachedToWindow', 'host.adapter(source) ?: return',
+    require_order(attach, 'if (!showing || !source.isAttachedToWindow', 'host.adapter(source) ?: return',
                   'previous?.source === source', 'previous?.close()', 'sessions[pager] = home',
                   'home.install()', 'catch (error: Throwable)', 'home.close()')
     home = section(runtime, 'private inner class Home(', 'private fun stop()')
-    require_order(home, 'filter.attach(source)', 'lifecycle.install(compose)', 'tabHost.install()',
+    require_order(home, 'if (running) filter.attach(source)', 'lifecycle.install(compose)', 'tabHost.install()',
+                  'enabled = { running && !closed }',
                   'filter.preparePagingGroup(source, id, completed)', 'filter.cancelPreparation(source)',
                   'selected = filter.commitPagingGroup(source, it)', 'filter.releasePagingFilter(source)',
+                  'onTabSelected = select@', 'if (!running) return@select', 'filter.selectTab(id)',
                   'fun close()', 'if (closed) return', 'sessions.remove(pager)',
                   'source.removeOnAttachStateChangeListener(this)', 'session?.dispose()',
                   'filter.detach(source)', 'tabHost.dispose()', 'compose.disposeComposition()',
@@ -212,10 +222,13 @@ def validate_groupbar_contracts(profile, runtime, tabs, session):
                   'ConversationGrouping.unbind(this)', 'prefs.unregisterOnSharedPreferenceChangeListener(listener)',
                   'main.removeCallbacks(refresh)', 'filter.close()', 'hooks.close()',
                   'if (Looper.myLooper() == Looper.getMainLooper()) stop() else main.post { stop() }')
-    require_order(tabs, 'host.addHeaderView(conversationView, header)', 'fun dispose()',
-                  'removeView(this)', 'header.visibility = GONE',
-                  'spacer.layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, 0)',
-                  'host.removeHeaderView(conversationView, header)')
+    assert 'addHeaderView(' not in tabs and 'setPadding(' not in tabs
+    require_order(tabs, 'fun dispose()', 'reserve(0)', 'removeView(this)',
+                  'removeOnPreDrawListener(this)', 'viewport.margin(params.topMargin, pixels)',
+                  'params.topMargin = margin', 'conversationView.layoutParams = params',
+                  'if (reserve(height)) return false', 'if (recentPageVisible(recent, actionBar))',
+                  'val actionBarBottom = actionBarLocation[1] + actionBar.height',
+                  'viewport.top(actionBarBottom, firstTop, pinned)', 'y = (top - parentLocation[1]')
     require_order(section(session, 'fun dispose()'), 'if (disposed) return', 'disposed = true',
                   'scrollPositions.clear()', 'sourceView.removeOnLayoutChangeListener(layoutListener)',
                   'pager.removeOnLayoutChangeListener(layoutListener)',
@@ -251,8 +264,14 @@ def check_contracts():
         ('runtime', 'contactChanges?.unsubscribe()', 'Unit'),
         ('runtime', 'hooks.close()', '// hooks.close()'),
         ('runtime', 'lifecycle.destroy()', 'Unit'),
-        ('tabs', 'header.visibility = GONE', 'header.visibility = INVISIBLE'),
-        ('tabs', 'spacer.layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, 0)', 'Unit'),
+        ('runtime', 'refresh.run() else main.post(refresh)', 'main.post(refresh) else main.post(refresh)'),
+        ('runtime', 'bootstrapHomepage.run()', 'main.post(bootstrapHomepage)'),
+        ('runtime', 'if (!showing || !source.isAttachedToWindow', 'if (!running || !source.isAttachedToWindow'),
+        ('runtime', 'if (!running) return@select', 'Unit'),
+        ('tabs', 'reserve(0)', 'Unit'),
+        ('tabs', 'if (reserve(height)) return false', 'reserve(height)'),
+        ('tabs', 'params.topMargin = margin', 'params.topMargin += margin'),
+        ('tabs', 'viewport.top(actionBarBottom, firstTop, pinned)', 'firstTop'),
         ('session', 'pager.removeOnLayoutChangeListener(layoutListener)', 'Unit'),
     ]
     for target, old, new in mutations:
@@ -264,7 +283,7 @@ def check_contracts():
         except AssertionError:
             continue
         raise AssertionError(f'GroupBar source contract accepted mutation: {target}: {old}')
-    print(f'PASS 1970 8.0.78/8.0.80 profile, handoff, paging, restore before detach, header and listener teardown; {len(mutations)} negative controls')
+    print(f'PASS 1970 8.0.78/8.0.80 profile, handoff, paging, restore before detach, viewport and listener teardown; {len(mutations)} negative controls')
 
 
 if __name__ == '__main__':

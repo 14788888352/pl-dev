@@ -36,6 +36,8 @@ for path in WORKFLOWS.glob("*.y*ml"):
             assert ":app:assembleRelease" not in other, path
 
 for suite in (
+    "test_quote_ai_reference_metadata", "test_quote_ai_emoji_source",
+    "test_quote_ai_image_records", "test_quote_ai_image_discovery", "test_quote_ai_image_source",
     "test_quote_ai_panel", "test_quote_ai_runtime", "test_quote_ai_feature",
     "test_quote_ai_settings", "test_group_auto_mute", "test_dpi_override",
     "test_quote_ai_menu", "test_quote_ai_prompt", "test_chat_input_menu",
@@ -47,6 +49,10 @@ for suite in (
     "test_enabled_features", "test_home_title_quickread_scope", "test_mention_snapshot_bottom_scope",
     "test_chat_input_focus_1970", "test_mention_member_runtime", "test_mention_selection_ui_memory",
     "test_text_hidden_at_avatar_selection",
+    "test_message_menu_icon", "test_superpin_native_menu", "test_settings_bottom_bar",
+    "test_settings_switch_sdk", "test_home_side_panel_1970", "test_home_side_panel_sdk",
+    "test_home_side_panel_hooks", "test_home_side_panel_lifecycle", "test_panel_data",
+    "test_panel_layout", "test_panel_actions", "test_panel_editor",
 ):
     script = f"scripts/{suite}.py"
     assert (ROOT / script).is_file(), script

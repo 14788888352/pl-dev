@@ -1,6 +1,10 @@
 from pathlib import Path
-import subprocess,tempfile
-r=Path(__file__).resolve().parents[3];base=r/'app/src/main/java/t/mma/hooks/items/homesidepanel';lib=Path('/tmp/pl-kotlin-libs');stdlib=next(lib.glob('kotlin-stdlib-[0-9]*.jar'))
+import os, sys, subprocess, tempfile
+r=Path(__file__).resolve().parents[3];base=r/'app/src/main/java/t/mma/hooks/items/homesidepanel'
+sys.path.insert(0, str(r / 'scripts'))
+from test_sidebar_weather_refresh import kotlin_toolchain, run_production_suite
+lib, java = kotlin_toolchain()
+stdlib=next(lib.glob('kotlin-stdlib-[0-9]*.jar'))
 files={
 'Context.kt':'package android.content\nopen class Context\nclass SharedPreferences {val data=mutableMapOf<String,Any>();fun getString(k:String,d:String?):String?=data[k] as? String ?: d;fun getBoolean(k:String,d:Boolean)=data[k] as? Boolean ?: d;fun getInt(k:String,d:Int)=data[k] as? Int ?: d;fun edit()=Editor();inner class Editor {fun putString(k:String,v:String)=apply{data[k]=v};fun putInt(k:String,v:Int)=apply{data[k]=v};fun putBoolean(k:String,v:Boolean)=apply{data[k]=v};fun remove(k:String)=apply{data.remove(k)};fun apply(){}}}',
 'Storage.kt':'package t.mma.preferences\nobject HchatStorage {val prefs=android.content.SharedPreferences();fun preferences(c:android.content.Context,n:String)=prefs}',
@@ -22,5 +26,6 @@ with tempfile.TemporaryDirectory() as t:
  p=Path(t)
  for name,text in files.items(): (p/name).write_text(text)
  for name in ['HomeSidePanelSettings.kt','SidePanelAppearance.kt']: (p/name).write_text((base/name).read_text())
- subprocess.run(['java','-Xmx256m','-cp',':'.join(map(str,lib.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-classpath',str(stdlib),'-d',str(p/'test.jar'),*map(str,p.glob('*.kt'))],check=True,timeout=40)
- subprocess.run(['java','-cp',f'{p}/test.jar:{stdlib}','TestKt'],check=True,timeout=10)
+ subprocess.run([java,'-Xmx256m','-cp',str(lib/'*'),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-classpath',str(stdlib),'-d',str(p/'test.jar'),*map(str,p.glob('*.kt'))],check=True,timeout=40)
+ subprocess.run([java,'-cp',f'{p}/test.jar{os.pathsep}{stdlib}','TestKt'],check=True,timeout=10)
+run_production_suite('test_panel_layout.py')

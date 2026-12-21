@@ -13,6 +13,7 @@ object MonetRuntimePackageWriter {
     }
     data class ColorTarget(val binding: MonetBinding, val light: ColorValue?, val night: ColorValue?)
     data class DrawableTarget(val binding: MonetBinding, val light: XmlNode, val night: XmlNode? = null)
+    data class LayoutTarget(val layout: MonetLayout, val light: ColorValue, val night: ColorValue)
     data class XmlNode(val name: String, val attributes: List<XmlAttribute> = emptyList(), val children: List<XmlNode> = emptyList())
     data class XmlAttribute(val name: String, val id: Int, val value: XmlValue)
     sealed interface XmlValue {
@@ -29,7 +30,8 @@ object MonetRuntimePackageWriter {
     @Volatile var blockedPrefix: String? = null
     @Volatile var entered: CountDownLatch? = null
     @Volatile var release: CountDownLatch? = null
-    fun write(output: File, typeNames: List<String>, colors: List<ColorTarget>, drawables: List<DrawableTarget>, pathPrefix: String) {
+    fun write(output: File, typeNames: List<String>, colors: List<ColorTarget>, drawables: List<DrawableTarget>, pathPrefix: String,
+              layouts: List<LayoutTarget> = emptyList()) {
         writeCount++
         if (pathPrefix == blockedPrefix) {
             entered?.countDown()

@@ -702,9 +702,9 @@ private fun QuoteAiConnectionCard(
     Column {
         InputRow("${label}触发关键词", "默认 $defaultKeyword；两组关键词需独立，有效组合立即保存", keyword, onValueChange = onKeywordChange)
         QuoteAiNote(if (image) {
-            "引用图片后发送“$trigger 改成水彩画”，默认修改原图；明确要求生成新图或引用文字时生成新图。独立填写图片服务；仅用聊天时可将图片配置全部留空。"
+            "引用图片或微信表情后发送“$trigger 改成水彩画”，默认修改原图或原表情；明确要求生成新图或引用文字时生成新图。图片服务单独配置；仅用聊天识图时可留空。"
         } else {
-            "引用消息后发送“$trigger 请解释这条消息”；引用图片时识图并用文字回答，始终走聊天模型，不自动生图。"
+            "引用消息后发送“$trigger 请解释这条消息”；引用图片或微信表情时，请选择支持识图的模型。识图用文字回答，始终走聊天模型，不自动生图。"
         })
         InsetDivider()
         InputRow("${label} API 站点", "填写此服务的 HTTP(S) 站点或接口地址，按协议补全路径", if (image) config.imageBaseUrl else config.baseUrl) {

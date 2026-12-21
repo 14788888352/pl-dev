@@ -3,7 +3,6 @@
 package t.mma.hooks.items.groupbar
 
 import android.content.Context
-import android.graphics.Rect
 import android.os.Build
 import android.view.MotionEvent
 import android.view.View
@@ -141,14 +140,9 @@ internal class GroupBarHostProfile(context: Context, private val loader: ClassLo
     fun dispatchRecyclerScrolled(source: View) {
         if (source !is ListView) scrollListener.get(source)?.let { scrolled.invoke(it, source, 0, 0) }
     }
-    fun isRecentPageVisible(source: View): Boolean {
-        val header = taskbars[if (source is ListView) listView else recycler]?.firstNotNullOfOrNull { field ->
+    fun recentHeader(source: View): View? =
+        taskbars[if (source is ListView) listView else recycler]?.firstNotNullOfOrNull { field ->
             (field.get(source) as? View)?.takeIf { it.javaClass.name == "com.tencent.mm.plugin.taskbar.ui.TaskBarContainer" }
-        } ?: return false
-        val visible = Rect()
-        if (!header.isShown || !header.getGlobalVisibleRect(visible)) return false
-        val bar = actionBarView(source) ?: return true
-        val bounds = Rect()
-        return !bar.isShown || !bar.getGlobalVisibleRect(bounds) || visible.bottom > bounds.bottom
-    }
+        }
+
 }

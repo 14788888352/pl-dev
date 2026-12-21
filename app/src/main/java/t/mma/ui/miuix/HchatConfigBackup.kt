@@ -71,7 +71,7 @@ internal object HchatConfigBackup {
                 check(folder.canonicalPath == rootDir.canonicalPath + "/" + path) { "资源目录包含链接" }
                 true
             }) {
-                if (!file.isFile || file.extension in setOf("tmp", "import")) continue
+                if (!file.isFile || file.extension in setOf("tmp", "import", "part")) continue
                 val path = file.relativeTo(rootDir).invariantSeparatorsPath
                 checkedResource(rootDir, path)
                 check(resources.put(path, file) == null) { "重复资源: $path" }

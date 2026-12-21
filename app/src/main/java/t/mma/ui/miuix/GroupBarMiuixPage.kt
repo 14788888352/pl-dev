@@ -2,14 +2,17 @@ package t.mma.ui.miuix
 
 import android.app.Activity
 import android.content.Context
+import android.content.SharedPreferences
 import android.widget.Toast
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import t.mma.hooks.items.conversationgroup.ConversationGroup
 import t.mma.hooks.items.groupbar.ChatGroup
+import t.mma.hooks.items.groupbar.GroupBarOptions
 import t.mma.hooks.items.groupbar.GroupBarStore
 import t.mma.hooks.items.groupbar.GroupType
 import t.mma.hooks.items.groupbar.ALL_TAB_ID
@@ -17,10 +20,19 @@ import t.mma.ui.FeatureSettingsProvider
 
 @Composable
 internal fun GroupBarMiuixPage(context: Context, provider: FeatureSettingsProvider, onBack: () -> Unit) {
-    val prefs = remember { GroupBarStore.prefs(context) }
-    var enabled by remember { mutableStateOf(prefs.getBoolean(GroupBarStore.ENABLE, false)) }
-    var style by remember { mutableStateOf(prefs.getInt(GroupBarStore.STYLE, 0)) }
-    var groups by remember { mutableStateOf(GroupBarStore.load(context)) }
+    val prefs = remember(context) { GroupBarStore.prefs(context) }
+    var options by remember(prefs) { mutableStateOf(GroupBarOptions.read(prefs)) }
+    var groups by remember(prefs) { mutableStateOf(GroupBarStore.load(context)) }
+    DisposableEffect(prefs) {
+        // Quick switches, mutual exclusion and a failed handoff can also change this page.
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            options = GroupBarOptions.read(prefs)
+            if (key == null || key == GroupBarStore.GROUPS) groups = GroupBarStore.load(context)
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        listener.onSharedPreferenceChanged(prefs, null)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
     var managing by remember { mutableStateOf(false) }
     var picker by remember { mutableStateOf<ChatGroup?>(null) }
     val activity = context as? Activity
@@ -34,7 +46,6 @@ internal fun GroupBarMiuixPage(context: Context, provider: FeatureSettingsProvid
             onBack = { picker = null },
             onConfirm = { ids ->
                 GroupBarStore.upsert(context, current.copy(members = ids.toList()))
-                groups = GroupBarStore.load(context)
                 picker = null
             },
         )
@@ -52,38 +63,35 @@ internal fun GroupBarMiuixPage(context: Context, provider: FeatureSettingsProvid
                 Reference1970Switch(
                     "启用对话分组",
                     "在微信首页会话列表上方显示分组；与聊天分组互斥并保留两边配置",
-                    enabled,
+                    options.enabled,
                 ) { value ->
-                    enabled = value
                     prefs.edit().putBoolean(GroupBarStore.ENABLE, value).apply()
                 }
-                if (enabled) {
-                    Reference1970Choice("标准横栏", "标签占用标题栏下方整行", style == 0) {
-                        style = 0
-                        prefs.edit().putInt(GroupBarStore.STYLE, style).apply()
+                if (options.enabled) {
+                    Reference1970Choice("标准横栏", "标签占用标题栏下方整行", !options.floating) {
+                        prefs.edit().putInt(GroupBarStore.STYLE, 0).apply()
                     }
-                    Reference1970Choice("浮动岛", "半透明圆角标签悬浮在会话列表上方", style == 1) {
-                        style = 1
-                        prefs.edit().putInt(GroupBarStore.STYLE, style).apply()
+                    Reference1970Choice("浮动岛", "半透明圆角标签悬浮在会话列表上方", options.floating) {
+                        prefs.edit().putInt(GroupBarStore.STYLE, 1).apply()
                     }
-                    Reference1970Switch("固定分组标签", "保留全部、未读、群聊、好友和公众号快捷分组",
-                        prefs.getBoolean(GroupBarStore.PIN, true)) {
+                    Reference1970Switch("固定分组标签", "滚动时保持在标题栏下方，关闭后随列表滚出",
+                        options.pinned) {
                         prefs.edit().putBoolean(GroupBarStore.PIN, it).apply()
                     }
                     Reference1970Switch("接管横向滑动", "左右滑动会话列表时切换相邻分组",
-                        prefs.getBoolean(GroupBarStore.SWIPE, true)) {
+                        options.swipe) {
                         prefs.edit().putBoolean(GroupBarStore.SWIPE, it).apply()
                     }
                     Reference1970Switch("记忆列表位置", "再次进入分组时恢复上次浏览位置",
-                        prefs.getBoolean(GroupBarStore.REMEMBER, false)) {
+                        options.remember) {
                         prefs.edit().putBoolean(GroupBarStore.REMEMBER, it).apply()
                     }
                     Reference1970Switch("显示未读数", "按当前分组会话汇总未读消息",
-                        prefs.getBoolean(GroupBarStore.UNREAD, true)) {
+                        options.unread) {
                         prefs.edit().putBoolean(GroupBarStore.UNREAD, it).apply()
                     }
-                    Reference1970Switch("统计公众号未读", "把公众号及服务号计入未读分组",
-                        prefs.getBoolean(GroupBarStore.OFFICIAL, false)) {
+                    Reference1970Switch("统计公众号未读", "把公众号及服务号计入标签未读数",
+                        options.official) {
                         prefs.edit().putBoolean(GroupBarStore.OFFICIAL, it).apply()
                     }
                 }
@@ -91,12 +99,10 @@ internal fun GroupBarMiuixPage(context: Context, provider: FeatureSettingsProvid
             Reference1970Section("分组")
             Reference1970Card {
                 Reference1970Action("管理分组", "固定分组与自定义分组成员，共 ${groups.size}/10 项") {
-                    groups = GroupBarStore.load(context)
                     managing = true
                 }
             }
             Reference1970Action("浮动岛建议", "使用圆角浮岛样式并保留列表背景透出效果", {
-                style = 1
                 prefs.edit().putInt(GroupBarStore.STYLE, 1).apply()
             })
         } else {
@@ -127,7 +133,6 @@ internal fun GroupBarMiuixPage(context: Context, provider: FeatureSettingsProvid
                                 maxLength = 20,
                                 onConfirm = { name ->
                                     GroupBarStore.upsert(context, group.copy(name = name.trim().take(20)))
-                                    groups = GroupBarStore.load(context)
                                 },
                                 onDismiss = {},
                             )
@@ -136,7 +141,6 @@ internal fun GroupBarMiuixPage(context: Context, provider: FeatureSettingsProvid
                     if (manual) {
                         Reference1970Action("移除分组", "只移除这一组及其成员配置") {
                             GroupBarStore.delete(context, group.id)
-                            groups = GroupBarStore.load(context)
                         }
                     }
                 }
@@ -146,7 +150,6 @@ internal fun GroupBarMiuixPage(context: Context, provider: FeatureSettingsProvid
                     val created = GroupBarStore.create(context, "")
                     if (created == null) Toast.makeText(context, "最多10个分组", Toast.LENGTH_SHORT).show()
                     else {
-                        groups = GroupBarStore.load(context)
                         picker = created
                     }
                 }

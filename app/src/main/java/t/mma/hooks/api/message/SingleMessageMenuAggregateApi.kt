@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.ContextWrapper
 import android.os.Handler
 import android.os.Looper
+import android.graphics.drawable.Drawable
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
@@ -41,12 +42,13 @@ object SingleMessageMenuAggregateApi {
         excludedTitles: () -> Set<String>,
         ownsScriptItem: (MenuItem) -> Boolean,
         showDialog: (Activity, List<MenuItem>, (MenuItem?) -> Unit) -> AutoCloseable,
+        createGroupIcon: (() -> Drawable?)? = null,
         logger: (String, Throwable?) -> Unit
     ): AutoCloseable? {
         val create = SingleMessageMenuLocator.menuCreateMethods(context, logger).distinct()
         val click = SingleMessageMenuLocator.menuClickMethods(context, logger).distinct()
         if (create.isEmpty() || click.isEmpty()) return null
-        val runtime = Runtime(excludedTitles, ownsScriptItem, showDialog, logger)
+        val runtime = Runtime(excludedTitles, ownsScriptItem, showDialog, createGroupIcon, logger)
         val hooks = ArrayList<XC_MethodHook.Unhook>()
         fun unhook() = hooks.asReversed().forEach { handle ->
             runCatching { HookRegistry.get().unhook(handle) }
@@ -105,6 +107,7 @@ object SingleMessageMenuAggregateApi {
         val excludedTitles: () -> Set<String>,
         val ownsScriptItem: (MenuItem) -> Boolean,
         val showDialog: (Activity, List<MenuItem>, (MenuItem?) -> Unit) -> AutoCloseable,
+        val createGroupIcon: (() -> Drawable?)?,
         val logger: (String, Throwable?) -> Unit
     ) {
         val active = AtomicBoolean(false)
@@ -168,7 +171,8 @@ object SingleMessageMenuAggregateApi {
             val entries = backingItems(menu, original) ?: return
             try {
                 val first = actions.firstOrNull()
-                val group = first?.let { addGroup(menu, it.groupId) }
+                val icon = runCatching { createGroupIcon?.invoke() }.getOrNull()
+                val group = first?.let { addGroup(menu, it.groupId, icon) }
                 if (group != null) {
                     check(entries.size == original.size + 1 && group.itemId == GROUP_ITEM_ID &&
                         entries.any { it === group } && menu.findItem(GROUP_ITEM_ID) === group)
@@ -271,15 +275,18 @@ object SingleMessageMenuAggregateApi {
         addAll(items)
     }
 
-    private fun addGroup(menu: Menu, groupId: Int): MenuItem {
+    private fun addGroup(menu: Menu, groupId: Int, customIcon: Drawable?): MenuItem {
         val int = Integer.TYPE
         val icon = android.R.drawable.ic_menu_manage
         val add = KavaReflector.findMethodRecursive(menu.javaClass, "c", int, int, int, CharSequence::class.java, int)
         if (add != null && !KavaReflector.isStatic(add) && MenuItem::class.java.isAssignableFrom(add.returnType)) {
             val item = KavaReflector.invokeOrThrow(add, menu, groupId, GROUP_ITEM_ID, 0, GROUP_TITLE, icon)
-            if (item is MenuItem) return item
-            menu.findItem(GROUP_ITEM_ID)?.let { return it }
+            if (item is MenuItem) return item.apply { if (customIcon != null) this.icon = customIcon }
+            menu.findItem(GROUP_ITEM_ID)?.let { return it.apply { if (customIcon != null) this.icon = customIcon } }
         }
-        return menu.add(groupId, GROUP_ITEM_ID, 0, GROUP_TITLE).apply { setIcon(icon) }
+        return menu.add(groupId, GROUP_ITEM_ID, 0, GROUP_TITLE).apply {
+            setIcon(icon)
+            if (customIcon != null) this.icon = customIcon
+        }
     }
 }

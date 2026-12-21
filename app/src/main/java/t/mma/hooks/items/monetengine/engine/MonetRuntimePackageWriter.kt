@@ -17,6 +17,7 @@ import com.reandroid.arsc.value.Entry
 import com.reandroid.arsc.value.ResConfig
 import com.reandroid.arsc.value.ValueType
 import java.io.File
+import java.util.Base64
 import java.util.zip.ZipEntry
 
 /**
@@ -38,6 +39,8 @@ object MonetRuntimePackageWriter {
     }
 
     data class DrawableTarget(val binding: MonetBinding, val light: XmlNode, val night: XmlNode? = null)
+
+    data class LayoutTarget(val layout: MonetLayout, val light: ColorValue, val night: ColorValue)
 
     data class XmlNode(
         val name: String,
@@ -67,9 +70,10 @@ object MonetRuntimePackageWriter {
         colors: List<ColorTarget>,
         drawables: List<DrawableTarget>,
         pathPrefix: String,
+        layouts: List<LayoutTarget> = emptyList(),
     ) {
         require(typeNames.isNotEmpty()) { "WeChat type pool is empty" }
-        val targets = colors.map { it.binding } + drawables.map { it.binding }
+        val targets = colors.map { it.binding } + drawables.map { it.binding } + layouts.map { it.layout.binding }
         require(targets.distinctBy(MonetBinding::id).size == targets.size) { "duplicate Monet target" }
         val apk = ApkModule()
         val table = TableBlock()
@@ -96,6 +100,35 @@ object MonetRuntimePackageWriter {
                 document.refreshFull()
                 apk.add(BlockInputSource(path, document))
                 specFlags.record(drawable.binding, config)
+            }
+        }
+        layouts.forEach { target ->
+            val binding = target.layout.binding
+            val originals = target.layout.configs.associateBy { it.qualifiers }
+            require(binding.type == "layout" && originals.keys == binding.qualifiers.toSet())
+            configsFor(binding, true).forEach { (config, night) ->
+                val original = originals[config.qualifiers] ?: target.layout.configs.first { declared ->
+                    ResConfig.parse(declared.qualifiers).apply { uiModeNight = ResConfig.UiModeNight.NIGHT }.qualifiers == config.qualifiers
+                }
+                val document = ResXmlDocument().apply {
+                    packageBlock = pkg
+                    Base64.getDecoder().decode(original.binaryXml).inputStream().use(::readBytes)
+                }
+                original.headerPaths.forEach { indices ->
+                    var element = requireNotNull(document.documentElement)
+                    indices.forEach { index -> element = element.elements.asSequence().elementAt(index) }
+                    element.getOrCreateAndroidAttribute("background", 0x010100d4).apply {
+                        when (val value = if (night) target.night else target.light) {
+                            is ColorValue.Reference -> { valueType = ValueType.REFERENCE; data = value.id }
+                            is ColorValue.Literal -> { valueType = ValueType.COLOR_ARGB8; data = value.argb }
+                        }
+                    }
+                }
+                val path = "res/$pathPrefix/layout${config.qualifiers}/${binding.name}.xml"
+                pkg.entry(binding, config) { valueAsString = path }
+                document.refreshFull()
+                apk.add(BlockInputSource(path, document))
+                specFlags.record(binding, config)
             }
         }
 

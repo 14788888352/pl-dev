@@ -19,6 +19,39 @@ private fun quote(refer: String, before: String = "", after: String = ""): WeCha
     checkNotNull(message(refer, before, after).getQuoteMsg())
 
 fun main() {
+    val md5 = "ab".repeat(16)
+    val sticker = "<emoji thumb-md5='ignored' info='md5=\"bogus\"' MD5 = '${md5.uppercase()}'/>"
+    val xml = "<msg>$sticker</msg>"
+    for (body in listOf("<?xml version='1.0'?>$xml", "member:\n$xml", "<content>[表情]</content>$sticker")) {
+        expect(WeChatMessage.currentEmojiMd5(body) == md5, "native envelope and direct sibling: $body")
+        cases++
+    }
+    val ownCommand = "<fromusername>account-a</fromusername><img fromusername='account-a'/><refermsgid>999</refermsgid>"
+    for (type in listOf(3, 47)) {
+        val inner = "<content><![CDATA[<msg><fromusr>account-a</fromusr><svrid>111</svrid></msg>]]></content>"
+        val head = "<refermsg><type>$type</type>$inner<chatusr>fixture@chatroom</chatusr>"
+        val absent = quote("$head<emoji fromusername='account-a'/></refermsg>", ownCommand)
+        expect(absent.sendTalker.isEmpty() && absent.svrId == 0L, "command or nested body cannot supply media identity")
+        val other = quote("$head<fromusr><![CDATA[member-b]]></fromusr><svrid>88</svrid></refermsg>", ownCommand)
+        expect(other.sendTalker == "member-b" && other.svrId == 88L, "selected sender and server ID beat nested and command identity")
+        val mine = quote("<refermsg><type>$type</type><fromusr>fixture@chatroom</fromusr><chatusr>account-a</chatusr></refermsg>",
+            "<emoji fromusername='member-b'/>")
+        expect(mine.sendTalker == "account-a", "own group media is identified in either field order")
+        cases++
+    }
+    for (payload in listOf(xml, escaped(xml), "<![CDATA[$xml]]>")) {
+        val q = quote(reference(payload).replace("<type>3", "<type>47"), "<emoji md5='${"d".repeat(32)}'/>")
+        expect(WeChatMessage.currentEmojiMd5(q.imageMetadata) == md5, "selected sticker survives quote encoding")
+        cases++
+    }
+    val decoys = listOf("<emoji-cover md5='$md5'/>", "<emoji thumb-md5='$md5'/>",
+        "<emoji md5='$md5' md5='$md5'/>", "<emoji title='x > md5=\"$md5\"'/>", "<emoji md5='$md5'/>$sticker",
+        "<img>$sticker</img>", "<msgsource>$sticker</msgsource>", "<refermsg>$sticker</refermsg>",
+        "<!--$sticker-->", "<![CDATA[$sticker]]>", "<title>$xml</title>", "<cover>$sticker</msg>")
+    for (decoy in decoys) {
+        expect(WeChatMessage.currentEmojiMd5(decoy) == null, "reject ambiguous sticker or wrong owner: $decoy")
+        cases++
+    }
     val cover = "<img imgpath=\"outer-cover\" href=\"outer-href\" cdnthumburl=\"outer-cdn\"/>" +
         "<msgsource><img imgpath=\"outer-source\"/></msgsource>"
     val path = "vfs://接收/图片?x=1&y=2"

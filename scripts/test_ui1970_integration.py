@@ -44,6 +44,7 @@ def settings():
     entries = (
         ('GlobalPriorityPinFeature', 'GlobalPriorityPinSettings.ID', 'GlobalPriorityPin', '超级对话置顶'),
         ('GroupBarFeature', 'GroupBarStore.ID', 'GroupBar', '对话分组'),
+        ('HomeSidePanelFeature', 'HomeSidePanelFeature.ID', 'HomeSidePanel', '首页负一屏'),
         ('GlobalBackgroundFeature', 'GlobalBackgroundFeature.ID', 'GlobalBackground', '应用全局背景'),
         ('DisableChatBackgroundDimmingFeature', 'DisableChatBackgroundDimmingFeature.ID',
          'DisableChatBackgroundDimming', '禁用聊天背景压暗'),
@@ -60,7 +61,7 @@ def settings():
         keys = key + (', FloatingBottomBarSettings.FEATURE_ID' if page == 'CustomBottomBar' else '')
         route = re.escape(keys) + rf'\s*->\s*{page}MiuixPage\(context, provider, onBack\)'
         assert len(re.findall(route, routes)) == 1, keys
-        alias = '"conversation_group_bar"' if page == 'GroupBar' else key
+        alias = {'GroupBar': '"conversation_group_bar"', 'HomeSidePanel': '"home_side_panel"'}.get(page, key)
         terms = re.search(re.escape(alias) + r'\s*->\s*listOf\(([^)]*)\)', search)
         assert terms and f'"{term}"' in terms[1], term
     owner = item('mentionhighlight/MentionHighlightFeature')
@@ -150,4 +151,4 @@ if __name__ == '__main__':
     navigation()
     chat_input()
     menu()
-    print('PASS UI1970 static integration: 10 routes, shared list/background, navigation, native input, aggregate menu')
+    print('PASS UI1970 static integration: 11 routes, shared list/background, navigation, native input, aggregate menu')

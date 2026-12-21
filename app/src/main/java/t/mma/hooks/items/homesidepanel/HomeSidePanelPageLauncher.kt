@@ -4,7 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 
-/** Stable WeChat page routes used by the OKK-style drawer. */
+/** Official WeChat pages. Keep these shared routes independent of the card layout. */
 internal object HomeSidePanelPageLauncher {
     private val clearing = java.util.concurrent.atomic.AtomicBoolean(false)
     fun openShortcut(activity: Activity, shortcut: HomeSidePanelSettings.Shortcut): Boolean {
@@ -38,6 +38,9 @@ internal object HomeSidePanelPageLauncher {
         }
         return candidates.any { openClass(activity, it) }
     }
+
+    fun openPersonalProfile(activity: Activity): Boolean =
+        openClass(activity, "com.tencent.mm.plugin.setting.ui.setting.SettingsPersonalInfoUI")
 
     fun openStatus(activity: Activity): Boolean {
         val candidates = listOf(

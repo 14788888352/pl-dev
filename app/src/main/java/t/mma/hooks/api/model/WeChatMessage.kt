@@ -316,24 +316,29 @@ class WeChatMessage(
         val raw = bodyContent()
         val selectedRefer = quotedMessageSection(raw)
         val refer = firstNotBlank(selectedRefer, xmlSection(raw, "refermsg"), raw)
-        val fromUser = cleanXmlText(firstNotBlank(xmlTag(refer, "fromusr"), xmlTag(raw, "referfromusr"), xmlTag(raw, "fromusername")))
-        val chatUser = cleanXmlText(firstNotBlank(xmlTag(refer, "chatusr"), xmlTag(raw, "refertowusr")))
+        val fields = quoteEnvelopeFields(selectedRefer)
+        val type = firstNotBlank(fields["type"], xmlTag(raw, "refermsgtype"), xmlTag(refer, "type")).toIntOrNull() ?: 0
+        val media = selectedRefer.isNotBlank() && (type and 0xffff == 3 || type and 0xffff == 47)
+        val fromUser = if (media) fields["fromusr"].orEmpty() else
+            cleanXmlText(firstNotBlank(xmlTag(refer, "fromusr"), xmlTag(raw, "referfromusr"), xmlTag(raw, "fromusername")))
+        val chatUser = if (media) fields["chatusr"].orEmpty() else
+            cleanXmlText(firstNotBlank(xmlTag(refer, "chatusr"), xmlTag(raw, "refertowusr")))
         val referContent = quoteContentFrom(raw, refer)
         val (imagePath, imageMetadata) = quoteImageMetadata(selectedRefer)
-        val emojiSender = cleanXmlText(firstNotBlank(
-            xmlAttr(referContent, "fromusername"),
-            xmlAttr(refer, "fromusername"),
-            xmlAttr(raw, "fromusername")
-        ))
+        // The outer message is our command, not the sender of the selected photo/sticker.
+        val sender = if (media) quoteSender(fromUser, chatUser) else quoteSender(fromUser, chatUser, cleanXmlText(firstNotBlank(
+            xmlAttr(referContent, "fromusername"), xmlAttr(refer, "fromusername"), xmlAttr(raw, "fromusername")
+        )))
         return WeChatQuoteMsg(
             title = quoteTitleFrom(raw),
             msgSource = cleanXmlText(xmlTag(imageMetadata, "msgsource")),
-            sendTalker = quoteSender(fromUser, chatUser, emojiSender),
+            sendTalker = sender,
             displayName = cleanXmlText(xmlTag(refer, "displayname")),
             talker = quoteTalker(fromUser, chatUser),
-            type = firstNotBlank(xmlTag(raw, "refermsgtype"), xmlTag(refer, "type")).toIntOrNull() ?: 0,
+            type = type,
             content = referContent,
-            svrId = firstNotBlank(xmlTag(refer, "svrid"), xmlTag(raw, "refermsgid")).toLongOrNull() ?: 0L,
+            svrId = (if (media) fields["svrid"] else firstNotBlank(xmlTag(refer, "svrid"), xmlTag(raw, "refermsgid")))
+                ?.toLongOrNull() ?: 0L,
             strId = cleanXmlText(xmlTag(refer, "strid")),
             createTime = xmlTag(refer, "createtime").toLongOrNull() ?: 0L,
             imagePath = imagePath,
@@ -547,6 +552,29 @@ class WeChatMessage(
             return ""
         }
 
+        /** Only direct children identify a reference. A forwarded XML body can contain the same tags. */
+        private fun quoteEnvelopeFields(refer: String): Map<String, String> {
+            if (refer.isBlank()) return emptyMap()
+            val fields = HashMap<String, String>(4)
+            var depth = 0
+            var start = 0
+            for (token in quoteTokens.findAll(refer)) {
+                val name = token.groupValues[1]
+                if (name.isEmpty() || token.value.endsWith("/>")) continue
+                if (!token.value.startsWith("</")) {
+                    if (depth++ == 0) start = token.range.last + 1
+                } else if (depth > 0 && --depth == 0) {
+                    when (val key = name.lowercase()) {
+                        "type", "fromusr", "chatusr", "svrid" -> if (key !in fields) {
+                            val text = refer.substring(start, token.range.first).trim().removeSurrounding("<![CDATA[", "]]>")
+                            fields[key] = cleanXmlText(text)
+                        }
+                    }
+                }
+            }
+            return fields
+        }
+
         /** Image fallback metadata belongs only to the selected reference, never an outer cover. */
         private fun quoteImageMetadata(refer: String): Pair<String, String> {
             if (refer.isBlank()) return "" to ""
@@ -583,6 +611,71 @@ class WeChatMessage(
                 "<img imgpath=\"$escaped\"/>"
             }
             return path to (metadata + normalized)
+        }
+
+        private val emojiTagName by lazy { Regex("[A-Za-z_][A-Za-z0-9_:.-]*") }
+        private val emojiAttribute by lazy {
+            Regex("""([A-Za-z_][A-Za-z0-9_:.-]*)\s*=\s*(?:"([^"<]*)"|'([^'<]*)')""")
+        }
+        private val emojiDigest by lazy { Regex("[a-fA-F0-9]{32}") }
+
+        /** A stored body or the already isolated, decoded refermsg fragment. Never search a cover,
+         * forwarded message, attribute value or comment for a sticker. No entity or URL resolution. */
+        @JvmStatic
+        fun currentEmojiMd5(raw: String?): String? {
+            if (raw.isNullOrBlank()) return null
+            val parents = ArrayList<String>()
+            var offset = 0
+            var selected: String? = null
+            while (offset < raw.length) {
+                val start = raw.indexOf('<', offset)
+                if (start < 0) break
+                val terminator = when {
+                    raw.startsWith("<!--", start) -> "-->"
+                    raw.startsWith("<![CDATA[", start) -> "]]>"
+                    raw.startsWith("<?", start) -> "?>"
+                    else -> null
+                }
+                if (terminator != null) {
+                    val end = raw.indexOf(terminator, start + 2)
+                    if (end < 0) return null
+                    offset = end + terminator.length
+                    continue
+                }
+                val closing = raw.startsWith("</", start)
+                val tag = emojiTagName.matchAt(raw, start + if (closing) 2 else 1) ?: return null
+                val name = tag.value.lowercase()
+                val sticker = !closing && name == "emoji" && (parents.isEmpty() ||
+                    parents.size == 1 && (parents[0] == "msg" || parents[0] == "content") ||
+                    parents.size == 2 && parents[0] == "content" && parents[1] == "msg")
+                offset = tag.range.last + 1
+                var digest: String? = null
+                while (true) {
+                    val last = offset
+                    while (offset < raw.length && raw[offset].isWhitespace()) offset++
+                    if (raw.startsWith(">", offset) || raw.startsWith("/>", offset)) break
+                    if (closing || offset == last) return null
+                    val attr = emojiAttribute.matchAt(raw, offset) ?: return null
+                    if (sticker && attr.groupValues[1].equals("md5", true)) {
+                        if (digest != null) return null
+                        digest = (attr.groups[2] ?: attr.groups[3])?.value?.trim()?.lowercase()
+                    }
+                    offset = attr.range.last + 1
+                }
+                if (sticker) {
+                    if (selected != null) return null
+                    selected = digest?.takeIf(emojiDigest::matches) ?: return null
+                }
+                val empty = raw[offset] == '/'
+                if (closing) {
+                    if (empty || parents.isEmpty() || parents.removeAt(parents.lastIndex) != name) return null
+                } else if (!empty) {
+                    if (parents.size >= 64) return null
+                    parents.add(name)
+                }
+                offset += if (empty) 2 else 1
+            }
+            return selected.takeIf { parents.isEmpty() }
         }
 
         /** Strip reference provenance before a caller extracts msgsource and loses its owner. */

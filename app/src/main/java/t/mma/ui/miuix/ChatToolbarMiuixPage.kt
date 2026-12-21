@@ -235,6 +235,7 @@ private fun ChatToolbarItemSettingRow(
         )
         Switch(
             checked = item.enabled,
+            colors = HchatSwitchColors(),
             onCheckedChange = onEnabledChange
         )
     }

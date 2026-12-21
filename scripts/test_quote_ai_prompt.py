@@ -218,7 +218,7 @@ private class Draft(val image:Boolean=false,val emoji:Boolean=false,val host:Act
   check(target.get() is WeakReference<*> && dialog.isShowing && dialog.outside && dialog.window.keyboard==21)
   check(dialog.window.width==520 && body.children.size==5 && body.background!!.cornerRadius==28f)
   check((body.children[0] as TextView).text=="问豆包" && (body.children[1] as TextView).text==source)
-  val expected=when {emoji->listOf("改图","生图");image->listOf("识图","改图","生图");else->listOf("提问","生图")}
+   val expected=if(image||emoji)listOf("识图","改图","生图") else listOf("提问","生图")
   check(choices.map{it.text}==expected && choices.single{it.isSelected}===choices.first())
   check(actions.map{it.text}==listOf("取消","开始") && input.focused && input.text.isEmpty() && !submit.isEnabled)
   check(results.isEmpty() && host.application.listeners.size==1 && ReviewResources.created==0)
@@ -231,13 +231,14 @@ private class Draft(val image:Boolean=false,val emoji:Boolean=false,val host:Act
 }
 fun main(){
  for((image,emoji) in listOf(false to false,true to false,false to true,true to true)){
-  val modes=when {emoji->listOf(Mode.EDIT,Mode.GENERATE);image->Mode.entries;else->listOf(Mode.CHAT,Mode.GENERATE)}
+  val modes=if(image||emoji)Mode.entries else listOf(Mode.CHAT,Mode.GENERATE)
   for((index,expected) in modes.withIndex())with(Draft(image,emoji)){
    input.setText(" \n\t　");submit.tap();check(!submit.isEnabled && dialog.isShowing && results.isEmpty())
    input.setText("  第一行\n第二行  ");check(submit.isEnabled && results.isEmpty())
    if(index>0)choices[index].tap()
    check(choices.single{it.isSelected}===choices[index] && input.contentDescription==input.hint)
-   if(expected==Mode.GENERATE)check(input.hint=="只按描述生成新图")
+    if(expected==Mode.GENERATE)check(input.hint=="只按描述生成新图")
+    if(expected==Mode.CHAT&&emoji)check(input.hint=="想了解这个表情的什么？")
    check(results.isEmpty());submit.tap();late(submit);closed();check(results==listOf("第一行\n第二行" to expected))
   }
  }
