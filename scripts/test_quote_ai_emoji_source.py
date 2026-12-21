@@ -39,8 +39,9 @@ object WeChatApis {
  fun media():Media?=if(mediaReady) mediaApi else null
  fun reset() {mediaReady=true;emojiReady=true;imageReady=true;emoji.reset();image.reset()}
 }
-// No sending readiness, image2 lookup, token, database, CDN or download APIs exist
-// in these doubles. Compilation proves EmojiSource does not depend on them.
+// No sending readiness, image2 lookup, token, database, or CDN APIs exist in
+// these doubles; requestDownload is only a strict MD5 admission double.
+// Compilation proves EmojiSource does not depend on unrelated image/download APIs.
 class Media {
  fun emojis():Emoji?=if(WeChatApis.emojiReady) WeChatApis.emoji else null
  fun images():Images?=if(WeChatApis.imageReady) WeChatApis.image else null
@@ -51,7 +52,10 @@ class Emoji {
   val downloadRequests=mutableListOf<String>();var downloadAccepted=false
   var beforeDecode:((String)->Unit)?=null;var error:Exception?=null
   fun resolvePath(identity:String):String {resolveRequests+=identity;return paths[identity].orEmpty()}
-  fun requestDownload(identity:String):Boolean {downloadRequests+=identity;return downloadAccepted}
+  fun requestDownload(identity:String):Boolean {
+   downloadRequests+=identity
+   return downloadAccepted && identity == "0123456789abcdef0123456789abcdef"
+  }
   fun decodeData(identity:String):ByteArray? {
    decodeRequests+=identity;beforeDecode?.invoke(identity);error?.let {throw it}
    return payloads[identity]
@@ -147,6 +151,41 @@ fun main(args:Array<String>) {
    expect(W.emoji.downloadRequests==listOf(A),"one native download request owns selected MD5")
    expect(notices.contains("正在下载原表情"),"download stage is visible")
    expect(W.image.requests.isEmpty(),"native download never falls through to a foreign image")
+  }
+  test("uncached extension path normalizes to the selected MD5",filter) {
+   val missing=File(root,"missing/$A.gif").apply {delete();parentFile.mkdirs()}
+   W.emoji.downloadAccepted=true
+   var decodes=0
+   W.emoji.beforeDecode={ if(++decodes>=2) W.emoji.payloads[A]=gif }
+   exact(QuoteAiEmojiSource.prepare(msg(missing.absolutePath,"<msg/>"),dir),gif)
+   expect(W.emoji.downloadRequests==listOf(A),"extension path submits only the selected MD5")
+   expect(W.image.requests.isEmpty(),"extension path never falls through to image download")
+  }
+  test("zero-byte extension placeholder normalizes to the selected MD5",filter) {
+   val placeholder=file("placeholder/$A.gif",byteArrayOf())
+   W.emoji.downloadAccepted=true
+   var decodes=0
+   W.emoji.beforeDecode={ if(++decodes>=2) W.emoji.payloads[A]=gif }
+   exact(QuoteAiEmojiSource.prepare(msg(placeholder.absolutePath,"<msg/>"),dir),gif)
+   expect(W.emoji.downloadRequests==listOf(A),"zero-byte placeholder submits only the selected MD5")
+   expect(W.image.requests.isEmpty(),"zero-byte placeholder never falls through to image download")
+  }
+  test("nonempty broken extension cache retries the native original by MD5",filter) {
+   val broken=file("broken/$A.gif",byteArrayOf(1,2,3))
+   W.emoji.downloadAccepted=true
+   var decodes=0
+   W.emoji.beforeDecode={ if(++decodes>=2) W.emoji.payloads[A]=gif }
+   exact(prepare(msg(broken.absolutePath,"<msg/>")),gif)
+   expect(W.emoji.downloadRequests==listOf(A),"broken local cache submits only the selected MD5")
+   expect(W.emoji.decodeRequests==listOf(A,A),"decoder retries the EmojiInfo identity after download")
+   expect(W.image.requests.isEmpty(),"broken sticker never enters the picture downloader")
+  }
+  test("same-MD5 valid local extension remains a safe fallback",filter) {
+   val local=file("local/$A.gif",gif)
+   exact(prepare(msg(local.absolutePath,"<msg/>")),gif)
+   expect(W.emoji.decodeRequests==listOf(A),"native EmojiInfo lookup remains the first source")
+   expect(W.image.requests==listOf(local.absolutePath),"only the exact same-MD5 local file is materialized")
+   expect(W.emoji.downloadRequests==listOf(A),"missing native EmojiInfo does not change source identity")
   }
  test("WXAM decoded GIF from existing API is accepted without MD5 rehash",filter) {
   val wxam=file("encrypted-wxam",byteArrayOf(0x57,0x58,0x41,0x4d,9))

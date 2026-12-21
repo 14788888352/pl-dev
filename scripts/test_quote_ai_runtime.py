@@ -526,6 +526,16 @@ fun testEmojiEdits(){withRuntime("emoji-edits") {runtime,_ ->
  val selected=ui.latest().resultImages.single();ui.actions.send("",0);ui.actions.send("",0);idle(runtime)
  expect(images.sent.toList()==listOf("source-chat" to selected.absolutePath),"existing image send path remains exactly once")
 }}
+fun testEmojiMetadataTypeInference(){withRuntime("emoji-metadata-type-inference") {runtime,_ ->
+  val md5="e".repeat(32)
+  val p=plan(Plan(result={dir->QuoteAiResult(images=listOf(output(dir,"inferred-emoji.png")))}))
+  val ui=panel(runtime,quote(title="#豆饱 修改表情",type=3,quoteContent="<msg><emoji md5=\"$md5\"/></msg>"));ready(runtime,ui)
+  expect(p.input?.emojiSource==true,"selected sticker MD5 repairs a misreported quote type")
+  expect(QuoteAiEmojiSource.prepared.size==1&&QuoteAiImageSource.prepared.isEmpty(),"inferred type 47 never invokes ImgInfo2")
+  val selected=QuoteAiEmojiSource.prepared.single()
+  expect(selected.isEmoji()&&WeChatMessage.currentEmojiMd5(selected.bodyContent())==md5,"only the selected reference MD5 enters the emoji source")
+  ui.actions.cancel();idle(runtime)
+ }}
 fun testEmojiIsolation(){withRuntime("emoji-isolation") {runtime,_ ->
  val content="<msg><emoji md5=\"${"c".repeat(32)}\" /></msg>"
  for(bad in listOf<WeChatMessage?>(null,original(talker="foreign",type=47),original(account="account-b",type=47),original(svr=99,type=47))){
@@ -1078,7 +1088,7 @@ private fun testLongPressLifetime()=withRuntime("long-press-lifetime"){runtime,_
 fun main(args:Array<String>){
  root=File(args[0]).also{it.mkdirs()}
  testLongPressText();testLongPressMedia();testLongPressLifetime()
-  testTrigger();testState();testReview();testFilterAndOriginal();testImages();testSourceQuality();testReceivedImageRouting();testOutgoingLocalImageRouting();testImagePreparationGate();testMissingReferenceMetadata();testEmojiEdits();testEmojiIsolation();testCancel();testRegenerate();testReadyRegenerate()
+  testTrigger();testState();testReview();testFilterAndOriginal();testImages();testSourceQuality();testReceivedImageRouting();testOutgoingLocalImageRouting();testImagePreparationGate();testMissingReferenceMetadata();testEmojiEdits();testEmojiMetadataTypeInference();testEmojiIsolation();testCancel();testRegenerate();testReadyRegenerate()
  testRepeatedQuotedEdit();testMissingQuotedEdit();testInitialGeneration();testKeywordRouting();testCustomKeywords();testInvalidKeywords();testFailures();testSendFailure();testAccountAndLifecycle();testClose();testHostAdmission()
  testCapacityAndRejection();testQueuedFailureInvalidation();testFiles()
  println("PASS quote AI runtime/state/trigger: $assertions assertions")

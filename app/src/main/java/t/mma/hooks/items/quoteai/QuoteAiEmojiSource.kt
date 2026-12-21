@@ -25,8 +25,7 @@ internal object QuoteAiEmojiSource {
         if (MD5.matches(path)) return path.lowercase()
         WeChatMessage.currentEmojiMd5(message.bodyContent())?.let { return it }
         if (!readableToken(path)) return ""
-        // decodeData cannot extract a basename from an unmaterialized VFS file.
-        return File(path).name.takeIf(MD5::matches)?.lowercase() ?: path
+        return pathMd5(path) ?: path
     }
 
     fun prepare(
@@ -132,7 +131,7 @@ internal object QuoteAiEmojiSource {
         if (sameOriginal(resolved)) candidates += resolved
         if (readableToken(identity)) candidates += identity
         val path = storedPath(message)
-        if (readableToken(path) && File(path).name.equals(identity, true)) candidates += path
+        if (readableToken(path) && pathMd5(path)?.equals(identity, true) == true) candidates += path
         for (candidate in candidates) {
             guard()
             val readable = media?.images()?.resolveReadableImagePath(candidate).orEmpty()
@@ -153,6 +152,14 @@ internal object QuoteAiEmojiSource {
         (File(path).isAbsolute || path.startsWith("vfs://", true)) &&
         !File(path).name.contains("thumb", true) &&
         path.split('/', '\\').none { it == ".." || PREVIEW.containsMatchIn(it) }
+
+    /** Trust only a selected stored path whose final basename is exactly one MD5 plus an optional extension. */
+    private fun pathMd5(path: String): String? {
+        if (!readableToken(path)) return null
+        val basename = File(path).name
+        val stem = basename.substringBeforeLast('.', basename)
+        return stem.takeIf(MD5::matches)?.lowercase()
+    }
 
     private fun read(file: File): ByteArray? {
         active()

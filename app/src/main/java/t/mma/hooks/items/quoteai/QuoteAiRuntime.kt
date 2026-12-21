@@ -414,7 +414,9 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
         val source: WeChatMessage, val command: QuoteAiTrigger.Command, val config: QuoteAiConfig, val menuEpoch: Long? = null) {
         val manual = menuEpoch != null
         val quote = if (manual) null else requireNotNull(source.getQuoteMsg())
-        val sourceType = (quote?.type ?: source.type) and 0xffff
+        private val declaredSourceType = (quote?.type ?: source.type) and 0xffff
+        val sourceType = if (declaredSourceType == 47 || (source.type and 0xffff) == 47 ||
+            WeChatMessage.currentEmojiMd5(quote?.imageMetadata) != null) 47 else declaredSourceType
     }
 
     private data class AccountSnapshot(val wxid: String, val generation: Long)
