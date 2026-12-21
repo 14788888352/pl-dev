@@ -339,13 +339,13 @@ class QuoteAiClient {
     /** Some gateways collapse an unsupported GIF/WebP into a bare "invalid request" 400. */
     private fun isGenericEmojiFormatCandidate(bytes: ByteArray): Boolean {
         val raw = String(bytes, Charsets.UTF_8).trim().lowercase()
-        if (raw.isBlank()) return true
+        if (raw.isBlank()) return false
         val error = try { JSONObject(raw).optJSONObject("error") } catch (_: Exception) { null }
         val text = if (error != null) {
             listOf("message", "code", "type", "param").mapNotNull { error.opt(it) as? String }
                 .joinToString(" ").lowercase()
         } else raw
-        if (text.isBlank()) return true
+        if (text.isBlank()) return false
         if (Regex("dimension|size|model|safety|policy|moderation|response[_ .-]?format|output[_ .-]?format|prompt[_ .-]?format|quota|rate.?limit|billing|permission|auth|content.?filter").containsMatchIn(text)) {
             return false
         }

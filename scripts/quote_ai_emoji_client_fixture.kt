@@ -132,6 +132,9 @@ internal fun runEmojiCases(filter: String) {
     }
     val negatives = listOf(
         "generic400" to json("""{"error":{"message":"invalid request"}}""", 400),
+        "empty-body-400" to Reply(ByteArray(0), 400),
+        "empty-error-400" to json("""{"error":{}}""", 400),
+        "empty-error-message-400" to json("""{"error":{"message":""}}""", 400),
         "size" to formatError("Unsupported image dimensions; reduce size", 400),
         "model" to formatError("Unsupported model for image format", 400),
         "policy" to formatError("Image format unsupported by safety policy", 400),
