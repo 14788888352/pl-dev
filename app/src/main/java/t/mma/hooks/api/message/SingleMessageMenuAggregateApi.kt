@@ -42,6 +42,17 @@ object SingleMessageMenuAggregateApi {
     @JvmStatic
     fun customIconFor(item: MenuItem): Drawable? = customIcons[item]
 
+    /**
+     * 8.0.80's menu adapter may hand the binding callback a wrapper MenuItem
+     * instead of the instance that was inserted into Menu.
+     * Keep the identity lookup as the fast path and expose an item-id fallback
+     * for that host-only wrapper case.
+     */
+    @JvmStatic
+    fun customIconForItemId(item: MenuItem): Drawable? = synchronized(customIcons) {
+        customIcons[item] ?: customIcons.entries.firstOrNull { it.key.itemId == item.itemId }?.value
+    }
+
     @JvmStatic
     fun install(
         context: FeatureContext,

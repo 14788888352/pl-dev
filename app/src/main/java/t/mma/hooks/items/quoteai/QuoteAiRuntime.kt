@@ -2,6 +2,7 @@ package t.mma.hooks.items.quoteai
 
 import android.app.Activity
 import android.content.Context
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
@@ -35,6 +36,12 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
     private val menuEpoch = AtomicLong()
     private var draft: Draft? = null // UI thread only; a draft has no client, worker or cache directory.
     @Volatile private var closed = false
+    private val allow8080OutgoingStoredPath = runCatching {
+        val info = context.packageManager.getPackageInfo(context.packageName, 0)
+        @Suppress("DEPRECATION")
+        val code = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
+        info.versionName == "8.0.80" && code == 3220L
+    }.getOrDefault(false)
     private val lifecycle = WeChatApis.lifecycle()?.subscribe { event ->
         if (event.isDestroy()) {
             sessions.values.filter { it.activity.get() === event.activity }.forEach(::cancel)
@@ -210,6 +217,7 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
                             onProgress = { progress -> publishProgress(session, revision, progress) },
                             quotedImageContent = quotedImageContent,
                             expectedAccount = session.task.account,
+                            allow8080OutgoingStoredPath = allow8080OutgoingStoredPath,
                             isActive = { validOrCancel(session, revision) }
                         )
                     }

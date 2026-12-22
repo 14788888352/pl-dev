@@ -42,8 +42,10 @@ private fun prepare(message: WeChatMessage, output: File = directory(), quotedCo
     QuoteAiImageSource.prepare(message, output, quotedImageContent = quotedContent, timeoutMillis = timeoutMillis)
 private fun received(message: WeChatMessage, output: File = directory(), progress: (String) -> Unit = {},
     timeoutMillis: Long = 1_400, quotedContent: String = "", expectedAccount: String = message.selfWxId,
+    allow8080OutgoingStoredPath: Boolean = false,
     isActive: () -> Boolean = { true }) =
-    QuoteAiImageSource.prepare(message, output, progress, quotedContent, timeoutMillis, expectedAccount, isActive)
+    QuoteAiImageSource.prepare(message, output, progress, quotedContent, timeoutMillis, expectedAccount,
+        allow8080OutgoingStoredPath, isActive)
 private fun sourceInfo(originalPath: String = "", normalPath: String = "", thumbPath: String = "",
     originalMetadata: String = "", normalMetadata: String = "", secondaryPath: String = "") =
     ImageSourceInfo(originalPath, normalPath, secondaryPath, thumbPath, originalMetadata, normalMetadata)
@@ -512,6 +514,16 @@ fun main(args: Array<String>) {
         expect(api.readablePaths.none { it == injected.absolutePath } && api.nativeRequests.isEmpty(), "no appmsg cover or blind native call")
         val request = api.requests.single()
         expect(request.url == "real-HD" && request.key == "real-key" && request.type == 1, "never merge quote credentials")
+    }
+    test("8.0.80 outgoing row path wins over an admitted but incomplete HD parent", filter) {
+        val host = file(original, "sent-row-original")
+        val selected = msg(path = host.absolutePath, big = "", hd = 0, key = "")
+        api.nativeReady = true
+        api.nativeInfo = ImageDownloadInfo(17, 29, 0, 0, 0, original.size.toLong(), true)
+        api.sourceInfo = sourceInfo()
+        bytes(received(selected, timeoutMillis = 1_000, allow8080OutgoingStoredPath = true))
+        expect(api.nativeRequests.isEmpty(), "verified 8.0.80 row file avoids the incomplete parent download")
+        expect(api.requests.isEmpty(), "verified 8.0.80 row file avoids unrelated CDN fallback")
     }
     test("outgoing refresh excludes different accounts, local ids, rooms, directions, types and server ids", filter) {
         val ref = WeChatMessage(123, 987, 3, 2, 1, 1, "room@chatroom", "", "", "", "", 0, "", "me")

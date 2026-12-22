@@ -102,6 +102,7 @@ class Database {
 class Cursor(private val row:Any?,private val done:()->Unit):Closeable {
   private val columns=(row as? Map<*,*>)?.keys?.map{it.toString()}.orEmpty()
   fun moveToFirst()=row!=null
+  fun moveToLast()=row!=null
   fun getLong(index:Int):Long=when(val value=row){
    is LongArray->value[index]
    is Map<*,*>->(value[columns[index]] as? Number)?.toLong() ?: 0L

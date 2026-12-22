@@ -26,6 +26,7 @@ internal object QuoteAiImageSource {
         quotedImageContent: String = "",
         timeoutMillis: Long = 45_000,
         expectedAccount: String = message.selfWxId,
+        allow8080OutgoingStoredPath: Boolean = false,
         isActive: () -> Boolean = { true }
     ): File {
         fun checkTaskActive() {
@@ -38,7 +39,7 @@ internal object QuoteAiImageSource {
             throw IOException("引用图片账号不匹配")
         }
         return prepareImage(message, directory, onProgress, quotedImageContent,
-            timeoutMillis, expectedAccount, ::checkTaskActive)
+            timeoutMillis, expectedAccount, allow8080OutgoingStoredPath, ::checkTaskActive)
     }
 
     private data class Variant(val url: String, val key: String, val type: Int, val length: Long, val md5: String, val probe: Boolean = false)
@@ -57,6 +58,7 @@ internal object QuoteAiImageSource {
         quotedImageContent: String,
         timeoutMillis: Long,
         expectedAccount: String,
+        allow8080OutgoingStoredPath: Boolean,
         checkTaskActive: () -> Unit
     ): File {
         checkTaskActive()
@@ -298,6 +300,25 @@ internal object QuoteAiImageSource {
                 if (outgoing && length in thumbLengths) continue
                 for (path in knownOriginalPaths) {
                     copy(path, length, true, cache = true)?.let { return it }
+                }
+            }
+            // WeChat 8.0.80 keeps a self-sent image's complete local file on the
+            // message row even when ImgInfo2 has already admitted a doomed HD
+            // parent download.  The row is the trusted record selected by the
+            // runtime; never use the transient quote snapshot here.
+            if (allow8080OutgoingStoredPath && outgoing && requireOriginal && currentMessage.msgId > 0L) {
+                val stored = currentMessage.imagePath.trim()
+                if (stored.isNotBlank() && !preview(stored)) {
+                    val paths = LinkedHashSet<String>()
+                    addReadable(stored, paths, storagePath = false)
+                    api.resolveOriginalPathToken(stored).takeIf { it.isNotBlank() && !preview(it) }
+                        ?.let(paths::add)
+                    for (path in paths) {
+                        val length = File(path).length()
+                        if (length in 1..LIMIT && path !in knownThumbPaths) {
+                            copy(path, length, true, cache = true)?.let { return it }
+                        }
+                    }
                 }
             }
             if (requireOriginal && xmlHdLengths.isEmpty() && (!outgoing || completeParentLength <= 0 ||

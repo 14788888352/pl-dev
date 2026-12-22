@@ -32,6 +32,8 @@ object OutgoingAtMessageHook {
         val storageOwnerName: String? = null,
         val routeStatic: Boolean? = null,
         val sourceUsesMessageFieldFallback: Boolean = false,
+        /** 8.0.80 exposes field_isSend through A0(); retain it as a reflection fallback. */
+        val directionFallbackName: String? = null,
     )
     fun profileFor(versionName: String, versionCode: Long): HostProfile? = when {
         versionName == "8.0.78" && versionCode == 3180L -> HostProfile(
@@ -42,7 +44,7 @@ object OutgoingAtMessageHook {
             "8.0.80", 3220L, "Zb", "com.tencent.mm.storage.f9", "a", 2,
             "O0", "field_isSend", true, "W", "aw1.d1", "a", "gd5.el0",
             storageOwnerName = "com.tencent.mm.storage.g9", routeStatic = true,
-            sourceUsesMessageFieldFallback = true
+            sourceUsesMessageFieldFallback = true, directionFallbackName = "A0"
         )
         else -> null
     }
@@ -109,7 +111,11 @@ object OutgoingAtMessageHook {
         if (!instanceMethod(profile.talkerName, String::class.java) || !instanceMethod("getType", Integer.TYPE)) return false
         if (profile.directionIsField) {
             val direction = R.findFieldRecursive(message, profile.directionName)
-            if (direction?.type != Integer.TYPE || R.isStatic(direction)) return false
+            val fieldValid = direction?.type == Integer.TYPE && !R.isStatic(direction)
+            val fallbackValid = profile.directionFallbackName?.let {
+                instanceMethod(it, Integer.TYPE)
+            } == true
+            if (!fieldValid && !fallbackValid) return false
         } else {
             if (!instanceMethod(profile.directionName, Integer.TYPE)) return false
         }
@@ -119,16 +125,20 @@ object OutgoingAtMessageHook {
             !R.isStatic(source)
     }
     fun readDirection(message: Any, profile: HostProfile): Int? {
-        val value = if (profile.directionIsField) {
+        if (profile.directionIsField) {
             val field = R.findFieldRecursive(message.javaClass, profile.directionName)
-                ?.takeIf { it.type == Integer.TYPE && !R.isStatic(it) } ?: return null
-            R.readField(field, message)
-        } else {
-            val method = R.findMethodRecursive(message.javaClass, profile.directionName)
-                ?.takeIf { it.returnType == Integer.TYPE && !R.isStatic(it) } ?: return null
-            R.invokeOrThrow(method, message)
+                ?.takeIf { it.type == Integer.TYPE && !R.isStatic(it) }
+            val value = field?.let { runCatching { R.readField(it, message) }.getOrNull() }
+            if (value is Number) return value.toInt()
+            val fallback = profile.directionFallbackName?.let { name ->
+                R.findMethodRecursive(message.javaClass, name)
+                    ?.takeIf { it.returnType == Integer.TYPE && !R.isStatic(it) }
+            }
+            return fallback?.let { runCatching { R.invokeOrThrow(it, message) }.getOrNull() as? Number }?.toInt()
         }
-        return (value as? Number)?.toInt()
+        val method = R.findMethodRecursive(message.javaClass, profile.directionName)
+            ?.takeIf { it.returnType == Integer.TYPE && !R.isStatic(it) } ?: return null
+        return (runCatching { R.invokeOrThrow(method, message) }.getOrNull() as? Number)?.toInt()
     }
     private fun validInsert(method: Method, profile: HostProfile): Boolean {
         val parameters = method.parameterTypes

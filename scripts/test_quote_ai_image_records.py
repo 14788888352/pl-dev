@@ -23,21 +23,22 @@ RECORD_STUBS = {
     "WeChatApis.kt": r'''package t.mma.hooks.api.core
 import java.io.Closeable
 object WeChatApis {
- var db:Database?=Database();val queue=Network()
+ var db:Database?=Database();val queue=Network();var hostVersion:Version?=null
  @JvmStatic fun database()=db
  @JvmStatic fun network()=queue
  @JvmStatic fun account():Account?=null
- @JvmStatic fun version():Version?=null
- fun reset(){db=Database();queue.requests.clear();queue.accepted=true;queue.error=null}
+ @JvmStatic fun version():Version?=hostVersion
+ fun reset(){db=Database();queue.requests.clear();queue.accepted=true;queue.error=null;hostVersion=null}
 }
 class Account {fun selfWxId()=""}
-class Version {fun versionName()="8.0.78";fun versionCode()=3180L}
+class Version(private val name:String,private val code:Long){fun versionName()=name;fun versionCode()=code}
 class Network {val requests=mutableListOf<Any>();var accepted=true;var error:Throwable?=null
  fun sendRequest(scene:Any):Boolean {error?.let{throw it};requests+=scene;return accepted}
 }
 class Database {
  val images=mutableMapOf<String,Map<String,Any?>>()
  val sent=mutableMapOf<List<String>,Map<String,Any?>>()
+ val sentRows=mutableMapOf<List<String>,List<Map<String,Any?>>>()
  val parents=mutableMapOf<String,Map<String,Any?>>()
  val queries=mutableListOf<Pair<String,List<String>>>()
  val requestedColumns=mutableListOf<String>()
@@ -50,26 +51,29 @@ class Database {
   queries+=sql to args.toList()
   val parent=sql=="SELECT * FROM ImgInfo2 WHERE id=?"
   error?.let{throw it};if(parent)parentError?.let{throw it}
-  val row=when(sql){
-   "SELECT * FROM ImgInfo2 WHERE msgSvrId=?"->images[args.single()]
-   "SELECT * FROM ImgInfo2 WHERE msglocalid=? AND msgTalker=?"->sent[args.toList()]
-   "SELECT * FROM ImgInfo2 WHERE id=?"->parents[args.single()]
-   else->error("unexpected SQL: $sql")
-  }
-  if(nullCursor)return null
-  created++
-  return Cursor(row,this,parent)
+   val rows=when(sql){
+    "SELECT * FROM ImgInfo2 WHERE msgSvrId=?"->listOfNotNull(images[args.single()])
+    "SELECT * FROM ImgInfo2 WHERE msglocalid=? AND msgTalker=?"->sentRows[args.toList()] ?: listOfNotNull(sent[args.toList()])
+    "SELECT * FROM ImgInfo2 WHERE id=?"->listOfNotNull(parents[args.single()])
+    else->error("unexpected SQL: $sql")
+   }
+   if(nullCursor)return null
+   created++
+   return Cursor(rows,this,parent)
  }
  fun fail(stage:String,parent:Boolean){
   if(cursorErrorStage==stage && cursorErrorParent==parent)
    throw IllegalStateException("aeskey=fixture-secret CDN-XML <img cdnbigimgurl='secret-url'/>" )
  }
 }
-class Cursor(private val row:Map<String,Any?>?,private val db:Database,private val parent:Boolean):Closeable {
- private val columns=row?.keys?.toList().orEmpty()
- private var isClosed=false
- private fun alive(){check(!isClosed){"read after close"}}
- fun moveToFirst():Boolean {alive();db.fail("move",parent);return row!=null}
+class Cursor(private val rows:List<Map<String,Any?>>,private val db:Database,private val parent:Boolean):Closeable {
+  private var row:Map<String,Any?>?=null
+  private var columns=emptyList<String>()
+  private var isClosed=false
+  private fun alive(){check(!isClosed){"read after close"}}
+  private fun move(index:Int):Boolean {alive();db.fail("move",parent);row=rows.getOrNull(index);columns=row?.keys?.toList().orEmpty();return row!=null}
+  fun moveToFirst():Boolean=move(0)
+  fun moveToLast():Boolean=move(rows.lastIndex)
  fun getColumnIndex(name:String):Int {
   alive();db.fail("column",parent);check(name in db.known){"unverified column requested: $name"}
   db.requestedColumns+=name;return columns.indexOf(name)
@@ -272,6 +276,28 @@ fun main(args:Array<String>){
     db.parents["29"]=hd(svr=987).apply{put("totalLen",100L);put("offset",100L)}
     expect(api.originalLengthForMessage(message)==100L,"fresh completed linked original")
    }
+  test("8.0.80/3220 sent quote follows native latest local ImgInfo2 row"){
+    val room="profile-8080@chatroom";val message=msg(talker=room,send=1);val key=listOf("123",room)
+    WeChatApis.hostVersion=t.mma.hooks.api.core.Version("8.0.80",3220L)
+    db.sentRows[key]=listOf(
+     received(parent=0,svr=0).apply{put("id",11L);put("msglocalid",123L);put("msgTalker",room);put("bigImgPath","stale-normal.jpg")},
+     received(parent=29,svr=0).apply{put("id",17L);put("msglocalid",123L);put("msgTalker",room);put("bigImgPath","latest-normal.jpg")})
+    db.parents["29"]=hd(svr=0).apply{put("id",29L);put("bigImgPath","latest-HD.jpg")}
+    val source=api.imageSourceInfoForMessage(message)!!
+    expect(source.normalPath=="latest-normal.jpg" && source.originalPath=="latest-HD.jpg",
+      "8.0.80 local lookup selects the latest row and its linked HD parent")
+  }
+  test("8.0.78/3180 keeps the legacy first-row local lookup"){
+    val room="profile-8078@chatroom";val message=msg(talker=room,send=1);val key=listOf("123",room)
+    WeChatApis.hostVersion=t.mma.hooks.api.core.Version("8.0.78",3180L)
+    db.sentRows[key]=listOf(
+     received(parent=0,svr=0).apply{put("id",11L);put("msglocalid",123L);put("msgTalker",room);put("bigImgPath","legacy-normal.jpg")},
+     received(parent=29,svr=0).apply{put("id",17L);put("msglocalid",123L);put("msgTalker",room);put("bigImgPath","newer-normal.jpg")})
+    db.parents["29"]=hd(svr=0).apply{put("id",29L);put("bigImgPath","newer-HD.jpg")}
+    val source=api.imageSourceInfoForMessage(message)!!
+    expect(source.normalPath=="legacy-normal.jpg" && source.originalPath.isEmpty(),
+      "other versions retain the pre-existing first-row policy")
+  }
    test("sent local id remains authoritative when the message has no server id"){
     val room="local-only-'?@chatroom";val message=msg(svr=0,send=1,talker=room);val key=listOf("123",room)
     db.sent[key]=received(svr=987).apply{put("msglocalid",123L);put("msgTalker",room);put("totalLen",12L);put("offset",12L)}
@@ -541,6 +567,7 @@ def main() -> None:
             path.write_text(text, encoding="utf-8", newline="\n")
             fixtures.append(path)
         output = temp / "classes"
+        output.mkdir()
         args = ["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-nowarn", "-classpath",
                 os.pathsep.join(map(str, deps)), "-d", str(output), *map(str, SOURCES + fixtures)]
         argfile = temp / "compile.args"

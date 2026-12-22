@@ -24,6 +24,8 @@ def main():
     assert "createGroupIcon = {" in feature
     assert "context.moduleContext().resources.getDrawable(t.mma.R.drawable.hchat_message_menu_plugin, null).mutate()" in feature
     assert "customIcon: Drawable?" in api
+    assert "customIconForItemId(item: MenuItem)" in api
+    assert "customIcons.entries.firstOrNull { it.key.itemId == item.itemId }?.value" in api
     assert "findDrawableAddMethod(menu)" in api
     assert "GROUP_ITEM_ID,\n                        GROUP_TITLE,\n                        customIcon" in api
     assert "this.icon = customIcon" in api
@@ -31,6 +33,9 @@ def main():
     assert "val icon = 0" in api and "customIcons[item] = icon" in api
     grid = (ROOT / "app/src/main/java/t/mma/hooks/items/messagemenuextension/MessageMenuGridRuntime.kt").read_text(encoding="utf-8")
     assert "applyAggregateIcon(view, item)" in grid and "current.setImageDrawable(icon)" in grid
+    assert 'profile.version == "8.0.80/3220"' in grid
+    assert "setClearColorFilter" in grid and "current.clearColorFilter()" in grid
+    assert "customIconForItemId(item)" in grid
     assert "object MessageMenuGridBindings" in grid and "fun acquireIcon(context: FeatureContext)" in grid
     aggregate = (ROOT / "app/src/main/java/t/mma/hooks/items/messagemenuaggregate/MessageMenuAggregateFeature.kt").read_text(encoding="utf-8")
     assert "MessageMenuGridBindings.acquireIcon(context)" in aggregate
@@ -69,8 +74,31 @@ def main():
     pre_bind_snapshot = bound.adapter_icon()
     bound.set_icon_drawable(plugin)
     assert pre_bind_snapshot == wrench and bound.adapter_icon() == plugin
+
+    # 8.0.80 WeImageView applies its cached tint after native binding; the
+    # host-specific clear request must leave the replacement drawable untinted.
+    class WeImageItem(NativeItem):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.tinted = True
+            self.clear_filter_requests = 0
+
+        def clear_color_filter(self):
+            self.tinted = False
+
+        def set_clear_color_filter(self, enabled):
+            if enabled:
+                self.clear_filter_requests += 1
+                self.tinted = False
+
+    bound80 = WeImageItem(icon_res=wrench)
+    bound80.set_icon_drawable(plugin)
+    bound80.clear_color_filter()
+    bound80.set_clear_color_filter(True)
+    assert bound80.adapter_icon() == plugin and not bound80.tinted and bound80.clear_filter_requests == 1
     print("PASS 24dp green plugin/puzzle VectorDrawable and menu resource wiring")
     print("PASS native menu fixture: late drawable replacement reproduces wrench snapshot; plugin glyph binds on native rows")
+    print("PASS 8.0.80/3220 WeImageView tint fixture: clearColorFilter + setClearColorFilter preserves plugin glyph")
 
 
 if __name__ == "__main__":

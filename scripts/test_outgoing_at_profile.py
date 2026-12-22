@@ -75,7 +75,8 @@ object KavaReflector {
  fun isStatic(m:Method?)=m!=null&&Modifier.isStatic(m.modifiers)
  fun isStatic(f:Field?)=f!=null&&Modifier.isStatic(f.modifiers)
  fun isAbstract(m:Method?)=m!=null&&Modifier.isAbstract(m.modifiers)
- fun readField(f:Field?,receiver:Any?):Any?=f?.get(receiver)
+  var hideDirectionField=false
+  fun readField(f:Field?,receiver:Any?):Any?=if(hideDirectionField&&f?.name=="field_isSend")null else f?.get(receiver)
  fun invokeOrThrow(m:Method?,receiver:Any?,vararg args:Any?):Any?=m?.invoke(receiver,*args)
 }
 '''
@@ -122,7 +123,7 @@ fun main(){
  val p80=Out.profileFor("8.0.80",3220)!!
  check(Out.profileFor("8.0.78",3220)==null&&Out.profileFor("8.0.80",3180)==null&&Out.profileFor("8.0.81",3221)==null)
   check(p78.talkerName=="N0"&&p78.directionName=="z0"&&!p78.directionIsField)
-  check(p80.talkerName=="O0"&&p80.directionName=="field_isSend"&&p80.directionIsField&&p80.routeName=="W"&&p80.routeStatic==true)
+   check(p80.talkerName=="O0"&&p80.directionName=="field_isSend"&&p80.directionIsField&&p80.directionFallbackName=="A0"&&p80.routeName=="W"&&p80.routeStatic==true)
   check(p78.sourceOwner=="vu1.d1"&&p78.sourceName=="a")
   check(p80.sourceOwner=="aw1.d1"&&p80.sourceName=="a"&&p80.sourceUsesMessageFieldFallback)
   val source78=Out.locateSource(FeatureContext("8.0.78",3180),p78,e9::class.java)
@@ -131,7 +132,10 @@ fun main(){
  check(Out.readDirection(e9(1),p78)==1&&Out.readDirection(e9(0),p78)==0)
  val outgoing=f9(1);check(outgoing.z0() is String)
  check(Out.readDirection(outgoing,p80)==1)
- val incoming=f9(0);check(Out.readDirection(incoming,p80)==0)
+  val incoming=f9(0);check(Out.readDirection(incoming,p80)==0)
+  t.mma.utils.KavaReflector.hideDirectionField=true
+  check(Out.readDirection(outgoing,p80)==1&&Out.readDirection(incoming,p80)==0)
+  t.mma.utils.KavaReflector.hideDirectionField=false
  check(Out.readDirection(outgoing,p78)==null) // f9.z0():String is never parsed as a send flag.
  val m80=g9::class.java.getDeclaredMethod("a",f9::class.java,Boolean::class.javaPrimitiveType,Boolean::class.javaPrimitiveType)
  Cache.cached=m80

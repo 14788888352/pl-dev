@@ -47,6 +47,8 @@ public final class WeChatImageApi {
     private static final String ASYNC_DEFAULT_SOURCE = "msg_raw_img_send";
     private static final String ASYNC_EXTERNAL_SOURCE = "send_wx_media_message_helper";
     private static final long MAX_MATERIALIZED_IMAGE_BYTES = 20L * 1024L * 1024L;
+    private static final String WECHAT_8080_VERSION = "8.0.80";
+    private static final long WECHAT_8080_CODE = 3220L;
     private static final AtomicLong cdnRequestSequence = new AtomicLong();
 
     public interface Logger {
@@ -253,7 +255,13 @@ public final class WeChatImageApi {
                     : new String[]{Long.toString(parent ? parentId : message.msgSvrId)};
             try (var cursor = database.rawQuery("SELECT * FROM ImgInfo2 WHERE " + selector, args)) {
                 if (cursor == null) return null;
-                if (!cursor.moveToFirst()) {
+                // 8.0.80/3220's getBigPicPath() resolves a sent message through
+                // ImgInfoStorage.D3, which calls moveToLast() for the local-id
+                // query; multiple rows are common while normal/HD transfers are
+                // being reconciled, and the first row can be the stale normal row.
+                boolean found = local && usesWeChat8080ImageProfile()
+                        ? cursor.moveToLast() : cursor.moveToFirst();
+                if (!found) {
                     if (!local) return null;
                     local = false;
                     continue;
@@ -302,6 +310,17 @@ public final class WeChatImageApi {
                 }
                 return row;
             }
+        }
+    }
+
+    private static boolean usesWeChat8080ImageProfile() {
+        try {
+            var version = WeChatApis.version();
+            return version != null
+                    && WECHAT_8080_VERSION.equals(version.versionName())
+                    && version.versionCode() == WECHAT_8080_CODE;
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 

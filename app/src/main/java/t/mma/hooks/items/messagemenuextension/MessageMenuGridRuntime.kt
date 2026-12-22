@@ -47,6 +47,7 @@ internal class MessageMenuGridRuntime(private val context: FeatureContext) {
     private lateinit var flag: Field
     private lateinit var bindMethod: Method
     private lateinit var profile: AbiProfile
+    private var clearNativeIconFilterMethod: Method? = null
     private var installed = false
     @Volatile private var iconBindingRequested = false
     @Volatile private var gridRequested = false
@@ -203,14 +204,32 @@ internal class MessageMenuGridRuntime(private val context: FeatureContext) {
     private fun applyAggregateIcon(view: View, item: MenuItem) {
         if (!iconBindingRequested && !gridRequested) return
         if (item.itemId != SingleMessageMenuAggregateApi.GROUP_ITEM_ID) return
-        val icon = SingleMessageMenuAggregateApi.customIconFor(item) ?: return
+        val icon = SingleMessageMenuAggregateApi.customIconFor(item)
+            ?: if (profile.version == "8.0.80/3220") {
+                // The 8.0.80 adapter wraps the MenuItem before binding it,
+                // so identity-only icon lookup misses the inserted group item.
+                SingleMessageMenuAggregateApi.customIconForItemId(item)
+            } else null
+            ?: return
         val queue = ArrayDeque<View>()
         queue.add(view)
         var visited = 0
         while (queue.isNotEmpty() && visited++ < 64) {
-            when (val current = queue.removeFirst()) {
+            val current = queue.removeFirst()
+            when (current) {
                 is ImageView -> current.setImageDrawable(icon)
                 is ViewGroup -> for (index in 0 until current.childCount) queue.addLast(current.getChildAt(index))
+            }
+            if (current is ImageView && profile.version == "8.0.80/3220") {
+                // 8.0.80 binds rows through WeImageView: setIconColor(item.v) runs before
+                // this callback and WeImageView.onDraw reapplies that filter to the new
+                // drawable unless its explicit clear-filter flag is requested.
+                current.clearColorFilter()
+                val clear = clearNativeIconFilterMethod ?: current.javaClass.methods.firstOrNull { method ->
+                    method.name == "setClearColorFilter" &&
+                        method.parameterTypes.contentEquals(arrayOf(Boolean::class.javaPrimitiveType))
+                }?.also { clearNativeIconFilterMethod = it }
+                runCatching { clear?.let { KavaReflector.invokeOrThrow(it, current, true) } }
             }
         }
     }

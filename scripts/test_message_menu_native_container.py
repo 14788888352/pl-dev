@@ -35,7 +35,7 @@ class HookRegistry {
 ''',
 'Api.kt':'''package t.mma.hooks.api.message
  object SingleMessageMenuLocator {fun menuCreateMethods(c:t.mma.hooks.core.FeatureContext,e:(String,Throwable)->Unit)=if(android.content.HostProfile.use80) listOf(zu5.Creator::class.java.getDeclaredMethod("create",android.view.Menu::class.java)) else listOf(eu5.Creator::class.java.getDeclaredMethod("create",android.view.Menu::class.java))}
-  object SingleMessageMenuAggregateApi {const val GROUP_ITEM_ID:Int=0x48434D47;val cat=android.graphics.drawable.Drawable();fun customIconFor(item:android.view.MenuItem):android.graphics.drawable.Drawable?=if(item.itemId==GROUP_ITEM_ID)cat else null}
+  object SingleMessageMenuAggregateApi {const val GROUP_ITEM_ID:Int=0x48434D47;val cat=android.graphics.drawable.Drawable();fun customIconFor(item:android.view.MenuItem):android.graphics.drawable.Drawable?=if(!android.content.HostProfile.use80&&item.itemId==GROUP_ITEM_ID)cat else null;fun customIconForItemId(item:android.view.MenuItem):android.graphics.drawable.Drawable?=if(item.itemId==GROUP_ITEM_ID)cat else null}
 ''',
 'Reflect.kt':'''package t.mma.utils
 object HLog {val errors=mutableListOf<String>();fun i(s:String){};fun e(s:String,t:Throwable?=null){errors+=s+":"+t}}
@@ -123,7 +123,7 @@ open class LinearLayout(context:Context=Context()):ViewGroup(context){
  companion object {const val HORIZONTAL=0;const val VERTICAL=1}
 }
  open class FrameLayout(context:Context=Context()):ViewGroup(context){class LayoutParams(w:Int,h:Int):ViewGroup.LayoutParams(w,h)}
- open class ImageView(context:Context=Context()):View(context){var drawable:Drawable?=null;fun setImageDrawable(value:Drawable?){drawable=value}}
+ open class ImageView(context:Context=Context()):View(context){var drawable:Drawable?=null;var tinted=false;var clearFilterRequests=0;fun setImageDrawable(value:Drawable?){drawable=value};fun clearColorFilter(){tinted=false};fun setClearColorFilter(value:Boolean){if(value){clearFilterRequests++;tinted=false}}}
 class ScrollView(context:Context=Context()):FrameLayout(context){var isFillViewport=false;var isHorizontalScrollBarEnabled=false;var isVerticalScrollBarEnabled=false;override fun measure(w:Int,h:Int){children.forEach{it.measure(0,0)};measuredWidth=if(layoutParams.width>0)layoutParams.width else children.maxOfOrNull{it.measuredWidth}?:0;measuredHeight=if(layoutParams.height>0)layoutParams.height else children.maxOfOrNull{it.measuredHeight}?:0}}
 open class PopupWindow {
  var contentView:View?=null;var width=500;var height=400
@@ -174,6 +174,7 @@ class s0 {
  import android.view.*
  import android.widget.*
  import t.mma.hooks.core.HookRegistry
+ import t.mma.hooks.api.message.SingleMessageMenuAggregateApi
  class Creator {fun create(m:Menu){HookRegistry.get().invoke(this,Creator::class.java.getDeclaredMethod("create",Menu::class.java),arrayOf(m)){null}}}
  class s0 {
   @JvmField var t:ak5.s4?=null;@JvmField var x:Menu=Items(35);@JvmField var m=ak5.e5();@JvmField var f=View();@JvmField var F=true
@@ -183,7 +184,7 @@ class s0 {
    root=LinearLayout();val parent=LinearLayout().apply{orientation=LinearLayout.VERTICAL;setPadding(8,0,8,0)};root.addView(parent)
    rows=listOf(0x7f0a4811,0x7f0a4814,0x7f0a4813).map{key->LinearLayout().apply{id=key;orientation=LinearLayout.HORIZONTAL}}
    rows.forEachIndexed{i,row->parent.addView(row);if(i<2)parent.addView(View().apply{nativeHeight=1})}
-   originals=(0 until x.size()).map{i->LinearLayout().apply{nativeHeight=56;orientation=LinearLayout.VERTICAL;addView(ImageView(),LinearLayout.LayoutParams(96,56));click={clicks+=i};t?.a(this,i,x.getItem(i));if(i<15)rows[i/5].addView(this)} }
+     originals=(0 until x.size()).map{i->LinearLayout().apply{nativeHeight=56;orientation=LinearLayout.VERTICAL;addView(ImageView().apply{if(x.getItem(i).itemId==SingleMessageMenuAggregateApi.GROUP_ITEM_ID)tinted=true},LinearLayout.LayoutParams(96,56));click={clicks+=i};t?.a(this,i,x.getItem(i));if(i<15)rows[i/5].addView(this)} }
    originalParams=originals.map{it.layoutParams}
    val passed:View=if(wrappedArgument)FrameLayout().apply{addView(root)} else root
    m.setContentView(passed)
@@ -275,9 +276,11 @@ fun main(){
     runtime80.destroy();runtime80.destroy();check(registry.handles.none{it.active})
     val icon80=MessageMenuGridBindings.acquireIcon(FeatureContext())?:error("8.0.80 aggregate icon hook unavailable")
     val iconOwner80=zu5.s0();iconOwner80.x=Items(5,includeAggregate=true)
-    check(iconOwner80.p(100,100));check(iconOwner80.root.children.single() is LinearLayout)
-    check(iconOwner80.rows.map{it.childCount}==listOf(5,1,0))
-    check(((iconOwner80.originals.first() as ViewGroup).children.single() as ImageView).drawable===t.mma.hooks.api.message.SingleMessageMenuAggregateApi.cat)
+     check(iconOwner80.p(100,100));check(iconOwner80.root.children.single() is LinearLayout)
+     check(iconOwner80.rows.map{it.childCount}==listOf(5,1,0))
+     val boundIcon80=((iconOwner80.originals.first() as ViewGroup).children.single() as ImageView)
+     check(boundIcon80.drawable===t.mma.hooks.api.message.SingleMessageMenuAggregateApi.cat)
+     check(!boundIcon80.tinted&&boundIcon80.clearFilterRequests==1)
     icon80.close();check(registry.handles.none{it.active})
     android.content.HostProfile.use80=false;android.content.HostProfile.versionName="8.0.79";android.content.HostProfile.versionCode=3219L;HchatStorage.prefs.enabled=true
     val unsupported=MessageMenuGridRuntime(FeatureContext());check(!unsupported.install());check(registry.handles.none{it.active});unsupported.destroy()

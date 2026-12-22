@@ -47,7 +47,11 @@ def source_hashes(paths: list[Path]) -> dict[str, str]:
 
 STUBS = {
     "Context.kt": '''package android.content
-open class Context(val cacheDir: java.io.File)
+class PackageInfo { var versionName:String?="8.0.80"; var longVersionCode=3220L; var versionCode=3220 }
+class PackageManager { fun getPackageInfo(name:String,flags:Int)=PackageInfo() }
+open class Context(val cacheDir: java.io.File) {
+ val packageManager=PackageManager(); val packageName="com.tencent.mm"
+}
 ''',
     "Activity.kt": '''package android.app
 class Decor { var isAttachedToWindow=true; var windowToken:Any?=Any() }
@@ -64,6 +68,7 @@ class Toast(private val message:String) {
 }
 ''',
     "Handler.kt": '''package android.os
+object Build { object VERSION { const val SDK_INT=34 } }
 class Looper private constructor() { companion object {private val main=Looper();fun getMainLooper()=main} }
 class Handler(looper:Looper) {
  fun post(action:()->Unit):Boolean { pending.add(action);return true }
@@ -205,7 +210,7 @@ object QuoteAiImageSource {
  val expectedAccounts=CopyOnWriteArrayList<String>()
  @Volatile var beforeAccess:(()->Unit)?=null
  @Volatile var sourceInfo="源图：高清原图 · 2048×1536 · 1234KB"
- fun prepare(message:WeChatMessage,dir:File,onProgress:(String)->Unit={},quotedImageContent:String="",expectedAccount:String=message.selfWxId,isActive:()->Boolean={true}):File {
+  fun prepare(message:WeChatMessage,dir:File,onProgress:(String)->Unit={},quotedImageContent:String="",expectedAccount:String=message.selfWxId,allow8080OutgoingStoredPath:Boolean=false,isActive:()->Boolean={true}):File {
   expectedAccounts+=expectedAccount;beforeAccess?.invoke()
   if(!isActive())throw java.io.InterruptedIOException("原图读取已取消")
   prepared+=message;quotedContents+=quotedImageContent;onProgress("正在自动下载引用原图");onProgress(sourceInfo)
