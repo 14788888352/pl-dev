@@ -17,4 +17,6 @@ assert 'members.map { it.id }' in s and 'else finishChoice(request, users)' in s
 assert 'resume(request.targets, request.receiver, request.args, request.talker, users, request.epoch)' in s
 assert 'registerActivityLifecycleCallbacks(lifecycle)' in s and 'unregisterActivityLifecycleCallbacks(lifecycle)' in s
 assert 'if (activity.isFinishing || activity.isDestroyed) return' in s
+assert '适配就绪 微信=${hostProfile?.versionName}/${hostProfile?.versionCode}' in s
+assert '微信=$version 阶段=$stage 入口=${targets?.send}' in s
 print('PASS cloned native args, main queue, resumed host migration, both send choices, exact-once selection and lifecycle cleanup')

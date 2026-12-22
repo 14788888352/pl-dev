@@ -10,7 +10,7 @@ FIXTURES={
 'Android.kt':'''package android.content
 open class Context {open val applicationContext:Context get()=this;val packageName="com.tencent.mm";val packageManager=PackageManager()}
 class PackageManager {fun getPackageInfo(p:String,f:Int)=PackageInfo()}
-class PackageInfo {val versionName="8.0.78"}
+class PackageInfo {val versionName="8.0.78";val versionCode=3180}
 interface SharedPreferences {fun getBoolean(k:String,d:Boolean):Boolean;fun registerOnSharedPreferenceChangeListener(l:OnSharedPreferenceChangeListener);fun unregisterOnSharedPreferenceChangeListener(l:OnSharedPreferenceChangeListener);fun interface OnSharedPreferenceChangeListener{fun onSharedPreferenceChanged(p:SharedPreferences,k:String?)}}
 class Prefs:SharedPreferences {var enabled=true;val listeners=mutableListOf<SharedPreferences.OnSharedPreferenceChangeListener>();override fun getBoolean(k:String,d:Boolean)=enabled;override fun registerOnSharedPreferenceChangeListener(l:SharedPreferences.OnSharedPreferenceChangeListener){listeners+=l};override fun unregisterOnSharedPreferenceChangeListener(l:SharedPreferences.OnSharedPreferenceChangeListener){listeners-=l};fun toggle(v:Boolean){enabled=v;listeners.toList().forEach{it.onSharedPreferenceChanged(this,"enable")}}}
 ''',
@@ -53,10 +53,10 @@ object WeChatApis {var self="self";var talker="room@chatroom";var current:androi
 class Contact {fun account()=Account()};class Account {fun selfWxId()=WeChatApis.self};class ChatPage {fun currentTalker()=WeChatApis.talker};class Current {fun currentActivity()=WeChatApis.current}
 ''',
 'Outgoing.kt':'''package t.mma.hooks.api.message
-object OutgoingAtMessageHook {data class HostProfile(val talkerName:String="N0",val directionName:String="z0",val directionIsField:Boolean=false);fun hostProfile(c:t.mma.hooks.core.FeatureContext)=HostProfile();fun readDirection(m:Any,p:HostProfile):Int?=null;interface Observer{fun before(p:de.robv.android.xposed.XC_MethodHook.MethodHookParam);fun after(p:de.robv.android.xposed.XC_MethodHook.MethodHookParam)};fun register(m:java.lang.reflect.Method,k:String,o:Observer):java.io.Closeable=java.io.Closeable{}}
+object OutgoingAtMessageHook {data class HostProfile(val talkerName:String="N0",val directionName:String="z0",val directionIsField:Boolean=false,val versionName:String="8.0.78",val versionCode:Long=3180L);fun hostProfile(c:t.mma.hooks.core.FeatureContext)=HostProfile();fun readDirection(m:Any,p:HostProfile):Int?=null;interface Observer{fun before(p:de.robv.android.xposed.XC_MethodHook.MethodHookParam);fun after(p:de.robv.android.xposed.XC_MethodHook.MethodHookParam)};fun register(m:java.lang.reflect.Method,k:String,o:Observer):java.io.Closeable=java.io.Closeable{}}
 ''',
 'Utils.kt':'''package t.mma.utils
-object HLog {fun e(s:String,t:Throwable){}}
+object HLog {fun i(s:String){};fun e(s:String,t:Throwable){}}
 object KavaReflector {fun readField(o:Any?,n:String):Any?=null;fun writeField(o:Any?,n:String,v:Any?)=true;fun invokeMethod(o:Any?,n:String,vararg a:Any?):Any?=null;fun findMethodRecursive(c:Class<*>,n:String,vararg t:Class<*>)=c.methods.firstOrNull{it.name==n};fun invokeOrThrow(m:java.lang.reflect.Method,o:Any,vararg a:Any?):Any?=m.invoke(o,*a)}
 ''',
 'Directory.kt':'''package t.mma.hooks.items.mentionextension

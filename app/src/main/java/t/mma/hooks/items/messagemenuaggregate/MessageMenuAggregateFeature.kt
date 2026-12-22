@@ -80,7 +80,7 @@ private class MessageMenuAggregateRuntime(
             ownsScriptItem = { ScriptMenuDispatcher.ownsMessageMenuItem(it) },
             showDialog = MessageMenuAggregateDialog::show,
             createGroupIcon = {
-                context.moduleContext().resources.getDrawable(t.mma.R.drawable.hchat_message_menu_cat, null).mutate()
+                context.moduleContext().resources.getDrawable(t.mma.R.drawable.hchat_message_menu_plugin, null).mutate()
             },
             logger = logger
         ) ?: return false

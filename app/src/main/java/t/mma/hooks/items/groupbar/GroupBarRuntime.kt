@@ -80,8 +80,13 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
         running && sessions.values.any { it.session?.ownsPreviousEdge(root, event) == true }
 
     fun install(): Boolean {
+        @Suppress("DEPRECATION")
+        val version = runCatching {
+            app.packageManager.getPackageInfo(app.packageName, 0).let { "${it.versionName}/${it.versionCode}" }
+        }.getOrDefault("unknown")
         return try {
             host = GroupBarHostProfile(app, context.hostClassLoader())
+            HLog.i("[Hchat:GroupBar] profile ready 微信=$version list=${host.listAdapter.name} recycler=${host.recyclerAdapter.name} source=${host.recyclerSource.name}")
             filter = GroupBarFilter(host, hooks, { running }, { groups }) {
                 sessions.values.toList().forEach { home ->
                     guarded { host.refreshContainer(home.source, resetListViewPosition = false) }
@@ -108,7 +113,7 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
             refreshPreferences()
             true
         } catch (error: Throwable) {
-            HLog.e("[Hchat:GroupBar] 安装失败", error)
+            HLog.e("[Hchat:GroupBar] 安装失败 微信=$version", error)
             destroy()
             false
         }
@@ -258,7 +263,7 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
         if (!host.listView.isInstance(source) && !host.recycler.isInstance(source)) return
         val pager = generateSequence(source.parent as? ViewGroup) { it.parent as? ViewGroup }
             .firstOrNull { host.pager.isInstance(it) } ?: return
-        host.adapter(source) ?: return
+        val adapter = host.adapter(source) ?: return
         val previous = sessions[pager]
         if (previous?.source === source) {
             if (owner != null) previous.owner = WeakReference(owner)
@@ -269,7 +274,10 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
         previous?.close()
         val home = Home(source, pager, owner)
         sessions[pager] = home
-        try { home.install() } catch (error: Throwable) {
+        try {
+            home.install()
+            HLog.i("[Hchat:GroupBar] 首页横栏已挂载 source=${source.javaClass.name} adapter=${adapter.javaClass.name}")
+        } catch (error: Throwable) {
             home.close()
             throw error
         }

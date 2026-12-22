@@ -170,11 +170,13 @@ def validate_groupbar_contracts(profile, runtime, tabs, session):
                   'private val showing get() = enabled && !destroyed',
                   'if (Looper.myLooper() == Looper.getMainLooper()) refresh.run() else main.post(refresh)')
     install = section(runtime, 'fun install(): Boolean', 'private fun installPagerHooks()')
-    require_order(install, 'GroupBarHostProfile(app, context.hostClassLoader())', 'filter.install()',
+    require_order(install, 'val version = runCatching {', 'GroupBarHostProfile(app, context.hostClassLoader())',
+                  'profile ready 微信=$version list=${host.listAdapter.name} recycler=${host.recyclerAdapter.name} source=${host.recyclerSource.name}',
+                  'filter.install()',
                   'hooks.after(host.resume)', 'guarded { attach(source, owner) }',
                   'hooks.before(host.destroy)', 'it.owner?.get() === owner',
                   'installPagerHooks()', 'prefs.registerOnSharedPreferenceChangeListener(listener)',
-                  'ConversationGrouping.bind(this)', 'catch (error: Throwable)', 'destroy()', 'false')
+                  'ConversationGrouping.bind(this)', 'catch (error: Throwable)', '安装失败 微信=$version', 'destroy()', 'false')
     pager = section(runtime, 'private fun installPagerHooks()', 'private fun applyPreferences()')
     require_order(pager, 'hooks.before(host.intercept)', 'session.shouldDeferInterception(',
                   'hooks.before(host.dispatch)', 'session.beforeDispatch(', 'hooks.after(host.dispatch)',
@@ -200,9 +202,11 @@ def validate_groupbar_contracts(profile, runtime, tabs, session):
     require_order(section(runtime, 'private fun startBootstrap()', 'private fun attach(source:'),
                   'bootstrapHomepage.run()', 'if (!showing) return', '++attempts < 28', 'if (attempts <= 4) 16L else 250L')
     attach = section(runtime, 'private fun attach(source:', 'private inner class Home(')
-    require_order(attach, 'if (!showing || !source.isAttachedToWindow', 'host.adapter(source) ?: return',
+    require_order(attach, 'if (!showing || !source.isAttachedToWindow', 'val adapter = host.adapter(source) ?: return',
                   'previous?.source === source', 'previous?.close()', 'sessions[pager] = home',
-                  'home.install()', 'catch (error: Throwable)', 'home.close()')
+                  'home.install()',
+                  '首页横栏已挂载 source=${source.javaClass.name} adapter=${adapter.javaClass.name}',
+                  'catch (error: Throwable)', 'home.close()')
     home = section(runtime, 'private inner class Home(', 'private fun stop()')
     require_order(home, 'if (running) filter.attach(source)', 'lifecycle.install(compose)', 'tabHost.install()',
                   'enabled = { running && !closed }',

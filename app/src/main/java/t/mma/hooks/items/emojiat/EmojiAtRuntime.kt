@@ -81,7 +81,11 @@ internal class EmojiAtRuntime(private val context: FeatureContext) {
                 else try {
                     hostProfile = OutgoingAtMessageHook.hostProfile(context)
                     val t = EmojiAtLocator(context).locate()
-                    installTargets(t); targets = t; true
+                    installTargets(t); targets = t
+                    HLog.i("[Hchat:表情艾特] 适配就绪 微信=${hostProfile?.versionName}/${hostProfile?.versionCode} " +
+                        "send=${t.send.declaringClass.name}.${t.send.name} scene=${t.scene.declaringClass.name} " +
+                        "serialize=${t.serialize.declaringClass.name}.${t.serialize.name} storage=${t.storage.declaringClass.name}.${t.storage.name}")
+                    true
                 } catch (e: Throwable) {
                     releaseHooks()
                     targets = null; hostProfile = null; pending.clear(); requests.clear()
@@ -91,7 +95,11 @@ internal class EmojiAtRuntime(private val context: FeatureContext) {
         }
     }
     private fun report(stage: String, e: Throwable) {
-        val version = runCatching { context.hostContext().packageManager.getPackageInfo(context.hostContext().packageName, 0).versionName }.getOrNull()
+        val info = runCatching {
+            context.hostContext().packageManager.getPackageInfo(context.hostContext().packageName, 0)
+        }.getOrNull()
+        @Suppress("DEPRECATION")
+        val version = info?.let { "${it.versionName}/${it.versionCode}" } ?: "unknown"
         HLog.e("[Hchat:表情艾特] 微信=$version 阶段=$stage 入口=${targets?.send}", e)
     }
     private fun notice(text: String) { main.post { Toast.makeText(context.hostContext(), text, Toast.LENGTH_SHORT).show() } }
