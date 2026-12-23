@@ -3,7 +3,8 @@ Covers two-stage selection, exact native args, cancel, pause/migration, account
 changes and stale callbacks. Not Android rendering or WeChat/network execution.
 """
 from pathlib import Path
-import os, shutil, subprocess
+import os, subprocess
+from ci.jvm_runtime import java_executable
 ROOT=Path(__file__).resolve().parents[1]
 BASE=ROOT/'app/src/main/java/t/mma'
 FIXTURES={
@@ -127,8 +128,7 @@ def main():
  tool=next((p/'.toolchain' for p in ROOT.parents if (p/'.toolchain').is_dir()),None)
  lib=Path(os.environ.get('KOTLIN_LIB_DIR','/tmp/pl-kotlin-libs'))
  if not lib.is_dir() and tool:lib=tool/'folded-kotlin'
- java=shutil.which('java') or str(tool/'jdk-21.0.13+9/bin/java.exe')
- if tool:java=str(tool/'jdk-21.0.13+9/bin'/('java.exe' if os.name=='nt' else 'java'))
+ java=java_executable(tool)
  std=next(lib.glob('kotlin-stdlib-*.jar'));jar=report/'runtime.jar'
  sources=[BASE/'hooks/items/emojiat'/n for n in ('EmojiAtRuntime.kt','EmojiAtState.kt','EmojiAtChoiceQueue.kt')]+[BASE/'hooks/core/IdleSerialExecutor.kt',*fixtures.glob('*.kt')]
  subprocess.run([java,'-Dfile.encoding=UTF-8','-cp',str(lib/'*'),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-nowarn','-no-stdlib','-no-reflect','-classpath',str(std),'-d',str(jar),*map(str,sources)],check=True,timeout=120)

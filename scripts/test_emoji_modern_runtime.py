@@ -10,6 +10,7 @@ import hashlib
 import os
 import subprocess
 
+from ci.jvm_runtime import java_executable
 from test_emoji_member_runtime import FIXTURES as BASE_FIXTURES, ROOT, BASE
 
 FIXTURES = dict(BASE_FIXTURES)
@@ -414,7 +415,7 @@ def main():
     tool = next((p / ".toolchain" for p in ROOT.parents if (p / ".toolchain").is_dir()), None)
     configured_lib = os.environ.get("KOTLIN_LIB_DIR")
     lib = Path(configured_lib) if configured_lib else (tool / "folded-kotlin" if tool else Path("/tmp/hchat-voice-regression"))
-    java = os.environ.get("JAVA") or (str(tool / "jdk-21.0.13+9/bin/java.exe") if tool else "java")
+    java = java_executable(tool)
     std = next(lib.glob("kotlin-stdlib-[0-9]*.jar"))
     production = [BASE / "hooks/items/emojiat" / name for name in
                   ("EmojiAtRuntime.kt", "EmojiAtState.kt", "EmojiAtChoiceQueue.kt")]

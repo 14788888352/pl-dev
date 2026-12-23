@@ -14,6 +14,8 @@ import sys
 import tempfile
 from zipfile import ZipFile
 
+from ci.jvm_runtime import java_executable
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/ci/release_candidate.py"
 WORKFLOW = ROOT / ".github/workflows/android-single.yml"
@@ -165,6 +167,53 @@ def dependency_cache_tests() -> None:
     print("PASS cold/warm/corrupt dependency cache and offline AAR extraction recovery")
 
 
+def java_runtime_tests() -> None:
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        tool = root / ".toolchain"
+        tool.mkdir()
+        path_java = root / "path-java"
+        path_java.write_bytes(b"JVM fixture")
+        configured = root / "configured-java"
+        configured.write_bytes(b"configured JVM fixture")
+        no_lookup = lambda name: None
+        path_lookup = lambda name: str(path_java) if name == "java" else None
+        # Reproduce CI: a tool directory exists, but it contains no JDK.
+        for platform_name in ("posix", "nt"):
+            assert java_executable(tool, environ={"JAVA": str(configured)}, which=path_lookup,
+                                   platform_name=platform_name) == str(configured)
+            assert java_executable(tool, environ={}, which=path_lookup,
+                                   platform_name=platform_name) == str(path_java)
+            home = root / ("jdk-" + platform_name)
+            binary = home / "bin" / ("java.exe" if platform_name == "nt" else "java")
+            binary.parent.mkdir(parents=True)
+            binary.write_bytes(b"JAVA_HOME JVM fixture")
+            assert java_executable(tool, environ={"JAVA_HOME": str(home)}, which=path_lookup,
+                                   platform_name=platform_name) == str(binary)
+            bundled = tool / "jdk-21.0.13+9" / "bin" / binary.name
+            bundled.parent.mkdir(parents=True, exist_ok=True)
+            bundled.write_bytes(b"bundled JVM fixture")
+            assert java_executable(tool, environ={}, which=no_lookup,
+                                   platform_name=platform_name) == str(bundled)
+            # A real bundle must not displace an explicitly configured CI JVM.
+            assert java_executable(tool, environ={"JAVA": str(configured)}, which=no_lookup,
+                                   platform_name=platform_name) == str(configured)
+        assert java_executable(None, environ={"JAVA": "java"}, which=path_lookup) == str(path_java)
+        try:
+            java_executable(tool, environ={"JAVA": str(root / "missing-java")}, which=path_lookup)
+        except FileNotFoundError as error:
+            assert "Configured JAVA" in str(error)
+        else:
+            raise AssertionError("Missing explicit JVM was silently overridden")
+        try:
+            java_executable(None, environ={}, which=no_lookup)
+        except FileNotFoundError:
+            pass
+        else:
+            raise AssertionError("Nonexistent JVM was accepted")
+    print("PASS JVM resolver: JAVA/JAVA_HOME/PATH precedence, partial tool directory, Windows/Linux bundle and missing-JVM guards")
+
+
 def main() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
     deps = workflow.split("  regression-deps:\n", 1)[1].split("\n  regression:\n", 1)[0]
@@ -206,6 +255,7 @@ def main() -> None:
     release_gate_tests(release)
     candidate_tests()
     dependency_cache_tests()
+    java_runtime_tests()
     # Execute the structural command-coverage test against the current staged workflow.
     baseline = os.environ.get("HCHAT_REGRESSION_BASELINE", "HEAD^")
     result = subprocess.run([sys.executable, "scripts/ci/parallel_regressions.py", "--baseline-ref", baseline], cwd=ROOT)

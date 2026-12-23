@@ -52,6 +52,12 @@ APK 构建不依赖回归 job，只有发布依赖两者。
 缓存丢失、条目损坏或 AAR 解包 JAR 丢失时自动修复；有效缓存不重新下载。
 依赖准备只负责 classpath，不执行 Gradle、不修改正式 app 依赖。
 
+### 首轮正式运行发现的 JVM 路径问题
+
+首轮并行运行 `51217827445` 的 ABI 分组在旧成员表情测试启动 JVM 时失败：前序测试创建了父目录 `.toolchain/ct-tmp`，成员测试仅凭 `.toolchain` 目录存在就覆盖 CI 已配置的 Java，指向未安装的本地 JDK。该分组之前的相册、菜单及 ABI 用例已经通过，失败分组按门禁阻止正式发布。
+
+成员与现代表情测试统一使用 `scripts/ci/jvm_runtime.py`，按 `JAVA` → 真实 `JAVA_HOME/bin/java[.exe]` → PATH → 真实 bundled JDK 选择，显式配置缺失时立即报错。`test_ci_regression_parallel.py` 覆盖 Windows/Linux、空工具目录及各路径优先级；纠正仅影响测试工具链，不修改生产源码或跳过回归。成员、现代 88 条断言及账号竞态负向对照已复跑通过；最终发布以纠正提交的正式运行验收为准。
+
 矩阵 checkout 使用 `fetch-depth: 2`，供 `HEAD^` 命令基线对比读取父提交。
 `scripts/ci/parallel_regressions.py` 从矩阵的真实 `command` 段提取命令，验证上一提交的全部回归仍恰好存在一次。
 这能捕获拆分过程中漏测或把同一昂贵测试放入多组；新回归可以追加，不会移除旧覆盖。
