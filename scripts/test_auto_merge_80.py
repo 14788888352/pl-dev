@@ -36,7 +36,7 @@ assert 'previewContainer = "V1"' in runtime
 assert 'previewCheckbox = "W1"' in runtime
 assert 'previewState = "U1"' in runtime
 
-# Resolution must select the profile by exact host version before either hook is installed.
+# Resolution must select the profile by exact host version before any hook is installed.
 assert 'val profile = PROFILE_BY_VERSION["$version/$versionCode"]' in runtime
 assert 'val bindings = listOf(resolve(false, profile), resolve(true, profile))' in runtime
 assert 'requiredField(task, "d").also { check(it.type == page) }' in runtime
@@ -57,8 +57,8 @@ sources.update({
 'Context.kt': '''package android.content
 open class Context {val packageName="com.tencent.mm";val packageManager=android.content.pm.PackageManager()}
 class Intent {
- var source=3;var toUser:String?="room@chatroom";val extras=mutableMapOf<String,Any?>()
- fun getIntExtra(k:String,d:Int)=if(k=="query_source_type") source else extras[k] as? Int?:d
+ var source:Int?=3;var toUser:String?="room@chatroom";val extras=mutableMapOf<String,Any?>()
+ fun getIntExtra(k:String,d:Int)=if(k=="query_source_type") source?:d else extras[k] as? Int?:d
  fun getStringExtra(k:String)=if(k=="GalleryUI_ToUser") toUser else extras[k] as? String
  fun getBooleanExtra(k:String,d:Boolean)=extras[k] as? Boolean?:d
  fun putExtra(k:String,v:Boolean):Intent {extras[k]=v;return this}
@@ -100,8 +100,9 @@ import de.robv.android.xposed.XC_MethodHook
 class FeatureContext(val host:android.content.Context=android.content.Context()) {fun hostContext()=host;fun hostClassLoader()=javaClass.classLoader}
 class Handle(val m:Method)
 class HookRegistry {
- val hooks=linkedMapOf<Method,XC_MethodHook>()
- fun hook(m:Method,c:XC_MethodHook):Handle {check(!hooks.containsKey(m));hooks[m]=c;return Handle(m)}
+  val hooks=linkedMapOf<Method,XC_MethodHook>()
+  var failHookClass:String?=null
+  fun hook(m:Method,c:XC_MethodHook):Handle {check(m.declaringClass.name!=failHookClass){"fixture hook failure"};check(!hooks.containsKey(m));hooks[m]=c;return Handle(m)}
  fun unhook(h:Handle){hooks.remove(h.m)}
  fun fire(o:Any){hooks.entries.firstOrNull{it.key.declaringClass==o.javaClass}?.value?.after(XC_MethodHook.MethodHookParam(o,emptyArray()))}
  fun call(m:Method,o:Any,args:Array<Any?> = emptyArray(),body:()->Any?):Any? {
@@ -140,21 +141,25 @@ object HchatStorage {
 ''',
 'Pages.kt': '''package com.tencent.mm.plugin.gallery.ui
 class AlbumPreviewUI:android.app.Activity() {
- val m=db3.a();val l2=android.view.View();val m2=android.widget.CheckBox();var k2=false;var original=false
- init {l2.action={k2=!k2;m2.isChecked=k2}}
- fun onCreate(b:android.os.Bundle?) {t.mma.hooks.core.HookRegistry.get().call(javaClass.getDeclaredMethod("onCreate",android.os.Bundle::class.java),this,arrayOf(b)){original=intent.getBooleanExtra("key_send_raw_image",false)||intent.getBooleanExtra("send_raw_img",false)}}
+ val m=db3.a();val l2=android.view.View();val m2=android.widget.CheckBox();var k2=false;var original=false;var R1=3;var v2=0
+  init {l2.action={k2=!k2;m2.isChecked=k2}}
+  fun onCreate(b:android.os.Bundle?) {t.mma.hooks.core.HookRegistry.get().call(javaClass.getDeclaredMethod("onCreate",android.os.Bundle::class.java),this,arrayOf(b)){R1=intent.getIntExtra("query_source_type",3);original=intent.getBooleanExtra("key_send_raw_image",false)||intent.getBooleanExtra("send_raw_img",false)}}
 }
 class ImagePreviewUI:android.app.Activity() {
- val n=arrayListOf<com.tencent.mm.plugin.gallery.model.GalleryItem.MediaItem>();val m=arrayListOf<String>()
- val V1=android.view.View();val W1=android.widget.CheckBox();var U1=false;var original=false
+  val n=arrayListOf<com.tencent.mm.plugin.gallery.model.GalleryItem.MediaItem>();val m=arrayListOf<String>()
+  val V1=android.view.View();val W1=android.widget.CheckBox();var U1=false;var original=false;var x2=0
  init {V1.action={U1=!U1;W1.isChecked=U1}}
  fun onCreate(b:android.os.Bundle?) {t.mma.hooks.core.HookRegistry.get().call(javaClass.getDeclaredMethod("onCreate",android.os.Bundle::class.java),this,arrayOf(b)){original=intent.getBooleanExtra("send_raw_img",false)}}
 }
 ''',
 'Adapter.kt': '''package db3
 class a {val g=arrayListOf<com.tencent.mm.plugin.gallery.model.GalleryItem.MediaItem>()}
-class `e0$$e`(val d:com.tencent.mm.plugin.gallery.ui.AlbumPreviewUI):Runnable {override fun run(){t.mma.hooks.core.HookRegistry.get().fire(this)}}
-class `s3$$k`(val d:com.tencent.mm.plugin.gallery.ui.ImagePreviewUI):Runnable {override fun run(){t.mma.hooks.core.HookRegistry.get().fire(this)}}
+class `e0$$e`(val d:com.tencent.mm.plugin.gallery.ui.AlbumPreviewUI,val e:Int=d.v2,val f:Int=d.m.g.size):Runnable {
+ override fun run(){if(e==d.v2&&f<3){d.k2=false;d.m2.isChecked=false};t.mma.hooks.core.HookRegistry.get().fire(this)}
+}
+class `s3$$k`(val d:com.tencent.mm.plugin.gallery.ui.ImagePreviewUI,val e:Int=d.x2,val f:Int=d.m.size):Runnable {
+ override fun run(){if(e==d.x2&&f<3){d.U1=false;d.W1.isChecked=false};t.mma.hooks.core.HookRegistry.get().fire(this)}
+}
 ''',
 'Arguments.kt': '''package com.tencent.mm.plugin.picker.scene.chatting
 class ChattingLocalMediaPickerFeatureArguments(val toUser:String?="room@chatroom",private val initial:Boolean=false) {
@@ -225,10 +230,21 @@ fun main(){
  hooks.hooks.clear()
  val feature=AutoMergeFeature();feature.start(ctx);check(hooks.hooks.isEmpty())
  prefs.set(true);check(hooks.hooks.size==3)
- val album=AlbumPreviewUI();album.m.g.addAll(listOf(MediaItem(1,"a"),MediaItem(2,"b"),MediaItem(1,"c")))
- db3.`e0$$e`(album).run();check(album.k2&&album.m2.isChecked)
- val image=ImagePreviewUI();image.n.addAll(album.m.g);image.m.addAll(listOf("a","b"));db3.`s3$$k`(image).run();check(!image.U1)
- image.m.add("c");db3.`s3$$k`(image).run();check(image.U1&&image.W1.isChecked)
+  val album=AlbumPreviewUI();album.m.g.addAll(listOf(MediaItem(1,"a"),MediaItem(2,"b"),MediaItem(1,"c")))
+  db3.`e0$$e`(album).run();check(album.k2&&album.m2.isChecked)
+  album.k2=false;album.m2.isChecked=false;album.intent.source=null;db3.`e0$$e`(album).run();check(album.k2&&album.m2.isChecked) // host Album default is 3, not -1
+  album.k2=false;album.m2.isChecked=false;album.R1=4;album.intent.source=3;db3.`e0$$e`(album).run();check(!album.k2) // restored native source is authoritative
+  album.R1=3;album.intent.source=4;db3.`e0$$e`(album).run();check(album.k2) // never override a restored chatting source with a stale Intent
+  album.k2=false;album.m2.isChecked=false;album.intent.toUser=" ";db3.`e0$$e`(album).run();check(!album.k2);album.intent.toUser="room"
+  val staleAlbum=db3.`e0$$e`(album);album.v2++;staleAlbum.run();check(!album.k2&&album.l2.clicks==3) // host discarded obsolete async result
+  db3.`e0$$e`(album,f=2).run();check(!album.k2) // native filtered count, even if the raw list still has three
+  db3.`e0$$e`(album).run();check(album.k2)
+  val image=ImagePreviewUI();image.n.addAll(album.m.g);image.m.addAll(listOf("a","b"));db3.`s3$$k`(image).run();check(!image.U1)
+  image.m.add("c");db3.`s3$$k`(image).run();check(image.U1&&image.W1.isChecked)
+  image.U1=false;image.W1.isChecked=false;image.intent.source=null;db3.`s3$$k`(image).run();check(!image.U1) // ImagePreview has no Album-style source default
+  image.intent.source=3;val staleImage=db3.`s3$$k`(image);image.x2++;staleImage.run();check(!image.U1&&image.V1.clicks==1)
+  db3.`s3$$k`(image,f=2).run();check(!image.U1)
+  db3.`s3$$k`(image).run();check(image.U1)
  val modern=w2(Args());modern.select(1);check(!modern.state.m);modern.select(2);check(!modern.state.m)
  val effects=listOf(Any());val result=modern.select(3,effects=effects);check(modern.state.m&&modern.nativeClicks==1&&result.b===effects)
  modern.select(4);check(modern.state.m&&modern.nativeClicks==1)
@@ -254,8 +270,18 @@ fun main(){
  staleMerge.after(oldParam);check(oldParam.result===oldResult)
  repeat(20){prefs.set(true);check(hooks.hooks.size==3);prefs.set(false);check(hooks.hooks.isEmpty())}
  prefs.set(true);feature.stop(ctx);check(hooks.hooks.isEmpty()&&prefs.listeners.isEmpty())
- t.mma.utils.KavaReflector.missingClass="tx3.w2";val missing=AutoMergeFeature();missing.start(ctx);check(hooks.hooks.size==2);missing.stop(ctx);check(hooks.hooks.isEmpty())
- t.mma.utils.KavaReflector.missingClass=null
+  t.mma.utils.KavaReflector.missingClass="tx3.w2";val missing=AutoMergeFeature();missing.start(ctx);check(hooks.hooks.size==2);missing.stop(ctx);check(hooks.hooks.isEmpty())
+  for(missingClass in listOf("db3.e0\\$\\$e","db3.s3\\$\\$k")) {
+   t.mma.utils.KavaReflector.missingClass=missingClass;val isolated=AutoMergeFeature();isolated.start(ctx);check(hooks.hooks.size==2)
+   val working=w2(Args());working.select(3);check(working.state.m);isolated.stop(ctx);check(hooks.hooks.isEmpty())
+  }
+  t.mma.utils.KavaReflector.missingClass=null
+  for(failedClass in listOf("db3.e0\\$\\$e","db3.s3\\$\\$k","tx3.w2")) {
+   hooks.failHookClass=failedClass;val isolated=AutoMergeFeature();isolated.start(ctx);check(hooks.hooks.size==2)
+   if(failedClass!="tx3.w2") {val working=w2(Args());working.select(3);check(working.state.m)}
+   isolated.stop(ctx);check(hooks.hooks.isEmpty())
+  }
+  hooks.failHookClass=null
  ctx.host.packageManager.info.versionCode=3221;val wrong=AutoMergeFeature();wrong.start(ctx);check(hooks.hooks.isEmpty());wrong.stop(ctx)
  val wrongOriginal=AutoOriginalImageFeature();wrongOriginal.start(ctx);check(hooks.hooks.keys.none{it.name=="getInitialSendOriginal"});wrongOriginal.stop(ctx);hooks.hooks.clear()
  ctx.host.packageManager.info.versionName="8.0.78";ctx.host.packageManager.info.versionCode=3180
@@ -265,8 +291,8 @@ fun main(){
  t.mma.utils.KavaReflector.missingClass=Args::class.java.name
  val absentOriginal=AutoOriginalImageFeature();absentOriginal.start(ctx);check(hooks.hooks.size==2)
  val stillLegacy=ImagePreviewUI();stillLegacy.onCreate(null);check(stillLegacy.original);absentOriginal.stop(ctx)
- check(t.mma.utils.HLog.errors.size==3)
- println("PASS 8.0.80 production hooks: legacy Album/Image, new picker/preview shared reducer, initial original state, manual original/group cancellation, threshold, native filtered visibility, original validation/send/thread guards, original effect identity, disable/stale callback/20 cycles/destroy, missing-modern-binding isolation and exact version gate")
+  check(t.mma.utils.HLog.errors.size==8)
+  println("PASS 8.0.80 production hooks: legacy Album/Image, native/restored Album source, missing Intent extra, obsolete async/filter result guards, new picker/preview shared reducer, initial original state, manual original/group cancellation, threshold, native filtered visibility, original validation/send/thread guards, original effect identity, disable/stale callback/20 cycles/destroy, all three binding/hook failures isolated and exact version gate")
  println("PASS 8.0.80 JVM assertions: $assertions")
 }
 '''

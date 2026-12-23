@@ -69,6 +69,7 @@ object QuoteAiSettings {
     const val PREFS_NAME = "Hchat_quote_ai_config"
     const val KEY_ENABLE = "enabled"
     const val KEY_LONG_PRESS = "quote_ai_long_press"
+    const val KEY_XIAOWEI_TAKEOVER = "xiaowei_takeover"
     const val KEY_KEYWORD = "keyword"
     const val DEFAULT_KEYWORD = "#豆包"
     const val KEY_IMAGE_KEYWORD = "image_keyword"
@@ -145,6 +146,16 @@ object QuoteAiSettings {
     @Synchronized
     fun setLongPressEnabled(context: Context, enabled: Boolean) {
         transaction(context, mapOf(KEY_LONG_PRESS to enabled))
+    }
+
+    /** Independent global mode: switching it never loads, migrates or validates a model preset. */
+    @JvmStatic
+    fun isXiaoweiTakeover(context: Context): Boolean = prefs(context).getBoolean(KEY_XIAOWEI_TAKEOVER, false)
+
+    @JvmStatic
+    @Synchronized
+    fun setXiaoweiTakeover(context: Context, enabled: Boolean) {
+        transaction(context, mapOf(KEY_XIAOWEI_TAKEOVER to enabled))
     }
 
     @JvmStatic
@@ -315,7 +326,7 @@ object QuoteAiSettings {
         val p = prefs(context)
         fun readValue(key: String): Any? = if (!p.contains(key)) null else when (key) {
             KEY_TIMEOUT_SECONDS -> p.getInt(key, 120)
-            KEY_IMAGE_REMOVE_WATERMARK, KEY_LONG_PRESS -> p.getBoolean(key, false)
+            KEY_IMAGE_REMOVE_WATERMARK, KEY_LONG_PRESS, KEY_XIAOWEI_TAKEOVER -> p.getBoolean(key, false)
             else -> p.getString(key, null)
         }
         fun writeValues(values: Map<String, Any?>): Boolean {

@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BASE = ROOT / "app/src/main/java/t/mma/hooks/items/quoteai"
 SOURCES = [BASE / name for name in (
     "QuoteAiTrigger.kt", "QuoteAiRuntime.kt", "QuoteAiTaskState.kt", "QuoteAiCache.kt",
+    "QuoteAiNativeBackend.kt", "QuoteAiOriginalResolver.kt",
 )] + [ROOT / "app/src/main/java/t/mma/hooks/api/model" / name
      for name in ("WeChatMessage.kt", "WeChatMessageTypes.kt")]
 
@@ -47,7 +48,8 @@ def source_hashes(paths: list[Path]) -> dict[str, str]:
 
 STUBS = {
     "Context.kt": '''package android.content
-class PackageInfo { var versionName:String?="8.0.80"; var longVersionCode=3220L; var versionCode=3220 }
+object HostVersion { var name:String?="8.0.80";var code=3220L }
+class PackageInfo { var versionName:String?=HostVersion.name; var longVersionCode=HostVersion.code; var versionCode=HostVersion.code.toInt() }
 class PackageManager { fun getPackageInfo(name:String,flags:Int)=PackageInfo() }
 open class Context(val cacheDir: java.io.File) {
  val packageManager=PackageManager(); val packageName="com.tencent.mm"
@@ -107,8 +109,14 @@ class Store {
  @Volatile var original:WeChatMessage?=null
  val byId=java.util.concurrent.ConcurrentHashMap<Long,WeChatMessage>()
  val requests=java.util.concurrent.CopyOnWriteArrayList<Pair<String,Long>>()
+ val intervalRows=java.util.concurrent.CopyOnWriteArrayList<WeChatMessage>()
+ val intervalQueries=java.util.concurrent.CopyOnWriteArrayList<List<Any>>()
  fun getMessageBySvrId(talker:String,id:Long):WeChatMessage? {requests+=talker to id;return original}
  fun getMessageById(id:Long):WeChatMessage? {return byId[id]}
+ fun getMessagesBetween(talker:String,start:Long,end:Long,limit:Int):List<WeChatMessage> {
+  intervalQueries+=listOf(talker,start,end,limit)
+  return intervalRows.filter{it.talker==talker&&it.createTime in start..end}.take(limit)
+ }
 }
 class Media {val api=Images();fun images():Images?=api}
 class Images {
@@ -149,13 +157,18 @@ object QuoteAiSettings {
  const val DEFAULT_IMAGE_KEYWORD="#豆饱"
  @Volatile var enabled=true
  @Volatile var longPress=false
+ @Volatile var xiaowei=false
+ @Volatile var rejectModelLoad=false
+ @Volatile var rejectKeywordRead=false
+ val modelLoads=AtomicInteger();val keywordReads=AtomicInteger()
  @Volatile var config=QuoteAiConfig()
  fun longPressEnabled(c:Context)=longPress
+ fun isXiaoweiTakeover(c:Context)=xiaowei
  @Volatile var chatValue=DEFAULT_KEYWORD
  @Volatile var imageValue=DEFAULT_IMAGE_KEYWORD
  fun isEnabled(c:Context)=enabled
- fun keyword(c:Context)=chatValue
- fun imageKeyword(c:Context)=imageValue
+ fun keyword(c:Context):String {keywordReads.incrementAndGet();check(!rejectKeywordRead){"Model keyword read in native mode"};return chatValue}
+ fun imageKeyword(c:Context):String {keywordReads.incrementAndGet();check(!rejectKeywordRead){"Model image keyword read in native mode"};return imageValue}
  // Only Settings is doubled: production Trigger owns all matching and routing decisions.
  fun keywordsValidationError(chatKeyword:String,imageKeyword:String):String? {
   val chat=chatKeyword.trim();val image=imageKeyword.trim()
@@ -168,7 +181,7 @@ object QuoteAiSettings {
   }
   return if(overlaps(chat,image)||overlaps(image,chat))"ambiguous keywords" else null
  }
- fun load(c:Context)=config
+ fun load(c:Context):QuoteAiConfig {modelLoads.incrementAndGet();check(!rejectModelLoad){"Model config read in native mode"};return config}
 }
 class Plan(val gated:Boolean=false,val ignoreInterrupt:Boolean=false,
  val error:Exception?=null,val result:(File)->QuoteAiResult={QuoteAiResult("AI answer")}) {
@@ -180,6 +193,7 @@ class Plan(val gated:Boolean=false,val ignoreInterrupt:Boolean=false,
 }
 class QuoteAiClient {
  val cancellations=AtomicInteger()
+ init {created.incrementAndGet()}
  fun cancel(){cancellations.incrementAndGet()}
  fun execute(config:QuoteAiConfig,input:QuoteAiInput,dir:File,onProgress:(String)->Unit):QuoteAiResult {
   val plan=plans.poll()?:error("No configured client plan")
@@ -190,8 +204,9 @@ class QuoteAiClient {
   } finally {plan.returned.countDown()}
  }
  companion object {
+  val created=AtomicInteger();val failureReasons=AtomicInteger()
   val plans=ConcurrentLinkedQueue<Plan>();val calls=CopyOnWriteArrayList<Plan>()
-  fun failureReason(error:Throwable,config:QuoteAiConfig)=error.message.orEmpty()
+  fun failureReason(error:Throwable,config:QuoteAiConfig):String {failureReasons.incrementAndGet();return error.message.orEmpty()}
  }
 }
 object QuoteAiEmojiSource {
@@ -314,18 +329,23 @@ private fun panel(runtime:QuoteAiRuntime,message:WeChatMessage=quote()):QuoteAiT
 fun entered(plan:Plan){until("client entered"){plan.entered.count==0L}}
 private fun ready(runtime:QuoteAiRuntime,panel:QuoteAiTaskPanel){until("panel READY"){panel.latest().phase==QuoteAiTaskPhase.READY};idle(runtime)}
 fun output(directory:File,name:String)=File(directory,name).also{it.writeText("result image $name")}
-private fun withRuntime(name:String,action:(QuoteAiRuntime,Context)->Unit){
+private fun withRuntime(name:String,takeover:Boolean=false,nativeBackend:QuoteAiNativeBackend=QuoteAiNativeBackend.Unavailable,
+ hostName:String?="8.0.80",hostCode:Long=3220L,action:(QuoteAiRuntime,Context)->Unit){
  group=name;Handler.drain();sender.sent.clear();sender.accepted=true;sender.hook=null;images.sent.clear();images.accepted=true
   WeChatApis.accountApi.id="account-a";WeChatApis.accountApi.fields.clear();WeChatApis.messages.storeApi.original=null;WeChatApis.messages.storeApi.byId.clear();WeChatApis.messages.storeApi.requests.clear()
+  WeChatApis.messages.storeApi.intervalRows.clear();WeChatApis.messages.storeApi.intervalQueries.clear()
  WeChatApis.activityApi.value=Activity();WeChatApis.chatApi.talker="source-chat";QuoteAiSettings.enabled=true
- QuoteAiSettings.longPress=false;QuoteAiSettings.config=QuoteAiConfig()
+ QuoteAiSettings.longPress=false;QuoteAiSettings.config=QuoteAiConfig();QuoteAiSettings.xiaowei=takeover
+ QuoteAiSettings.rejectModelLoad=false;QuoteAiSettings.rejectKeywordRead=false
+ QuoteAiSettings.modelLoads.set(0);QuoteAiSettings.keywordReads.set(0);QuoteAiClient.created.set(0);QuoteAiClient.failureReasons.set(0)
  QuoteAiTaskPanel.prompts.clear();QuoteAiTaskPanel.rejectPrompt=false;Toast.shown.clear()
  QuoteAiSettings.chatValue=QuoteAiSettings.DEFAULT_KEYWORD;QuoteAiSettings.imageValue=QuoteAiSettings.DEFAULT_IMAGE_KEYWORD
  QuoteAiTaskPanel.shown.clear();QuoteAiTaskPanel.reject=false;QuoteAiClient.plans.clear();QuoteAiClient.calls.clear();QuoteAiImageSource.prepared.clear();QuoteAiImageSource.quotedContents.clear()
  QuoteAiImageSource.expectedAccounts.clear();QuoteAiImageSource.beforeAccess=null
  QuoteAiImageSource.sourceInfo="源图：高清原图 · 2048×1536 · 1234KB"
  QuoteAiEmojiSource.prepared.clear();QuoteAiEmojiSource.failure=null
- val context=Context(File(root,name).also{it.mkdirs()});val runtime=QuoteAiRuntime(context)
+ android.content.HostVersion.name=hostName;android.content.HostVersion.code=hostCode
+ val context=Context(File(root,name).also{it.mkdirs()});val runtime=QuoteAiRuntime(context,nativeBackend)
  try{action(runtime,context)}finally{
   sender.hook=null;QuoteAiClient.calls.forEach{it.release.countDown()};QuoteAiClient.plans.forEach{it.release.countDown()}
   runtime.close();until("closed executors terminate"){executor(runtime).isTerminated&&executor(runtime,"failures").isTerminated};Handler.drain()
@@ -658,6 +678,36 @@ fun testOutgoingLocalImageRouting(){withRuntime("outgoing-local-image-routing") 
   expect(QuoteAiImageSource.prepared.last().isOutgoing()&&p.input?.editImage==true,"local outgoing row keeps image edit routing")
   ui.actions.cancel();idle(runtime)
 }}
+fun testOutgoingMissingIdImageRouting(){
+ for(kind in listOf("unique","href","ambiguous","foreign-account","other-host"))withRuntime("outgoing-missing-id-$kind",
+  hostName=if(kind=="other-host")"8.0.78" else "8.0.80",hostCode=if(kind=="other-host")3180L else 3220L) {runtime,_ ->
+  val room="missing-id@chatroom";WeChatApis.chatApi.talker=room
+  val time=System.currentTimeMillis()-1_000;val md5="a".repeat(32)
+  val content="<msg><img md5=\"$md5\" imgpath=\"quote-poison\" /></msg>"
+  val stored=WeChatMessage(2201L,0L,3,1,1,time,room,content,"actual-stored-image","","",0,"","account-a")
+  val foreign=WeChatMessage(2202L,0L,3,1,1,time,room,content,"foreign-image","","",0,"","account-b")
+  val duplicate=WeChatMessage(2203L,0L,3,1,1,time,room,content,"duplicate-image","","",0,"","account-a")
+  val store=WeChatApis.messages.storeApi
+  store.intervalRows+=if(kind=="foreign-account")foreign else stored
+  if(kind=="ambiguous")store.intervalRows+=duplicate
+  val p=plan()
+  val selected=if(kind=="href")content.replace("imgpath=\"quote-poison\"","href=\"vfs://selected-original\"") else content
+  val ui=panel(runtime,quote(title="#豆包 识别这张图片",type=3,talker=room,quotedSvr=0,quoteContent=selected,
+   referExtra="<fromusr>account-a</fromusr><chatusr>$room</chatusr><createtime>$time</createtime>"))
+  ready(runtime,ui)
+  val resolved=QuoteAiImageSource.prepared.single()
+  if(kind=="unique"||kind=="href"){
+   expect(resolved===stored&&resolved.imagePath=="actual-stored-image","unique exact timestamp/digest recovers only stored outgoing row")
+   expect(store.intervalQueries.single()==listOf(room,time,time,32),"missing-ID query is current room, exact time and bounded")
+  }else{
+   expect(resolved.msgId==0L&&resolved!==stored&&resolved!==foreign&&resolved!==duplicate,"ambiguous/foreign/non-target references never borrow a stored row")
+   expect(if(kind=="other-host")store.intervalQueries.isEmpty() else store.intervalQueries.isNotEmpty(),"only exact target host runs recovery query")
+  }
+  expect(p.input?.imageFile?.isFile==true&&p.input?.editImage==false,"recovered source retains chat recognition route")
+  expect(store.requests.isEmpty()&&sender.sent.isEmpty()&&images.sent.isEmpty(),"no fabricated server identity or automatic sending")
+  ui.actions.cancel();idle(runtime)
+ }
+}
 fun testImagePreparationGate(){
  for(kind in listOf("account","disable"))withRuntime("image-preparation-$kind") {runtime,_ ->
   val stored=original(type=3,account="")
@@ -1093,7 +1143,7 @@ private fun testLongPressLifetime()=withRuntime("long-press-lifetime"){runtime,_
 fun main(args:Array<String>){
  root=File(args[0]).also{it.mkdirs()}
  testLongPressText();testLongPressMedia();testLongPressLifetime()
-  testTrigger();testState();testReview();testFilterAndOriginal();testImages();testSourceQuality();testReceivedImageRouting();testOutgoingLocalImageRouting();testImagePreparationGate();testMissingReferenceMetadata();testEmojiEdits();testEmojiMetadataTypeInference();testEmojiIsolation();testCancel();testRegenerate();testReadyRegenerate()
+ testTrigger();testState();testReview();testFilterAndOriginal();testImages();testSourceQuality();testReceivedImageRouting();testOutgoingLocalImageRouting();testOutgoingMissingIdImageRouting();testImagePreparationGate();testMissingReferenceMetadata();testEmojiEdits();testEmojiMetadataTypeInference();testEmojiIsolation();testCancel();testRegenerate();testReadyRegenerate()
  testRepeatedQuotedEdit();testMissingQuotedEdit();testInitialGeneration();testKeywordRouting();testCustomKeywords();testInvalidKeywords();testFailures();testSendFailure();testAccountAndLifecycle();testClose();testHostAdmission()
  testCapacityAndRejection();testQueuedFailureInvalidation();testFiles()
  println("PASS quote AI runtime/state/trigger: $assertions assertions")
@@ -1104,7 +1154,7 @@ fun main(args:Array<String>){
 }
 
 
-def main() -> None:
+def main(stubs: dict[str, str] | None = None) -> None:
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
     java, libraries, stdlib = compiler_tools()
@@ -1117,7 +1167,7 @@ def main() -> None:
             temp = Path(td)
             (temp / "out").mkdir()
             fixtures = []
-            for name, text in STUBS.items():
+            for name, text in (STUBS if stubs is None else stubs).items():
                 path = temp / name
                 path.write_text(text, encoding="utf-8")
                 fixtures.append(path)

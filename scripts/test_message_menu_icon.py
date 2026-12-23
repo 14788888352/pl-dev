@@ -1,11 +1,111 @@
 """Verify the plugin glyph and the native drawable-first menu insertion path."""
 from pathlib import Path
+import os
+import runpy
+import subprocess
+import tempfile
 import xml.etree.ElementTree as ET
 
 
 ROOT = Path(__file__).resolve().parents[1]
 ICON = ROOT / "app/src/main/res/drawable/hchat_message_menu_plugin.xml"
 ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
+
+
+def production_factory_regression():
+    tools = runpy.run_path(str(Path(__file__).with_name("test_quote_ai_runtime.py")))
+    sdk = runpy.run_path(str(Path(__file__).with_name("test_quote_ai_sdk.py")))
+    java, lib, std = tools["compiler_tools"]()
+    sources = [ROOT / "app/src/main/java/t/mma/hooks/items/messagemenuaggregate" / name for name in
+               ("MessageMenuAggregateSettings.kt", "MessageMenuAggregateIcon.kt")]
+    common = {
+        "Storage.kt": '''package t.mma.preferences
+object HchatStorage {
+ val prefs=Prefs();fun preferences(c:android.content.Context,n:String)=prefs
+ class Prefs {var value=true;var accepted=true;var commits=0;fun edit()=Editor(this)
+  class Editor(val p:Prefs){var next=p.value;fun putBoolean(k:String,v:Boolean):Editor{check(k=="message_menu_aggregate_enable");next=v;return this}
+   fun commit():Boolean{p.commits++;if(p.accepted)p.value=next;return p.accepted}}
+ }
+}
+''',
+        "Provider.kt": '''package t.mma.ui
+open class FeatureSettingsProvider {companion object{const val CATEGORY_ENHANCE="enhance"}}
+open class SimpleFeatureSettingsProvider(id:String,title:String,summary:String,category:String,enabled:Boolean):FeatureSettingsProvider()
+''',
+        "Api.kt": '''package t.mma.hooks.api.message
+object SingleMessageMenuAggregateApi {const val GROUP_TITLE="Hchat"}
+''',
+    }
+    jvm = {
+        "Context.kt": '''package android.content
+class Context {val packageManager=Manager()}
+class Manager {var name:String?="8.0.80";var code=3220;var fails=false
+ fun getPackageInfo(p:String,f:Int):Info {check(p=="com.tencent.mm");if(fails)error("missing package");return Info(name,code)}}
+class Info(val versionName:String?,val versionCode:Int)
+''',
+        "Graphics.kt": '''package android.graphics
+class Paint {var color=0}
+class Path {val commands=mutableListOf<Pair<String,List<Float>>>()
+ fun moveTo(x:Float,y:Float){commands+="M" to listOf(x,y)}
+ fun lineTo(x:Float,y:Float){commands+="L" to listOf(x,y)}
+ fun cubicTo(a:Float,b:Float,c:Float,d:Float,e:Float,f:Float){commands+="C" to listOf(a,b,c,d,e,f)}
+ fun close(){commands+="Z" to emptyList<Float>()}}
+''',
+        "Drawables.kt": '''package android.graphics.drawable
+open class Drawable
+open class ShapeDrawable(val shape:android.graphics.drawable.shapes.PathShape):Drawable(){val paint=android.graphics.Paint();open fun getIntrinsicWidth()=0;open fun getIntrinsicHeight()=0}
+''',
+        "Shapes.kt": '''package android.graphics.drawable.shapes
+class PathShape(val path:android.graphics.Path,val width:Float,val height:Float)
+''',
+        "Main.kt": '''package t.mma.hooks.items.messagemenuaggregate
+import t.mma.preferences.HchatStorage
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.ShapeDrawable
+fun main(){
+ val c=android.content.Context();val p=HchatStorage.prefs
+ check(MessageMenuAggregateSettings.savesImmediately(c))
+ for(pair in listOf("8.0.78" to 3180,"8.0.80" to 3219,"8.0.81" to 3220,null to 3220)){
+  c.packageManager.name=pair.first;c.packageManager.code=pair.second;check(!MessageMenuAggregateSettings.savesImmediately(c))}
+ c.packageManager.fails=true;check(!MessageMenuAggregateSettings.savesImmediately(c));c.packageManager.fails=false
+ check(MessageMenuAggregateSettings.setEnabled(c,false)&&!p.value&&p.commits==1)
+ p.accepted=false;check(!MessageMenuAggregateSettings.setEnabled(c,true)&&!p.value&&p.commits==2)
+ p.accepted=true;check(MessageMenuAggregateSettings.setEnabled(c,true)&&p.value&&p.commits==3)
+ val logs=mutableListOf<Pair<String,Throwable?>>()
+ val logger:(String,Throwable?)->Unit={m,t->logs+=m to t}
+ val real=Drawable();check(MessageMenuAggregateIcon.load(3f,{real},logger)===real&&logs.isEmpty())
+ val original=IllegalStateException("resource missing")
+ val fallback=MessageMenuAggregateIcon.load(3f,{throw original},logger) as ShapeDrawable
+ check(fallback.paint.color==0xff175921.toInt()&&fallback.getIntrinsicWidth()==72&&fallback.getIntrinsicHeight()==72)
+ check(fallback.shape.width==24f&&fallback.shape.height==24f&&fallback.shape.path.commands.first()==("M" to listOf(20.5f,11f)))
+  check(fallback.shape.path.commands.last().first=="Z"&&fallback.shape.path.commands.size==30)
+  check(fallback.shape.path.commands[28]==("C" to listOf(23f,10.12f,21.88f,11f,20.5f,11f)))
+ check(logs.size==1&&logs.single().second===original&&logs.single().first.contains("version=8.0.80/3220 stage=iconResource"))
+ for(density in listOf(1f,0f,-1f,Float.NaN,Float.POSITIVE_INFINITY)){
+  val next=MessageMenuAggregateIcon.load(density,{null},logger) as ShapeDrawable
+  check(next!==fallback&&next.getIntrinsicWidth()==24&&next.getIntrinsicHeight()==24)}
+ check(logs.size==1);check(MessageMenuAggregateIcon.load(1f,{real},logger)===real)
+ println("PASS production settings: exact 8.0.80/3220 gate, synchronous commit success/failure")
+ println("PASS production icon factory: resource success, exception/null fallback, shape/color/density, bounded log")
+}
+''',
+    }
+    with tempfile.TemporaryDirectory(prefix="aggregate-icon-", dir=os.getenv("HCHAT_TEST_TMP")) as folder:
+        root = Path(folder)
+        for mode, fixtures in (("jvm", common | jvm), ("sdk", common)):
+            for name, text in fixtures.items():
+                (root / name).write_text(text, encoding="utf-8")
+            cp = [str(std)] + ([str(sdk["sdk_path"]())] if mode == "sdk" else [])
+            subprocess.run([java, "-Dfile.encoding=UTF-8", "-Xmx512m", "-cp", str(lib / "*"),
+                            "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-jvm-target", "17", "-no-stdlib",
+                            "-no-reflect", "-nowarn", "-classpath", os.pathsep.join(cp), "-d", mode,
+                            *sources, *fixtures], cwd=root, check=True, timeout=180)
+            if mode == "jvm":
+                subprocess.run([java, "-cp", os.pathsep.join([mode, *cp]),
+                                "t.mma.hooks.items.messagemenuaggregate.MainKt"], cwd=root, check=True, timeout=60)
+            else:
+                print("PASS production settings/icon factory compile against real Android 36 SDK")
+
 
 def main():
     vector = ET.parse(ICON).getroot()
@@ -23,6 +123,13 @@ def main():
     api = (ROOT / "app/src/main/java/t/mma/hooks/api/message/SingleMessageMenuAggregateApi.kt").read_text(encoding="utf-8")
     assert "createGroupIcon = {" in feature
     assert "context.moduleContext().resources.getDrawable(t.mma.R.drawable.hchat_message_menu_plugin, null).mutate()" in feature
+    assert "if (resourceFallback80) MessageMenuAggregateIcon.load(" in feature
+    assert "resourceFallback80 = MessageMenuAggregateSettings.savesImmediately(context.hostContext())" in feature
+    page = (ROOT / "app/src/main/java/t/mma/ui/miuix/MessageMenuAggregateMiuixPage.kt").read_text(encoding="utf-8")
+    assert "if (!savesImmediately) BottomActionBar(" in page
+    assert "开关立即保存，下次长按消息时生效" in page and "onBack = onBack.takeIf { savesImmediately }" in page
+    assert "MessageMenuAggregateSettings.setEnabled(context, checked)" in page
+    assert "PreferenceRuntimeOwner(" in feature and "keys = setOf(MessageMenuAggregateSettings.KEY_ENABLE)" in feature
     assert "customIcon: Drawable?" in api
     assert "customIconForItemId(item: MenuItem)" in api
     assert "customIcons.entries.firstOrNull { it.key.itemId == item.itemId }?.value" in api
@@ -99,6 +206,7 @@ def main():
     print("PASS 24dp green plugin/puzzle VectorDrawable and menu resource wiring")
     print("PASS native menu fixture: late drawable replacement reproduces wrench snapshot; plugin glyph binds on native rows")
     print("PASS 8.0.80/3220 WeImageView tint fixture: clearColorFilter + setClearColorFilter preserves plugin glyph")
+    production_factory_regression()
 
 
 if __name__ == "__main__":

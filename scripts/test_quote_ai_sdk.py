@@ -121,7 +121,11 @@ public final class WeChatMessageApi {public boolean sendText(String talker,Strin
 """,
     "WeChatMessageStoreApi.java": """package t.mma.hooks.api.message;
 import t.mma.hooks.api.model.WeChatMessage;
-public final class WeChatMessageStoreApi {public WeChatMessage getMessageById(long msgId){return null;} public WeChatMessage getMessageBySvrId(String talker,long msgSvrId){return null;}}
+ public final class WeChatMessageStoreApi {
+  public WeChatMessage getMessageById(long msgId){return null;}
+  public WeChatMessage getMessageBySvrId(String talker,long msgSvrId){return null;}
+  public java.util.List<WeChatMessage> getMessagesBetween(String talker,long startTime,long endTime,int limit){return null;}
+ }
 """,
     "WeChatDatabaseApi.java": """package t.mma.hooks.api.runtime;
 public final class WeChatDatabaseApi {public Object nativeMessageById(long msgId){return null;}}
@@ -272,7 +276,9 @@ def check_public_signatures() -> int:
             "public String resolveImagePathToken(String token, boolean original)",
             "public boolean downloadCdn(String md5, String cdnUrl, String aesKey, String savePath, int fileType, int totalLen, DownloadCallback callback)"],
         "hooks/api/message/WeChatMessageApi.java": ["public boolean sendText(String talker, String text)"],
-        "hooks/api/message/WeChatMessageStoreApi.java": ["public WeChatMessage getMessageBySvrId(String talker, long msgSvrId)"],
+        "hooks/api/message/WeChatMessageStoreApi.java": [
+            "public WeChatMessage getMessageBySvrId(String talker, long msgSvrId)",
+            "public List<WeChatMessage> getMessagesBetween(String talker, long startTime, long endTime, int limit)"],
         "hooks/api/runtime/WeChatDatabaseApi.java": ["public Object nativeMessageById(long msgId)"],
         "hooks/api/ui/WeChatLifecycleApi.java": [
             "public interface Listener", "void onActivityEvent(ActivityEvent event)",
@@ -319,7 +325,7 @@ def main() -> None:
         "hooks/items/quoteai/QuoteAiFeature.kt", "hooks/items/quoteai/QuoteAiRuntime.kt",
         "hooks/items/quoteai/QuoteAiTrigger.kt", "hooks/items/quoteai/QuoteAiTaskState.kt", "hooks/items/quoteai/QuoteAiClient.kt",
         "hooks/items/quoteai/QuoteAiImageSource.kt", "hooks/items/quoteai/QuoteAiEmojiSource.kt", "hooks/items/quoteai/QuoteAiModels.kt",
-        "hooks/items/quoteai/QuoteAiCache.kt",
+        "hooks/items/quoteai/QuoteAiCache.kt", "hooks/items/quoteai/QuoteAiNativeBackend.kt", "hooks/items/quoteai/QuoteAiOriginalResolver.kt",
         "hooks/items/quoteai/QuoteAiSettingsProvider.kt", "hooks/api/model/WeChatMessage.kt",
         "hooks/api/model/WeChatMessageTypes.kt", "hooks/api/model/DatabaseChange.kt",
         "ui/FeatureSettingsProvider.kt", "ui/SimpleFeatureSettingsProvider.kt", "event/Events.kt", "event/EventHandler.kt",
@@ -370,7 +376,7 @@ def main() -> None:
                 assert (output / "t/mma/hooks/items/quoteai/sdkfixture" / f"{name}.class").is_file(), name
             assert (output / "t/mma/hooks/api/media/WeChatImageApi$ImageSourceInfo.class").is_file()
             classes = ("QuoteAiFeature", "QuoteAiRuntime", "QuoteAiTrigger", "QuoteAiImageSource", "QuoteAiSettings",
-                       "QuoteAiTaskState", "QuoteAiTaskSnapshot", "QuoteAiTaskPhase", "QuoteAiEmojiSource", "QuoteAiClient")
+                       "QuoteAiTaskState", "QuoteAiTaskSnapshot", "QuoteAiTaskPhase", "QuoteAiEmojiSource", "QuoteAiClient", "QuoteAiNativeBackend", "QuoteAiOriginalResolver")
             for name in classes:
                 assert (output / "t/mma/hooks/items/quoteai" / f"{name}.class").is_file(), name
         print(f"PASS quote-AI SDK typecheck: real android-36, Feature/Runtime/TaskState/Trigger/ImageSource/EmojiSource/Client/Models; {signatures} public signature checks, {len(classes)} production class outputs")

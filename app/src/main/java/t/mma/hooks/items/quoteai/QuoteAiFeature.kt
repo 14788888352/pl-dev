@@ -74,6 +74,9 @@ class QuoteAiFeature : BaseFeature() {
             }
         }
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key == QuoteAiSettings.KEY_XIAOWEI_TAKEOVER) {
+                synchronized(this) { if (alive) runtime?.onRoutingChanged() }
+            }
             if (key == null || key == QuoteAiSettings.KEY_ENABLE || key == QuoteAiSettings.KEY_LONG_PRESS) refresh()
         }
         prefs.registerOnSharedPreferenceChangeListener(listener)

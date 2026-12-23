@@ -231,6 +231,15 @@ internal fun PopupChoiceRow(title:String,summary:String,options:List<PopupChoice
         "QuoteFeature.kt": '''package t.mma.hooks.items.quoteai
 class QuoteAiFeature {companion object {const val ID="quote_ai"}}
 ''',
+        "PackageManager.kt": '''package android.content.pm
+class PackageInfo(var versionName:String="8.0.80",var versionCode:Int=3220)
+class PackageManager {
+ companion object {var versionName="8.0.80";var versionCode=3220;var missing=false}
+ fun getPackageInfo(name:String,flags:Int):PackageInfo {
+  check(!missing){"missing host"};check(name=="com.tencent.mm");return PackageInfo(versionName,versionCode)
+ }
+}
+''',
         "QuoteClient.kt": '''package t.mma.hooks.items.quoteai
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -424,7 +433,7 @@ fun main(args:Array<String>)=runBlocking {
  check(QuoteAiSettings.isEnabled(context) && FeatureToggleRegistry.isEnabled(context,QuoteAiFeature.ID))
  check(refreshedFeatureGroup(enabledGroup).providers.single()===provider && enabledFeatureProviders(listOf(provider,provider)).size==1)
  render();check(Ui.masked==mapOf("聊天 API 密钥" to true,"图片 API 密钥" to true))
- check(Ui.switches.keys==setOf("引用问 AI","长按问豆包","显示聊天密钥","显示图片密钥","生成图片去水印") && Ui.checked.getValue("引用问 AI"))
+ check(Ui.switches.keys==setOf("引用问 AI","长按问豆包","小微接管（实验）","显示聊天密钥","显示图片密钥","生成图片去水印") && Ui.checked.getValue("引用问 AI"))
  check(!Ui.checked.getValue("长按问豆包") && !prefs.contains(QuoteAiSettings.KEY_LONG_PRESS))
  check(Ui.summaries.getValue("长按问豆包").let{summary->
   listOf("长按文字、图片或表情","点“问豆包”","输入问题或要求","不用发关键词","当前方案","提问、识图用聊天模型","改图、生图用图片模型").all{it in summary}
@@ -677,6 +686,9 @@ def main() -> None:
         runtime = (ROOT / "hooks/items/quoteai/QuoteAiRuntime.kt").read_text(encoding="utf-8")
         facade = "package t.mma.hooks.items.quoteai\nimport java.io.File\nimport android.content.Context\n" + runtime[runtime.index("internal object QuoteAiFiles {"):]
         sources = archive_stubs() | ui_stubs() | registry_stubs() | {"Main.kt": MAIN, "Aggregation.kt": aggregate_stubs(), "ProductionFiles.kt": facade}
+        sources["Context.kt"] = sources["Context.kt"].replace(
+            ' val applicationContext:Context get()=this',
+            ' val packageManager=android.content.pm.PackageManager()\n val applicationContext:Context get()=this')
         for name, code in sources.items():
             (tmp / name).write_text(code, encoding="utf-8")
         production = [ROOT / path for path in (

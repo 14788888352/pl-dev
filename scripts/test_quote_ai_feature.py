@@ -31,6 +31,7 @@ import android.content.SharedPreferences
 class MemoryPrefs:SharedPreferences {
  var enabled=false
  var longPress=false
+ var xiaowei=false
  val listeners=linkedSetOf<SharedPreferences.OnSharedPreferenceChangeListener>()
  override fun registerOnSharedPreferenceChangeListener(listener:SharedPreferences.OnSharedPreferenceChangeListener){check(listeners.add(listener))}
  override fun unregisterOnSharedPreferenceChangeListener(listener:SharedPreferences.OnSharedPreferenceChangeListener){check(listeners.remove(listener))}
@@ -105,6 +106,7 @@ import t.mma.preferences.HchatStorage
 object QuoteAiSettings {
  const val PREFS_NAME="Hchat_quote_ai_config";const val KEY_ENABLE="enabled"
  const val KEY_LONG_PRESS="quote_ai_long_press"
+ const val KEY_XIAOWEI_TAKEOVER="xiaowei_takeover"
  fun isEnabled(context:Context)=HchatStorage.prefs.enabled
  fun longPressEnabled(context:Context)=HchatStorage.prefs.longPress
 }
@@ -118,11 +120,12 @@ internal class QuoteAiMenu(context:t.mma.hooks.core.FeatureContext,val enabled:(
 }
 internal class QuoteAiRuntime(context:Context) {
  var closed=false;var closes=0;val messages=mutableListOf<String>()
- var cancellations=0;val prompts=mutableListOf<Pair<String,String>>()
+ var cancellations=0;var routingChanges=0;val prompts=mutableListOf<Pair<String,String>>()
  init {created+=this}
  fun onMessage(message:String){check(!closed);messages+=message}
  fun onLongPress(activity:String,message:String){check(!closed);prompts+=activity to message}
  fun cancelLongPress(){check(!closed);cancellations++}
+ fun onRoutingChanged(){check(!closed);routingChanges++}
  fun close(){check(!closed);closed=true;closes++}
  companion object {val created=mutableListOf<QuoteAiRuntime>()}
 }
@@ -240,7 +243,27 @@ private fun longPress(){
  revived.click("page","selected");feature.dispose();revived.click("late","retired")
  expect(revived.closed&&replacement.closed&&replacement.prompts==listOf("page" to "selected")&&DexInstallScheduler.tickets.all{it.closed},"dispose retires both installations")
 }
-fun main(){lifecycle();supplementation();ownership();longPress();println("PASS real QuoteAiFeature lifecycle: $checks checks");println("Boundary: deterministic preference/Dex scheduler/host/Runtime fixtures; real Feature compiled and executed; no Android/native/network/Gradle")}
+private fun takeoverRouting(){
+ reset();val prefs=HchatStorage.prefs;prefs.enabled=true;prefs.longPress=true
+ val feature=QuoteAiFeature();feature.onFeatureInstall(FeatureContext())
+ val owner=QuoteAiRuntime.created.single();val menu=QuoteAiMenu.created.last()
+ val tickets=DexInstallScheduler.tickets.toList();tickets.forEach{it.run()}
+ val schedules=tickets.map{it.schedules};val changes=WeChatApis.messages.api!!
+ prefs.xiaowei=true;prefs.emit(QuoteAiSettings.KEY_XIAOWEI_TAKEOVER)
+ expect(owner.routingChanges==1&&!owner.closed&&owner.cancellations==0,"takeover transition invalidates automatic route without cancelling manual owner")
+ expect(menu.enabled()&&!menu.closed&&DexInstallScheduler.tickets==tickets&&tickets.map{it.schedules}==schedules,"takeover neither removes nor reinstalls independent long-press menu")
+ menu.click("page","selected");changes.emit("native quote")
+ expect(owner.prompts==listOf("page" to "selected")&&owner.messages==listOf("native quote"),"both paths continue through same runtime after takeover")
+ prefs.xiaowei=false;prefs.emit(QuoteAiSettings.KEY_XIAOWEI_TAKEOVER);prefs.xiaowei=true;prefs.emit(QuoteAiSettings.KEY_XIAOWEI_TAKEOVER)
+ expect(owner.routingChanges==3&&QuoteAiRuntime.created.single()===owner&&owner.cancellations==0,"every ABA preference event advances route on retained runtime")
+ val before=owner.routingChanges;prefs.emit("model")
+ expect(owner.routingChanges==before,"model preference never invalidates routing epoch")
+ prefs.emit(null);expect(owner.routingChanges==before+1&&QuoteAiRuntime.created.single()===owner,"configuration import invalidates old automatic route without replacing runtime")
+ val retired=prefs.listeners.single();feature.dispose();val routed=owner.routingChanges
+ retired.onSharedPreferenceChanged(prefs,QuoteAiSettings.KEY_XIAOWEI_TAKEOVER)
+ expect(owner.closed&&owner.routingChanges==routed,"retired takeover callback never touches closed owner")
+}
+fun main(){lifecycle();supplementation();ownership();longPress();takeoverRouting();println("PASS real QuoteAiFeature lifecycle: $checks checks");println("Boundary: deterministic preference/Dex scheduler/host/Runtime fixtures; real Feature compiled and executed; no Android/native/network/Gradle")}
 ''',
 }
 

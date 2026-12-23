@@ -24,7 +24,10 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 /** A generated answer belongs to a review session; only its Send action uses WeChat. */
-internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
+internal class QuoteAiRuntime(
+    private val context: Context,
+    private val nativeBackend: QuoteAiNativeBackend = QuoteAiNativeBackend.Unavailable
+) : AutoCloseable {
     private val startedAt = System.currentTimeMillis()
     private val worker = executor(2, 6, "Hchat-QuoteAi")
     private val failures = executor(1, 8, "Hchat-QuoteAi-Failure")
@@ -34,6 +37,7 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
     private var observedAccount: String? = null
     private var accountGeneration = 0L
     private val menuEpoch = AtomicLong()
+    private val routingEpoch = AtomicLong()
     private var draft: Draft? = null // UI thread only; a draft has no client, worker or cache directory.
     @Volatile private var closed = false
     private val allow8080OutgoingStoredPath = runCatching {
@@ -54,16 +58,21 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
             !QuoteAiSettings.isEnabled(context)) return
         val now = System.currentTimeMillis()
         if (!QuoteAiTrigger.isFresh(message.createTime, startedAt, now)) return
-        val command = QuoteAiTrigger.match(message, QuoteAiSettings.keyword(context), QuoteAiSettings.imageKeyword(context)) ?: return
+        val epoch = routingEpoch.get()
+        val native = nativeMode()
+        val command = if (native) QuoteAiTrigger.nativeCommand(message)
+            else QuoteAiTrigger.match(message, QuoteAiSettings.keyword(context), QuoteAiSettings.imageKeyword(context))
+        if (command == null) return
         val account = accountSnapshot()
         if (account.wxid.isBlank() || message.selfWxId.isNotBlank() && message.selfWxId != account.wxid) return
         if (!QuoteAiClaims.claim(account.wxid, message.talker, message.msgId, now)) return
-        val config = QuoteAiSettings.load(context)
+        val config = if (native) QuoteAiConfig() else QuoteAiSettings.load(context)
         val activity = WeChatApis.currentActivity()?.currentActivity()
-        val task = Task(account.wxid, account.generation, message.talker, message, command, config)
+        val task = Task(account.wxid, account.generation, message.talker, message, command, config,
+            native = native, routingEpoch = epoch)
         if (activity == null) { notifyFailure(task, "当前页面暂不可用，请回到聊天后重试"); return }
         main.post {
-            if (closed || !usable(activity) || !accountMatches(task) || !QuoteAiSettings.isEnabled(context)) return@post
+            if (closed || !usable(activity) || !accountMatches(task) || !routeMatches(task) || !QuoteAiSettings.isEnabled(context)) return@post
             // A different chat must never become the visual owner of this task.
             if (WeChatApis.chatPage()?.currentTalker() != message.talker) {
                 notifyFailure(task, "聊天已切换，请回到原会话重试")
@@ -130,16 +139,29 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
         sessions.values.filter { (it.task.menuEpoch ?: epoch) < epoch }.forEach(::cancel)
     }
 
+    /** A routing toggle invalidates automatic tasks even across a quick A → B → A. */
+    fun onRoutingChanged() {
+        if (!allow8080OutgoingStoredPath) return
+        val epoch = routingEpoch.incrementAndGet()
+        sessions.values.filter { !it.task.manual && it.task.routingEpoch < epoch }.forEach(::cancel)
+    }
+
+    private fun nativeMode(): Boolean = allow8080OutgoingStoredPath && QuoteAiSettings.isXiaoweiTakeover(context)
+
+    private fun routeMatches(task: Task): Boolean = task.manual ||
+        task.routingEpoch == routingEpoch.get() && task.native == nativeMode()
+
     private fun start(activity: Activity, task: Task) {
         fun failed(reason: String) {
-            if (task.manual) Toast.makeText(activity, reason, Toast.LENGTH_SHORT).show()
+            if (task.manual || task.native) Toast.makeText(activity, reason, Toast.LENGTH_SHORT).show()
             else notifyFailure(task, reason)
         }
         if (sessions.size >= 4) return failed("任务面板已满，请先完成或取消现有任务")
         val command = task.command
         val state = QuoteAiTaskState(QuoteAiTaskSnapshot(
             id = UUID.randomUUID().toString(), description = command.question,
-            imageTask = command.generateImage || command.editImage && task.sourceType in setOf(3, 47),
+            // Native owns its response modality; an attached photo can produce text.
+            imageTask = !task.native && (command.generateImage || command.editImage && task.sourceType in setOf(3, 47)),
             generationMode = command.generateImage
         ))
         val session = Session(task, WeakReference(activity), state)
@@ -159,13 +181,25 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
     private fun request(session: Session, initial: Boolean) {
         val revision = session.state.snapshot().revision
         if (!validOrCancel(session, revision)) return
-        val client = QuoteAiClient()
+        val client = if (session.task.native) null else QuoteAiClient()
         synchronized(session) { session.client = client }
         submit(session, revision) {
+            var nativeRequest: QuoteAiNativeBackend.Request? = null
             try {
                 if (!validOrCancel(session, revision)) return@submit
                 val snapshot = session.state.snapshot()
                 require(snapshot.description.isNotBlank()) { "请在关键词后填写问题或改图要求" }
+                // Never prepare images, call an external model or mistake UI launch for
+                // an answer when no verified native result adapter has been installed.
+                if (session.task.native) {
+                    check(nativeBackend.available) { QuoteAiNativeBackend.Unavailable.REASON }
+                    val created = nativeBackend.createRequest()
+                    nativeRequest = created
+                    synchronized(session) {
+                        if (!validOrCancel(session, revision)) { cancelNativeRequest(created); return@submit }
+                        session.nativeRequest = created
+                    }
+                }
                 val taskDirectory = QuoteAiFiles.create(context)
                 registerDirectory(session, revision, taskDirectory)
                 // A new description edits the quoted source again, never the previous output.
@@ -177,7 +211,9 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
                 var quotedText = if (image != null) "[引用图片]" else ""
                 if (initial && !snapshot.generationMode) {
                     val quote = session.task.quote
-                    val original = if (quote == null) session.task.source else original(session.task, quote)
+                    val original = if (quote == null) session.task.source else original(session.task, quote) {
+                        validOrCancel(session, revision)
+                    }
                     // The selected reference owns these paths; the command's appmsg cover does not.
                     val quotedImageContent = quote?.imageMetadata.orEmpty()
                     val imageSource = when {
@@ -229,21 +265,24 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
                     }.take(60_000)
                 }
                 if (!validOrCancel(session, revision)) return@submit
-                publishProgress(session, revision, "连接模型", image)
+                publishProgress(session, revision, if (session.task.native) "连接微信小微" else "连接模型", image)
                 val input = QuoteAiInput(snapshot.description, quotedText, image,
                     editImage = image != null && !snapshot.generationMode && (session.task.command.editImage || !initial),
                     generateImage = snapshot.generationMode, emojiSource = session.emojiSource)
-                val result = client.execute(session.task.config, input, taskDirectory) {
-                    publishProgress(session, revision, it, image)
-                }
+                val progress: (String) -> Unit = { publishProgress(session, revision, it, image) }
+                val result = if (session.task.native) checkNotNull(nativeRequest).execute(input, taskDirectory, progress)
+                    else checkNotNull(client).execute(session.task.config, input, taskDirectory, progress)
                 if (!validOrCancel(session, revision)) return@submit
                 if (session.state.complete(revision, result)) render(session)
             } catch (error: Exception) {
-                if (validOrCancel(session, revision)) taskFailed(session, revision, safeReason(error, session.task.config))
+                if (validOrCancel(session, revision)) taskFailed(session, revision,
+                    if (session.task.native) nativeReason(error) else safeReason(error, session.task.config))
             } finally {
                 synchronized(session) {
                     if (session.client === client) session.client = null
+                    if (session.nativeRequest === nativeRequest) session.nativeRequest = null
                 }
+                nativeRequest?.let { request -> runCatching { request.close() }.onFailure { HLog.e("$TAG 小微请求释放失败", it) } }
             }
         }
     }
@@ -254,6 +293,7 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
             val next = session.state.regenerate(prompt) ?: return
             retainCurrentAndSourceDirectoriesLocked(session)
             session.client?.cancel()
+            cancelNativeRequest(session.nativeRequest)
             session.future?.cancel(true)
             session.client = null
             next
@@ -333,23 +373,46 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
         }
     }
 
-    private fun original(task: Task, quote: WeChatQuoteMsg): WeChatMessage? {
+    private fun original(task: Task, quote: WeChatQuoteMsg, isActive: () -> Boolean): WeChatMessage? {
+        fun checkActive() {
+            if (Thread.currentThread().isInterrupted || !isActive()) {
+                throw java.io.InterruptedIOException("引用原图身份解析已取消")
+            }
+        }
+        checkActive()
         val store = WeChatApis.message().store() ?: return null
         // Self-sent quotes can arrive before WeChat assigns a server ID.
         // refermsg/strid is the local message ID in that path, so resolve it first.
         val localId = quote.strId.trim().toLongOrNull()?.takeIf { it > 0L }
         if (localId != null) {
             val local = store.getMessageById(localId)
+            checkActive()
             if (local != null && local.msgId == localId && local.talker == task.talker &&
                 (quote.svrId <= 0L || local.msgSvrId <= 0L || local.msgSvrId == quote.svrId) &&
                 local.msgId != task.source.msgId && (local.selfWxId.isBlank() || local.selfWxId == task.account)) {
                 return local
             }
         }
-        if (quote.svrId <= 0) return null
-        val original = store.getMessageBySvrId(task.talker, quote.svrId) ?: return null
-        return original.takeIf { it.talker == task.talker && it.msgSvrId == quote.svrId &&
-            it.msgId != task.source.msgId && (it.selfWxId.isBlank() || it.selfWxId == task.account) }
+        if (quote.svrId > 0L) {
+            checkActive()
+            val original = store.getMessageBySvrId(task.talker, quote.svrId)
+            checkActive()
+            return original?.takeIf { it.talker == task.talker && it.msgSvrId == quote.svrId &&
+                it.msgId != task.source.msgId && (it.selfWxId.isBlank() || it.selfWxId == task.account) }
+        }
+        return QuoteAiOriginalResolver.resolveMissingOutgoingImage(
+            enabled = allow8080OutgoingStoredPath,
+            account = task.account,
+            talker = task.talker,
+            commandMsgId = task.source.msgId,
+            commandCreateTime = task.source.createTime,
+            quote = if (allow8080OutgoingStoredPath) quote.copy(
+                createTime = task.source.selectedQuoteCreateTime(),
+                imageMetadata = task.source.selectedQuoteImageMetadata()
+            ) else quote,
+            query = { talker, start, end, limit -> store.getMessagesBetween(talker, start, end, limit) },
+            isActive = isActive
+        )
     }
 
     private fun currentAccount(): String = WeChatApis.account()
@@ -357,6 +420,7 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
 
     private fun valid(session: Session, revision: Long): Boolean = !closed && !session.ended &&
         session.state.accepts(revision) && QuoteAiSettings.isEnabled(context) &&
+        routeMatches(session.task) &&
         (!session.task.manual || session.task.menuEpoch == menuEpoch.get() && QuoteAiSettings.longPressEnabled(context) &&
             WeChatApis.chatPage()?.currentTalker() == session.task.talker) && accountMatches(session.task)
 
@@ -371,10 +435,10 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
     }
 
     private fun notifyFailure(task: Task, reason: String, stillValid: () -> Boolean = { true }) {
-        if (task.manual) return // A local prompt must never post a failure message into the chat.
+        if (task.manual || task.native) return // Native admission/status errors stay in the local panel.
         try {
             failures.execute {
-                if (stillValid() && !closed && QuoteAiSettings.isEnabled(context) && accountMatches(task) &&
+                if (stillValid() && !closed && QuoteAiSettings.isEnabled(context) && accountMatches(task) && routeMatches(task) &&
                     WeChatApis.message().sender()?.sendText(task.talker, "AI失败：${reason.take(90)}") != true) {
                     HLog.e("$TAG 失败提示发送失败")
                 }
@@ -386,9 +450,16 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
         session.state.cancel()
         synchronized(session) {
             session.client?.cancel()
+            cancelNativeRequest(session.nativeRequest)
             session.future?.cancel(true)
         }
         finish(session)
+    }
+
+    private fun cancelNativeRequest(request: QuoteAiNativeBackend.Request?) {
+        request?.let { active ->
+            runCatching { active.cancel() }.onFailure { HLog.e("$TAG 小微请求取消失败", it) }
+        }
     }
 
     private fun finish(session: Session) {
@@ -419,7 +490,8 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
     private class Draft(val activity: WeakReference<Activity>, val epoch: Long, var handle: AutoCloseable? = null)
 
     private class Task(val account: String, val accountGeneration: Long, val talker: String,
-        val source: WeChatMessage, val command: QuoteAiTrigger.Command, val config: QuoteAiConfig, val menuEpoch: Long? = null) {
+        val source: WeChatMessage, val command: QuoteAiTrigger.Command, val config: QuoteAiConfig, val menuEpoch: Long? = null,
+        val native: Boolean = false, val routingEpoch: Long = 0L) {
         val manual = menuEpoch != null
         val quote = if (manual) null else requireNotNull(source.getQuoteMsg())
         private val declaredSourceType = (quote?.type ?: source.type) and 0xffff
@@ -492,6 +564,7 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
         @Volatile var ended = false
         @Volatile var panel: QuoteAiTaskPanel? = null
         var client: QuoteAiClient? = null
+        var nativeRequest: QuoteAiNativeBackend.Request? = null
         var future: Future<*>? = null
         val directories = LinkedHashMap<Long, DirectoryLease>()
         val activeWorkers = HashMap<Long, Int>()
@@ -554,6 +627,15 @@ internal class QuoteAiRuntime(private val context: Context) : AutoCloseable {
             for (key in listOf(config.apiKey, config.imageApiKey)) if (key.isNotBlank()) reason = reason.replace(key, "[密钥]")
             if (reason.contains("http", true) || reason.contains('<') || reason.length > 160) return "接口请求失败，请检查站点、协议和模型"
             return reason.replace(Regex("[\\r\\n\\t]+"), " ").trim().ifBlank { "任务执行失败" }.take(90)
+        }
+
+        private fun nativeReason(error: Exception): String {
+            if (error is java.io.InterruptedIOException || error is InterruptedException) return "小微任务已中断"
+            val message = error.message.orEmpty()
+            if (message == QuoteAiNativeBackend.Unavailable.REASON) return message
+            // Native payloads, URLs and request identifiers are not user-facing errors.
+            HLog.e("$TAG 小微请求失败", error)
+            return "小微任务失败，请检查原生回答通道"
         }
     }
 }

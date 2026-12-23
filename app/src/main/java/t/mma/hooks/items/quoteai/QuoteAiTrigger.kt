@@ -6,6 +6,17 @@ import t.mma.hooks.api.model.WeChatMessage
 internal object QuoteAiTrigger {
     data class Command(val question: String, val editImage: Boolean, val generateImage: Boolean = false)
 
+    /** Native takeover owns the quoted instruction itself, not the model keywords. */
+    fun nativeCommand(message: WeChatMessage): Command? {
+        if (!message.isOutgoing() || !message.isQuote()) return null
+        val quote = message.getQuoteMsg() ?: return null
+        val question = quote.title.trim()
+        if (question.isBlank()) return null
+        val hasImage = (quote.type and 0xffff) in setOf(3, 47)
+        val generate = wantsFreshImage(question)
+        return Command(question, editImage = hasImage && !generate, generateImage = generate)
+    }
+
     fun match(
         message: WeChatMessage,
         keyword: String,

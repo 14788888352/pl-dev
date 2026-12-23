@@ -306,6 +306,18 @@ class WeChatMessage(
         return quoteContentFrom(raw, firstNotBlank(xmlSection(raw, "refermsg"), raw))
     }
 
+    /** Identity recovery must use the selected envelope, never a forwarded body's time. */
+    internal fun selectedQuoteCreateTime(): Long {
+        if (!isQuote()) return 0L
+        val selected = quotedMessageSection(bodyContent())
+        return quoteEnvelopeFields(selected)["createtime"]?.toLongOrNull()?.takeIf { it > 0L } ?: 0L
+    }
+
+    /** Identity readers must not mistake our normalized path fragments for a second photo. */
+    internal fun selectedQuoteImageMetadata(): String = if (isQuote()) {
+        quoteImageMetadata(quotedMessageSection(bodyContent()), includeNormalizedPaths = false).second
+    } else ""
+
     private fun quoteTitleFrom(raw: String): String = cleanXmlText(xmlTag(raw, "title"))
 
     private fun quoteContentFrom(raw: String, refer: String): String =
@@ -565,6 +577,11 @@ class WeChatMessage(
                     if (depth++ == 0) start = token.range.last + 1
                 } else if (depth > 0 && --depth == 0) {
                     when (val key = name.lowercase()) {
+                        "createtime" -> {
+                            val text = refer.substring(start, token.range.first).trim().removeSurrounding("<![CDATA[", "]]>")
+                            // Recovery has no reason to choose one of two conflicting identities.
+                            fields[key] = if (key in fields) "" else cleanXmlText(text)
+                        }
                         "type", "fromusr", "chatusr", "svrid" -> if (key !in fields) {
                             val text = refer.substring(start, token.range.first).trim().removeSurrounding("<![CDATA[", "]]>")
                             fields[key] = cleanXmlText(text)
@@ -576,12 +593,13 @@ class WeChatMessage(
         }
 
         /** Image fallback metadata belongs only to the selected reference, never an outer cover. */
-        private fun quoteImageMetadata(refer: String): Pair<String, String> {
+        private fun quoteImageMetadata(refer: String, includeNormalizedPaths: Boolean = true): Pair<String, String> {
             if (refer.isBlank()) return "" to ""
             val decoded = cleanXmlText(refer).replace("<![CDATA[", "").replace("]]>", "")
             val metadata = withoutQuotedMessage(quoteTokens.replace(decoded) {
                 if (it.value.startsWith("<!--")) "" else it.value
             })
+            if (!includeNormalizedPaths) return "" to metadata
             val paths = LinkedHashSet<String>()
             var imageDepth = 0
             var hrefStart = -1

@@ -29,42 +29,77 @@ internal class AutoMergeRuntime(
         val versionCode = packageInfo.versionCode.toLong()
         val profile = PROFILE_BY_VERSION["$version/$versionCode"]
             ?: error("自动勾选合并尚未适配微信 $version/$versionCode（已核实8.0.78/3180、8.0.80/3220）")
-        // Resolve both paths before installing either, so a partial binding fails closed.
-        val bindings = listOf(resolve(false, profile), resolve(true, profile))
-        bindings.forEach { binding ->
-            val handle = HookRegistry.get().hook(binding.refresh, object : XC_MethodHook() {
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    if (scope.isClosed() || param.hasThrowable()) return
-                    try {
-                        val activity = KavaReflector.readField(binding.activity, param.thisObject) as? Activity
-                            ?: return
-                        applySelection(binding, activity)
-                    } catch (error: Throwable) {
-                        if (!reportedFailure) {
-                            reportedFailure = true
-                            HLog.e("[Hchat:AutoMerge] 微信 $version 刷新失败: ${binding.refresh.toGenericString()}", error)
-                        }
-                    }
-                }
-            })
-            scope.register { HookRegistry.get().unhook(handle) }
-        }
         if (profile === PROFILE_8080) {
-            // The new picker is a parallel business entry, not a replacement for db3 tasks.
+            // All three entries are independently reachable. A changed/absent legacy
+            // binding must not prevent the verified modern reducer from installing.
+            var installed = 0
+            for (preview in listOf(false, true)) {
+                try {
+                    installLegacy(resolve(preview, profile), "$version/$versionCode")
+                    installed++
+                } catch (error: Throwable) {
+                    val entry = if (preview) "ImagePreviewUI" else "AlbumPreviewUI"
+                    HLog.e("[Hchat:AutoMerge] 微信8.0.80/3220 $entry 合并 Hook 安装失败", error)
+                }
+            }
             try {
                 AutoMergePicker80Runtime(context, prefs, scope).install()
+                installed++
             } catch (error: Throwable) {
                 HLog.e("[Hchat:AutoMerge] 微信8.0.80/3220 新相册 reducer Hook 安装失败", error)
             }
+            check(installed > 0) { "微信8.0.80/3220 自动合并三个入口均未安装" }
+        } else {
+            // Retain the pre-existing 8.0.78 all-or-nothing binding contract.
+            val bindings = listOf(resolve(false, profile), resolve(true, profile))
+            bindings.forEach { installLegacy(it, "$version/$versionCode") }
         }
     }
 
-    private fun applySelection(binding: Binding, activity: Activity) {
+    private fun installLegacy(binding: Binding, version: String) {
+        val handle = HookRegistry.get().hook(binding.refresh, object : XC_MethodHook() {
+            override fun afterHookedMethod(param: MethodHookParam) {
+                if (scope.isClosed() || param.hasThrowable()) return
+                try {
+                    val task = param.thisObject ?: return
+                    val activity = KavaReflector.readField(binding.activity, task) as? Activity
+                        ?: return
+                    applySelection(binding, activity, task)
+                } catch (error: Throwable) {
+                    if (!reportedFailure) {
+                        reportedFailure = true
+                        HLog.e("[Hchat:AutoMerge] 微信 $version 刷新失败: ${binding.refresh.toGenericString()}", error)
+                    }
+                }
+            }
+        })
+        scope.register { HookRegistry.get().unhook(handle) }
+    }
+
+    private fun applySelection(binding: Binding, activity: Activity, task: Any) {
         if (scope.isClosed() || !prefs.getBoolean(AutoMergeSettings.KEY_ENABLE, false)) return
         if (Looper.myLooper() != Looper.getMainLooper() || activity.isFinishing || activity.isDestroyed) return
         val intent = activity.intent ?: return
-        if (intent.getIntExtra("query_source_type", -1) != 3 ||
+        // 8080 Album's onCreate defaults to source=3, or restores R1 from Bundle.
+        // Reading Intent(-1) loses both cases; use the host's initialized business state.
+        val source = if (binding.source != null) {
+            KavaReflector.readField(binding.source, activity) as? Int
+                ?: error("无法读取 ${binding.source.toGenericString()}")
+        } else intent.getIntExtra("query_source_type", -1)
+        if (source != 3 ||
             intent.getStringExtra("GalleryUI_ToUser").isNullOrBlank()) return
+        if (binding.revision != null) {
+            val revision = KavaReflector.readField(binding.revision, activity) as? Int
+                ?: error("无法读取 ${binding.revision.toGenericString()}")
+            val taskRevision = KavaReflector.readField(binding.taskRevision, task) as? Int
+                ?: error("无法读取 ${binding.taskRevision?.toGenericString()}")
+            if (revision != taskRevision) return
+        }
+        if (binding.availableCount != null) {
+            val availableCount = KavaReflector.readField(binding.availableCount, task) as? Int
+                ?: error("无法读取 ${binding.availableCount.toGenericString()}")
+            if (availableCount < MIN_MEDIA) return
+        }
         val container = KavaReflector.readField(binding.container, activity) as? View ?: return
         val checkbox = KavaReflector.readField(binding.checkbox, activity) as? CheckBox ?: return
         val selected = KavaReflector.readField(binding.state, activity) as? Boolean ?: return
@@ -117,7 +152,11 @@ internal class AutoMergeRuntime(
             requiredField(listOwner, if (preview) "n" else "g").also { check(List::class.java.isAssignableFrom(it.type)) },
             if (preview) requiredField(page, "m").also { check(List::class.java.isAssignableFrom(it.type)) } else null,
             KavaReflector.findMethodRecursive(media, "getType") ?: error("缺少媒体类型方法"),
-            requiredField(media, "e")
+            requiredField(media, "e"),
+            source = if (profile === PROFILE_8080 && !preview) requiredIntField(page, "R1") else null,
+            revision = if (profile === PROFILE_8080) requiredIntField(page, if (preview) "x2" else "v2") else null,
+            taskRevision = if (profile === PROFILE_8080) requiredIntField(task, "e") else null,
+            availableCount = if (profile === PROFILE_8080) requiredIntField(task, "f") else null
         )
     }
 
@@ -126,6 +165,9 @@ internal class AutoMergeRuntime(
 
     private fun requiredField(type: Class<*>, name: String): Field =
         KavaReflector.findDeclaredField(type, name) ?: error("缺少微信字段 ${type.name}.$name")
+
+    private fun requiredIntField(type: Class<*>, name: String): Field =
+        requiredField(type, name).also { check(it.type == Int::class.javaPrimitiveType) }
 
     private data class Binding(
         val preview: Boolean,
@@ -138,7 +180,11 @@ internal class AutoMergeRuntime(
         val media: Field,
         val selectedPaths: Field?,
         val mediaType: Method,
-        val mediaPath: Field
+        val mediaPath: Field,
+        val source: Field?,
+        val revision: Field?,
+        val taskRevision: Field?,
+        val availableCount: Field?
     )
 
     private data class AbiProfile(

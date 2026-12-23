@@ -155,6 +155,8 @@ fun main(args:Array<String>)=runBlocking {
  val toggle=Ui.switches.getValue("引用问 AI")
  repeat(2){toggle(false);toggle(true)}
  check(retired.all{it.client.cancelled} && QuoteAiSettings.isEnabled(pageContext))
+ // Controls rendered before the shutdown belong to a retired UI epoch.
+ render()
  val second=gateRequests(expected,"new");val current=startRequests(second)
  val states=Memory.slots.values.map{it.value}.filterIsInstance<QuoteAiConnectionUiState>()
  check(states.size==2)
@@ -199,7 +201,9 @@ def main() -> None:
         raise RuntimeError("Kotlin toolchain requires existing kotlinx-coroutines-core-jvm")
     fixtures = REPO / "scripts/tests/quote_ai_presets"
     sources = ui_stubs()
-    sources["Context.kt"] = (fixtures / "AndroidHost.kt").read_text(encoding="utf-8")
+    sources["Context.kt"] = (fixtures / "AndroidHost.kt").read_text(encoding="utf-8").replace(
+        '    val applicationContext: Context get() = this',
+        '    val packageManager = android.content.pm.PackageManager()\n    val applicationContext: Context get() = this')
     sources["Uri.kt"] = (fixtures / "UriHost.kt").read_text(encoding="utf-8")
     sources["FastKV.kt"] = (fixtures / "FastKvHost.kt").read_text(encoding="utf-8")
     sources["QuoteFiles.kt"] = '''package t.mma.hooks.items.quoteai

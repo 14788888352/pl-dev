@@ -1039,6 +1039,10 @@ WeChatMessageParseApi 提取 msgsource 前统一通过 WeChatMessage.currentMess
 
 WeChatMessage内部quoteTitle()/quoteContent()只读取范围判断需要的标题或引用内容，沿用isQuote资格判断与bodyContent语义，返回null表示非引用；完整getQuoteMsg与二者共享解码及引用内容回退实现。该能力供模块内部引用范围使用，不新增脚本接口，完整引用消息公开模型不变。
 
+`selectedQuoteCreateTime()` 是内部身份恢复读取器：只读当前所选 `<refermsg>` 的直接 `createtime` 子字段；缺失、非正整数或重复字段返回 0，不从引用正文或指令外层借时间。它仅供8080引用问AI缺双ID的自发图恢复使用，不改变公开 `getQuoteMsg().createTime` 的既有解析、构造器或脚本字段。完整限制见[引用问AI](QUOTE_AI.md#微信-8080--3220-缺引用消息-id-的自发图)。
+
+`selectedQuoteImageMetadata()` 只供相同内部身份恢复路径读取已隔离、解码且未追加 `href` 路径标准化补片的引用元数据，避免补片被视为第二张所选图片。公开 `getQuoteMsg().imageMetadata/imagePath` 继续保留标准化路径行为，不新增脚本接口。
+
 ### 按ID单条消息直接读取
 
 getMessageById保持原SQL、消息表顺序和message兼容回退，直接从Cursor转换完整消息，不再构造逐行Map及两个中间结果列表。共享数据库cursorValue列解码，保留字段名大小写、重复列最后值、NULL/缺列默认、数字转换和selfWxId读取；查询/读取失败继续原回退并关闭游标。仅调整按ID单条路径，其它列表接口不变。单条SQL均LIMIT 1。

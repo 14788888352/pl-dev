@@ -12,6 +12,18 @@ object MessageMenuAggregateSettings {
     const val DEFAULT_ENABLE = true
 
     fun preferences(context: Context) = HchatStorage.preferences(context, PREFS_NAME)
+
+    /** UI state is updated only after the synchronous write has succeeded. */
+    fun setEnabled(context: Context, enabled: Boolean): Boolean = preferences(context).edit()
+        .putBoolean(KEY_ENABLE, enabled).commit()
+
+    /** Keep the previous explicit-save interaction on other host builds. */
+    fun savesImmediately(context: Context): Boolean = runCatching {
+        @Suppress("DEPRECATION")
+        val info = context.packageManager.getPackageInfo("com.tencent.mm", 0)
+        @Suppress("DEPRECATION")
+        info.versionName == "8.0.80" && info.versionCode == 3220
+    }.getOrDefault(false)
 }
 
 class MessageMenuAggregateSettingsProvider : SimpleFeatureSettingsProvider(
