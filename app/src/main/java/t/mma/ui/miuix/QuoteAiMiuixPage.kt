@@ -566,7 +566,7 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
                                 if (xiaoweiSupported) {
                                     InsetDivider()
                                     SwitchRow(xiaoweiTakeover, "小微接管（实验）",
-                                        "仅微信 8.0.80 / 3220；使用下方自定义指令发起引用提问。后台回答接口尚未接通，当前在本模块任务面板显示状态。开启后暂停引用模型方案与关键词，保留已保存配置和本页草稿；关闭恢复。长按问豆包仍独立使用已保存模型。") { checked ->
+                                        "仅微信 8.0.80 / 3220；使用下方自定义指令发起引用提问。通过微信小微后台处理引用文字或图片，结果在本地预览，确认后发送。开启后暂停引用模型方案与关键词，保留已保存配置和本页草稿；关闭恢复。长按问豆包仍独立使用已保存模型。") { checked ->
                                         if (!enabled) return@SwitchRow
                                         try {
                                             QuoteAiSettings.setXiaoweiTakeover(context, checked)

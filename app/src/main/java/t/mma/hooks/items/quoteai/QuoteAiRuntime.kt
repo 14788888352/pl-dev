@@ -26,7 +26,7 @@ import java.util.concurrent.atomic.AtomicLong
 /** A generated answer belongs to a review session; only its Send action uses WeChat. */
 internal class QuoteAiRuntime(
     private val context: Context,
-    private val nativeBackend: QuoteAiNativeBackend = QuoteAiNativeBackend.Unavailable
+    private val nativeBackend: QuoteAiNativeBackend = QuoteAiXiaoweiBackend(context)
 ) : AutoCloseable {
     private val startedAt = System.currentTimeMillis()
     private val worker = executor(2, 6, "Hchat-QuoteAi")
@@ -170,6 +170,7 @@ internal class QuoteAiRuntime(
             override fun cancel() { cancel(session) }
             override fun send(text: String, imageIndex: Int) { send(session, text, imageIndex) }
             override fun generate(prompt: String) { generate(session, prompt) }
+            override fun presentationChanged(visible: Boolean) { presentationChanged(session, visible) }
         })
         if (session.panel == null) {
             cancel(session)
@@ -184,7 +185,7 @@ internal class QuoteAiRuntime(
         val client = if (session.task.native) null else QuoteAiClient()
         synchronized(session) { session.client = client }
         submit(session, revision) {
-            var nativeRequest: QuoteAiNativeBackend.Request? = null
+            var nativeRequest: NativeRequestHandle? = null
             try {
                 if (!validOrCancel(session, revision)) return@submit
                 val snapshot = session.state.snapshot()
@@ -193,11 +194,12 @@ internal class QuoteAiRuntime(
                 // an answer when no verified native result adapter has been installed.
                 if (session.task.native) {
                     check(nativeBackend.available) { QuoteAiNativeBackend.Unavailable.REASON }
-                    val created = nativeBackend.createRequest()
+                    val created = NativeRequestHandle(nativeBackend.createRequest())
                     nativeRequest = created
                     synchronized(session) {
                         if (!validOrCancel(session, revision)) { cancelNativeRequest(created); return@submit }
                         session.nativeRequest = created
+                        created.presentation(session.presentationVisible)
                     }
                 }
                 val taskDirectory = QuoteAiFiles.create(context)
@@ -277,7 +279,12 @@ internal class QuoteAiRuntime(
                     editImage = image != null && !snapshot.generationMode && (session.task.command.editImage || !initial),
                     generateImage = snapshot.generationMode, emojiSource = session.emojiSource)
                 val progress: (String) -> Unit = { publishProgress(session, revision, it, image) }
-                val result = if (session.task.native) checkNotNull(nativeRequest).execute(input, taskDirectory, progress)
+                val result = if (session.task.native) {
+                    val active = checkNotNull(nativeRequest)
+                    active.request.executeWithUpdates(input, taskDirectory, progress) { text, ended ->
+                        publishNativeText(session, revision, active, text, ended)
+                    }
+                }
                     else checkNotNull(client).execute(session.task.config, input, taskDirectory, progress)
                 if (!validOrCancel(session, revision)) return@submit
                 if (session.state.complete(revision, result)) render(session)
@@ -289,7 +296,7 @@ internal class QuoteAiRuntime(
                     if (session.client === client) session.client = null
                     if (session.nativeRequest === nativeRequest) session.nativeRequest = null
                 }
-                nativeRequest?.let { request -> runCatching { request.close() }.onFailure { HLog.e("$TAG 小微请求释放失败", it) } }
+                nativeRequest?.finish(abort = false)
             }
         }
     }
@@ -301,6 +308,7 @@ internal class QuoteAiRuntime(
             retainCurrentAndSourceDirectoriesLocked(session)
             session.client?.cancel()
             cancelNativeRequest(session.nativeRequest)
+            session.nativeRequest = null
             session.future?.cancel(true)
             session.client = null
             next
@@ -358,6 +366,25 @@ internal class QuoteAiRuntime(
 
     private fun publishProgress(session: Session, revision: Long, message: String, image: File? = session.state.snapshot().originalImage) {
         if (validOrCancel(session, revision) && session.state.progress(revision, message, image)) render(session)
+    }
+
+    private fun publishNativeText(session: Session, revision: Long, request: NativeRequestHandle, text: String, ended: Boolean) {
+        if (!validOrCancel(session, revision)) return
+        synchronized(session) {
+            if (session.nativeRequest !== request || !valid(session, revision)) return
+            if (session.state.textSnapshot(revision, text, ended)) render(session)
+        }
+    }
+
+    /** The panel reports actual draw/focus/lifecycle visibility, never launch intent. */
+    private fun presentationChanged(session: Session, visible: Boolean) {
+        if (!session.task.native) return
+        synchronized(session) {
+            val revision = session.state.snapshot().revision
+            val activity = session.activity.get()
+            session.presentationVisible = visible && activity != null && usable(activity) && valid(session, revision)
+            session.nativeRequest?.presentation(session.presentationVisible)
+        }
     }
 
     private fun taskFailed(session: Session, revision: Long, reason: String) {
@@ -458,21 +485,20 @@ internal class QuoteAiRuntime(
         synchronized(session) {
             session.client?.cancel()
             cancelNativeRequest(session.nativeRequest)
+            session.nativeRequest = null
             session.future?.cancel(true)
         }
         finish(session)
     }
 
-    private fun cancelNativeRequest(request: QuoteAiNativeBackend.Request?) {
-        request?.let { active ->
-            runCatching { active.cancel() }.onFailure { HLog.e("$TAG 小微请求取消失败", it) }
-        }
-    }
+    private fun cancelNativeRequest(request: NativeRequestHandle?) { request?.finish(abort = true) }
 
     private fun finish(session: Session) {
         synchronized(session) {
             if (session.ended) return
             session.ended = true
+            session.presentationVisible = false
+            session.nativeRequest?.presentation(false)
             session.directories.values.forEach { it.retained = false }
             releaseObsoleteDirectoriesLocked(session)
         }
@@ -566,12 +592,33 @@ internal class QuoteAiRuntime(
 
     private class DirectoryLease(val revision: Long, val directory: File, var retained: Boolean)
 
+    /** Cancel and worker finally can race; each request still receives one terminal close. */
+    private class NativeRequestHandle(val request: QuoteAiNativeBackend.Request) {
+        private var released = false
+        private var visible: Boolean? = null
+
+        @Synchronized fun presentation(value: Boolean) {
+            if (released || visible == value) return
+            visible = value
+            runCatching { request.presentation(value) }.onFailure { HLog.e("$TAG 小微页面状态回执失败", it) }
+        }
+
+        @Synchronized fun finish(abort: Boolean) {
+            if (released) return
+            presentation(false)
+            released = true
+            if (abort) runCatching { request.cancel() }.onFailure { HLog.e("$TAG 小微请求取消失败", it) }
+            runCatching { request.close() }.onFailure { HLog.e("$TAG 小微请求释放失败", it) }
+        }
+    }
+
     private class Session(val task: Task, val activity: WeakReference<Activity>, val state: QuoteAiTaskState) {
         val emojiSource = !task.command.generateImage && task.sourceType == 47
         @Volatile var ended = false
         @Volatile var panel: QuoteAiTaskPanel? = null
         var client: QuoteAiClient? = null
-        var nativeRequest: QuoteAiNativeBackend.Request? = null
+        var nativeRequest: NativeRequestHandle? = null
+        var presentationVisible = false
         var future: Future<*>? = null
         val directories = LinkedHashMap<Long, DirectoryLease>()
         val activeWorkers = HashMap<Long, Int>()

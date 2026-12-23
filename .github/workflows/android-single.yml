@@ -86,6 +86,12 @@ jobs:
               python3 scripts/test_quote_ai_runtime.py
               python3 scripts/test_quote_ai_native_backend.py
               python3 scripts/test_quote_ai_xiaowei_handoff.py
+              python3 scripts/test_quote_ai_xiaowei_wire.py
+              python3 scripts/test_quote_ai_xiaowei_session.py
+              python3 scripts/test_quote_ai_xiaowei_store.py
+              python3 scripts/test_quote_ai_xiaowei_media.py
+              python3 scripts/test_quote_ai_xiaowei_coordinator.py
+              python3 scripts/test_quote_ai_xiaowei_runtime.py
               python3 scripts/test_quote_ai_original_resolver.py
               python3 scripts/test_quote_ai_settings.py
               python3 scripts/test_quote_ai_xiaowei_settings.py

@@ -167,6 +167,15 @@ object KavaReflector {
         }.getOrNull()
     }
 
+    /** Construct with the original failure preserved for request lifecycle accounting. */
+    @JvmStatic
+    @Throws(Exception::class)
+    fun newInstanceOrThrow(constructor: Constructor<*>?, vararg args: Any?): Any? {
+        if (constructor == null) throw NoSuchMethodException("constructor is null")
+        constructor.accessible()
+        return constructor.newInstance(*args)
+    }
+
     @JvmStatic
     fun newInstanceByArgs(clazz: Class<*>?, args: Array<Any?>): Any? {
         if (clazz == null) return null

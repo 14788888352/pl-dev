@@ -1,11 +1,13 @@
-"""Typecheck production Feature/Runtime/TaskState/ImageSource with real android-36.
+"""Typecheck production quote AI and every Xiaowei backend file with android-36.
 
 Public WeChat services use Java signature fixtures checked against repository
 API declarations. Kotlin and Java callers verify readable-path/normal-download,
 storage-path resolution, and image-source snapshots using K2 and javac. Host-hooking
-internals and Panel use narrow stubs; the real Client compiles against Android
-Bitmap/BitmapFactory and real OkHttp/okio. The real Panel/CompareView has a
-separate suite. No Gradle or Android execution.
+API implementations and Panel use narrow stubs; KavaReflector, its compatibility
+sources, HookRegistry, and all Xiaowei Kotlin sources compile unchanged. Xposed
+dispatch has explicit Java signature fixtures. The real Client compiles against
+Android Bitmap/BitmapFactory and real OkHttp/okio. The real Panel/CompareView has
+a separate suite. No Gradle, native library, service, or Android execution.
 """
 from __future__ import annotations
 
@@ -17,6 +19,7 @@ import shutil
 import tempfile
 import subprocess
 import runpy
+from zipfile import ZipFile
 
 _helpers = runpy.run_path(str(Path(__file__).with_name("test_quote_ai_runtime.py")))
 REPO, compiler_tools = _helpers["ROOT"], _helpers["compiler_tools"]
@@ -174,6 +177,28 @@ public final class WeChatMessageChangeApi {
  public synchronized void install(){}
 }
 """,
+    "XC_MethodHook.java": """package de.robv.android.xposed;
+import java.lang.reflect.Member;
+public abstract class XC_MethodHook {
+ protected void beforeHookedMethod(MethodHookParam param) throws Throwable {}
+ protected void afterHookedMethod(MethodHookParam param) throws Throwable {}
+ public static final class MethodHookParam {
+  public Member method; public Object thisObject; public Object[] args;
+  public Object getResult(){return null;} public void setResult(Object value){}
+  public Throwable getThrowable(){return null;} public void setThrowable(Throwable error){}
+  public boolean hasThrowable(){return false;}
+  public Object getObjectExtra(String key){return null;}
+  public void setObjectExtra(String key,Object value){}
+ }
+ public static class Unhook {public void unhook(){} public Member getHookedMethod(){return null;}}
+}
+""",
+    "XposedBridge.java": """package de.robv.android.xposed;
+import java.lang.reflect.Member;
+public final class XposedBridge {
+ public static XC_MethodHook.Unhook hookMethod(Member method,XC_MethodHook callback){return null;}
+}
+""",
 }
 
 
@@ -228,7 +253,7 @@ internal class QuoteAiMenu(context:FeatureContext,enabled:()->Boolean,onAsk:(Act
 }
 internal class QuoteAiTaskPanel {
  enum class Mode { CHAT, EDIT, GENERATE }
- interface Actions {fun cancel();fun send(text:String,imageIndex:Int);fun generate(prompt:String)}
+  interface Actions {fun cancel();fun send(text:String,imageIndex:Int);fun generate(prompt:String);fun presentationChanged(visible:Boolean){}}
  fun render(snapshot:QuoteAiTaskSnapshot){}
  fun close(){}
  companion object {
@@ -244,18 +269,6 @@ object HchatStorage {fun preferences(context:Context,name:String):SharedPreferen
 """,
     "Log.kt": """package t.mma.utils
 object HLog {fun e(message:String,error:Throwable?=null){}}
-""",
-    "KavaReflector.kt": """package t.mma.utils
-import java.lang.reflect.Field
-import java.lang.reflect.Method
-object KavaReflector {
- fun loadClass(name:String?,classLoader:ClassLoader?):Class<*>?=error("SDK typecheck only")
- fun findDeclaredMethod(clazz:Class<*>?,name:String?,vararg parameterTypes:Class<*>):Method?=error("SDK typecheck only")
- fun findDeclaredField(clazz:Class<*>?,name:String?):Field?=error("SDK typecheck only")
- fun readField(field:Field?,receiver:Any?):Any?=error("SDK typecheck only")
- fun readFieldOrThrow(field:Field?,receiver:Any?):Any?=error("SDK typecheck only")
- fun invokeOrThrow(method:Method?,receiver:Any?,vararg args:Any?):Any?=error("SDK typecheck only")
-}
 """,
 }
 
@@ -318,13 +331,6 @@ def check_public_signatures() -> int:
              "public synchronized Subscription subscribe(Listener listener)", "public synchronized void install()"],
         "hooks/core/FeatureContext.kt": [
             "fun hostContext(): Context", "fun hostClassLoader(): ClassLoader"],
-        "utils/KavaReflector.kt": [
-            "fun loadClass(name: String?, classLoader: ClassLoader?): Class<*>?",
-            "fun findDeclaredMethod(clazz: Class<*>?, name: String?, vararg parameterTypes: Class<*>): Method?",
-            "fun findDeclaredField(clazz: Class<*>?, name: String?): Field?",
-            "fun readField(field: Field?, receiver: Any?): Any?",
-            "fun readFieldOrThrow(field: Field?, receiver: Any?): Any?",
-            "fun invokeOrThrow(method: Method?, receiver: Any?, vararg args: Any?): Any?"],
     }
     for path, declarations in signatures.items():
         text = re.sub(r"\s+", "", (ROOT / path).read_text(encoding="utf-8"))
@@ -358,17 +364,23 @@ def main() -> None:
         "hooks/items/quoteai/QuoteAiTrigger.kt", "hooks/items/quoteai/QuoteAiTaskState.kt", "hooks/items/quoteai/QuoteAiClient.kt",
         "hooks/items/quoteai/QuoteAiImageSource.kt", "hooks/items/quoteai/QuoteAiEmojiSource.kt", "hooks/items/quoteai/QuoteAiModels.kt",
         "hooks/items/quoteai/QuoteAiCache.kt", "hooks/items/quoteai/QuoteAiNativeBackend.kt", "hooks/items/quoteai/QuoteAiOriginalResolver.kt",
+        "hooks/items/quoteai/QuoteAiXiaoweiBackend.kt", "hooks/core/HookRegistry.kt", "utils/KavaReflector.kt",
         "hooks/items/quoteai/QuoteAiSettingsProvider.kt", "hooks/api/model/WeChatMessage.kt",
         "hooks/api/model/WeChatMessageTypes.kt", "hooks/api/model/DatabaseChange.kt",
         "ui/FeatureSettingsProvider.kt", "ui/SimpleFeatureSettingsProvider.kt", "event/Events.kt", "event/EventHandler.kt",
-    )]
+    )] + sorted((ROOT / "hooks/items/quoteai/xiaowei").glob("*.kt")) + sorted((ROOT / "compat/kavaref").rglob("*.kt"))
+    xiaowei_sources = sorted((ROOT / "hooks/items/quoteai/xiaowei").glob("*.kt"))
+    assert {path.name for path in xiaowei_sources} >= {
+        "XiaoweiContracts.kt", "XiaoweiWire.kt", "XiaoweiHostSession.kt",
+        "XiaoweiMessageStore.kt", "XiaoweiMediaDownloader.kt", "XiaoweiRequestCoordinator.kt",
+    }, "All production Xiaowei modules must be included, not replaced by test backend stubs"
     api_paths = [ROOT / "hooks/api" / section / name for section, name in (
         ("core", "WeChatApis.java"), ("contact", "WeChatAccountApi.java"), ("contact", "WeChatContactApi.java"), ("media", "WeChatMediaApi.java"),
         ("media", "WeChatImageApi.java"), ("media", "WeChatEmojiApi.java"), ("message", "WeChatMessageApi.java"), ("message", "WeChatMessageStoreApi.java"),
         ("message", "WeChatMessageChangeApi.java"), ("runtime", "WeChatDatabaseApi.java"),
         ("ui", "WeChatLifecycleApi.java"), ("ui", "WeChatCurrentActivityApi.java"), ("ui", "WeChatChatPageApi.java"),
     )] + [ROOT / "hooks/core" / name for name in ("DexInstallScheduler.kt", "BaseFeature.kt")]
-    task_sources = sorted((ROOT / "hooks/items/quoteai").glob("*.kt")) + [ROOT / "ui/miuix/QuoteAiMiuixPage.kt"]
+    task_sources = sorted((ROOT / "hooks/items/quoteai").rglob("*.kt")) + [ROOT / "ui/miuix/QuoteAiMiuixPage.kt"]
     checked = list(dict.fromkeys(sources + api_paths + task_sources))
     hashes = lambda: {str(p.relative_to(REPO)): hashlib.sha256(p.read_bytes()).hexdigest() for p in checked}
     before = hashes()
@@ -377,9 +389,19 @@ def main() -> None:
         java, lib, std = compiler_tools()
         client_helpers = runpy.run_path(str(Path(__file__).with_name("test_quote_ai_client.py")))
         _, _, client_deps = client_helpers["toolchain"]()
+        # This helper reuses pinned local/cache JARs before downloading a missing
+        # KavaRef artifact. Compile the actual wrapper, not a permissive fake.
+        from test_wechat_image_download import dependency
         javac = Path(shutil.which(java) or java).with_name("javac.exe" if os.name == "nt" else "javac")
         assert javac.is_file(), f"A JDK with javac is required alongside {java}"
         android = sdk_path()
+        metadata = android.with_name("source.properties")
+        assert metadata.is_file() and re.search(r"(?m)^AndroidVersion\.ApiLevel=36\s*$",
+                                                metadata.read_text(encoding="utf-8")), "This regression requires the real Android36 SDK platform"
+        with ZipFile(android) as platform:
+            for api in ("android/app/Activity.class", "android/graphics/BitmapFactory.class",
+                        "android/database/Cursor.class", "android/os/Handler.class"):
+                assert api in platform.namelist(), f"Android platform JAR is missing {api}"
         temp_root = Path(os.environ.get("HCHAT_TEST_TMP", str(REPO.parent.parent)))
         with tempfile.TemporaryDirectory(prefix=".quote-sdk-", dir=temp_root) as td:
             temp = Path(td)
@@ -387,19 +409,27 @@ def main() -> None:
             output.mkdir()
             fixtures = JAVA_FIXTURES | KOTLIN_FIXTURES
             fixtures.pop("Client.kt")  # The real client now typechecks Android PNG compatibility APIs.
+            reflection_deps = [dependency("kavaref-core", "1.1.0", temp, lib),
+                               dependency("kavaref-extension", "1.1.0", temp, lib),
+                               dependency("kotlin-reflect", "2.4.0", temp, lib)]
+            classpath = [std, android, *client_deps, *reflection_deps]
             for name, content in fixtures.items():
                 (temp / name).write_text(content, encoding="utf-8")
+            # The existing reflection wrapper intentionally maps primitive JVM
+            # descriptors to java.lang boxed classes. Silence only that known
+            # compatibility diagnostic; all other warnings still fail this SDK check.
             arguments = ["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-Werror", "-nowarn",
-                         "-classpath", os.pathsep.join(map(str, [std, android, *client_deps])), "-d", str(output),
+                         "-Xwarning-level=PLATFORM_CLASS_MAPPED_TO_KOTLIN:disabled",
+                         "-classpath", os.pathsep.join(map(str, classpath)), "-d", str(output),
                          *map(str, sources + [temp / name for name in fixtures])]
             argfile = temp / "compile.args"
             argfile.write_text("\n".join('"' + arg.replace("\\", "/").replace('"', '\\"') + '"' for arg in arguments), encoding="utf-8")
-            subprocess.run([java, "-Xmx384m", "-cp", str(lib / "*"), "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
-                            "@" + str(argfile)], check=True, timeout=90)
+            subprocess.run([java, "-Xmx512m", "-cp", str(lib / "*"), "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
+                            "@" + str(argfile)], check=True, timeout=120)
             # K2 resolves Java source signatures but emits only Kotlin classes. Compile
             # the Java fixtures too, including source snapshot fields and storage resolution.
             java_arguments = ["--release", "17", "-proc:none",
-                              "-classpath", os.pathsep.join(map(str, [output, std, android])),
+                              "-classpath", os.pathsep.join(map(str, [output, *classpath])),
                               "-d", str(output), *map(str, (temp / name for name in JAVA_FIXTURES))]
             java_argfile = temp / "javac.args"
             java_argfile.write_text("\n".join('"' + arg.replace("\\", "/").replace('"', '\\"') + '"' for arg in java_arguments), encoding="utf-8")
@@ -408,12 +438,21 @@ def main() -> None:
                 assert (output / "t/mma/hooks/items/quoteai/sdkfixture" / f"{name}.class").is_file(), name
             assert (output / "t/mma/hooks/api/media/WeChatImageApi$ImageSourceInfo.class").is_file()
             classes = ("QuoteAiFeature", "QuoteAiRuntime", "QuoteAiTrigger", "QuoteAiImageSource", "QuoteAiSettings",
-                       "QuoteAiTaskState", "QuoteAiTaskSnapshot", "QuoteAiTaskPhase", "QuoteAiEmojiSource", "QuoteAiClient", "QuoteAiNativeBackend", "QuoteAiOriginalResolver")
+                       "QuoteAiTaskState", "QuoteAiTaskSnapshot", "QuoteAiTaskPhase", "QuoteAiEmojiSource", "QuoteAiClient", "QuoteAiNativeBackend", "QuoteAiOriginalResolver", "QuoteAiXiaoweiBackend")
             for name in classes:
                 assert (output / "t/mma/hooks/items/quoteai" / f"{name}.class").is_file(), name
-        print(f"PASS quote-AI SDK typecheck: real android-36, Feature/Runtime/TaskState/Trigger/ImageSource/EmojiSource/Client/Models/NativeBackend; {signatures} public signature checks, {len(classes)} production class outputs")
+            xiaowei_classes = ("XiaoweiInput", "XiaoweiStart", "XiaoweiReceipt", "XiaoweiReport", "XiaoweiImage",
+                               "XiaoweiCard", "XiaoweiStoreUpdate", "XiaoweiWire", "XiaoweiHostSession",
+                               "XiaoweiMessageStore", "XiaoweiMediaDownloader", "XiaoweiRequestCoordinator")
+            for name in xiaowei_classes:
+                assert (output / "t/mma/hooks/items/quoteai/xiaowei" / f"{name}.class").is_file(), name
+            for name in ("utils/KavaReflector", "hooks/core/HookRegistry"):
+                assert (output / "t/mma" / f"{name}.class").is_file(), name
+        print(f"PASS quote-AI SDK typecheck: real android-36, Feature/Runtime/TaskState/Trigger/ImageSource/EmojiSource/Client/Models/NativeBackend/XiaoweiBackend; {signatures} public signature checks, {len(classes)} production class outputs")
+        print(f"PASS all {len(xiaowei_sources)} Xiaowei production Kotlin files: {len(xiaowei_classes)} class outputs; real KavaReflector/KavaRef/HookRegistry compiled")
+        print(f"PASS {len(sources)} production source files compiled; {len(classes) + len(xiaowei_classes) + 2} named primary production class outputs verified against AndroidVersion.ApiLevel=36")
         print("PASS image API Java/Kotlin call fixtures: resolveReadableImagePath(String):String, resolveImageStoragePath(String):String, downloadNormalForMessage(WeChatMessage):boolean, imageSourceInfoForMessage(WeChatMessage):ImageSourceInfo + 6 public final String fields; K2 + javac --release 17")
-        print("Boundary: host-hooking/API/Panel implementations use narrow signature fixtures; Client uses real Android/OkHttp/okio APIs; real Panel/CompareView has a separate suite; no Android/image/device execution, Gradle, or R8")
+        print("Boundary: WeChat APIs/Panel/Xposed dispatch use explicit signature fixtures; Android36, Client OkHttp/okio, KavaReflector/KavaRef and HookRegistry are real; real Panel/CompareView has a separate suite; no native/service/Android/device execution, Gradle, or R8")
     finally:
         after = hashes()
         changed = [name for name in before if before[name] != after[name]]

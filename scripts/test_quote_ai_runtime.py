@@ -199,6 +199,8 @@ object QuoteAiSettings {
  }
  fun load(c:Context):QuoteAiConfig {modelLoads.incrementAndGet();check(!rejectModelLoad){"Model config read in native mode"};return config}
 }
+// Host descriptor probing is tested separately. Runtime tests inject explicit adapters.
+internal class QuoteAiXiaoweiBackend(context:Context) : QuoteAiNativeBackend by QuoteAiNativeBackend.Unavailable
 class Plan(val gated:Boolean=false,val ignoreInterrupt:Boolean=false,
  val error:Exception?=null,val result:(File)->QuoteAiResult={QuoteAiResult("AI answer")}) {
  val entered=CountDownLatch(1);val release=CountDownLatch(if(gated)1 else 0);val returned=CountDownLatch(1)
@@ -261,12 +263,13 @@ internal class QuoteAiTaskPanel private constructor(val activity:Activity,initia
   fun submit(text:String,mode:Mode){close();callback(text,mode)}
   override fun close(){closed=true}
  }
- interface Actions {fun cancel();fun send(text:String,imageIndex:Int);fun generate(prompt:String)}
+  interface Actions {fun cancel();fun send(text:String,imageIndex:Int);fun generate(prompt:String);fun presentationChanged(visible:Boolean){}}
  val snapshots=java.util.concurrent.CopyOnWriteArrayList<QuoteAiTaskSnapshot>().also{it+=initial}
   @Volatile var closed=false
   var closeCalls=0
   fun render(snapshot:QuoteAiTaskSnapshot){check(!closed){"Render after panel close"};snapshots+=snapshot}
-  fun close(){if(closed)return;closed=true;closeCalls++;if(cancelOnClose){closeCancellations++;actions.cancel()}}
+   fun close(){if(closed)return;closed=true;closeCalls++;actions.presentationChanged(false);if(cancelOnClose){closeCancellations++;actions.cancel()}}
+   fun presentation(visible:Boolean){actions.presentationChanged(visible)}
  fun latest()=snapshots.last()
  companion object {
    val shown=java.util.concurrent.CopyOnWriteArrayList<QuoteAiTaskPanel>();var reject=false

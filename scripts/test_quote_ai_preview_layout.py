@@ -167,7 +167,10 @@ open class View(val context:Context) {
  fun draw(canvas:Canvas){onDraw(canvas)}
  open fun onMeasure(w:Int,h:Int){setMeasuredDimension(resolveSize(0,w),resolveSize(0,h))}
  open fun onSizeChanged(w:Int,h:Int,oldw:Int,oldh:Int){}
- open fun onDraw(canvas:Canvas){}
+  open fun onDraw(canvas:Canvas){}
+  open fun dispatchDraw(canvas:Canvas){}
+  open fun onWindowFocusChanged(focused:Boolean){}
+  fun post(action:()->Unit){action()}
  open fun onAttachedToWindow(){isAttachedToWindow=true}
  open fun onDetachedFromWindow(){isAttachedToWindow=false}
  open fun onWindowVisibilityChanged(visibility:Int){windowVisibility=visibility}
@@ -478,7 +481,9 @@ private class PanelMeasureHarness(private val activity:Activity){
  private val cancel=Chrome(activity,10,20,48)
  private val controls=listOf(title,description,prompt,pager,save,generate,cancel)
  private val dialog=Dialog(activity)
- private var disposed=false
+  private var disposed=false
+  private var presentationDrawn=false
+  private fun updatePresentation(forceHidden:Boolean=false){}
  private var lastWidth=0
  private var lastMaxHeight=0
  private val frame=Rect()

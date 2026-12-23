@@ -58,7 +58,7 @@ fun main(args:Array<String>)=runBlocking {
  }
  render();hidden()
  expect(prefs.all==nativeBytes && !prefs.contains("image_keyword") && !prefs.contains("image_base_url"),"first native render leaves presets and legacy migration untouched")
- expect(Ui.summaries.getValue("小微接管（实验）").contains("后台回答接口尚未接通"),"UI truthfully labels unavailable answer path")
+  expect(Ui.summaries.getValue("小微接管（实验）").contains("通过微信小微后台处理引用文字或图片，结果在本地预览，确认后发送"),"experimental UI describes background processing with local review and manual send")
  delay(800);expect(QuoteAiClient.calls.isEmpty(),"first native render dispatches zero model requests")
  for(fault in listOf("false-clean","false-mutated","throw-mutated")) {
   FastKV.fault=fault;toggle(false)

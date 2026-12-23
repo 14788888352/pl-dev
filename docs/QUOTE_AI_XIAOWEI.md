@@ -1,12 +1,12 @@
-# 小微接管：独立指令与后台接入状态
+# 小微接管：微信 8.0.80 后台接口接入
 
 ## 当前状态
 
 目标仅为微信 **8.0.80 / versionCode 3220**。
-已经实现独立自定义引用指令、设置事务和备份、请求级后台接口契约，以及现有 Hchat 图文审阅面板的人工发送边界。
-**微信真实小微后台请求及图文回答回填仍未接通。**
-生产使用 `QuoteAiNativeBackend.Unavailable`，明确显示“小微后台回答接口尚未接通，本次任务未提交”。
-之前的原生半屏转交适配器和 Runtime 分支已删除；打开原生界面不属于此功能的完成条件。
+生产默认使用 `QuoteAiXiaoweiBackend`，参照 Nice 1.0.139 的普通 DEX 实现已编码 headless 文字提交、图片 launch/claim/revision、专属 report observer、消息落库读取、图文卡片解析和宿主图片下载。
+图文结果回填现有 Hchat 审阅面板，文字处理中展示完整快照，完成后才允许编辑与发送；没有复制 Nice 的独立 Activity。
+**这里的“已接入”指生产代码与离线回归，不表示已经在真实微信设备上完成问答、生图、改图验收。**
+旧的原生 UI 转交适配器与 Runtime 分支继续保持删除状态；半屏出现、页面关闭、RPC 回执或短暂无更新均不是回答完成。
 其它宿主构建忽略小微模式，原有模型引用入口与长按入口保持。
 
 ## 用户可见行为
@@ -16,20 +16,54 @@
 3. 开关下方显示“小微触发指令”，默认 `#小微`；支持引用文字、图片或表情后发送 `#小微+问题或要求`、`#小微问题`、`#小微：问题`。普通引用、其它关键词、只有指令而没有正文的消息不创建任务。
 4. 指令为 1–40 个连续字符，有效修改立即单独事务保存，进入既有配置备份，不读取、迁移或校验模型方案。输入草稿与生效值分离；校验/提交失败时示例仍显示旧生效指令，模式或主开关往返恢复生效值，旧输入回调失效。
 5. 小微初始引用不套用外部模型的“生新图即舍弃引用”规则。即使指令写“生成图片”，也保留被引用的文本或完整图片上下文，让后台决定实际回答类型。
-6. 当前没有可用的生产后端，因此任务在本地审阅面板明确失败；检查发生在创建缓存、查询原消息、准备图片/表情之前。不会打开小微半屏、构造第三方模型客户端、伪造回答或发送失败消息到会话。
+6. 精确版本与必要描述符检查通过后才准备本轮原文/媒体并提交宿主后台接口。接口缺失时在缓存、原消息与媒体工作前停止，错误仅显示在本地面板；不会构造第三方模型客户端或向会话发送失败消息。
 7. “长按问豆包”独立保留，继续使用已保存模型方案。切换小微模式只撤销自动引用任务，不撤销长按提问。引用指令消息自身仍按微信正常流程发送。
+8. Hchat 只抑制本次 business/instance 认领成功的原生小微半屏回调，其它小微实例继续原流程。审阅页真实绘制、焦点与可见状态反馈给本请求；它不是绕过审阅的静默自动发送功能。
+
+## 后台调用与结果归属
+
+### 请求准备与提交
+
+- `QuoteAiXiaoweiBackend.available` 只检查包名、精确版本和反射描述符：类加载使用 `initialize=false`，不读取宿主单例、不构造引擎/observer、不调用资格、数据库或 JNI。它表示接口形状可尝试，不保证账号资格、服务可用或本次提交成功。
+- 请求固定账号并持有进程内 single-flight owner；前项 worker 与宿主清理尚未完成时，后项明确报告忙碌，避免复用尚未释放的输入或观察器。
+- 引用原图/表情继续走 Hchat 现有消息身份与完整媒体来源验证，然后为宿主提交创建独立私有输入副本。副本不随外层 worker 中断立即删除，而要等本轮宿主清理完成；原引用文件从不由此后端删除。
+- 每次文字或图片提交都生成随机 `[请求编号 <UUID>]`，在提交前记录数据库 `MAX(localId)` 水位，再把编号放入本轮指令。
+- 文字 PB 使用 `l3`：tag3=6、tag4=2（`CBTHeadlessPresentPolicy_OnFinish`）、tag8 初始输入、tag13=1；通过 `j3.h(byte[])` 启动。正文保留“引用原文”和“我的指令”，上限分别为 8192 和 2048 个字符。
+- 图片 PB 使用 `b2` launch config，scene tag4=22、初始图片输入模式 tag2=2；图像与文本分别成项，带本地路径、md5 与 `image_edit_ask_msg` JSON，并填入同版宿主 launch context。次序为 `l2.k` → `ZIDL_IB` → `ZIDL_LB` → `ZIDL_KB`，每阶段核对 instance、SID、revision 和错误回执。
+
+### 专属会话、数据库与快照
+
+- report marker 是实际新建的 `ia3.y5(ia3.a6.a)`，再创建 `c3(d3)` observer；**不是以 Proxy 代替 report marker**。其它 completion 接口可以使用按真实接口构造的 Proxy，两者用途分开。
+- hook `ZIDL_E4jAvA0rDGB.ZIDL_A(...)` 后先比 receiver 内 marker 对象同一性，只消费本请求 signal1/3。早到报告有界暂存，SID、query 与 trace 冲突会失败。
+- 文字会话要求 `j3.g(ownRound) == l2.j(ownInstance)` 且双方非空后才接受该 SID；这是会话域门槛，不单凭该等值声称 query、DB dialogue、answer 已完整配对。
+- `XiaoweiMessageStore` 用普通 WCDB 按路径读取宿主小微消息落库。先由提交后、晚于 baseline、包含随机编号的唯一发出记录绑定 DB `dialogueId/trace/userQaSeq`；不再把 report query 参数直接当作 DB dialogue ID。
+- 回复同时受 baseline、已绑定 dialogue、trace/sequence 和卡片 metadata 双 ID 约束。多个 distinct 绑定、trace 冲突、超大/损坏 PB、文字或图片候选歧义均失败，而不是选择最近或第一个结果。
+- 文字 wrap type30 的 tag16/tag2 内容按顺序组成**全量快照**，重复读取去重并替换面板内容，不累加多份完整正文。生成期间保持只读，成功进入 READY 后才恢复人工编辑与发送。
+- 图片 wrap type1 解析 URL、fileId、key、fileType；匹配后调用宿主 `chatbot.l0.a(...,uy.b)` 下载，完成后复制进本任务目录并校验文件大小及解码得到的格式/尺寸。当前这里使用 `inJustDecodeBounds` 探测，不宣称逐像素完整解码或真实服务下载终态已经验收。结果路径属于本轮输出目录；原宿主下载文件保留原有所有权。
+
+### 完成规则与尚未独立证实的语义
+
+协调器先要求 DB 绑定 trace 与本请求 report trace 一致，再按参考实现的 `report3.answerId == 当前文字行 svrid` 规则完成文字。
+早到 type3 可以等同一文字记录到达再完成；不以正文稳定几秒、TTS 结束、UI 状态、轮询次数或时间相近充当 final。
+图片匹配、下载和校验通过后直接就绪，不等待文字 final。
+
+**宿主 native 生产端把 type3.arg3 定义为“已完成答案 SVRID”的赋值语义仍未独立证实。**
+本次实现明确采用 Nice 的参考规则，离线报告/数据库夹具只验证代码按规则工作，不能宣称这个静态语义缺口已解决。
+`report.arg2 == DB dialogueId` 的旧静态缺口也未被声称闭合；当前通过随机编号与 baseline 独立绑定 DB dialogue，保持 report query 与 DB dialogue 分层。
+report 未知信号、尚未映射的宿主错误以及网络失败可能表现为明确错误或有界超时，仍需设备测试确认真实时序。
 
 ## 已实现的请求与结果边界
 
-- `QuoteAiNativeBackend` 是请求级接口，不是宿主 ABI 猜测封装。`available` 必须无副作用；每个请求单独创建、执行、取消和释放。
+- `QuoteAiNativeBackend` 是请求级接口，`executeWithUpdates` 传递完整文字快照，`presentation` 接收现有审阅面板的真实可见状态；`Unavailable` 继续作为明确失败的测试后端保留，而非生产默认值。
 - 自动任务固定账号、会话和路由代次。A→B→A 切换推进代次，旧进度、结果与发送动作不会因切回恢复。
 - 长按任务不参与小微路由代次；关闭长按子开关仍按原菜单代次撤销长按草稿与任务。
 - 取消先通知当前请求，再中断 worker；取消异常被记录且不阻断面板、Future 或其它任务清理。请求 `close()` 在 worker 真正退出的 `finally` 执行，缓存租约保持到实际退出。
+- Session 只退订、取消和销毁本请求认领的 observer/round/instance，不清空宿主全局监听器。清理回调、worker 退出和输入副本释放共同构成后端 owner 的释放门；未确认清理完成时保留隔离状态。
 - 图片输入不预设图片结果：识图可以返回文字，只有实际结果包含图片才升级为图片审阅面板。`editImage` 在小微初始引用中仅描述附件来源，不证明输出必然是图片。
 - 任务完成只进入 READY；只有用户点击现有“发送”才调用聊天发送器，文字可人工修改、图片必须选择已有结果文件。取消、账号变化、模式变化、旧 revision 和运行时关闭均使迟到结果失效。
-- 上述边界由显式测试后端执行验证，不代表宿主回答格式或网络请求已经适配。
+- Runtime 契约由显式测试后端验证；Wire/Session/Store/Media/Coordinator 另运行真实生产代码与精确宿主夹具。真实服务仍属于独立设备验收层。
 
-## 同版证据与剩余缺口
+## 同版证据与静态边界
 
 普通 APK 的 SHA-256：
 
@@ -43,49 +77,38 @@
 64aaf1738369888fe979938f7c5563970c8fd150e4a35e4295e18c59b1328acb
 ```
 
-仅静态读取普通 APK、18 份 DEX 和 ELF，没有运行小微真实网络请求或读取用户数据库。
+Nice 参考 APK 为 `com.nice.mm / 1.0.139 / 148`，APK SHA-256 为 `c72d938ec8f56f2fe8356008e00ea8d3fe330a0c0503d622a1ac88acec4dcb6f`，单 DEX SHA-256 为 `30860179e834455a1e08e299f716764e2d4a131984dcc3e4cfef21d369f8dc14`。
+参考代码关键分支另外对照原始 DEX，纠正过局部 JADX 错误重构；没有执行参考 APK。
+当前验证只静态读取普通 APK、DEX/ELF并执行本地合成夹具，没有运行小微真实网络请求或读取用户真实数据库。
 
-| 已核实 | 不代表 |
+| 静态证据或当前实现 | 验证边界 |
 | --- | --- |
-| 图文半屏入口、PrepareLaunch 和 SubmitTurn 确实存在 | 半屏出现、RPC 返回或页面关闭就是答案完成 |
-| SubmitTurn 存在 client 消息身份与实例/修订信息 | client/query 已映射到正文、最终消息或输出图片 |
-| Dart FFI 存在 GetDialogueMessagesAsync、ListMessagesAsync、GetMessageBySvridAsync 的真实业务实现 | 这些包装函数可当作 Java JNI 或普通函数指针回调使用 |
-| FFI 使用 Dart scope/persistent handle、生成任务 ID 和 Dispatcher/Stub；有字符串与字节数组转换 helper | 已具备完整初始化、回调所有权与请求级取消适配 |
-| `DartServiceCallerApi` 的实际九个业务方法为 backup、BS contact、live shelf、debug | 类名带 ServiceCaller 就存在任意 chatbot 调用入口 |
-| `i80.m1` 绑定真实 DartExecutor 并排空消息队列 | 它本身定义了新的小微提问 operation |
-| `az.x` 的真实调用者使用已确认方法号，响应解码为 `chatbot.e0.d` 整数 | 通用 byte 传输就能返回小微答案 |
-| `returnToChatWithQuery` 调用旧宿主 MethodChannel 并处理返回聊天导航 | 这是无界面的请求及结果回传通道 |
-| sync 生产路径经具名导出与虚表分派，在 caller 绑定为 JavaImpl 时可达 JBV/KBV；`bytesArrayToList` 原样保留 byte[] | 已复原 caller 的运行时绑定、实机确实投递到 Java，或任意通知就是本次最终回答 |
-| 消息列表分支包含 protobuf 序列化 `CBTMessageRecord`；另有仅 dialogue 列表分支 | 记录的全部匿名字段、角色、完成标志以及与 headless round/SID 的关系已确定 |
-| 同步通知 long 由导出端 `_z_GenTaskId` 生成 | 该 long 可作为本次提问 round/client/query ID |
-| 有独立小微消息存储及图片记录模型 | 普通聊天表的 msgId/msgSvrId/imgPath 就是小微输出身份 |
+| Nice 使用 `j3.h` 文字、`l2.k` 及 claim/revision 图片接口 | 请求接口存在与回执成功不等于真实答案完成 |
+| 专属 `ia3.y5` / `c3(d3)` report，文字 round/instance 双 SID | 会话身份一致不自动证明 report query、DB dialogue、answer 属于同一标识域 |
+| 当前 Store 随机编号 + baseline 绑定 DB dialogue，trace 与卡片双 ID 校验 | 夹具通过不等于真实服务必定保留编号、即时落库或返回相同卡片结构 |
+| 参考规则以 report3.answerId 等于文字 svrid 判完成 | 宿主 type3.arg3 业务语义仍缺独立生产端证明 |
+| 本实例 half-screen 拦截和 Hchat 审阅可见回执 | 不是全局阻止原生页面，也不表示其它 UI 来源全部静默 |
+| 宿主下载完成后的私有结果复制与图片校验 | 上传回执、下载进度或缩略图不能作为生成结果 |
+| 历史 FFI 消息查询与 sync JBV/KBV 路径存在 | 本实现不按 ELF 地址、猜测函数指针或未闭合的 JavaImpl caller 绑定取答案 |
 
-消息读取 wrapper 与业务虚表对应：
-
-| 方法 | ARM64 wrapper | 虚表字节偏移 | 实现 |
-| --- | --- | --- | --- |
-| GetDialogueMessagesAsync | `0x176892c` | `+120` | `0x1835988` |
-| ListMessagesAsync | `0x176d39c` | `+392` | `0x1832d94` |
-| GetMessageBySvridAsync | `0x176d8ec` | `+408` | `0x1843bfc` |
-
-地址仅标记精确 APK 的证据位置，生产代码没有按地址调用。
-本轮材料在工作区独立 `hc-xiaowei-background-evidence`、`hc-xiaowei-answer-evidence`、`hc-xiaowei-ffi-evidence`；历史材料在 `hc-xiaowei-evidence`。
+本轮参考材料在工作区独立 `hc-xiaowei-reference-evidence`；历史材料在 `hc-xiaowei-background-evidence`、`hc-xiaowei-answer-evidence`、`hc-xiaowei-ffi-evidence`、`hc-xiaowei-caller-evidence` 与 `hc-xiaowei-evidence`。
 这些材料和宿主二进制不作为 APK 资源、源码依赖或用户数据提交。
-
-实际后台接通还需要：
-
-1. 已确认的 Java/Dart runtime 请求桥、原生资格等价检查、初始化与请求级生命周期。现有部分资格方法会懒初始化引擎或触发迁移，不可作为无副作用 `available`。
-2. 本次提交 round/SID/client/query/answer/message ID 的严格关系，排除输入回显、其它会话、系统消息与工具卡片。
-3. 文本增量、替换、错误及最终完成语义；不能以暂时无更新、TTS 结束、页面状态或时间相近代替。
-4. 图片任务到输出资源、完整下载及可读原文件的准确归属；上传回执不是生成结果。
-5. 实机验证取消、关闭、账号变化和迟到回调；不移除或销毁宿主共享观察器。
 
 ## 回归与验收边界
 
 - `scripts/test_quote_ai_native_backend.py` 执行真实 Runtime、Trigger、TaskState 和消息模型，使用显式注入请求夹具；覆盖命令形式、引用上下文、图文审阅、人工发送、取消/异常/重生成、路由与账号代次及长按隔离。
-- `scripts/test_quote_ai_xiaowei_handoff.py` 保留历史 CI 文件名，但已经改为“本地面板、不启动原生 UI”的正反对照；验证普通引用无任务、未就绪零副作用、自定义指令和图文手动发送，并检查旧生产转交入口已删除。
+- `scripts/test_quote_ai_xiaowei_handoff.py` 保留历史 CI 文件名，验证生产默认 backend/版本和描述符门的接线、显式未就绪夹具零副作用、自定义指令、普通引用、其它版本、独立长按和人工发送，并检查旧 UI 转交入口保持删除。
+- `scripts/test_quote_ai_xiaowei_wire.py`：生产 wire/card parser 的请求字段、编号、双 ID、UTF-8、损坏 PB 和资源解析。
+- `scripts/test_quote_ai_xiaowei_session.py`：生产 Session 与宿主反射/Xposed 夹具，覆盖真实 marker、专属 observer、SID、早到报告、实例过滤、presentation 及清理。
+- `scripts/test_quote_ai_xiaowei_store.py`：生产 Store 与 SQL/数据库夹具，覆盖提交前 baseline、随机编号唯一绑定、trace/sequence、卡片身份、旧缓存和冲突拒绝。
+- `scripts/test_quote_ai_xiaowei_media.py`：生产下载器与宿主媒体/Android 解码夹具，覆盖结果归属、宿主回调、私有复制、格式尺寸、取消和迟到清理。
+- `scripts/test_quote_ai_xiaowei_coordinator.py`：生产 Backend/Coordinator，覆盖无副作用精确准入、report/DB 分层、早到或乱序 final、冲突、single-flight、worker/宿主释放门和私有输入副本。
+- `scripts/test_quote_ai_xiaowei_runtime.py`：生产 Runtime/State/Panel 契约，覆盖完整文字快照、终态编辑发送、实际 presentation 转发及取消代次。
 - `scripts/test_quote_ai_feature.py` 验证开关不重装或移除长按菜单、不重建当前运行实例，以及停用/销毁隔离。
 - `scripts/test_quote_ai_xiaowei_settings.py` 执行真实设置页、事务、备份和新进程重启；覆盖默认值零写入、非法/失败草稿与生效值分离、回滚、旧回调/ABA、精确版本、原生首入零模型迁移、模型草稿保留及四请求取消。
-- `scripts/test_quote_ai_sdk.py` 使用真实 Android 36 SDK 编译当前 Feature、Runtime、模型、客户端及媒体源，不编译已删除半屏适配器。
+- `scripts/test_quote_ai_sdk.py` 使用真实 Android 36 SDK 联合编译 Feature、Runtime、模型、客户端、原媒体源、`QuoteAiXiaoweiBackend` 与 `xiaowei/*.kt` 全部生产文件，以及真实 KavaReflector/KavaRef/HookRegistry；Xposed dispatch 和宿主服务为明确签名夹具，不以空 backend 替换待编译生产类。
+- `android-single.yml` 的 `quote-ai` 分组执行上述六个新小微套件及既有回归；正式主线签名、R8、资源压缩与 ARM 64/32 构建规则保持。
 - 所有注入式回归均不执行微信真实网络或 native 库；最终 R8 产物核验也不等于设备业务验收。
-- 本版不得标记为“小微真实后台问答、生图、改图已完成”。
+
+设备验收应覆盖：账号具备/缺少小微资格，单聊和群聊的引用文字、原图、表情，识图返回文字、生成/编辑图片，编号和 trace 落库，type3 与最终 svrid 的时序，取消、超时、页面隐藏、账号切换和迟到回调，以及其它小微会话继续正常展示。
+只有在实际结果可见并人工点击发送后检查原会话送达；本地编译、夹具、正式签名 APK 或 Release 发布本身均不能替代这项验收。

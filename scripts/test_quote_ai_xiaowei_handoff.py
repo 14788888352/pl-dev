@@ -1,7 +1,9 @@
-"""Execute native quote command and local-review ownership without launching host UI.
+"""Execute native command/review isolation while retaining the historical CI name.
 
-The historical filename is retained for the existing CI entry. The removed native
-half-screen handoff is checked as a negative control, never used as a backend.
+Production now selects the fixed-build Xiaowei backend. Explicit Unavailable and
+deterministic result adapters exercise Runtime without live host descriptors; real
+backend admission/ABI probes execute in test_quote_ai_xiaowei_coordinator.py.
+The old native UI handoff stays a negative control, never a result backend.
 No Gradle, native library, network, or Android/device execution.
 """
 from __future__ import annotations
@@ -13,8 +15,8 @@ from test_quote_ai_native_backend import NATIVE_TESTS
 
 
 TESTS = r'''
-private fun testDefaultStaysLocal(){
- withRuntime("native-local-default",takeover=true){runtime,context->
+private fun testExplicitUnavailableStaysLocal(){
+ withRuntime("native-local-unavailable",takeover=true,nativeBackend=QuoteAiNativeBackend.Unavailable){runtime,context->
   QuoteAiSettings.rejectModelLoad=true;QuoteAiSettings.rejectKeywordRead=true
   val ignored=listOf(quote(title="普通引用回复"),quote(title="#豆包 问题"),quote(title="#小微"),quote(title="#小微 + "))
   ignored.forEach(runtime::onMessage);idle(runtime)
@@ -22,7 +24,7 @@ private fun testDefaultStaysLocal(){
   for(type in listOf(1,3,47)){
    val ui=panel(runtime,quote(title="#小微+解释这条引用",type=type))
    until("local unsupported state"){ui.latest().phase==QuoteAiTaskPhase.FAILED};idle(runtime)
-   expect(!ui.closed&&ui.latest().description=="解释这条引用"&&ui.latest().error==QuoteAiNativeBackend.Unavailable.REASON,"default preserves the command and reports actual backend state inside review")
+   expect(!ui.closed&&ui.latest().description=="解释这条引用"&&ui.latest().error==QuoteAiNativeBackend.Unavailable.REASON,"explicit unavailable adapter preserves command and reports failure only inside review")
    expect(android.app.Decor.pendingFrames()==0&&Toast.shown.isEmpty(),"native quote schedules no original half-screen or handoff toast")
    ui.actions.send("invented result",0);idle(runtime)
    expect(sender.sent.isEmpty()&&images.sent.isEmpty(),"failed backend creates no sendable result")
@@ -54,9 +56,9 @@ private fun testCustomCommandReview(){
 }
 fun main(args:Array<String>){
  root=File(args[0]).also{it.mkdirs()}
- testDefaultStaysLocal();testCustomCommandReview()
+ testExplicitUnavailableStaysLocal();testCustomCommandReview();testExactHostAndExternal();testLongPressNativeIsolation()
  println("PASS native command/local-review regression: $assertions assertions")
- println("Boundary: production Runtime/Trigger/TaskState with explicit test backend; real Xiaowei answer bridge remains unavailable; no native UI, network, device or Gradle")
+ println("Boundary: production Runtime/Trigger/TaskState with explicit unavailable/result adapters; actual production backend admission is in coordinator suite; no native UI, network, device or Gradle")
 }
 '''
 
@@ -64,15 +66,23 @@ fun main(args:Array<String>){
 def main() -> None:
     stubs = dict(STUBS)
     shared = stubs["Main.kt"].split("fun main(args:Array<String>){", 1)[0]
-    backend = NATIVE_TESTS.split("private fun testNativeTrigger(){", 1)[0]
+    backend = NATIVE_TESTS.split("fun main(args:Array<String>){", 1)[0]
     stubs["Main.kt"] = shared + backend + TESTS
     run_runtime(stubs)
     assert not (BASE / "QuoteAiXiaoweiHandoff80.kt").exists()
     feature = (BASE / "QuoteAiFeature.kt").read_text(encoding="utf-8")
     runtime = (BASE / "QuoteAiRuntime.kt").read_text(encoding="utf-8")
+    production_backend = (BASE / "QuoteAiXiaoweiBackend.kt").read_text(encoding="utf-8")
     for removed in ("nativeHandoff", "transferToNative", "QuoteAiXiaoweiHandoff80"):
         assert removed not in feature + runtime, removed
+    assert "private val nativeBackend: QuoteAiNativeBackend = QuoteAiXiaoweiBackend(context)" in runtime
+    assert "exactBuild() && descriptorsPresent(context.classLoader)" in production_backend
+    assert 'info.versionName == "8.0.80" && code == 3220L' in production_backend
+    assert 'context.packageName != "com.tencent.mm"' in production_backend
+    assert 'KavaReflector.loadClass(' in production_backend
+    assert 'KavaReflector.findDeclaredMethod(' in production_backend
     print("PASS native UI handoff removed from production feature/runtime")
+    print("PASS Runtime selects production Xiaowei backend with exact version/build/package and descriptor admission; executable admission probes are covered by coordinator suite")
 
 
 if __name__ == "__main__":

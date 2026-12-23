@@ -5,6 +5,7 @@ import android.app.Application
 import android.app.Dialog
 import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.Typeface
@@ -44,6 +45,7 @@ internal class QuoteAiTaskPanel private constructor(
         fun cancel()
         fun send(text: String, imageIndex: Int)
         fun generate(prompt: String)
+        fun presentationChanged(visible: Boolean) {}
     }
 
     private class Review(val state: QuoteAiPanelState, val actions: Actions)
@@ -107,7 +109,12 @@ internal class QuoteAiTaskPanel private constructor(
     private val sendButton = pill("发送", 0x754d8fdb)
     private var writingEditor = false
     private var registeredLifecycle = false
+    @set:JvmName("setOwnerStartedFlag")
     private var ownerStarted = true
+        set(value) { field = value; updatePresentation() }
+    private var ownerResumed = true
+    private var presentationDrawn = false
+    private var presented = false
     private var disposed = false
     private var lastWidth = 0
     private var lastMaxHeight = 0
@@ -128,8 +135,8 @@ internal class QuoteAiTaskPanel private constructor(
         override fun onActivityDestroyed(destroyed: Activity) { if (destroyed === activity) close() }
         override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
         override fun onActivityStarted(started: Activity) { if (started === activity) setOwnerStarted(true) }
-        override fun onActivityResumed(activity: Activity) = Unit
-        override fun onActivityPaused(activity: Activity) = Unit
+        override fun onActivityResumed(resumed: Activity) { if (resumed === activity) setOwnerResumed(true) }
+        override fun onActivityPaused(paused: Activity) { if (paused === activity) setOwnerResumed(false) }
         override fun onActivityStopped(stopped: Activity) { if (stopped === activity) setOwnerStarted(false) }
         override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
     }
@@ -335,8 +342,23 @@ internal class QuoteAiTaskPanel private constructor(
 
     fun close() {
         if (disposed) return
+        updatePresentation(forceHidden = true)
         try { dialog.dismiss() } catch (error: Exception) { report("关闭任务面板", error) }
         finally { dispose() }
+    }
+
+    private fun setOwnerResumed(resumed: Boolean) {
+        ownerResumed = resumed
+        updatePresentation()
+    }
+
+    private fun updatePresentation(forceHidden: Boolean = false) {
+        val target = review ?: return
+        val visible = !forceHidden && !disposed && ownerStarted && ownerResumed && presentationDrawn &&
+            dialog.isShowing && isUsable(activity) && content.isShown && content.hasWindowFocus() && content.windowVisibility == View.VISIBLE
+        if (presented == visible) return
+        presented = visible
+        try { target.actions.presentationChanged(visible) } catch (error: Exception) { report("通知任务面板可见状态", error) }
     }
 
     private fun open(): Boolean {
@@ -470,6 +492,7 @@ internal class QuoteAiTaskPanel private constructor(
     private fun dispose() {
         if (disposed) return
         disposed = true
+        updatePresentation(forceHidden = true)
         promptHandle?.take()
         sendButton.setOnClickListener(null)
         if (review != null) updateBusyIndicator()
@@ -541,6 +564,31 @@ internal class QuoteAiTaskPanel private constructor(
                 val next = value.coerceAtLeast(1)
                 if (field != next) { field = next; forceLayout() }
             }
+
+        override fun dispatchDraw(canvas: Canvas) {
+            super.dispatchDraw(canvas)
+            if (!presentationDrawn) {
+                presentationDrawn = true
+                post { updatePresentation() }
+            }
+        }
+
+        override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+            super.onWindowFocusChanged(hasWindowFocus)
+            updatePresentation(forceHidden = !hasWindowFocus)
+        }
+
+        override fun onWindowVisibilityChanged(visibility: Int) {
+            super.onWindowVisibilityChanged(visibility)
+            if (visibility != View.VISIBLE) presentationDrawn = false
+            updatePresentation(forceHidden = visibility != View.VISIBLE)
+        }
+
+        override fun onDetachedFromWindow() {
+            presentationDrawn = false
+            updatePresentation(forceHidden = true)
+            super.onDetachedFromWindow()
+        }
 
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             if (imageSection.visibility == View.VISIBLE) {

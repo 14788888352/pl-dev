@@ -39,6 +39,7 @@ object Looper {
 object Color {const val WHITE=-1};object Typeface {const val BOLD=1}
 class Rect {fun width()=1080;fun height()=1920;fun setEmpty(){}}
 class Bitmap {var isRecycled=false;fun recycle(){isRecycled=true}}
+class Canvas
 ''',
     "Drawable.kt": '''package android.graphics.drawable
 class GradientDrawable {var cornerRadius=0f;var fill=0;fun setColor(color:Int){fill=color};fun setStroke(dp:Int,color:Int){}}
@@ -112,6 +113,13 @@ open class View(val host:Activity) {
  var accessibilityLiveRegion=0;var importantForAccessibility=0;var textAlignment=0;var visibility=VISIBLE;var alpha=1f
  var background:GradientDrawable?=null;var contentDescription:CharSequence?=null;val rootWindowInsets:WindowInsets?=null
  var parent:View?=null;val measuredHeight=0;val height=0;var focused=false;var listener:((View)->Unit)?=null
+ var windowVisibility=VISIBLE;var windowFocused=true
+ val isShown:Boolean get()=visibility==VISIBLE&&isAttachedToWindow&&windowVisibility==VISIBLE
+ fun hasWindowFocus()=windowFocused
+ open fun dispatchDraw(canvas:android.graphics.Canvas){}
+ open fun onWindowFocusChanged(focused:Boolean){windowFocused=focused}
+ open fun onWindowVisibilityChanged(value:Int){windowVisibility=value}
+ open fun onDetachedFromWindow(){isAttachedToWindow=false}
  fun setOnClickListener(action:((View)->Unit)?){listener=action};fun tap(){listener?.invoke(this)}
  fun setPadding(a:Int,b:Int,c:Int,d:Int){};fun requestFocus():Boolean {focused=true;return true};fun hasFocus()=focused
  fun setOnTouchListener(action:(View,MotionEvent)->Boolean){};fun requestDisallowInterceptTouchEvent(value:Boolean){}
@@ -263,19 +271,46 @@ fun main(){
  thread{offMain.set(QuoteAiTaskPanel.prompt(unavailable,"",false,false){_,_->error("unexpected")})}.join()
  check(offMain.get()==null && unavailable.last==null)
  // The very same surface still edits review text, sends only on tap, and releases result resources.
- val owner=Activity();var sent="";var cancelled=0
- val panel=checkNotNull(QuoteAiTaskPanel.show(owner,QuoteAiTaskSnapshot("r",description="问题",phase=QuoteAiTaskPhase.READY,resultText="答案"),
+  val owner=Activity();var sent="";var cancelled=0;val visibility=mutableListOf<Boolean>()
+  val panel=checkNotNull(QuoteAiTaskPanel.show(owner,QuoteAiTaskSnapshot("r",description="问题",phase=QuoteAiTaskPhase.WORKING,resultText="第一段"),
   object:QuoteAiTaskPanel.Actions{
-   override fun cancel(){cancelled++};override fun send(text:String,imageIndex:Int){sent=text};override fun generate(prompt:String){error("unexpected")}
+    override fun cancel(){cancelled++};override fun send(text:String,imageIndex:Int){sent=text};override fun generate(prompt:String){error("unexpected")}
+    override fun presentationChanged(visible:Boolean){visibility+=visible}
   }))
  val dialog=checkNotNull(owner.last);check(dialog.window.keyboard==19)
- val body=(dialog.content as ScrollView).children.single() as LinearLayout
+  val body=(dialog.content as ScrollView).children.single() as LinearLayout
+  check(visibility.isEmpty()){"show alone never acknowledges presentation"}
+  body.onWindowFocusChanged(false);body.dispatchDraw(android.graphics.Canvas());owner.drain()
+  check(visibility.isEmpty()){"draw without focus never acknowledges presentation"}
+  body.onWindowFocusChanged(true);check(visibility==listOf(true))
+  body.dispatchDraw(android.graphics.Canvas());owner.drain();check(visibility==listOf(true))
+  val lifecycle=owner.application.listeners.single()
+  lifecycle.onActivityPaused(owner);check(visibility==listOf(true,false))
+  lifecycle.onActivityResumed(Activity());check(visibility==listOf(true,false))
+  lifecycle.onActivityResumed(owner);check(visibility==listOf(true,false,true))
+  lifecycle.onActivityStopped(owner);check(visibility.last()==false)
+  lifecycle.onActivityStarted(owner);check(visibility.last()==true)
+  body.onWindowVisibilityChanged(View.INVISIBLE);check(visibility.last()==false)
+  body.onWindowVisibilityChanged(View.VISIBLE);owner.drain();check(visibility.last()==false)
+  body.dispatchDraw(android.graphics.Canvas());owner.drain();check(visibility.last()==true)
  check((body.children.first() as TextView).text=="引用问 AI")
- val editor=body.children.filterIsInstance<EditText>().single();check(editor.text=="答案");editor.setText("编辑后的答案")
- val send=(body.children.last() as LinearLayout).children.last() as TextView
+  val editor=body.children.filterIsInstance<EditText>().single()
+  val send=(body.children.last() as LinearLayout).children.last() as TextView
+  check(editor.text=="第一段" && !editor.isEnabled && send.visibility==View.GONE && !send.isEnabled)
+  panel.render(QuoteAiTaskSnapshot("r",description="问题",phase=QuoteAiTaskPhase.WORKING,resultText="替换后的完整正文"))
+  check(editor.text=="替换后的完整正文" && !editor.isEnabled && sent.isEmpty())
+  panel.render(QuoteAiTaskSnapshot("r",description="问题",phase=QuoteAiTaskPhase.WORKING,resultText=""))
+  check(editor.text.isEmpty() && editor.visibility==View.GONE && !send.isEnabled)
+  panel.render(QuoteAiTaskSnapshot("r",description="问题",phase=QuoteAiTaskPhase.READY,resultText="答案"))
+  check(editor.text=="答案" && editor.isEnabled);editor.setText("编辑后的答案")
  check(send.text=="发送" && send.isEnabled && sent.isEmpty());send.tap();check(sent=="编辑后的答案")
- panel.close();owner.drain();check(ReviewResources.created==3 && ReviewResources.released==3 && owner.application.listeners.isEmpty())
- println("PASS real QuoteAiTaskPanel: 9 prompt mode paths; 8 dismissal paths; blank, trim, stale clicks, lifecycle, cross-thread revocation, weak handle, no eager result resources, review edit/send")
+  panel.close();owner.drain();check(ReviewResources.created==3 && ReviewResources.released==3 && owner.application.listeners.isEmpty())
+  check(visibility.last()==false)
+  val retired=visibility.toList();body.onWindowFocusChanged(true);body.dispatchDraw(android.graphics.Canvas());owner.drain()
+  lifecycle.onActivityResumed(owner);check(visibility==retired){"closed surface never becomes visible again"}
+  println("PASS real QuoteAiTaskPanel: 9 prompt mode paths; 8 dismissal paths; blank, trim, stale clicks, lifecycle, cross-thread revocation, weak handle, no eager result resources, review edit/send")
+  println("PASS real QuoteAiTaskPanel presentation: show/draw/focus/resume/stop/window-hide/re-draw/close/late-event gates")
+  println("PASS real QuoteAiTaskPanel streaming: full-body replacement, read-only WORKING editor, hidden/disabled pre-final send, READY edit admission")
 }
 '''
 

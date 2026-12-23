@@ -37,7 +37,7 @@ internal class QuoteAiTaskState(initial: QuoteAiTaskSnapshot) {
         val phase = when {
             text.contains("下载") || text.contains("整理") -> QuoteAiTaskPhase.DOWNLOADING
             text.contains("连接") -> QuoteAiTaskPhase.CONNECTING
-            text.contains("模型") -> QuoteAiTaskPhase.WORKING
+            text.contains("模型") || text.contains("小微") && text.contains("生成") -> QuoteAiTaskPhase.WORKING
             else -> QuoteAiTaskPhase.PREPARING
         }
         snapshot = snapshot.copy(phase = phase, progressText = text, originalImage = original,
@@ -53,6 +53,16 @@ internal class QuoteAiTaskState(initial: QuoteAiTaskSnapshot) {
         snapshot = snapshot.copy(phase = QuoteAiTaskPhase.READY, imageTask = snapshot.imageTask || result.images.isNotEmpty(),
             progressText = "任务完成，可确认后发送",
             resultText = result.text, resultImages = result.images.toList(), error = "")
+        return true
+    }
+
+    /** Streaming is a full replacement. Even a confirmed end waits for execute's final result. */
+    @Synchronized
+    fun textSnapshot(revision: Long, text: String, ended: Boolean): Boolean {
+        if (!accepts(revision) || snapshot.phase in setOf(QuoteAiTaskPhase.READY, QuoteAiTaskPhase.SENDING, QuoteAiTaskPhase.FAILED)) return false
+        val progress = if (ended) "小微回答已生成，正在整理" else "小微正在生成"
+        if (snapshot.phase == QuoteAiTaskPhase.WORKING && snapshot.resultText == text && snapshot.progressText == progress) return false
+        snapshot = snapshot.copy(phase = QuoteAiTaskPhase.WORKING, progressText = progress, resultText = text, error = "")
         return true
     }
 

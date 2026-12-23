@@ -1,7 +1,7 @@
 """Run production Runtime/NativeBackend using request-scoped native test adapters.
 
-The production default is Unavailable. A deterministic adapter proves Hchat's
-ownership, routing and review contract, not a real WeChat answer interface.
+The production default probes the exact host. A deterministic adapter proves
+Hchat's ownership, routing and review contract, not a real WeChat answer interface.
 No Gradle, network, Android/device execution, JNI or model-client wrapping.
 """
 from __future__ import annotations
@@ -60,7 +60,7 @@ private fun withNative(name:String,action:(QuoteAiRuntime,Context,NativeBackend)
   QuoteAiSettings.rejectModelLoad=true;QuoteAiSettings.rejectKeywordRead=true
   try{action(runtime,context,backend);noExternal()}finally{backend.releaseAll()}
  }
- expect(backend.requests.all{it.closes.get()==1},"each returned native request closes exactly once after worker exit")
+  expect(backend.requests.all{it.closes.get()==1},"each returned native request closes exactly once")
 }
 private fun nativeImage(name:String="native.png"):(File)->QuoteAiResult={dir->QuoteAiResult(images=listOf(output(dir,name)))}
 
@@ -83,9 +83,9 @@ private fun testNativeTrigger(){
 private fun testNativeUnavailable(){
  withRuntime("native-unavailable",takeover=true){runtime,context->
   QuoteAiSettings.rejectModelLoad=true;QuoteAiSettings.rejectKeywordRead=true
-  expect(!QuoteAiNativeBackend.Unavailable.available,"production default reports unavailable")
+   expect(!QuoteAiNativeBackend.Unavailable.available,"fallback reports unavailable")
   var reason="";try{QuoteAiNativeBackend.Unavailable.createRequest()}catch(e:IllegalStateException){reason=e.message.orEmpty()}
-  expect(reason==QuoteAiNativeBackend.Unavailable.REASON,"default factory cannot create a fake native result")
+   expect(reason==QuoteAiNativeBackend.Unavailable.REASON,"fallback factory cannot create a fake native result")
   for(type in listOf(1,3,47)){
     val ui=panel(runtime,quote(title="#小微直接解释引用内容",type=type,cover="<img imgpath=\"outer-cover\"/>"))
    until("unavailable status rendered"){ui.latest().phase==QuoteAiTaskPhase.FAILED};idle(runtime)
@@ -155,7 +155,7 @@ private fun testNativeRegenerate(){withNative("regenerate"){runtime,context,back
   val ui=panel(runtime,quote(title="#小微修改背景",type=3));nativeEntered(old);val previous=future(runtime,ui)
  val source=checkNotNull(ui.latest().originalImage)
  val fresh=backend.plan(NativePlan(gated=true,result=nativeImage("fresh.png")));ui.actions.generate("新的背景");nativeEntered(fresh)
- expect(previous.isCancelled&&old.cancellations.get()==1&&old.closes.get()==0,"regenerate immediately aborts old request but defers release until its worker exits")
+  expect(previous.isCancelled&&old.cancellations.get()==1&&old.closes.get()==1,"regenerate immediately aborts and closes its old request")
  expect(fresh.input?.question=="新的背景"&&fresh.input?.imageFile==source&&fresh.input?.editImage==true,"replacement request reuses immutable original source")
  expect(ui.latest().revision==1L&&QuoteAiImageSource.prepared.size==1&&QuoteAiFiles.cacheInfo(context).activeDirectories==2,"source and replacement directories retained independently")
  val renders=ui.snapshots.size;old.emit("下载旧结果");Handler.drain();expect(ui.snapshots.size==renders,"old revision progress cannot touch replacement")
@@ -169,7 +169,7 @@ private fun testNativeCancel(){withNative("cancel"){runtime,context,backend->
   val p=backend.plan(NativePlan(gated=true,ignoreInterrupt=true));val ui=panel(runtime,quote(title="#小微解释"));nativeEntered(p);val pending=future(runtime,ui)
  ui.actions.cancel();Handler.drain();val renders=ui.snapshots.size
  until("native worker interrupted"){p.interruptions.get()>0}
- expect(pending.isCancelled&&p.cancellations.get()==1&&p.closes.get()==0,"cancel invalidates request and future before worker finally")
+  expect(pending.isCancelled&&p.cancellations.get()==1&&p.closes.get()==1,"cancel invalidates request and future and closes once")
  expect(ui.closed&&sessions(runtime).isEmpty()&&QuoteAiFiles.cacheInfo(context).activeDirectories==1,"cancelled worker retains in-use directory only")
  p.emit("迟到进度");p.release.countDown();idle(runtime)
  expect(p.closes.get()==1&&QuoteAiFiles.cacheInfo(context).activeDirectories==0,"actual worker exit releases request and directory")
@@ -191,7 +191,7 @@ private fun testNativeCancelThrows(){
   if(closeOwner)runtime.close() else ui.actions.cancel()
   Handler.drain();val renders=ui.snapshots.size
   expect(pending.isCancelled&&ui.closed&&sessions(runtime).isEmpty(),"throwing adapter cancel never interrupts Future or panel/session cleanup")
-  expect(p.cancellations.get()==1&&p.closes.get()==0&&cancellationErrors()==errors+1,"throwing cancellation is logged once and close stays deferred to worker finally")
+   expect(p.cancellations.get()==1&&p.closes.get()==1&&cancellationErrors()==errors+1,"throwing cancellation is logged once and still closes immediately")
   expect(QuoteAiFiles.cacheInfo(context).activeDirectories==1,"throwing cancel preserves a still-running worker's directory")
   if(closeOwner)expect(WeChatApis.lifecycleApi.listeners.isEmpty(),"throwing cancel never prevents owner lifecycle release")
   p.emit("late throwing-cancel progress");p.release.countDown()
@@ -224,7 +224,7 @@ private fun testNativeRoutingCancelThrows(){withNative("routing-cancel-throws"){
  expect(executor(runtime).queue.size==2&&sessions(runtime).size==4,"two active and two queued native tasks before route cancellation")
  val errors=cancellationErrors();QuoteAiSettings.xiaowei=false;runtime.onRoutingChanged();Handler.drain()
  expect(pending.all{it.isCancelled}&&reviews.all{it.closed}&&sessions(runtime).isEmpty(),"one throwing adapter cannot interrupt cancellation of every automatic task")
- expect(running.all{it.cancellations.get()==1&&it.closes.get()==0}&&cancellationErrors()==errors+2,"both active adapter cancellation failures are logged without skipping the next task")
+  expect(running.all{it.cancellations.get()==1&&it.closes.get()==1}&&cancellationErrors()==errors+2,"both active adapter cancellation failures still close without skipping the next task")
  expect(queued.all{it.created.count==1L&&it.entered.count==1L},"route-cancelled queued work never constructs a native request")
  running.forEach{it.emit("late obsolete route");it.release.countDown()};idle(runtime)
  expect(running.all{it.closes.get()==1}&&backend.requests.size==2&&QuoteAiFiles.cacheInfo(context).activeDirectories==0,"all retired automatic workers close requests and release directories")
@@ -237,7 +237,7 @@ private fun testNativeRegenerateCancelThrows(){withNative("regenerate-cancel-thr
  ui.actions.generate("新的背景");nativeEntered(fresh)
  expect(previous.isCancelled&&old.cancellations.get()==1&&cancellationErrors()==errors+1,"regenerate continues cancelling old Future after adapter cancel throws")
  expect(ui.latest().revision==1L&&!ui.closed&&fresh.input?.question=="新的背景"&&fresh.input?.imageFile==source,"cancel exception never blocks independent replacement request")
- expect(old.closes.get()==0&&QuoteAiFiles.cacheInfo(context).activeDirectories==2,"replacement retains source while old worker still owns its request")
+  expect(old.closes.get()==1&&QuoteAiFiles.cacheInfo(context).activeDirectories==2,"replacement closes old request while a running worker still retains its directory")
  old.emit("late obsolete revision");old.release.countDown();until("throwing-cancel old revision finally closes"){old.closes.get()==1};Handler.drain()
  fresh.release.countDown();ready(runtime,ui)
  expect(ui.latest().resultImages.single().name=="after-cancel-error.png"&&fresh.closes.get()==1&&source.isFile,"current revision alone completes after old cancellation error")
@@ -261,7 +261,7 @@ private fun testNativeAccountAndClose(){withNative("account-close"){runtime,cont
  old.release.countDown();idle(runtime)
   val last=backend.plan(NativePlan(gated=true,ignoreInterrupt=true));val lastUi=panel(runtime,quote(title="#小微close"));nativeEntered(last)
  runtime.close();runtime.close();Handler.drain();val renders=lastUi.snapshots.size
- expect(lastUi.closed&&last.cancellations.get()==1&&last.closes.get()==0&&WeChatApis.lifecycleApi.listeners.isEmpty(),"owner close revokes once without closing an active worker's request")
+  expect(lastUi.closed&&last.cancellations.get()==1&&last.closes.get()==1&&WeChatApis.lifecycleApi.listeners.isEmpty(),"owner close revokes and closes once before active worker exit")
  last.emit("late close");last.release.countDown();until("closed native executors exit"){executor(runtime).isTerminated&&executor(runtime,"failures").isTerminated};Handler.drain()
  expect(last.closes.get()==1&&QuoteAiFiles.cacheInfo(context).activeDirectories==0,"owner worker exit releases deferred resources")
  expect(lastUi.snapshots.size==renders&&sender.sent.isEmpty()&&images.sent.isEmpty(),"closed owner ignores late native output")
@@ -316,7 +316,7 @@ fun main(args:Array<String>){
  testExactHostAndExternal();testLongPressNativeIsolation()
  println("PASS quote AI native routing/contract: $assertions assertions")
  counts.forEach{(name,count)->println("  $name: $count")}
- println("Boundary: production Runtime/NativeBackend/TaskState/Trigger/WeChatMessage; deterministic native test adapter only; production remains Unavailable; no Android/device/network/Gradle")
+  println("Boundary: production Runtime/NativeBackend/TaskState/Trigger/WeChatMessage; deterministic native test adapter and unavailable descriptor double; no Android/device/network/Gradle")
 }
 '''
 

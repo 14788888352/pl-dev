@@ -1,0 +1,300 @@
+package t.mma.hooks.items.quoteai.xiaowei
+
+import android.content.Context
+import android.os.Handler
+import com.tencent.wechat.aff.chatbot.*
+import com.tencent.wechat.zidl2.DestructorThread
+import com.tencent.wechat.zidl2.ZidlBaseCaller
+import de.robv.android.xposed.Hooks
+import java.io.File
+import t.mma.utils.HLog
+import t.mma.utils.KavaReflector
+
+object Host {
+    val events = ArrayList<String>()
+    val references = ArrayList<b3>()
+    val launch = ZIDL__nzUsqdwB()
+    var request = ""
+    var key = ""
+    var configured = false
+    var emitLaunch = true
+    var emitEarly = true
+    var sidReady = true
+    var roundSid = "sid"
+    var keySid = "sid"
+    var round = 1L
+    var startError = 0L
+    var claimSid = "sid"
+    var claimRevision = 1L
+    var claimPending = true
+    var pictureRevision = 1L
+    var pictureError = 0L
+    var pictureReport = false
+    var submitRevision = 1L
+    var submitError = 0L
+    var changeRevision = false
+    var imageBusy = false
+    var constructorBeforeLifecycle = false
+    var constructorAfterLifecycle = false
+    var constructForeign = false
+    var foreignObserver: c3? = null
+    var dropThrows = false
+    var synchronousFence = false
+    var startHook: (() -> Unit)? = null
+    var encodingHook: (() -> Unit)? = null
+    var reportStub: ZIDL_E4jAvA0rDGB? = null
+    var attached: c3? = null
+    var detached: ZidlBaseCaller? = null
+    var cancelled = 0L
+    var destroyedReuse = ""
+    var fence: r0? = null
+    var alive = true
+    var originalLifecycle = 0
+    var originalReports = 0
+    var originalLaunch = 0
+    var originalDismiss = 0
+    var originalDestroy = 0
+    val presentations = ArrayList<Pair<String, Long>>()
+    fun native(event: String) { check(Handler.executing) { "JNI off main: $event" }; events.add(event) }
+    fun emit(type: Int, sid: String, query: Long, answer: Long, trace: String) {
+        reportStub?.ZIDL_A(type, sid.toByteArray(), query, answer, 777, 888, trace.toByteArray())
+    }
+    fun fenceComplete() {
+        val callback = fence ?: return
+        val thread = Thread { callback.complete(true) }; thread.start(); thread.join()
+    }
+    fun drop() {
+        for (reference in references.toList()) if (reference.isEnqueued) {
+            DestructorThread.DestructorList.drop(reference)
+        }
+    }
+    fun reset() {
+        Handler.reset(); Hooks.reset(); HLog.errors.clear(); KavaReflector.wrongDescriptor = false
+        events.clear(); references.clear(); presentations.clear(); request = ""; key = ""; configured = false
+        emitLaunch = true; emitEarly = true; sidReady = true; roundSid = "sid"; keySid = "sid"
+        round = 1; startError = 0; claimSid = "sid"; claimRevision = 1; claimPending = true
+        pictureRevision = 1; pictureError = 0; pictureReport = false; submitRevision = 1; submitError = 0
+        changeRevision = false; imageBusy = false; constructorBeforeLifecycle = false
+        constructorAfterLifecycle = false; dropThrows = false; synchronousFence = false
+        constructForeign = false; foreignObserver = null
+        startHook = null; encodingHook = null; reportStub = null; attached = null; detached = null
+        cancelled = 0; destroyedReuse = ""; fence = null; alive = true
+        originalLifecycle = 0; originalReports = 0; originalLaunch = 0; originalDismiss = 0; originalDestroy = 0
+        n8.a = h00.v.a
+    }
+}
+
+internal object XiaoweiWire {
+    fun imageMd5(file: File) = "fixture-image-md5"
+    fun textRequest(business: String, reuse: String, input: XiaoweiInput): ByteArray {
+        Host.encodingHook?.invoke(); return "$business|text|${input.marker}".toByteArray()
+    }
+    fun pictureRequest(business: String, input: XiaoweiInput) = "$business|image|${input.marker}".toByteArray()
+    fun readStart(bytes: ByteArray): XiaoweiStart {
+        val values = bytes.toString(Charsets.UTF_8).split(','); return XiaoweiStart(values[0].toLong(), values[1].toLong())
+    }
+    fun readReceipt(bytes: ByteArray, claim: Boolean): XiaoweiReceipt {
+        val values = bytes.toString(Charsets.UTF_8).split('|')
+        return XiaoweiReceipt(values[0], values[1].toLong(), values[2].toLong(), values[3].toBoolean())
+    }
+}
+
+private class TestSession {
+    var current = true
+    var cleaned = 0
+    val reports = ArrayList<XiaoweiReport>()
+    val errors = ArrayList<Throwable>()
+    val session = XiaoweiHostSession(Context(), javaClass.classLoader, { current }, object : XiaoweiHostSession.Listener {
+        override fun report(report: XiaoweiReport) { reports.add(report) }
+        override fun error(error: Throwable) { errors.add(error) }
+        override fun cleaned() { cleaned++ }
+    })
+    fun start(image: Boolean = false) {
+        check(session.cleanupComplete) { "constructor without JNI is already idle" }
+        session.start(XiaoweiInput("question", "quoted", if (image) File("fixture.img") else null, "marker"))
+        check(!session.cleanupComplete) { "start clears cleanup gate synchronously" }
+    }
+    fun finish(observer: Boolean = true) {
+        session.close()
+        val before = Host.events.toList()
+        session.cancel(); session.close()
+        check(Host.events == before) { "cancel/close must enqueue only" }
+        Handler.drain()
+        if (observer) {
+            check(!session.cleanupComplete) { "observer drop must precede lease release" }
+            Host.fenceComplete(); Handler.drain(); Host.drop(); Handler.drain()
+        }
+        check(session.cleanupComplete) { "owned lifecycle complete: ${Host.events}" }
+        check(cleaned == 1) { "one cleanup callback" }
+        check(Hooks.count() == 0) { "all request hooks released" }
+        session.close(); Handler.drain(); check(cleaned == 1)
+    }
+}
+
+private fun textIdentity() {
+    Host.reset(); Host.sidReady = false
+    val test = TestSession(); test.start(); check(Host.events.isEmpty()); Handler.drain()
+    check(test.reports.isEmpty() && Host.originalLifecycle == 0 && Host.references.size == 1)
+    check(Host.attached != null && Host.reportStub!!.a is ia3.y5)
+    Host.launch.ZIDL_A("other_2".toByteArray(), 1, 0, ByteArray(0)); check(Host.originalLaunch == 1)
+    ZIDL_E4jAvA0rDGB(ia3.y5(ia3.a6.a)).ZIDL_A(1, "sid".toByteArray(), 7, 0, 0, 0, "trace".toByteArray())
+    check(Host.originalReports == 1) { "foreign marker proceeds to host bridge" }
+    Host.sidReady = true; Handler.advance(50)
+    check(test.reports == listOf(XiaoweiReport(7, 0, "trace"))) { "early report waits for dual SID" }
+    Host.emit(1, "foreign-sid", 99, 0, "wrong"); Handler.drain(); check(test.reports.size == 1)
+    Host.emit(1, "sid", 7, 0, "trace"); Handler.drain(); check(test.reports.size == 1)
+    Host.emit(3, "sid", 7, 55, "trace"); Handler.drain(); check(test.reports.last().answerId == 55L)
+    test.session.presentation(true); Handler.drain(); check(Host.presentations.size == 1)
+    test.session.presentation(false); test.session.presentation(true); Handler.drain(); check(Host.presentations.size == 1)
+    Host.launch.ZIDL_A(Host.key.toByteArray(), 2, 0, ByteArray(0)); Handler.drain()
+    check(Host.presentations.map { it.second } == listOf(1L, 2L))
+    test.finish(); check(Host.cancelled == 1L && Host.detached === Host.attached)
+    check(Host.events.indexOf("detach") < Host.events.indexOf("fence"))
+    check(Host.events.indexOf("fence") < Host.events.indexOf("drop"))
+}
+
+private fun cancellationRaces() {
+    Host.reset(); val empty = TestSession(); empty.session.close(); Handler.drain()
+    check(empty.session.cleanupComplete && empty.cleaned == 1 && Host.events.isEmpty())
+    Host.reset(); val encoding = TestSession(); Host.encodingHook = { encoding.session.cancel() }
+    encoding.start(); Handler.drain(); check(Host.events.isEmpty())
+    check(encoding.session.cleanupComplete && encoding.cleaned == 1)
+    Host.reset(); val duringStart = TestSession(); Host.startHook = { duringStart.session.cancel() }
+    duringStart.start(); Handler.drain(); duringStart.finish()
+    check(duringStart.reports.isEmpty())
+    Host.reset(); val stale = TestSession(); stale.start(); stale.current = false; Handler.drain()
+    check(stale.session.cleanupComplete && Host.events.isEmpty())
+}
+
+private fun installationFailures() {
+    Host.reset(); KavaReflector.wrongDescriptor = true
+    val descriptor = TestSession(); descriptor.start(); Handler.drain()
+    check(descriptor.errors.size == 1 && descriptor.session.cleanupComplete && Hooks.count() == 0)
+    Host.reset(); Hooks.failRegistration = 4
+    val installation = TestSession(); installation.start(); Handler.drain()
+    check(installation.errors.size == 1 && installation.session.cleanupComplete && Hooks.count() == 0)
+    Host.reset(); Host.constructorAfterLifecycle = true
+    val partial = TestSession(); partial.start(); Handler.drain()
+    check(!partial.session.cleanupComplete && partial.errors.size == 1)
+    check(partial.errors.single().message == "constructor after lifecycle") { "constructor root cause preserved" }
+    partial.finish(); check(Host.events.none { it == "start-text" })
+    for (registration in 1..7) {
+        Host.reset(); Hooks.failRegistration = registration
+        val failed = TestSession(); failed.start(); Handler.drain()
+        check(failed.errors.size == 1 && failed.session.cleanupComplete && Hooks.count() == 0) {
+            "partial hook install $registration releases all prior handles"
+        }
+    }
+}
+
+private fun reportFailure() {
+    Host.reset(); val test = TestSession(); test.start(); Handler.drain()
+    Host.emit(1, "sid", 7, 0, "conflicting-trace"); Handler.drain()
+    check(test.errors.size == 1); test.finish()
+    check(test.reports.size == 1)
+    Host.reset(); val early = TestSession(); Host.sidReady = false; early.start(); Handler.drain()
+    repeat(8) { Host.emit(1, "foreign-$it", 8 + it.toLong(), 0, "t") }
+    Handler.drain(); check(early.errors.size == 1)
+    Host.sidReady = true; early.finish()
+}
+
+private fun pictureFlow() {
+    check(b2::class.java.declaredMethods.none { it.name == "toByteArray" }) { "serializer must be inherited" }
+    Host.reset(); val picture = TestSession(); picture.start(true); Handler.drain()
+    check(picture.errors.isEmpty() && Host.originalLaunch == 0 && Host.originalLifecycle == 0)
+    check(Host.events.filter { it in listOf("start-picture", "claim", "bind-picture", "submit-picture") } ==
+        listOf("start-picture", "claim", "bind-picture", "submit-picture"))
+    picture.finish(); check(Host.destroyedReuse == "fixture-image-md5")
+    check(Host.events.containsAll(listOf("construct-observer", "attach", "detach", "fence")))
+    Host.reset(); Host.claimSid = "wrong"; val claim = TestSession(); claim.start(true); Handler.drain()
+    check(claim.errors.size == 1 && "bind-picture" !in Host.events && "submit-picture" !in Host.events)
+    claim.finish()
+    Host.reset(); Host.changeRevision = true; val changed = TestSession(); changed.start(true); Handler.drain()
+    check(changed.errors.size == 1 && "bind-picture" in Host.events && "submit-picture" !in Host.events)
+    changed.finish()
+    Host.reset(); Host.imageBusy = true; val busy = TestSession(); busy.start(true); Handler.drain()
+    check(busy.errors.size == 1 && "start-picture" !in Host.events); busy.finish()
+    Host.reset(); Host.pictureReport = true
+    val imageText = TestSession(); imageText.start(true); Handler.drain()
+    check(imageText.reports == listOf(XiaoweiReport(7, 55, "trace"))) { "image-to-text uses owned SID reports" }
+    imageText.session.presentation(true); Handler.drain()
+    check(Host.presentations.isEmpty()) { "picture launch submit already completes presentation stage" }
+    Host.emit(3, "foreign", 99, 123, "other"); Handler.drain(); check(imageText.reports.size == 1)
+    imageText.finish(); check(Host.cancelled == 0L) { "picture has no headless round to cancel" }
+}
+
+private fun strictIdentityReports() {
+    Host.reset(); val complete = TestSession(); complete.start(); Handler.drain()
+    Host.emit(3, "sid", 7, 55, "trace"); Handler.drain()
+    Host.emit(3, "sid", 7, 56, "trace"); Handler.drain()
+    check(complete.errors.size == 1 && complete.reports.last().answerId == 55L)
+    complete.finish()
+    Host.reset(); Host.sidReady = false
+    val early = TestSession(); early.start(); Handler.drain()
+    Host.emit(3, "sid", 7, 55, "trace"); Host.emit(3, "sid", 7, 56, "trace")
+    Host.sidReady = true; Handler.advance(50)
+    check(early.errors.size == 1 && early.reports.isEmpty()) { "early final IDs never overwrite conflicts" }
+    early.finish()
+    Host.reset(); val malformed = TestSession(); malformed.start(); Handler.drain()
+    Host.reportStub!!.ZIDL_A(1, "sid".toByteArray(), 7, 0, 0, 0, byteArrayOf(0xc3.toByte(), 0x28))
+    Handler.drain(); check(malformed.errors.size == 1)
+    malformed.finish()
+    Host.reset(); val foreign = TestSession(); foreign.start(); Handler.drain()
+    val prefix = Host.originalLaunch
+    Host.launch.ZIDL_A(byteArrayOf(0xc3.toByte(), 0x28), 2, 0, ByteArray(0))
+    Handler.drain(); check(Host.originalLaunch == prefix + 1 && foreign.errors.isEmpty())
+    foreign.finish()
+}
+
+private fun foreignObserverConstruction() {
+    Host.reset(); Host.constructForeign = true
+    val test = TestSession(); test.start(); Handler.drain()
+    check(test.errors.isEmpty() && Host.foreignObserver != null)
+    check(Host.references.size == 2 && Host.originalLifecycle == 1) {
+        "foreign same-thread c3 keeps its original lifecycle"
+    }
+    check(Host.attached !== Host.foreignObserver)
+    val globalRef = Host.references[0]
+    test.finish()
+    check(Host.detached !== Host.foreignObserver && !globalRef.isEnqueued && globalRef.get() === Host.foreignObserver) {
+        "never detach, clear or enqueue the host-global observer"
+    }
+}
+
+private fun uncertainCleanup() {
+    Host.reset(); Host.synchronousFence = true
+    val fence = TestSession(); fence.start(); Handler.drain(); fence.session.close(); Handler.drain()
+    check(!fence.session.cleanupComplete && fence.errors.size == 1 && Host.references.none { it.isEnqueued })
+    Host.synchronousFence = false; Host.fenceComplete(); Handler.drain(); Host.drop(); Handler.drain()
+    check(fence.session.cleanupComplete && fence.cleaned == 1)
+    Host.reset(); Host.constructorBeforeLifecycle = true
+    val unknown = TestSession(); unknown.start(); Handler.drain()
+    check(!unknown.session.cleanupComplete && unknown.errors.size == 1)
+    check(unknown.errors.single().message == "constructor before lifecycle")
+    check("detach" !in Host.events && "destroy" !in Host.events) { "unknown native ownership stays pinned" }
+    Host.reset(); Host.emitLaunch = false
+    val missing = TestSession(); missing.start(); Handler.drain()
+    repeat(8) { Handler.advance(6400) }
+    check(missing.errors.isEmpty() && missing.reports.isEmpty() && !missing.session.cleanupComplete)
+    check("destroy" !in Host.events) { "never destroy an unowned instance" }
+    Host.launch.ZIDL_A(Host.key.toByteArray(), 1, 0, ByteArray(0)); Handler.drain()
+    check(missing.reports == listOf(XiaoweiReport(7, 0, "trace"))) { "late OnFinish launch can bind after 50 seconds" }
+    missing.finish()
+    Host.reset(); Host.sidReady = false
+    val delayedSid = TestSession(); delayedSid.start(); Handler.drain()
+    repeat(12) { Handler.advance(6400) }
+    check(delayedSid.errors.isEmpty() && delayedSid.reports.isEmpty())
+    Host.sidReady = true; Handler.advance(1000)
+    check(delayedSid.reports.size == 1); delayedSid.finish()
+    Host.reset(); Host.roundSid = "wrong-sid"
+    val mismatch = TestSession(); mismatch.start(); Handler.drain()
+    check(mismatch.errors.size == 1 && mismatch.reports.isEmpty())
+    mismatch.finish(); check(Host.cancelled == 0L) { "mismatched SID never cancels an unverified round" }
+}
+
+fun main() {
+    val tests = listOf(::textIdentity, ::cancellationRaces, ::installationFailures,
+        ::reportFailure, ::pictureFlow, ::strictIdentityReports, ::foreignObserverConstruction, ::uncertainCleanup)
+    for (test in tests) { test(); println("PASS ${test.name}") }
+    println("PASS ${tests.size} production-session groups; fake JNI/Handler/Xposed ABI only")
+}
