@@ -205,6 +205,37 @@ internal object QuoteAiImageSource {
                 checkActive()
                 records = api.imageSourceInfoForMessage(currentMessage)
                 checkActive()
+                if (allow8080OutgoingStoredPath && outgoing) {
+                    // These public APIs read independently. A sent ImgInfo row can be
+                    // replaced between them, so don't pair an old totalLen with a new
+                    // path. Re-read both snapshots before using local-upload lengths.
+                    val firstInfo = info
+                    val firstRecords = records
+                    val nextInfo = api.imageDownloadInfoForMessage(currentMessage)
+                    checkActive()
+                    val nextRecords = api.imageSourceInfoForMessage(currentMessage)
+                    checkActive()
+                    // Even a racing snapshot can reveal an HD version. Losing the
+                    // stable path/length pair must never turn that into normal-only.
+                    hdRequired = hdRequired || listOf(firstInfo, nextInfo).any { (it?.originalId ?: 0L) > 0 } ||
+                        listOfNotNull(firstRecords, nextRecords).any { source ->
+                            source.originalPath.isNotBlank() || listOf(source.originalMetadata, source.normalMetadata).any { xml ->
+                                parsed(xml)?.let { it.bigLength > 0 || it.bigImgUrl.isNotBlank() } == true || hasThirdPartyHd(xml)
+                            }
+                        }
+                    val sameInfo = firstInfo == null && nextInfo == null ||
+                        firstInfo != null && nextInfo != null && firstInfo.imageId == nextInfo.imageId &&
+                        firstInfo.originalId == nextInfo.originalId && firstInfo.normalLength == nextInfo.normalLength &&
+                        firstInfo.originalLength == nextInfo.originalLength &&
+                        firstInfo.originalRecordAvailable == nextInfo.originalRecordAvailable
+                    val sameSources = firstRecords == null && nextRecords == null ||
+                        firstRecords != null && nextRecords != null && firstRecords.originalPath == nextRecords.originalPath &&
+                        firstRecords.normalPath == nextRecords.normalPath && firstRecords.secondaryPath == nextRecords.secondaryPath &&
+                        firstRecords.thumbPath == nextRecords.thumbPath && firstRecords.originalMetadata == nextRecords.originalMetadata &&
+                        firstRecords.normalMetadata == nextRecords.normalMetadata
+                    info = if (sameInfo && sameSources) nextInfo else null
+                    records = if (sameInfo && sameSources) nextRecords else null
+                }
             }
             metadata = listOfNotNull(primary, latestImage, quoted, parsed(records?.originalMetadata.orEmpty()), parsed(records?.normalMetadata.orEmpty())).distinct()
             hdRequired = hdRequired || metadata.any { it.bigLength > 0 || it.bigImgUrl.isNotBlank() } ||
@@ -265,11 +296,23 @@ internal object QuoteAiImageSource {
                 null
             }
         }
+        fun normalSourceLength(): Long {
+            val row = info ?: return 0L
+            // 8.0.80 db0.u.g writes the complete local file's totalLen before upload,
+            // leaving offset at zero. For this sent row, offset tracks transport;
+            // exact local bytes and decode below establish local-file completeness.
+            // Received images and other profiles still require completed download state.
+            if (allow8080OutgoingStoredPath && outgoing && row.imageId > 0 &&
+                row.normalLength > 0 && row.normalOffset in 0..row.normalLength) return row.normalLength
+            return row.completeLength(false)
+        }
         fun cached(): Ready? {
             checkActive()
             if (!incoming && currentMessage.msgId <= 0) return null
+            val sharedNormalPath = allow8080OutgoingStoredPath && outgoing && !requireOriginal &&
+                !records?.normalPath.isNullOrBlank() && records?.normalPath == records?.secondaryPath
             fun preview(value: String): Boolean = value.startsWith("THUMBNAIL", ignoreCase = true) ||
-                value == records?.thumbPath || outgoing && value == records?.secondaryPath
+                value == records?.thumbPath || outgoing && !sharedNormalPath && value == records?.secondaryPath
             fun addReadable(path: String, target: MutableSet<String>, storagePath: Boolean = true) {
                 if (path.isBlank()) return
                 checkActive()
@@ -284,6 +327,9 @@ internal object QuoteAiImageSource {
             knownThumbPaths.clear()
             records?.originalPath?.takeUnless(::preview)?.let { addReadable(it, knownOriginalPaths) }
             addReadable(records?.thumbPath.orEmpty(), knownThumbPaths)
+            if (allow8080OutgoingStoredPath && outgoing && !sharedNormalPath) {
+                addReadable(records?.secondaryPath.orEmpty(), knownThumbPaths)
+            }
             records?.thumbPath?.takeIf { incoming && it.isNotBlank() }?.let { thumb ->
                 checkActive()
                 api.resolveOriginalPathToken(thumb).takeIf { it.isNotBlank() }?.let(knownThumbPaths::add)
@@ -302,49 +348,36 @@ internal object QuoteAiImageSource {
                     copy(path, length, true, cache = true)?.let { return it }
                 }
             }
-            // WeChat 8.0.80 keeps a self-sent image's complete local file on the
-            // message row even when ImgInfo2 has already admitted a doomed HD
-            // parent download.  The row is the trusted record selected by the
-            // runtime; never use the transient quote snapshot here.
-            if (allow8080OutgoingStoredPath && outgoing && requireOriginal && currentMessage.msgId > 0L) {
-                val stored = currentMessage.imagePath.trim()
-                if (stored.isNotBlank() && !preview(stored)) {
-                    val paths = LinkedHashSet<String>()
-                    addReadable(stored, paths, storagePath = false)
-                    api.resolveOriginalPathToken(stored).takeIf { it.isNotBlank() && !preview(it) }
-                        ?.let(paths::add)
-                    for (path in paths) {
-                        val length = File(path).length()
-                        if (length in 1..LIMIT && path !in knownThumbPaths) {
-                            copy(path, length, true, cache = true)?.let { return it }
-                        }
-                    }
-                }
-            }
-            // 8.0.80's native getBigPicPath can resolve the new resource directory when
-            // the HD parent's filename cannot be expanded by the legacy image2 resolver.
-            // Keep the independent completed-parent length check; the path alone is not HD.
-            val allow8080NativeParentPath = allow8080OutgoingStoredPath && outgoing && completeParentLength > 0
-            if (requireOriginal && xmlHdLengths.isEmpty() && (!outgoing || completeParentLength <= 0 ||
-                    !records?.originalPath.isNullOrBlank() && !allow8080NativeParentPath)) return null
-            val completeNormalLength = info?.completeLength(false) ?: 0L
+            // 8.0.80's M2 may fall back from a missing original to this message's normal
+            // image. Parent completion/length certifies only knownOriginalPaths above,
+            // never a generic native or message path, even if encoded lengths coincide.
+            if (requireOriginal && xmlHdLengths.isEmpty() && (!outgoing ||
+                    allow8080OutgoingStoredPath || completeParentLength <= 0 ||
+                    !records?.originalPath.isNullOrBlank())) return null
+            val completeNormalLength = normalSourceLength()
             if (outgoing && !requireOriginal && (completeNormalLength <= 0 || completeNormalLength in thumbLengths ||
                     metadata.any { it.midLength > 0 && it.midLength.toLong() != completeNormalLength })) return null
             val candidates = LinkedHashSet<String>()
+            // 8.0.80 send preparation can write the exact same filename to bigImgPath
+            // and midImgPath. Only that same-row equality removes preview exclusion
+            // in normal mode; an independent secondary path is still not a candidate.
             for (path in listOfNotNull(records?.normalPath, records?.secondaryPath?.takeIf { incoming })) {
                 if (!preview(path)) addReadable(path, candidates)
             }
             if (outgoing) {
                 // getBigPicPath may legitimately return the sent normal image. It is a path
-                // candidate only; exact HD or completed normal-row evidence is required below.
+                // candidate only; independent exact HD or normal-row length is required below.
                 checkActive()
-                val native = WeChatApis.database()?.nativeMessageById(currentMessage.msgId)
+                val database = WeChatApis.database()
+                val native = if (allow8080OutgoingStoredPath) {
+                    database?.nativeMessageById(currentMessage.talker, currentMessage.msgId)
+                } else database?.nativeMessageById(currentMessage.msgId)
                 checkActive()
                 val best = native?.let(api::resolveBestAvailablePath).orEmpty()
                 if (best.isNotBlank() && !preview(best)) {
-                    // Some local rows have no usable original path yet. Only the native path
-                    // of this message may then use its completed parent as length evidence.
-                    if (requireOriginal && xmlHdLengths.isEmpty() && best !in candidates &&
+                    // Preserve the legacy-profile native parent fallback. The exact 8080
+                    // profile requires parent-specific path identity or independent XML.
+                    if (!allow8080OutgoingStoredPath && requireOriginal && xmlHdLengths.isEmpty() && best !in candidates &&
                         completeParentLength !in thumbLengths) {
                         return copy(best, completeParentLength, true, cache = true)
                     }
@@ -354,20 +387,25 @@ internal object QuoteAiImageSource {
             }
             val messagePaths = when {
                 incoming -> listOf(currentMessage.imagePath, message.imagePath) + quotedPathTokens
-                outgoing && requireOriginal -> listOf(currentMessage.imagePath)
+                // A real sent row may retain its only readable normal file here, while
+                // legacy image2 resolution and getBigPicPath both miss it. It remains a
+                // candidate: use the bound normal-row length below, never its own size.
+                outgoing && (requireOriginal || allow8080OutgoingStoredPath) -> listOf(currentMessage.imagePath)
                 else -> emptyList()
             }
+            val messageCandidates = LinkedHashSet<String>()
             for (token in messagePaths.filter { it.isNotBlank() }.distinct()) {
                 if (preview(token)) continue
-                addReadable(token, candidates, storagePath = false)
+                addReadable(token, messageCandidates, storagePath = false)
                 checkActive()
                 // The branch alone does not certify quality. HD still requires independent
-                // hdlength; normal still requires this message's completed row and exact length.
+                // hdlength; normal still requires this message's independently stored length.
                 val path = if (requireOriginal) api.resolveOriginalPathToken(token)
                     else api.resolveImagePathToken(token, false)
-                path.takeIf { it.isNotBlank() && !preview(it) }?.let(candidates::add)
+                path.takeIf { it.isNotBlank() && !preview(it) }?.let(messageCandidates::add)
                 checkActive()
             }
+            candidates.addAll(messageCandidates)
             // Some received originals remain on the message's own row before/without reserved1.
             // Normal completion/length is not used to certify HD: independent hdlength is required.
             val lengths = if (requireOriginal) xmlHdLengths else if (completeNormalLength > 0)
@@ -383,9 +421,13 @@ internal object QuoteAiImageSource {
                             val rowId = info?.imageId
                             val rowPath = records?.normalPath
                             val thumbPath = records?.thumbPath
+                            val secondaryPath = records?.secondaryPath
+                            val messagePath = currentMessage.imagePath
                             refresh()
-                            val stable = !outgoing || (info?.imageId == rowId && info?.completeLength(false) == length &&
+                            val stable = !outgoing || (info?.imageId == rowId && normalSourceLength() == length &&
                                 records?.normalPath == rowPath && records?.thumbPath == thumbPath &&
+                                (!allow8080OutgoingStoredPath || records?.secondaryPath == secondaryPath &&
+                                    currentMessage.imagePath == messagePath) &&
                                 metadata.none { it.thumbLength.toLong() == length || it.midLength > 0 && it.midLength.toLong() != length })
                             if (!requireOriginal && stable) {
                                 accepted = true

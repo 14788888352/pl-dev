@@ -5,6 +5,10 @@ import android.content.ContentValues;
 import android.text.TextUtils;
 
 import t.mma.dexkit.DexFinder;
+import t.mma.hooks.api.core.WeChatApis;
+import t.mma.hooks.api.message.WeChatMessageStoreApi;
+import t.mma.hooks.api.model.WeChatMessage;
+import t.mma.utils.HLog;
 import t.mma.utils.KavaReflector;
 
 import java.lang.reflect.Field;
@@ -38,6 +42,8 @@ public final class WeChatDatabaseApi {
     private volatile Object messageStorage;
     private volatile Method messageTableMethod;
     private volatile Method nativeMessageByIdMethod;
+    private volatile Method nativeMessage8080LookupMethod;
+    private final Set<String> nativeMessage8080Failures = ConcurrentHashMap.newKeySet();
     private volatile Object nativeMessageUpdateStorage;
     private volatile Method nativeMessageUpdateMethod;
     private volatile List<Method> insertMethods;
@@ -227,6 +233,21 @@ public final class WeChatDatabaseApi {
     }
 
     public Object nativeMessageById(long msgId) {
+        if (msgId <= 0L) return null;
+        if (isNativeMessage8080()) {
+            try {
+                WeChatMessageStoreApi store = WeChatApis.messageStore();
+                WeChatMessage message = store != null ? store.getMessageById(msgId) : null;
+                if (message == null || message.msgId != msgId || TextUtils.isEmpty(message.talker)) {
+                    nativeMessage8080Failure("stored-owner", new IllegalStateException("Message owner unavailable"));
+                    return null;
+                }
+                return nativeMessageById(message.talker, msgId);
+            } catch (Throwable error) {
+                nativeMessage8080Failure("stored-owner", error);
+                return null;
+            }
+        }
         if (msgId <= 0L || dexFinder == null || dexFinder.localMessageClass == null) return null;
         if (!ensureReady()) return null;
 
@@ -249,6 +270,65 @@ public final class WeChatDatabaseApi {
             return value;
         }
         return null;
+    }
+
+    /** Resolve the existing native message using the conversation-aware 8.0.80 API. */
+    public Object nativeMessageById(String talker, long msgId) {
+        if (!isNativeMessage8080()) return nativeMessageById(msgId);
+        if (msgId <= 0L || TextUtils.isEmpty(talker) || dexFinder == null) return null;
+        try {
+            Class<?> anchor = dexFinder.localMessageClass != null
+                    ? dexFinder.localMessageClass : dexFinder.mmKernelClass;
+            if (anchor == null) throw new ClassNotFoundException("Host class loader unavailable");
+            ClassLoader loader = anchor.getClassLoader();
+            Class<?> messageClass = KavaReflector.loadClass("com.tencent.mm.storage.f9", loader);
+            Class<?> apiClass = KavaReflector.loadClass("yx0.k0", loader);
+            if (messageClass == null || apiClass == null) {
+                throw new ClassNotFoundException("8.0.80 native message API unavailable");
+            }
+            Method method = nativeMessage8080LookupMethod;
+            if (method == null || method.getDeclaringClass() != apiClass) {
+                method = KavaReflector.findDeclaredMethod(apiClass, "k2", String.class, long.class);
+                if (method == null || !KavaReflector.isStatic(method)
+                        || method.getReturnType() != messageClass) {
+                    throw new NoSuchMethodException("yx0.k0.k2(String,long):f9");
+                }
+                nativeMessage8080LookupMethod = method;
+            }
+            // k2 already validates the ID/talker and owns all ORM/migration behavior.
+            // Never reconstruct f9 or probe unrelated long->message methods here.
+            Object value = KavaReflector.invokeOrThrow(method, null, talker, msgId);
+            if (value == null) return null;
+            if (!messageClass.isInstance(value)) throw new IllegalStateException("Unexpected native message type");
+            Field idField = KavaReflector.findFieldRecursive(messageClass, "field_msgId");
+            Field talkerField = KavaReflector.findFieldRecursive(messageClass, "field_talker");
+            if (idField == null || idField.getType() != long.class || KavaReflector.isStatic(idField)
+                    || talkerField == null || talkerField.getType() != String.class || KavaReflector.isStatic(talkerField)) {
+                throw new NoSuchFieldException("Native message identity fields unavailable");
+            }
+            Object storedId = KavaReflector.readField(idField, value);
+            Object storedTalker = KavaReflector.readField(talkerField, value);
+            if (!(storedId instanceof Long) || ((Long) storedId) != msgId || !talker.equals(storedTalker)) {
+                throw new IllegalStateException("Native message identity mismatch");
+            }
+            return value;
+        } catch (Throwable error) {
+            nativeMessage8080Failure("native-lookup", error);
+            return null;
+        }
+    }
+
+    private boolean isNativeMessage8080() {
+        WeChatVersionApi version = WeChatApis.version();
+        return version != null && "8.0.80".equals(version.versionName())
+                && version.versionCode() == 3220L;
+    }
+
+    private void nativeMessage8080Failure(String stage, Throwable error) {
+        if (nativeMessage8080Failures.add(stage)) {
+            HLog.e("[Hchat:NativeMessage8080] 微信8.0.80/3220 stage=" + stage
+                    + " target=yx0.k0.k2(String,long):f9", error);
+        }
     }
 
     public boolean updateNativeMessageContent(long msgId, String content, Object sourceMessage) {

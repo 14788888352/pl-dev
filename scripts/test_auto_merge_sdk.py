@@ -68,7 +68,7 @@ import android.content.SharedPreferences
 object HchatStorage { fun preferences(context:Context,name:String):SharedPreferences = context.getSharedPreferences(name,0) }
 ''',
             'Xposed.kt': '''package de.robv.android.xposed
-open class XC_MethodHook { open class MethodHookParam { val thisObject:Any?=null; val args=emptyArray<Any?>();var result:Any?=null; fun hasThrowable()=false }; protected open fun beforeHookedMethod(param:MethodHookParam){}; protected open fun afterHookedMethod(param:MethodHookParam){} }
+open class XC_MethodHook { open class MethodHookParam { val thisObject:Any?=null; val args=emptyArray<Any?>();var result:Any?=null;fun setObjectExtra(k:String,v:Any?){};fun getObjectExtra(k:String):Any?=null; fun hasThrowable()=false }; protected open fun beforeHookedMethod(param:MethodHookParam){}; protected open fun afterHookedMethod(param:MethodHookParam){} }
 '''
         }
         for name,text in fallback.items():

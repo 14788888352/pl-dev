@@ -663,7 +663,7 @@ internal fun AutoMergeMiuixPage(
                         sp,
                         AutoMergeSettings.KEY_ENABLE,
                         "自动勾选合并",
-                        "照片和视频合计选中3项及以上时自动勾选发送后合并展示；仅微信8.0.78",
+                        "照片和视频合计选中3项及以上时自动勾选发送后合并展示；支持微信8.0.78/3180、8.0.80/3220",
                         AutoMergeSettings.DEFAULT_ENABLE
                     )
                 }

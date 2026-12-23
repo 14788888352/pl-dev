@@ -128,7 +128,10 @@ import t.mma.hooks.api.model.WeChatMessage;
  }
 """,
     "WeChatDatabaseApi.java": """package t.mma.hooks.api.runtime;
-public final class WeChatDatabaseApi {public Object nativeMessageById(long msgId){return null;}}
+public final class WeChatDatabaseApi {
+ public Object nativeMessageById(long msgId){return null;}
+ public Object nativeMessageById(String talker,long msgId){return null;}
+}
 """,
     "WeChatLifecycleApi.java": """package t.mma.hooks.api.ui;
 import android.app.Activity;
@@ -279,7 +282,10 @@ def check_public_signatures() -> int:
         "hooks/api/message/WeChatMessageStoreApi.java": [
             "public WeChatMessage getMessageBySvrId(String talker, long msgSvrId)",
             "public List<WeChatMessage> getMessagesBetween(String talker, long startTime, long endTime, int limit)"],
-        "hooks/api/runtime/WeChatDatabaseApi.java": ["public Object nativeMessageById(long msgId)"],
+        "hooks/api/runtime/WeChatDatabaseApi.java": [
+            "public Object nativeMessageById(long msgId)",
+            "public Object nativeMessageById(String talker,long msgId)",
+        ],
         "hooks/api/ui/WeChatLifecycleApi.java": [
             "public interface Listener", "void onActivityEvent(ActivityEvent event)",
             "public static final class ActivityEvent", "public final Activity activity", "public boolean isDestroy()",

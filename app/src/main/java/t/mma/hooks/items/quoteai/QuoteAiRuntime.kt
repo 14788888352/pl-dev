@@ -247,15 +247,22 @@ internal class QuoteAiRuntime(
                         )
                     } else if (imageSource != null) {
                         publishProgress(session, revision, "准备引用原图")
-                        image = QuoteAiImageSource.prepare(
-                            imageSource,
-                            taskDirectory,
-                            onProgress = { progress -> publishProgress(session, revision, progress) },
-                            quotedImageContent = quotedImageContent,
-                            expectedAccount = session.task.account,
-                            allow8080OutgoingStoredPath = allow8080OutgoingStoredPath,
-                            isActive = { validOrCancel(session, revision) }
-                        )
+                        image = try {
+                            QuoteAiImageSource.prepare(
+                                imageSource,
+                                taskDirectory,
+                                onProgress = { progress -> publishProgress(session, revision, progress) },
+                                quotedImageContent = quotedImageContent,
+                                expectedAccount = session.task.account,
+                                allow8080OutgoingStoredPath = allow8080OutgoingStoredPath,
+                                isActive = { validOrCancel(session, revision) }
+                            )
+                        } catch (error: java.net.SocketTimeoutException) {
+                            if (!allow8080OutgoingStoredPath) throw error
+                            // Keep media preparation distinct from the later model request.
+                            // Do not forward host/database errors, URLs or image credentials.
+                            throw java.io.IOException("读取引用原图超时，请重试")
+                        }
                     }
                     quotedText = when {
                         image != null -> "[引用图片]"

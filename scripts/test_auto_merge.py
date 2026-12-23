@@ -93,7 +93,8 @@ open class View {
 'CheckBox.kt':'package android.widget\nclass CheckBox:android.view.View() {var isChecked=false}\n',
 'Xposed.kt': '''package de.robv.android.xposed
 open class XC_MethodHook {
-  class MethodHookParam(val thisObject:Any){val args=emptyArray<Any?>();var result:Any?=null;fun hasThrowable()=false}
+  class MethodHookParam(val thisObject:Any){val args=emptyArray<Any?>();var result:Any?=null;private val extras=mutableMapOf<String,Any?>();fun setObjectExtra(k:String,v:Any?){extras[k]=v};fun getObjectExtra(k:String)=extras[k];fun hasThrowable()=false}
+ protected open fun beforeHookedMethod(p:MethodHookParam){}
  protected open fun afterHookedMethod(p:MethodHookParam){}
  fun fire(a:Any)=afterHookedMethod(MethodHookParam(a))
 }

@@ -59,5 +59,6 @@ with tempfile.TemporaryDirectory(dir=tmp_root) as td:
   java_path=next((p for pattern in ('jdk-*/bin/java.exe','jdk-*/bin/java') for p in toolchain.glob(pattern)),None)
   java=str(java_path) if java_path else 'java'
  command=[java,'-Xmx256m','-cp',os.pathsep.join(map(str,libs.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-nowarn','-no-stdlib','-no-reflect','-classpath',os.pathsep.join([str(std),str(sdk)]),'-d',str(output)]
- subprocess.run(command + [str(f) for f in p.glob('*.kt')] + [str(src/n) for n in ['MessageMenuExtensionSettings.kt','MessageMenuGridGeometry.kt','MessageMenuGridRuntime.kt']],check=True,timeout=90)
+ tint = r/'app/src/main/java/t/mma/hooks/items/messagemenuaggregate/MessageMenuAggregateTint.kt'
+ subprocess.run(command + [str(f) for f in p.glob('*.kt')] + [str(src/n) for n in ['MessageMenuExtensionSettings.kt','MessageMenuGridGeometry.kt','MessageMenuGridRuntime.kt']] + [str(tint)],check=True,timeout=90)
  print('PASS complete production MessageMenuGridRuntime + settings Android SDK compilation; dependency stubs only; not APK/R8/host execution')

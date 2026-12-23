@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import shutil
 
 from test_quote_ai_client import FIXTURES, toolchain
 
@@ -24,6 +25,7 @@ SOURCES = [
     ROOT / "app/src/main/java/t/mma/hooks/api/model/WeChatMessageTypes.kt",
 ]
 FIXTURE = ROOT / "scripts/quote_ai_image_source_fixture.kt"
+API_FIXTURE = ROOT / "scripts/quote_ai_image_source_api_fixture.kt"
 STUBS = {
     "BitmapFactory.kt": FIXTURES["BitmapFactory.kt"],
     "Apis.kt": '''package t.mma.hooks.api.core
@@ -53,8 +55,10 @@ class Media { fun images():WeChatImageApi?=WeChatApis.imageApi }
 class Database {
     var native:Any?=Any()
     val requests=java.util.concurrent.CopyOnWriteArrayList<Long>()
+    val boundRequests=java.util.concurrent.CopyOnWriteArrayList<Pair<String,Long>>()
     fun nativeMessageById(id:Long):Any? { requests+=id;return native }
-    fun reset() { native=Any();requests.clear() }
+    fun nativeMessageById(talker:String,id:Long):Any? { boundRequests+=talker to id;return nativeMessageById(id) }
+    fun reset() { native=Any();requests.clear();boundRequests.clear() }
 }
 ''',
     "WeChatImageApi.kt": '''package t.mma.hooks.api.media
@@ -221,18 +225,94 @@ class WeChatImageApi {
 
 
 def hashes() -> dict[str, str]:
-    return {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in [*SOURCES, FIXTURE, Path(__file__)]}
+    return {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in [*SOURCES, FIXTURE, API_FIXTURE, Path(__file__)]}
+
+
+def run_api_integration(temp_root: str | Path | None) -> None:
+    """Run ImageSource with the actual public ImageApi instead of the policy double."""
+    from test_wechat_image_download import SOURCES as API_SOURCES, STUBS as API_STUBS, compiler_tools, dependency, sdk_path
+    from test_quote_ai_original import CACHE_STUBS
+    from test_quote_ai_image_records import RECORD_STUBS
+
+    sources = [*API_SOURCES, SOURCES[0]]
+    owned = [*sources, API_FIXTURE]
+    before = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in owned}
+    java, libraries, stdlib = compiler_tools()
+    with tempfile.TemporaryDirectory(prefix="q-source-api-", dir=temp_root) as temporary:
+        temp = Path(temporary)
+        dependencies = [stdlib, sdk_path(), dependency("kavaref-core", "1.1.0", temp, libraries),
+                        dependency("kavaref-extension", "1.1.0", temp, libraries), dependency("kotlin-reflect", "2.4.0", temp, libraries)]
+        api_stub = RECORD_STUBS["WeChatApis.kt"].replace(
+            " var db:Database?=Database();val queue=Network();var hostVersion:Version?=null",
+            """ var db:Database?=Database();val queue=Network();var hostVersion:Version?=null
+ var imageApi:t.mma.hooks.api.media.WeChatImageApi?=null
+ val storeApi=Store();private val messages=Messages();private val mediaApi=Media()
+ @JvmStatic fun message()=messages
+ @JvmStatic fun media()=mediaApi"""
+        ).replace("class Database {", """class Store {
+ var current:t.mma.hooks.api.model.WeChatMessage?=null
+ fun getMessageById(id:Long)=current?.takeIf{it.msgId==id}
+ fun getMessageBySvrId(talker:String,id:Long)=current?.takeIf{it.talker==talker && it.msgSvrId==id}
+}
+class Messages { fun store()=WeChatApis.storeApi }
+class Media { fun images()=WeChatApis.imageApi }
+class Database {
+ var native:Any?=null
+ val nativeRequests=mutableListOf<Long>()
+ val boundNativeRequests=mutableListOf<Pair<String,Long>>()
+ fun nativeMessageById(id:Long):Any? {nativeRequests+=id;return native}
+ fun nativeMessageById(talker:String,id:Long):Any? {boundNativeRequests+=talker to id;return nativeMessageById(id)}""")
+        api_stub = api_stub.replace("class Database {\n", "class Database {\n var beforeQuery:((Int)->Unit)?=null\n")
+        api_stub = api_stub.replace("  val parent=sql==", "  beforeQuery?.invoke(queries.size)\n  val parent=sql==")
+        stubs = {**API_STUBS, **{name: text for name, text in CACHE_STUBS.items() if name != "OriginalCache.kt"},
+                 "WeChatApis.kt": api_stub, "ImageMigration.kt": RECORD_STUBS["ImageMigration.kt"],
+                 "BitmapFactory.kt": FIXTURES["BitmapFactory.kt"]}
+        fixtures = [API_FIXTURE]
+        for name, text in stubs.items():
+            path = temp / name
+            path.write_text(text, encoding="utf-8", newline="\n")
+            fixtures.append(path)
+        output = temp / "classes"
+        output.mkdir()
+        args = ["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-nowarn", "-classpath",
+                os.pathsep.join(map(str, dependencies)), "-d", str(output), *map(str, sources + fixtures)]
+        argfile = temp / "compiler.args"
+        argfile.write_text("\n".join('"' + arg.replace("\\", "/").replace('"', '\\"') + '"' for arg in args), encoding="utf-8")
+        encoding = ["-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8"]
+        print("Compiling production QuoteAiImageSource + public Java ImageApi + native service + KavaReflector", flush=True)
+        subprocess.run([java, *encoding, "-Xmx512m", "-cp", str(libraries / "*"),
+                        "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "@" + str(argfile)], check=True, timeout=90)
+        javac = str(Path(java).with_name("javac.exe" if os.name == "nt" else "javac"))
+        if not Path(javac).is_file():
+            javac = shutil.which("javac") or javac
+        args = ["-encoding", "UTF-8", "-proc:none", "-source", "17", "-target", "17", "-classpath",
+                os.pathsep.join(map(str, [output, *dependencies])), "-d", str(output),
+                *map(str, [path for path in sources + fixtures if path.suffix == ".java"])]
+        argfile = temp / "javac.args"
+        argfile.write_text("\n".join('"' + arg.replace("\\", "/").replace('"', '\\"') + '"' for arg in args), encoding="utf-8")
+        subprocess.run([javac, "@" + str(argfile)], check=True, timeout=90)
+        assert (output / "t/mma/hooks/api/media/WeChatImageApi.class").is_file()
+        subprocess.run([java, *encoding, "-Xmx512m", "-Djava.awt.headless=true", "-cp",
+                        os.pathsep.join(map(str, [output, *dependencies])),
+                        "t.mma.hooks.items.quoteai.Quote_ai_image_source_api_fixtureKt", str(temp / "run")], check=True, timeout=30)
+    if {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in owned} != before:
+        raise RuntimeError("Production image API/source changed during integration; rerun stable sources")
+    print("PASS public ImageApi + ImageSource integration used unchanged production sources", flush=True)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--case", default="", help="Run case names containing this text")
+    parser.add_argument("--api-integration-only", action="store_true", help="Execute only the production public ImageApi integration")
     parser.add_argument("--temp-root", type=Path, help="Short writable directory for generated fixtures")
     args = parser.parse_args()
     java, libraries, dependencies = toolchain()
     # Only Kotlin stdlib and annotations are needed; no HTTP or downloaded JSON.
     dependencies = [path for path in dependencies if path.name.startswith(("kotlin-stdlib-", "annotations-"))]
     temp_root = args.temp_root or os.environ.get("HCHAT_TEST_TMP") or (ROOT.parent if os.name == "nt" else None)
+    if args.api_integration_only:
+        run_api_integration(temp_root)
+        return
     before = hashes()
     with tempfile.TemporaryDirectory(prefix="quote-original-", dir=temp_root) as temporary:
         temp = Path(temporary)
@@ -254,6 +334,8 @@ def main() -> None:
     if hashes() != before:
         raise RuntimeError("Production source or fixture changed during regression; rerun the stable revision")
     print("PASS original-image production sources and fixture remained unchanged", flush=True)
+    if not args.case:
+        run_api_integration(temp_root)
 
 
 if __name__ == "__main__":

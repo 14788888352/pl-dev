@@ -408,13 +408,25 @@ fun main(args: Array<String>) {
         eq(api.requests.size, 0, "complete original avoids CDN")
         bytes(source)
     }
-    test("8.0.80 native new-directory HD path survives an unresolved parent filename", filter) {
+    test("8.0.80 native new-directory candidate without XML cannot borrow an unresolved parent length", filter) {
         val source = file(original, "new-directory-HD")
         api.bestPath = source.absolutePath
         api.sourceInfo = sourceInfo(originalPath = "unresolved-parent-key.jpg", normalPath = "normal-key.jpg")
         api.nativeInfo = ImageDownloadInfo(17, 29, 0, 0, original.size.toLong(), original.size.toLong())
+        val output = directory()
+        val error = runCatching { received(msg(hd = 0, big = "", key = ""), output,
+            timeoutMillis = 100, allow8080OutgoingStoredPath = true) }.exceptionOrNull()
+        expect(error is IOException && output.listFiles().orEmpty().isEmpty(), "generic M2 is not a parent-only source")
+        expect(api.requests.isEmpty() && api.nativeRequests.isEmpty(), "no invented transfer credentials")
+        bytes(source)
+    }
+    test("8.0.80 native new-directory HD with independent XML length survives an unresolved parent filename", filter) {
+        val source = file(original, "new-directory-XML-HD")
+        api.bestPath = source.absolutePath
+        api.sourceInfo = sourceInfo(originalPath = "unresolved-parent-key.jpg", normalPath = "normal-key.jpg")
+        api.nativeInfo = ImageDownloadInfo(17, 29, 0, 0, original.size.toLong(), original.size.toLong())
         val progress = mutableListOf<String>()
-        bytes(received(msg(hd = 0, big = "", key = ""), progress = progress::add,
+        bytes(received(msg(hd = original.size, big = "", key = ""), progress = progress::add,
             allow8080OutgoingStoredPath = true))
         finalProgress(progress, "高清原图")
         expect(api.bestCalls == 1 && WeChatApis.db.requests == listOf(123L), "native M2 of the selected message resolves its new directory")
@@ -560,13 +572,56 @@ fun main(args: Array<String>) {
     }
     test("8.0.80 outgoing row path wins over an admitted but incomplete HD parent", filter) {
         val host = file(original, "sent-row-original")
-        val selected = msg(path = host.absolutePath, big = "", hd = 0, key = "")
+        val selected = msg(path = host.absolutePath, big = "", hd = original.size, key = "")
         api.nativeReady = true
         api.nativeInfo = ImageDownloadInfo(17, 29, 0, 0, 0, original.size.toLong(), true)
         api.sourceInfo = sourceInfo()
         bytes(received(selected, timeoutMillis = 1_000, allow8080OutgoingStoredPath = true))
         expect(api.nativeRequests.isEmpty(), "verified 8.0.80 row file avoids the incomplete parent download")
         expect(api.requests.isEmpty(), "verified 8.0.80 row file avoids unrelated CDN fallback")
+    }
+    test("8.0.80 outgoing complete normal message path survives missing legacy and native paths", filter) {
+        val host = file(original, "sent-normal-only-message-path")
+        api.sourceInfo = sourceInfo(normalPath = "unresolved-normal-key.jpg")
+        api.nativeInfo = ImageDownloadInfo(17, 0, original.size.toLong(), original.size.toLong(), 0, 0)
+        val progress = mutableListOf<String>()
+        bytes(received(msg(path = host.absolutePath, big = "", hd = 0, key = "", normal = original.size),
+            progress = progress::add, timeoutMillis = 350, allow8080OutgoingStoredPath = true))
+        finalProgress(progress, "完整发送图（当前无独立高清版本）")
+        expect(api.requests.isEmpty() && api.nativeRequests.isEmpty(), "completed sent message uses no transfer")
+        bytes(host)
+    }
+    test("8.0.80 outgoing complete normal VFS message path retains exact row length", filter) {
+        val host = file(original, "sent-normal-vfs")
+        api.vfsPaths["vfs://self/sent-normal"] = host.absolutePath
+        api.nativeInfo = ImageDownloadInfo(17, 0, original.size.toLong(), original.size.toLong(), 0, 0)
+        val progress = mutableListOf<String>()
+        bytes(received(msg(path = "vfs://self/sent-normal", big = "", hd = 0, key = "", normal = original.size),
+            progress = progress::add, timeoutMillis = 350, allow8080OutgoingStoredPath = true))
+        finalProgress(progress, "完整发送图（当前无独立高清版本）")
+        expect(api.requests.isEmpty(), "VFS path does not synthesize CDN metadata")
+    }
+    test("8.0.80 outgoing best normal candidate cannot hide a verified stored HD path", filter) {
+        val hd = file(original, "message-HD")
+        api.bestPath = file(thumbnail, "native-normal-not-HD").absolutePath
+        api.nativeInfo = ImageDownloadInfo(17, 29, thumbnail.size.toLong(), thumbnail.size.toLong(),
+            original.size.toLong(), original.size.toLong())
+        api.sourceInfo = sourceInfo(originalPath = "unresolved-HD-key", normalPath = api.bestPath)
+        val progress = mutableListOf<String>()
+        bytes(received(msg(path = hd.absolutePath, big = "", hd = original.size, key = ""),
+            progress = progress::add, timeoutMillis = 350, allow8080OutgoingStoredPath = true))
+        finalProgress(progress, "高清原图")
+        expect(api.requests.isEmpty() && api.nativeRequests.isEmpty(), "independent XML length certifies exact stored HD bytes")
+    }
+    test("8.0.80 outgoing stored file never certifies its own HD length", filter) {
+        val host = file(thumbnail, "unverified-stored-preview")
+        api.nativeInfo = ImageDownloadInfo(17, 29, 0, 0, 0, original.size.toLong())
+        val output = directory()
+        val error = runCatching { received(msg(path = host.absolutePath, big = "", hd = 0, key = ""), output,
+            timeoutMillis = 100, allow8080OutgoingStoredPath = true) }.exceptionOrNull()
+        expect(error is IOException && output.listFiles().orEmpty().isEmpty(), "file size alone is never independent HD evidence")
+        expect(api.requests.isEmpty(), "unverified stored file does not create credentials")
+        bytes(host, thumbnail)
     }
     test("outgoing refresh excludes different accounts, local ids, rooms, directions, types and server ids", filter) {
         val ref = WeChatMessage(123, 987, 3, 2, 1, 1, "room@chatroom", "", "", "", "", 0, "", "me")

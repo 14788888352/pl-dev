@@ -79,6 +79,7 @@ jobs:
               python3 scripts/test_quote_ai_image_records.py
               python3 scripts/test_quote_ai_image_discovery.py
               python3 scripts/test_quote_ai_image_source.py
+              python3 scripts/test_native_message_owner_8080.py
               python3 scripts/test_wechat_image_download.py
               python3 scripts/test_quote_ai_original.py
               python3 scripts/test_quote_ai_panel.py

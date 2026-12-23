@@ -33,9 +33,14 @@ class HookRegistry {
  companion object {private val instance=HookRegistry();fun get()=instance}
 }
 ''',
-'Api.kt':'''package t.mma.hooks.api.message
+ 'Api.kt':'''package t.mma.hooks.api.message
  object SingleMessageMenuLocator {fun menuCreateMethods(c:t.mma.hooks.core.FeatureContext,e:(String,Throwable)->Unit)=if(android.content.HostProfile.use80) listOf(zu5.Creator::class.java.getDeclaredMethod("create",android.view.Menu::class.java)) else listOf(eu5.Creator::class.java.getDeclaredMethod("create",android.view.Menu::class.java))}
   object SingleMessageMenuAggregateApi {const val GROUP_ITEM_ID:Int=0x48434D47;val cat=android.graphics.drawable.Drawable();fun customIconFor(item:android.view.MenuItem):android.graphics.drawable.Drawable?=if(!android.content.HostProfile.use80&&item.itemId==GROUP_ITEM_ID)cat else null;fun customIconForItemId(item:android.view.MenuItem):android.graphics.drawable.Drawable?=if(item.itemId==GROUP_ITEM_ID)cat else null}
+ ''',
+ 'Tint.kt':'''package t.mma.hooks.items.messagemenuaggregate
+import android.view.View
+import android.graphics.drawable.Drawable
+object MessageMenuAggregateTint {fun forNativeRow(icon:Drawable,row:View):Drawable=icon}
 ''',
 'Reflect.kt':'''package t.mma.utils
 object HLog {val errors=mutableListOf<String>();fun i(s:String){};fun e(s:String,t:Throwable?=null){errors+=s+":"+t}}

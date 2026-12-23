@@ -227,26 +227,29 @@ internal class MessageMenuGridRuntime(private val context: FeatureContext) {
     private fun applyAggregateIcon(view: View, item: MenuItem) {
         if (!iconBindingRequested && !gridRequested) return
         if (item.itemId != SingleMessageMenuAggregateApi.GROUP_ITEM_ID) return
-        val icon = SingleMessageMenuAggregateApi.customIconFor(item)
+        val icon: android.graphics.drawable.Drawable = (SingleMessageMenuAggregateApi.customIconFor(item)
             ?: if (profile.version == "8.0.80/3220") {
                 // The 8.0.80 adapter wraps the MenuItem before binding it,
                 // so identity-only icon lookup misses the inserted group item.
                 SingleMessageMenuAggregateApi.customIconForItemId(item)
             } else null
-            ?: return
+            ) ?: return
         val queue = ArrayDeque<View>()
         queue.add(view)
         var visited = 0
         while (queue.isNotEmpty() && visited++ < 64) {
             val current = queue.removeFirst()
             when (current) {
-                is ImageView -> current.setImageDrawable(icon)
+                is ImageView -> current.setImageDrawable(
+                    if (profile.version == "8.0.80/3220") {
+                        t.mma.hooks.items.messagemenuaggregate.MessageMenuAggregateTint.forNativeRow(icon, view)
+                    } else icon
+                )
                 is ViewGroup -> for (index in 0 until current.childCount) queue.addLast(current.getChildAt(index))
             }
             if (current is ImageView && profile.version == "8.0.80/3220") {
-                // 8.0.80 binds rows through WeImageView: setIconColor(item.v) runs before
-                // this callback and WeImageView.onDraw reapplies that filter to the new
-                // drawable unless its explicit clear-filter flag is requested.
+                // The native delayed clear removes WeImageView's explicit filter. A
+                // Drawable tint survives it and follows this exact row's visible title.
                 current.clearColorFilter()
                 val clear = clearNativeIconFilterMethod ?: current.javaClass.methods.firstOrNull { method ->
                     method.name == "setClearColorFilter" &&

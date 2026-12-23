@@ -220,15 +220,17 @@ object QuoteAiEmojiSource {
  }
 }
 object QuoteAiImageSource {
- val prepared=CopyOnWriteArrayList<WeChatMessage>()
- val quotedContents=CopyOnWriteArrayList<String>()
- val expectedAccounts=CopyOnWriteArrayList<String>()
- @Volatile var beforeAccess:(()->Unit)?=null
- @Volatile var sourceInfo="源图：高清原图 · 2048×1536 · 1234KB"
+  val prepared=CopyOnWriteArrayList<WeChatMessage>()
+  val quotedContents=CopyOnWriteArrayList<String>()
+  val expectedAccounts=CopyOnWriteArrayList<String>()
+  @Volatile var beforeAccess:(()->Unit)?=null
+  @Volatile var failure:Exception?=null
+  @Volatile var sourceInfo="源图：高清原图 · 2048×1536 · 1234KB"
   fun prepare(message:WeChatMessage,dir:File,onProgress:(String)->Unit={},quotedImageContent:String="",expectedAccount:String=message.selfWxId,allow8080OutgoingStoredPath:Boolean=false,isActive:()->Boolean={true}):File {
-  expectedAccounts+=expectedAccount;beforeAccess?.invoke()
-  if(!isActive())throw java.io.InterruptedIOException("原图读取已取消")
-  prepared+=message;quotedContents+=quotedImageContent;onProgress("正在自动下载引用原图");onProgress(sourceInfo)
+   expectedAccounts+=expectedAccount;beforeAccess?.invoke()
+   if(!isActive())throw java.io.InterruptedIOException("原图读取已取消")
+   failure?.let{throw it}
+   prepared+=message;quotedContents+=quotedImageContent;onProgress("正在自动下载引用原图");onProgress(sourceInfo)
   return File(dir,"quoted").also{it.writeText("original image")}
  }
 }
@@ -341,7 +343,8 @@ private fun withRuntime(name:String,takeover:Boolean=false,nativeBackend:QuoteAi
  QuoteAiTaskPanel.prompts.clear();QuoteAiTaskPanel.rejectPrompt=false;Toast.shown.clear()
  QuoteAiSettings.chatValue=QuoteAiSettings.DEFAULT_KEYWORD;QuoteAiSettings.imageValue=QuoteAiSettings.DEFAULT_IMAGE_KEYWORD
  QuoteAiTaskPanel.shown.clear();QuoteAiTaskPanel.reject=false;QuoteAiClient.plans.clear();QuoteAiClient.calls.clear();QuoteAiImageSource.prepared.clear();QuoteAiImageSource.quotedContents.clear()
- QuoteAiImageSource.expectedAccounts.clear();QuoteAiImageSource.beforeAccess=null
+  QuoteAiImageSource.expectedAccounts.clear();QuoteAiImageSource.beforeAccess=null
+  QuoteAiImageSource.failure=null
  QuoteAiImageSource.sourceInfo="源图：高清原图 · 2048×1536 · 1234KB"
  QuoteAiEmojiSource.prepared.clear();QuoteAiEmojiSource.failure=null
  android.content.HostVersion.name=hostName;android.content.HostVersion.code=hostCode
@@ -914,10 +917,16 @@ fun testFailures(){withRuntime("failures") {runtime,_ ->
   ui.actions.send("ignored",0);Handler.drain();expect(sender.sent.size==count+1,"failed send refused ${case.name}")
   ui.actions.cancel();Handler.drain()
  }
- val before=QuoteAiClient.calls.size;val ui=panel(runtime,quote(title="#豆包"));until("empty question failure"){ui.latest().phase==QuoteAiTaskPhase.FAILED};idle(runtime)
- expect(sender.sent.last().second.contains("填写问题")&&QuoteAiClient.calls.size==before,"empty prompt fails before client execute")
- ui.actions.cancel();Handler.drain()
-}}
+  val before=QuoteAiClient.calls.size;val ui=panel(runtime,quote(title="#豆包"));until("empty question failure"){ui.latest().phase==QuoteAiTaskPhase.FAILED};idle(runtime)
+  expect(sender.sent.last().second.contains("填写问题")&&QuoteAiClient.calls.size==before,"empty prompt fails before client execute")
+  ui.actions.cancel();Handler.drain()
+  QuoteAiImageSource.failure=java.net.SocketTimeoutException("private image URL https://secret/image?key=secret-key")
+  val imageTimeout=panel(runtime,quote(title="#豆包 识别图片",type=3))
+  until("image preparation timeout"){imageTimeout.latest().phase==QuoteAiTaskPhase.FAILED};idle(runtime)
+  expect(imageTimeout.latest().error=="读取引用原图超时，请重试","8080 original preparation reports its real stage")
+  expect(sender.sent.last().second=="AI失败：读取引用原图超时，请重试"&&QuoteAiClient.calls.size==before,"media timeout never reaches inference or exposes native details")
+  imageTimeout.actions.cancel();Handler.drain();QuoteAiImageSource.failure=null
+ }}
 fun testSendFailure(){withRuntime("send-failure") {runtime,_ ->
  plan();val ui=panel(runtime);ready(runtime,ui);sender.accepted=false
  ui.actions.send("edited",0);idle(runtime)
