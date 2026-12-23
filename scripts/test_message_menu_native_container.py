@@ -191,8 +191,12 @@ class s0 {
    m.showAtLocation(f,Gravity.LEFT or Gravity.TOP,a,b)
    success
   } as Boolean
- }
- ''',
+  }
+  class r0(@JvmField var d:s0) {
+   fun getView(position:Int, convertView:View?, parent:ViewGroup):View =
+    HookRegistry.get().invoke(this,r0::class.java.getDeclaredMethod("getView",Integer.TYPE,View::class.java,ViewGroup::class.java),arrayOf(position,convertView,parent)) { convertView ?: View() } as View
+  }
+  ''',
 'Test.kt':'''package t.mma.hooks.items.messagemenuextension
 import android.view.*
 import android.widget.*
@@ -279,12 +283,28 @@ fun main(){
      check(iconOwner80.p(100,100));check(iconOwner80.root.children.single() is LinearLayout)
      check(iconOwner80.rows.map{it.childCount}==listOf(5,1,0))
      val boundIcon80=((iconOwner80.originals.first() as ViewGroup).children.single() as ImageView)
-     check(boundIcon80.drawable===t.mma.hooks.api.message.SingleMessageMenuAggregateApi.cat)
-     check(!boundIcon80.tinted&&boundIcon80.clearFilterRequests==1)
-    icon80.close();check(registry.handles.none{it.active})
+      check(boundIcon80.drawable===t.mma.hooks.api.message.SingleMessageMenuAggregateApi.cat)
+      check(!boundIcon80.tinted&&boundIcon80.clearFilterRequests==1)
+      // 8.0.80 recreates/recycles rows through zu5.r0 after s0.p() has restored
+      // the temporary binding proxy; the late adapter hook must still bind the
+      // aggregate icon by itemId and clear the native tint.
+      val adapter80=zu5.r0(iconOwner80)
+      val recycled=LinearLayout().apply{addView(ImageView().apply{tinted=true})}
+      val lateAggregate=adapter80.getView(0,recycled,iconOwner80.root)
+      val lateImage=(lateAggregate as ViewGroup).children.single() as ImageView
+      check(lateImage.drawable===t.mma.hooks.api.message.SingleMessageMenuAggregateApi.cat)
+      check(!lateImage.tinted&&lateImage.clearFilterRequests==1)
+      // Ordinary rows and an out-of-range adapter index stay untouched.
+      val ordinary=LinearLayout().apply{addView(ImageView().apply{tinted=true})}
+      val ordinaryImage=(adapter80.getView(1,ordinary,iconOwner80.root) as ViewGroup).children.single() as ImageView
+      check(ordinaryImage.drawable==null&&ordinaryImage.tinted)
+      val outside=LinearLayout().apply{addView(ImageView().apply{tinted=true})}
+      val outsideImage=(adapter80.getView(iconOwner80.x.size()+1,outside,iconOwner80.root) as ViewGroup).children.single() as ImageView
+      check(outsideImage.drawable==null&&outsideImage.tinted)
+     icon80.close();check(registry.handles.none{it.active})
     android.content.HostProfile.use80=false;android.content.HostProfile.versionName="8.0.79";android.content.HostProfile.versionCode=3219L;HchatStorage.prefs.enabled=true
     val unsupported=MessageMenuGridRuntime(FeatureContext());check(!unsupported.install());check(registry.handles.none{it.active});unsupported.destroy()
-    println("PASS COMPLETE production menu Hook runtime: 8.0.78 and 8.0.80 icon-only (grid disabled) bind cat without reflow; shared icon/grid hooks; 5/6/7/8 column grid; capture, click/index, rollback, wrapper fallback, cleanup; unsupported 8.0.79 fail-closed; synthetic Android only")
+     println("PASS COMPLETE production menu Hook runtime: 8.0.78 and 8.0.80 icon-only (grid disabled) bind cat without reflow; late zu5.r0.getView aggregate/recycled/bounds coverage; shared icon/grid hooks; 5/6/7/8 column grid; capture, click/index, rollback, wrapper fallback, cleanup; unsupported 8.0.79 fail-closed; synthetic Android only")
 }
 '''
 })

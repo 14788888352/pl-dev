@@ -49,6 +49,14 @@ internal class AutoMergeRuntime(
             })
             scope.register { HookRegistry.get().unhook(handle) }
         }
+        if (profile === PROFILE_8080) {
+            // The new picker is a parallel business entry, not a replacement for db3 tasks.
+            try {
+                AutoMergePicker80Runtime(context, prefs, scope).install()
+            } catch (error: Throwable) {
+                HLog.e("[Hchat:AutoMerge] 微信8.0.80/3220 新相册 reducer Hook 安装失败", error)
+            }
+        }
     }
 
     private fun applySelection(binding: Binding, activity: Activity) {

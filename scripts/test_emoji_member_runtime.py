@@ -39,7 +39,7 @@ class Toast {fun show(){};companion object {const val LENGTH_SHORT=0;fun makeTex
 ''',
 'Xposed.kt':'''package de.robv.android.xposed
 open class XC_MethodHook {open fun beforeHookedMethod(p:MethodHookParam){};open fun afterHookedMethod(p:MethodHookParam){}
- class MethodHookParam {var thisObject:Any=Any();var args:Array<Any?> = emptyArray();var result:Any?=null;fun hasThrowable()=false}
+  class MethodHookParam {var thisObject:Any=Any();var args:Array<Any?> = emptyArray();var result:Any?=null;private val extras=mutableMapOf<String,Any?>();fun hasThrowable()=false;fun setObjectExtra(k:String,v:Any?){extras[k]=v};fun getObjectExtra(k:String)=extras[k]}
  class Unhook {var closed=false}
 }
 ''',
@@ -80,7 +80,7 @@ internal object MentionSelectionMemory {
 ''',
  'Locator.kt':'''package t.mma.hooks.items.emojiat
 object EmojiAtSettings {const val ENABLE="enable";val prefs=android.content.Prefs();fun preferences(c:android.content.Context)=prefs}
-internal class EmojiAtLocator(c:t.mma.hooks.core.FeatureContext){data class Targets(val send:java.lang.reflect.Method,val storage:java.lang.reflect.Method,val scene:java.lang.reflect.Constructor<*>,val serialize:java.lang.reflect.Method,val talkerName:String="N0");fun locate()=TARGET;companion object{val TARGET=Targets(Host::class.java.getDeclaredMethod("send",String::class.java,Any::class.java,Any::class.java,Any::class.java,Any::class.java,Integer.TYPE),Host::class.java.getDeclaredMethod("storage",Any::class.java),Host::class.java.getDeclaredConstructor(),Host::class.java.getDeclaredMethod("serialize"))}}
+internal class EmojiAtLocator(c:t.mma.hooks.core.FeatureContext){data class Modern(val gate:java.lang.reflect.Method,val entries:List<java.lang.reflect.Method>,val task:java.lang.reflect.Constructor<*>,val prepare:java.lang.reflect.Method,val dispatch:java.lang.reflect.Method,val scene:java.lang.reflect.Constructor<*>);data class Targets(val send:java.lang.reflect.Method,val storage:java.lang.reflect.Method,val scene:java.lang.reflect.Constructor<*>,val serialize:java.lang.reflect.Method,val talkerName:String="N0",val modern:Modern?=null);fun locate()=TARGET;companion object{val TARGET=Targets(Host::class.java.getDeclaredMethod("send",String::class.java,Any::class.java,Any::class.java,Any::class.java,Any::class.java,Integer.TYPE),Host::class.java.getDeclaredMethod("storage",Any::class.java),Host::class.java.getDeclaredConstructor(),Host::class.java.getDeclaredMethod("serialize"))}}
 class Host {var sends=0;var arguments:List<Any?> = emptyList();fun send(t:String,e:Any?,m:Any?,id:Any?,x:Any?,i:Int){sends++;arguments=listOf(t,e,m,id,x,i)};fun storage(m:Any)=1L;fun serialize()=0}
 ''',
 'Test.kt':'''package t.mma.hooks.items.emojiat

@@ -50,6 +50,7 @@ public final class WeChatImageApi {
     private static final String WECHAT_8080_VERSION = "8.0.80";
     private static final long WECHAT_8080_CODE = 3220L;
     private static final AtomicLong cdnRequestSequence = new AtomicLong();
+    private static final AtomicBoolean imageMigrationFailureLogged = new AtomicBoolean();
 
     public interface Logger {
         void log(String message);
@@ -240,18 +241,25 @@ public final class WeChatImageApi {
 
     /**
      * 8.0.78/80 getBigPicPath looks up sent images by the real local message first; their
-     * server id may still be zero. Use the conversation-bound selector, then the server id
-     * only on a miss. Enforce the same identity rules for paths, metadata and completion.
+     * server id may still be zero. On 8.0.80 the conversation predicate depends on the
+     * native table migration state; unmigrated ImgInfo2 rows have an account-local id
+     * but may retain an empty msgTalker. Fall back to server id only on a true miss.
      */
-    private static ImageRow readImageRow(WeChatMessage message, long parentId, boolean paths) {
+    private static ImageRow readImageRow(WeChatMessage message, long parentId, boolean paths,
+                                        ClassLoader hostLoader) {
         var database = WeChatApis.database();
         if (database == null) return null;
+        boolean profile8080 = usesWeChat8080ImageProfile();
+        boolean requireLocalTalker = !profile8080 || !message.isOutgoing() || requires8080ImageTalker(hostLoader);
         boolean parent = parentId > 0;
         boolean local = message.isOutgoing() && !parent;
         while (true) {
             if (!parent && !local && message.msgSvrId <= 0) return null;
-            String selector = parent ? "id=?" : local ? "msglocalid=? AND msgTalker=?" : "msgSvrId=?";
-            String[] args = local ? new String[]{Long.toString(message.msgId), message.talker}
+            String selector = parent ? "id=?" : local
+                    ? (requireLocalTalker ? "msglocalid=? AND msgTalker=?" : "msglocalid=?") : "msgSvrId=?";
+            String[] args = local ? (requireLocalTalker
+                    ? new String[]{Long.toString(message.msgId), message.talker}
+                    : new String[]{Long.toString(message.msgId)})
                     : new String[]{Long.toString(parent ? parentId : message.msgSvrId)};
             try (var cursor = database.rawQuery("SELECT * FROM ImgInfo2 WHERE " + selector, args)) {
                 if (cursor == null) return null;
@@ -259,7 +267,7 @@ public final class WeChatImageApi {
                 // ImgInfoStorage.D3, which calls moveToLast() for the local-id
                 // query; multiple rows are common while normal/HD transfers are
                 // being reconciled, and the first row can be the stale normal row.
-                boolean found = local && usesWeChat8080ImageProfile()
+                boolean found = local && profile8080
                         ? cursor.moveToLast() : cursor.moveToFirst();
                 if (!found) {
                     if (!local) return null;
@@ -272,15 +280,17 @@ public final class WeChatImageApi {
                 if (row.id <= 0 || (parent && row.id != parentId)) return null;
                 int server = cursor.getColumnIndex("msgSvrId");
                 long serverId = server >= 0 ? cursor.getLong(server) : 0L;
+                if (profile8080 && serverId < 0L) return null;
                 boolean localIdentityMatches = false;
                 if (message.isOutgoing()) {
                     int msg = cursor.getColumnIndex("msglocalid"), room = cursor.getColumnIndex("msgTalker");
                     long localId = msg >= 0 ? cursor.getLong(msg) : 0L;
                     String talker = room >= 0 ? safeString(cursor.getString(room)) : "";
                     if (server < 0 || ((local || localId != 0) && localId != message.msgId)
-                            || ((local || !talker.isEmpty()) && !talker.equals(message.talker))) return null;
-                    localIdentityMatches = msg >= 0 && room >= 0 && localId == message.msgId
-                            && talker.equals(message.talker);
+                            || ((local && requireLocalTalker || !talker.isEmpty())
+                            && !talker.equals(message.talker))) return null;
+                    localIdentityMatches = msg >= 0 && localId == message.msgId
+                            && (talker.equals(message.talker) || !requireLocalTalker && talker.isEmpty());
                 }
                 if (server >= 0 && serverId != message.msgSvrId && !((parent || local) && serverId == 0L)
                         && !(message.isOutgoing() && message.msgSvrId <= 0 && localIdentityMatches)) return null;
@@ -324,17 +334,40 @@ public final class WeChatImageApi {
         }
     }
 
+    /** Native D3 checks this persisted flag on every lookup, including after migration/account changes. */
+    private static boolean requires8080ImageTalker(ClassLoader hostLoader) {
+        try {
+            Class<?> owner = KavaReflector.loadClass("yx0.t", hostLoader);
+            Method migrated = KavaReflector.findDeclaredMethod(owner, "B3", String.class);
+            if (migrated == null || migrated.getReturnType() != boolean.class
+                    || !KavaReflector.isStatic(migrated) || KavaReflector.isAbstract(migrated)) {
+                throw new NoSuchMethodException("yx0.t.B3(Ljava/lang/String;)Z");
+            }
+            Object value = KavaReflector.invokeOrThrow(migrated, null, "ImgInfo2");
+            if (!(value instanceof Boolean)) throw new IllegalStateException("Invalid image migration state");
+            return (Boolean) value;
+        } catch (Throwable error) {
+            // Unknown layout retains the stricter selector; never try a local-only query on a miss.
+            if (imageMigrationFailureLogged.compareAndSet(false, true)) {
+                t.mma.utils.HLog.e("[Hchat:ImageSourceInfo] 微信8.0.80/3220 stage=migration"
+                        + " target=yx0.t.B3(Ljava/lang/String;)Z", error);
+            }
+            return true;
+        }
+    }
+
     /** Read fresh source fields for an actual image message, never a transient quote. */
     public ImageSourceInfo imageSourceInfoForMessage(WeChatMessage message) {
         if (message == null || !message.isImage() || message.msgId <= 0
                 || (!message.isOutgoing() && message.msgSvrId <= 0)
                 || message.talker.trim().isEmpty()) return null;
         try {
-            ImageRow row = readImageRow(message, 0, true);
+            ClassLoader loader = imagePathClassLoader();
+            ImageRow row = readImageRow(message, 0, true, loader);
             if (row == null) return null;
             ImageRow hd = null;
             if (row.originalId > 0) {
-                try { hd = readImageRow(message, row.originalId, true); }
+                try { hd = readImageRow(message, row.originalId, true, loader); }
                 catch (Throwable error) { imageSourceFailure("parent", error); }
             }
             return new ImageSourceInfo(hd == null ? "" : hd.big, row.big, row.mid, row.thumb,
@@ -397,18 +430,22 @@ public final class WeChatImageApi {
 
     /** Cache status is available even before the optional native constructor has been installed. */
     public ImageDownloadInfo imageDownloadInfoForMessage(WeChatMessage message) {
-        try { return readImageDownloadInfo(message); }
+        try { return readImageDownloadInfo(message, imagePathClassLoader()); }
         catch (Throwable error) { nativeDownloadFailure("length", error); return null; }
     }
 
     static ImageDownloadInfo readImageDownloadInfo(WeChatMessage message) {
+        return readImageDownloadInfo(message, WeChatImageApi.class.getClassLoader());
+    }
+
+    static ImageDownloadInfo readImageDownloadInfo(WeChatMessage message, ClassLoader hostLoader) {
         if (message == null || !message.isImage() || message.msgId <= 0
                 || (!message.isOutgoing() && message.msgSvrId <= 0)
                 || message.talker.trim().isEmpty()) return null;
         if (message.isOutgoing()) {
-            ImageRow row = readImageRow(message, 0, false);
+            ImageRow row = readImageRow(message, 0, false, hostLoader);
             if (row == null) return null;
-            ImageRow hd = row.originalId > 0 ? readImageRow(message, row.originalId, false) : null;
+            ImageRow hd = row.originalId > 0 ? readImageRow(message, row.originalId, false, hostLoader) : null;
             return new ImageDownloadInfo(row.id, row.originalId, row.offset, row.length,
                     hd == null ? 0 : hd.offset, hd == null ? 0 : hd.length, hd != null);
         }

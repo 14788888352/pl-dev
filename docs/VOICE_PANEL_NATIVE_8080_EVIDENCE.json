@@ -39,7 +39,9 @@
     "typeGetter": "Lcom/tencent/mm/storage/f9;->getType()I",
     "messageIdField": "Llm/d8;->field_msgId:J",
     "messageTypeField": "Llm/d8;->field_type:I",
-    "getMsgIdDefined": false
+    "getMsgIdDefined": true,
+    "getMsgIdOwner": "Llm/d8;->getMsgId()J",
+    "getMsgIdVerification": "直接解析目标APK classes11.dex 的 class_data，lm.d8 明确定义 getMsgId()J；此前 false 值为错误文档字段，不代表宿主ABI。"
   },
   "menu": {
     "implementation": "Lak5/h4;",

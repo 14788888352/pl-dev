@@ -23,7 +23,7 @@ import t.mma.utils.KavaReflector as R
 import java.util.Collections
 import java.util.WeakHashMap
 import java.util.IdentityHashMap
-import java.util.concurrent.Executors
+import java.lang.reflect.Method
 
 internal class EmojiAtRuntime(private val context: FeatureContext) {
     private val prefs = EmojiAtSettings.preferences(context.hostContext())
@@ -33,10 +33,16 @@ internal class EmojiAtRuntime(private val context: FeatureContext) {
     private val handles = mutableListOf<XC_MethodHook.Unhook>()
     private var storageHandle: java.io.Closeable? = null
     private val pending = EmojiAtPending { SystemClock.elapsedRealtime() }
-    private data class Request(val source: String, val created: Long)
+    private data class Request(val source: String, val created: Long, val account: String)
     private val requests = Collections.synchronizedMap(WeakHashMap<Any, Request>())
-    private data class Send(val talker: String, val users: List<String>, val records: IdentityHashMap<Any, String> = IdentityHashMap())
+    private data class Send(val talker: String, val users: List<String>, val account: String,
+        val epoch: Int, val created: Long = SystemClock.elapsedRealtime(), var emojiMd5: String? = null,
+        val records: IdentityHashMap<Any, String> = IdentityHashMap())
     private val scope = ThreadLocal<Send>()
+    private val taskSends = Collections.synchronizedMap(WeakHashMap<Any, Send>())
+    @Volatile private var sourceAccount = ""
+    private val taskScopeKey = "hchat.emoji.task.scope"
+    private val taskBoundKey = "hchat.emoji.task.bound"
     @Volatile private var enabled = prefs.getBoolean(EmojiAtSettings.ENABLE, false)
     @Volatile private var alive = true
     @Volatile private var generation = 0
@@ -52,7 +58,7 @@ internal class EmojiAtRuntime(private val context: FeatureContext) {
         }
     }
     private val cleanup = object : Runnable {
-        override fun run() { if (alive && enabled) { pending.prune(); synchronized(requests) { requests.entries.removeAll { SystemClock.elapsedRealtime() - it.value.created >= 120_000 } }; main.postDelayed(this, 30_000) } }
+        override fun run() { if (alive && enabled) { checkAccount(); pending.prune(); synchronized(requests) { requests.entries.removeAll { SystemClock.elapsedRealtime() - it.value.created >= 120_000 } }; synchronized(taskSends) { taskSends.entries.removeAll { !valid(it.value) } }; main.postDelayed(this, 30_000) } }
     }
     @Synchronized
     fun install() {
@@ -88,7 +94,7 @@ internal class EmojiAtRuntime(private val context: FeatureContext) {
                     true
                 } catch (e: Throwable) {
                     releaseHooks()
-                    targets = null; hostProfile = null; pending.clear(); requests.clear()
+                    targets = null; hostProfile = null; pending.clear(); requests.clear(); taskSends.clear()
                     report("适配检查或安装失败，保留原发送流程", e); false
                 }
             }
@@ -108,41 +114,54 @@ internal class EmojiAtRuntime(private val context: FeatureContext) {
         hook(t.serialize, object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 if (!enabled) return
+                checkAccount()
                 val request = requests[param.thisObject] ?: return
-                if (SystemClock.elapsedRealtime() - request.created >= 120_000) { requests.remove(param.thisObject); return }
+                if (request.account != sourceAccount || SystemClock.elapsedRealtime() - request.created >= 120_000) { requests.remove(param.thisObject); return }
                 val source = request.source
                 if (!R.writeField(param.thisObject, "p", source) || R.readField(param.thisObject, "p") != source)
                     report("序列化前写入失败", IllegalStateException(t.serialize.toString()))
             }
         })
-        hook(t.scene, object : XC_MethodHook() {
+        val sceneHook = object : XC_MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
                 if (!enabled || param.hasThrowable()) return
                 try {
                     val talker = param.args.getOrNull(1) as? String ?: return
                     val id = (param.args.getOrNull(3) as? Number)?.toLong() ?: return
-                    val source = pending.take(talker, id) ?: return
+                    checkAccount()
+                    val storedSource = pending.take(talker, id)
+                    val send = scope.get()?.takeIf { valid(it) && it.talker == talker &&
+                        it.emojiMd5 != null && it.emojiMd5 == emojiMd5(param.args.getOrNull(2)) }
+                    if (storedSource == null && (send == null || send.users.isEmpty())) return
                     var body: Any? = param.thisObject
                     for (field in listOf("d", "a", "a", "e")) body = R.readField(body, field)
                     val item = (body as? List<*>)?.singleOrNull() ?: error("请求项为空或存在多个请求项")
                     require(t.serialize.declaringClass.isInstance(item))
+                    // The six-argument constructor delegates to the seven-argument
+                    // constructor on 8.0.80; one request item owns one binding.
+                    if (requests.containsKey(item)) return
+                    val source = storedSource ?: send?.takeIf { it.users.isNotEmpty() }?.let {
+                        EmojiAtText.merge(R.readField(item, "p") as? String, it.users)
+                    } ?: return
                     check(R.writeField(item, "p", source) && R.readField(item, "p") == source)
                     synchronized(requests) {
                         if (requests.size >= 128) requests.remove(requests.keys.first())
-                        requests[item] = Request(source, SystemClock.elapsedRealtime())
+                        requests[item] = Request(source, SystemClock.elapsedRealtime(), sourceAccount)
                     }
                 } catch (e: Throwable) { report("绑定上行名单失败", e); notice("表情已按原流程发送，艾特名单绑定失败") }
             }
-        })
+        }
+        listOfNotNull(t.scene, t.modern?.scene).distinct().forEach { hook(it, sceneHook) }
         storageHandle = OutgoingAtMessageHook.register(t.storage, "emoji_at", object : OutgoingAtMessageHook.Observer {
             override fun before(param: XC_MethodHook.MethodHookParam) {
                 val send = scope.get() ?: return
-                if (!enabled || send.users.isEmpty()) return
+                if (!valid(send) || send.users.isEmpty()) return
                 val message = param.args.firstOrNull() ?: return
                 try {
                     val profile = hostProfile ?: return
                     if (R.invokeMethod(message, t.talkerName) != send.talker || (R.invokeMethod(message, "getType") as? Number)?.toInt() != 47 ||
                         OutgoingAtMessageHook.readDirection(message, profile) != 1) return
+                    if (t.modern != null && (send.emojiMd5.isNullOrBlank() || send.emojiMd5 != messageMd5(message))) return
                     val source = EmojiAtText.merge(R.readField(message, "G") as? String, send.users)
                     val setter = R.findMethodRecursive(message.javaClass, "r3", String::class.java) ?: error("消息 setter 不存在")
                     R.invokeOrThrow(setter, message, source)
@@ -154,16 +173,68 @@ internal class EmojiAtRuntime(private val context: FeatureContext) {
                 val send = scope.get() ?: return
                 val message = param.args.firstOrNull() ?: return
                 val source = send.records.remove(message) ?: return
-                if (!enabled || param.hasThrowable()) return
+                if (!valid(send) || param.hasThrowable()) return
                 val id = (param.result as? Number)?.toLong() ?: return
                 pending.put(send.talker, id, source)
             }
         })
+        t.modern?.let { modern ->
+            hook(modern.gate, object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    val send = scope.get()?.takeIf(::valid) ?: return
+                    if (param.args.firstOrNull() == send.talker) {
+                        send.emojiMd5 = emojiMd5(param.args.getOrNull(1))
+                        prepareExisting(t, send, param.args.getOrNull(2))
+                    }
+                }
+            })
+            hook(modern.task, object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    val send = scope.get()?.takeIf { valid(it) && it.users.isNotEmpty() } ?: return
+                    if (param.hasThrowable()) return
+                    val args = param.args.firstOrNull() ?: return
+                    if (R.readField(args, "a") != send.talker || send.emojiMd5 == null ||
+                        emojiMd5(R.readField(args, "b")) != send.emojiMd5) return
+                    synchronized(taskSends) {
+                        taskSends.entries.removeAll { !valid(it.value) }
+                        if (taskSends.size >= 128) taskSends.remove(taskSends.keys.first())
+                        taskSends[param.thisObject] = send.copy(records = IdentityHashMap())
+                    }
+                }
+            })
+            val taskHook = object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    checkAccount()
+                    val send = taskSends[param.thisObject] ?: return
+                    val args = R.readField(param.thisObject, "i")
+                    if (!valid(send) || R.readField(args, "a") != send.talker ||
+                        emojiMd5(R.readField(args, "b")) != send.emojiMd5) {
+                        taskSends.remove(param.thisObject); return
+                    }
+                    param.setObjectExtra(taskScopeKey, scope.get())
+                    param.setObjectExtra(taskBoundKey, true)
+                    scope.set(send)
+                }
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    if (param.getObjectExtra(taskBoundKey) != true) return
+                    try {
+                        if (param.hasThrowable()) taskSends.remove(param.thisObject)
+                    } finally {
+                        val previous = param.getObjectExtra(taskScopeKey) as? Send
+                        if (previous == null) scope.remove() else scope.set(previous)
+                    }
+                }
+            }
+            listOf(modern.prepare, modern.dispatch).distinct().forEach { hook(it, taskHook) }
+            modern.entries.forEach { entry -> hook(entry, intercept(t, entry, if (entry.name == "W") 1 else 0)) }
+        }
         // Install interception last, after every downstream hook exists.
-        hook(t.send, object : XC_MethodHook() {
+        hook(t.send, intercept(t, t.send, 0))
+    }
+    private fun intercept(t: EmojiAtLocator.Targets, method: Method, talkerIndex: Int) = object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 if (!enabled || scope.get() != null) return
-                val talker = (param.args.firstOrNull() as? String)?.takeIf { it.endsWith("@chatroom") } ?: return
+                val talker = (param.args.getOrNull(talkerIndex) as? String)?.takeIf { it.endsWith("@chatroom") } ?: return
                 val receiver = param.thisObject
                 val args = param.args.clone()
                 val epoch = generation
@@ -171,16 +242,15 @@ internal class EmojiAtRuntime(private val context: FeatureContext) {
                 if (account.isBlank()) return
                 // Keep the request before suppressing the native call. Downloads
                 // may finish while the search Activity is paused or being destroyed.
-                param.result = null
+                param.result = if (method.returnType == Boolean::class.javaPrimitiveType) true else null
                 main.post {
                     if (!alive || !enabled || epoch != generation) return@post
-                    choices.offer(Choice(t, receiver, args, talker, epoch, account))
+                    choices.offer(Choice(t, method, receiver, args, talker, epoch, account))
                     drainChoices()
                 }
             }
-        })
     }
-    private class Choice(val targets: EmojiAtLocator.Targets, val receiver: Any,
+    private class Choice(val targets: EmojiAtLocator.Targets, val method: Method, val receiver: Any,
         val args: Array<Any?>, val talker: String, val epoch: Int, val account: String) {
         var host = WeakReference<Activity>(null)
         var handle: VoiceForwardMiuixDialog.DialogHandle? = null
@@ -315,18 +385,54 @@ internal class EmojiAtRuntime(private val context: FeatureContext) {
         request.selected = true
         shown = null; request.handle = null
         choices.complete(request)
-        resume(request.targets, request.receiver, request.args, request.talker, users, request.epoch)
+        resume(request, users)
         main.post { drainChoices() }
     }
-    private fun resume(t: EmojiAtLocator.Targets, receiver: Any, args: Array<Any?>, talker: String, users: List<String>, epoch: Int) {
-        if (!alive || !enabled || epoch != generation) return
+    private fun resume(request: Choice, users: List<String>) {
+        if (!alive || !enabled || request.epoch != generation || currentAccount() != request.account) return
+        checkAccount()
         val previous = scope.get()
-        scope.set(Send(talker, users))
+        val send = Send(request.talker, users, request.account, request.epoch)
+        if (request.targets.modern != null && request.method == request.targets.send)
+            send.emojiMd5 = emojiMd5(request.args.getOrNull(1))
+        scope.set(send)
         try {
-            R.invokeOrThrow(t.send, receiver, *args)
+            if (request.targets.modern != null && request.method == request.targets.send)
+                prepareExisting(request.targets, send, request.args.getOrNull(2))
+            R.invokeOrThrow(request.method, request.receiver, *request.args)
         }
         catch (e: Throwable) { report("恢复原发送失败", e); notice("表情发送失败，请重试") }
         finally { if (previous == null) scope.remove() else scope.set(previous) }
+    }
+    private fun currentAccount() = WeChatApis.contact().account()?.selfWxId().orEmpty()
+    @Synchronized private fun checkAccount() {
+        val account = currentAccount()
+        if (account == sourceAccount) return
+        sourceAccount = account
+        pending.clear(); requests.clear(); taskSends.clear()
+    }
+    private fun valid(send: Send) = alive && enabled && send.epoch == generation &&
+        send.account.isNotBlank() && send.account == currentAccount() &&
+        SystemClock.elapsedRealtime() - send.created < 120_000
+    private fun emojiMd5(emoji: Any?): String? = (R.invokeMethod(emoji, "getMd5") as? String)
+        ?.lowercase()?.takeIf { it.matches(Regex("[0-9a-f]{32}")) }
+    private fun messageMd5(message: Any?): String? = (R.invokeMethod(message, "z0") as? String)
+        ?.lowercase()?.takeIf { it.matches(Regex("[0-9a-f]{32}")) }
+    private fun prepareExisting(t: EmojiAtLocator.Targets, send: Send, message: Any?) {
+        if (message == null || send.users.isEmpty() || !valid(send) || send.emojiMd5 == null) return
+        try {
+            val profile = hostProfile ?: return
+            if (R.invokeMethod(message, t.talkerName) != send.talker ||
+                (R.invokeMethod(message, "getType") as? Number)?.toInt() != 47 ||
+                OutgoingAtMessageHook.readDirection(message, profile) != 1 ||
+                messageMd5(message) != send.emojiMd5) return
+            val source = EmojiAtText.merge(R.readField(message, "G") as? String, send.users)
+            val setter = R.findMethodRecursive(message.javaClass, "r3", String::class.java) ?: return
+            R.invokeOrThrow(setter, message, source)
+            check(R.readField(message, "G") == source)
+            val id = (R.invokeMethod(message, "getMsgId") as? Number)?.toLong() ?: return
+            pending.put(send.talker, id, source)
+        } catch (e: Throwable) { report("已有表情名单写入失败", e) }
     }
     private fun releaseSafely(stage: String, release: () -> Unit) {
         try { release() } catch (error: Throwable) {
@@ -349,7 +455,7 @@ internal class EmojiAtRuntime(private val context: FeatureContext) {
         releaseSafely("撤销清理任务失败") { main.removeCallbacks(cleanup) }
         releaseSafely("清理排队任务失败") { worker.queue.clear() }
         releaseHooks()
-        targets = null; hostProfile = null; pending.clear(); requests.clear()
+        targets = null; hostProfile = null; pending.clear(); requests.clear(); taskSends.clear()
         val stoppedEpoch = generation
         releaseSafely("投递选择页清理失败") {
             check(main.post {

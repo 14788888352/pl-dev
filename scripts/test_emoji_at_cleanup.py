@@ -77,7 +77,7 @@ internal class Owner {
  val context=Context();val prefs=Preferences();val main=Main()
  val lifecycle=Any();val cleanup=Any();var resumed=WeakReference<Activity>(null)
  val worker=Executors.newSingleThreadExecutor() as java.util.concurrent.ThreadPoolExecutor
- val scope=ThreadLocal<Any>();val pending=mutableListOf<Any>();val requests=mutableListOf<Any>()
+  val scope=ThreadLocal<Any>();val pending=mutableListOf<Any>();val requests=mutableListOf<Any>();val taskSends=mutableListOf<Any>()
  val handles=mutableListOf<Hook>();var storageHandle:java.io.Closeable?=null
   var installation:Handle?=null;var targets:Any?=Any();var hostProfile:Any?=null
  val choices=EmojiAtChoiceQueue<Choice>();var shown:Choice?=null
@@ -99,12 +99,12 @@ fun main(){
   val first=Hook(true);val second=Hook();owner.handles.add(first);owner.handles.add(second)
   val storage=Handle(true);owner.storageHandle=storage
   val ticket=Handle(true);owner.installation=ticket
-  owner.pending.add(Any());owner.requests.add(Any())
+   owner.pending.add(Any());owner.requests.add(Any());owner.taskSends.add(Any())
   val dialog=Handle();val choice=Choice(0,dialog);owner.shown=choice;owner.choices.offer(choice);owner.choices.acquire()
   owner.prefs.fail=mode==0||mode==3;owner.context.app.fail=mode==1||mode==3
   owner.main.failRemove=mode==2||mode==3;owner.reporterFails=mode==3
   owner.destroy();owner.destroy();owner.main.drain()
-  verify("cleanup endpoints and idempotence mode=$mode",!owner.alive&&!owner.enabled&&owner.worker.isShutdown&&first.calls==1&&second.calls==1&&storage.calls==1&&ticket.calls==1&&owner.handles.isEmpty()&&owner.storageHandle==null&&owner.installation==null&&owner.pending.isEmpty()&&owner.requests.isEmpty()&&dialog.calls==1&&owner.shown==null)
+   verify("cleanup endpoints and idempotence mode=$mode",!owner.alive&&!owner.enabled&&owner.worker.isShutdown&&first.calls==1&&second.calls==1&&storage.calls==1&&ticket.calls==1&&owner.handles.isEmpty()&&owner.storageHandle==null&&owner.installation==null&&owner.pending.isEmpty()&&owner.requests.isEmpty()&&owner.taskSends.isEmpty()&&dialog.calls==1&&owner.shown==null)
   val schedules=owner.scheduled;val epoch=owner.generation;owner.latePreference();owner.install()
   verify("destroyed owner refuses stale listener and reinstall mode=$mode",owner.scheduled==schedules&&owner.generation==epoch&&!owner.enabled&&owner.prefs.adds==1)
   check(owner.worker.awaitTermination(3,TimeUnit.SECONDS))

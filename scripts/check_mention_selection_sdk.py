@@ -142,6 +142,7 @@ import java.lang.reflect.Constructor
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 object HLog {
+    fun i(message: String) {}
     fun e(message: String) {}
     fun e(message: String, error: Throwable) {}
 }

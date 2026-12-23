@@ -98,6 +98,29 @@ internal class MessageMenuGridRuntime(private val context: FeatureContext) {
             }
             val show = requireNotNull(KavaReflector.findDeclaredMethod(owner, "p", Integer.TYPE, Integer.TYPE))
             check(show.returnType == java.lang.Boolean.TYPE)
+            if (profile.version == "8.0.80/3220") {
+                // MMListPopupWindow asks its adapter for visible/recycled rows after
+                // p() returns. The temporary t proxy has already been restored then.
+                val adapter = requireNotNull(KavaReflector.loadClass("zu5.r0", context.hostClassLoader()))
+                val adapterOwner = requireNotNull(KavaReflector.findDeclaredField(adapter, "d"))
+                check(adapterOwner.type == owner)
+                val getView = requireNotNull(KavaReflector.findDeclaredMethod(adapter, "getView",
+                    Integer.TYPE, View::class.java, ViewGroup::class.java))
+                check(getView.returnType == View::class.java)
+                hook(getView, object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        if (!active || param.hasThrowable() || Looper.myLooper() != Looper.getMainLooper() ||
+                            !iconBindingRequested && !gridRequested) return
+                        val view = param.result as? View ?: return
+                        val index = (param.args.getOrNull(0) as? Number)?.toInt() ?: return
+                        attempt("lateAdapterIcon") {
+                            val menuOwner = KavaReflector.readField(adapterOwner, param.thisObject) ?: return@attempt
+                            val menu = KavaReflector.readField(model, menuOwner) as? Menu ?: return@attempt
+                            if (index in 0 until menu.size()) applyAggregateIcon(view, menu.getItem(index))
+                        }
+                    }
+                })
+            }
             val create = SingleMessageMenuLocator.menuCreateMethods(context) { message, error -> HLog.e("$TAG $message", error) }
             check(create.isNotEmpty()) { "Menu creation callback unavailable" }
             create.forEach { method ->

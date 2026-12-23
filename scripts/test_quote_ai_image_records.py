@@ -54,6 +54,7 @@ class Database {
    val rows=when(sql){
     "SELECT * FROM ImgInfo2 WHERE msgSvrId=?"->listOfNotNull(images[args.single()])
     "SELECT * FROM ImgInfo2 WHERE msglocalid=? AND msgTalker=?"->sentRows[args.toList()] ?: listOfNotNull(sent[args.toList()])
+    "SELECT * FROM ImgInfo2 WHERE msglocalid=?"->sentRows[args.toList()] ?: listOfNotNull(sent[args.toList()])
     "SELECT * FROM ImgInfo2 WHERE id=?"->listOfNotNull(parents[args.single()])
     else->error("unexpected SQL: $sql")
    }
@@ -89,6 +90,16 @@ class Cursor(private val rows:List<Map<String,Any?>>,private val db:Database,pri
  override fun close(){check(!isClosed){"double close"};isClosed=true;db.closed++;db.fail("close",parent)}
 }
 ''',
+    "ImageMigration.kt": '''package yx0
+class t {
+ companion object {
+  var migrated=true;var calls=0;var failure=false
+  @JvmStatic fun B3(table:String):Boolean {
+   check(table=="ImgInfo2");calls++;check(!failure){"synthetic migration lookup failure"};return migrated
+  }
+ }
+}
+''',
     "RecordStorage.kt": r'''package t.mma.hooks.api.media
 class RecordStorage {
  val paths=mutableMapOf<String,String>()
@@ -121,6 +132,9 @@ import java.io.ByteArrayOutputStream
 import java.io.PrintStream
 import java.lang.reflect.Modifier
 
+interface RecordProgress { fun progress():Int }
+class RecordScene(val imageId:Long,val msgId:Long,val talker:String,val mode:Int,
+    val callback:RecordProgress,val source:Int)
 private var cases=0
 private var assertions=0
 private val failures=mutableListOf<String>()
@@ -155,7 +169,8 @@ private fun storageApi(static:Boolean=false):WeChatImageApi {
  return WeChatImageApi(Context(File(root,"storage-$cases").apply{mkdirs()}),finder,{logs+=it})
 }
 private fun test(name:String,action:()->Unit){
- cases++;WeChatApis.reset();logs.clear();RuntimeLogStore.messages.clear();RuntimeLogStore.errors.clear()
+  cases++;WeChatApis.reset();logs.clear();RuntimeLogStore.messages.clear();RuntimeLogStore.errors.clear()
+  yx0.t.migrated=true;yx0.t.calls=0;yx0.t.failure=false
  z6.files.clear();z6.opens=0;z6.closed=0;z6.interruptRead=false
  RecordStorage.shared.apply{paths.clear();calls.clear();bestPath="";error=null}
  api=WeChatImageApi(Context(File(root,"case-$cases").apply{mkdirs()}),DexFinder(),{logs+=it})
@@ -276,7 +291,7 @@ fun main(args:Array<String>){
     db.parents["29"]=hd(svr=987).apply{put("totalLen",100L);put("offset",100L)}
     expect(api.originalLengthForMessage(message)==100L,"fresh completed linked original")
    }
-  test("8.0.80/3220 sent quote follows native latest local ImgInfo2 row"){
+   test("8.0.80/3220 sent quote follows native latest local ImgInfo2 row"){
     val room="profile-8080@chatroom";val message=msg(talker=room,send=1);val key=listOf("123",room)
     WeChatApis.hostVersion=t.mma.hooks.api.core.Version("8.0.80",3220L)
     db.sentRows[key]=listOf(
@@ -284,10 +299,94 @@ fun main(args:Array<String>){
      received(parent=29,svr=0).apply{put("id",17L);put("msglocalid",123L);put("msgTalker",room);put("bigImgPath","latest-normal.jpg")})
     db.parents["29"]=hd(svr=0).apply{put("id",29L);put("bigImgPath","latest-HD.jpg")}
     val source=api.imageSourceInfoForMessage(message)!!
-    expect(source.normalPath=="latest-normal.jpg" && source.originalPath=="latest-HD.jpg",
-      "8.0.80 local lookup selects the latest row and its linked HD parent")
-  }
-  test("8.0.78/3180 keeps the legacy first-row local lookup"){
+     expect(source.normalPath=="latest-normal.jpg" && source.originalPath=="latest-HD.jpg",
+       "8.0.80 local lookup selects the latest row and its linked HD parent")
+   }
+   test("8.0.80 unmigrated ImgInfo2 uses native local-only selector and accepts empty talker"){
+     val room="old-layout@chatroom";val message=msg(talker=room,send=1)
+     WeChatApis.hostVersion=t.mma.hooks.api.core.Version("8.0.80",3220L);yx0.t.migrated=false
+     db.sentRows[listOf("123")]=listOf(
+       received(parent=0,svr=0).apply{put("id",11L);put("msglocalid",123L);put("msgTalker","")},
+       received(parent=29,svr=0).apply{put("msglocalid",123L);put("msgTalker","");put("offset",12L);put("totalLen",12L)})
+     db.parents["29"]=hd(svr=0).apply{put("msglocalid",123L);put("msgTalker","");put("offset",100L);put("totalLen",100L)}
+     val source=info(message);val status=api.imageDownloadInfoForMessage(message)!!
+     expect(source.normalPath=="normal-big.jpg" && source.originalPath=="HD-big.jpg","normal and HD use native unmigrated row identity")
+     expect(status.completeLength(true)==100L && status.completeLength(false)==12L,"completion sees the same source rows")
+     expect(db.queries.filter{ "msglocalid" in it.first }.all{it.first=="SELECT * FROM ImgInfo2 WHERE msglocalid=?" && it.second==listOf("123")},"no msgTalker predicate on unmigrated rows")
+     expect(yx0.t.calls>=2,"migration state is checked fresh rather than cached across account/layout changes")
+   }
+   test("8.0.80 unmigrated local-only selector preserves serverless ownership and native original admission"){
+     val room="serverless-old@chatroom";val message=msg(svr=0,talker=room,send=1)
+     WeChatApis.hostVersion=t.mma.hooks.api.core.Version("8.0.80",3220L);yx0.t.migrated=false
+     db.sent[listOf("123")]=received(svr=987).apply{put("msglocalid",123L);put("msgTalker","")}
+     db.parents["29"]=hd(svr=987).apply{put("msglocalid",123L);put("msgTalker","");put("offset",100L);put("totalLen",100L)}
+     expect(api.imageDownloadInfoForMessage(message)!!.completeLength(true)==100L,"matching account-local id binds parent even before server id is published")
+     for((column,value) in listOf("msglocalid" to 456L,"msgTalker" to "other@chatroom","msgSvrId" to -1L)){
+       db.parents["29"]=hd(svr=0).apply{put("msglocalid",123L);put("msgTalker","");put(column,value)}
+       expect(!api.imageDownloadInfoForMessage(message)!!.originalRecordAvailable,"unmigrated parent rejects conflicting $column")
+     }
+   }
+   test("8.0.80 unmigrated local-only results reject conflicting message room and server identity"){
+     val message=msg(send=1)
+     WeChatApis.hostVersion=t.mma.hooks.api.core.Version("8.0.80",3220L);yx0.t.migrated=false
+     for((column,value) in listOf("msglocalid" to 456L,"msgTalker" to "foreign-room","msgSvrId" to 988L)){
+       db.sent[listOf("123")]=received().apply{put("msglocalid",123L);put("msgTalker","");put(column,value)}
+       expect(api.imageSourceInfoForMessage(message)==null,"conflicting $column is never tolerated")
+     }
+   }
+   test("8.0.80 migrated table remains conversation-bound and never probes local-only fallback"){
+     val message=msg(send=1)
+     WeChatApis.hostVersion=t.mma.hooks.api.core.Version("8.0.80",3220L)
+     db.sent[listOf("123")]=received().apply{put("msglocalid",123L);put("msgTalker","")}
+     expect(api.imageSourceInfoForMessage(message)==null,"migrated local-only fixture is never visible")
+     expect(db.queries.none{it.first=="SELECT * FROM ImgInfo2 WHERE msglocalid=?"},"no guessed fallback after migrated empty result")
+     db.sent[listOf("123","room")]=received().apply{put("msglocalid",123L);put("msgTalker","")}
+     expect(api.imageSourceInfoForMessage(message)==null,"migrated empty talker row is rejected")
+   }
+   test("8.0.80 migration metadata lookup failure keeps strict selector and other versions skip it"){
+     val message=msg(send=1);yx0.t.failure=true
+     WeChatApis.hostVersion=t.mma.hooks.api.core.Version("8.0.80",3220L)
+     db.sent[listOf("123")]=received().apply{put("msglocalid",123L);put("msgTalker","")}
+     expect(api.imageSourceInfoForMessage(message)==null,"metadata failure never weakens identity")
+     expect(db.queries.none{it.first=="SELECT * FROM ImgInfo2 WHERE msglocalid=?"},"metadata failure keeps conversation predicate")
+     yx0.t.calls=0
+     WeChatApis.hostVersion=t.mma.hooks.api.core.Version("8.0.80",3221L)
+     db.sent[listOf("123","room")]=received(parent=0).apply{put("msglocalid",123L);put("msgTalker","room")}
+     expect(info(message).normalPath=="normal-big.jpg" && yx0.t.calls==0,"other builds preserve previous behavior without touching 8080 metadata")
+   }
+   test("8.0.80 native downloader shares migration-aware lookup with source and completion APIs"){
+     val message=msg(svr=0,send=1)
+     WeChatApis.hostVersion=t.mma.hooks.api.core.Version("8.0.80",3220L);yx0.t.migrated=false
+     db.sent[listOf("123")]=received(svr=0).apply{put("msglocalid",123L);put("msgTalker","")}
+     db.parents["29"]=hd(svr=0).apply{put("msglocalid",123L);put("msgTalker","");put("offset",100L);put("totalLen",100L)}
+     val context=t.mma.hooks.core.FeatureContext()
+     context.manager.constructors=listOf(RecordScene::class.java.declaredConstructors.single())
+     t.mma.dexkit.DexMethodCache.reset()
+     expect(api.installNativeDownload(context),"native constructor installed independently")
+     expect(api.downloadForMessage(message),"unmigrated row is admitted through the production Kotlin service")
+     val scene=WeChatApis.queue.requests.single() as RecordScene
+     expect(scene.imageId==17L && scene.msgId==123L && scene.talker=="room" && scene.mode==1,"six-argument original request keeps real selected identity")
+     expect(api.isDownloadedForMessage(message),"production native status uses the same migration-aware lookup")
+   }
+   test("8.0.80 migration flag is refreshed and missing host ABI never enables local-only lookup"){
+     val message=msg(send=1)
+     WeChatApis.hostVersion=t.mma.hooks.api.core.Version("8.0.80",3220L);yx0.t.migrated=false
+     db.sent[listOf("123")]=received(parent=0).apply{put("msglocalid",123L);put("msgTalker","");put("bigImgPath","old-layout.jpg")}
+     db.sent[listOf("123","room")]=received(parent=0).apply{put("msglocalid",123L);put("msgTalker","room");put("bigImgPath","new-layout.jpg");put("totalLen",12L);put("offset",12L)}
+     expect(info(message).normalPath=="old-layout.jpg","unmigrated native flag selects account-global local id")
+     yx0.t.migrated=true
+     expect(info(message).normalPath=="new-layout.jpg","updated native flag immediately selects conversation-bound layout")
+     val withoutHost=object:ClassLoader(RecordScene::class.java.classLoader){
+       override fun loadClass(name:String,resolve:Boolean):Class<*> {
+         if(name=="yx0.t")throw ClassNotFoundException(name)
+         return super.loadClass(name,resolve)
+       }
+     }
+     db.queries.clear()
+     expect(WeChatImageApi.readImageDownloadInfo(message,withoutHost)!!.completeLength(false)==12L,"unknown ABI keeps the stricter preexisting identity")
+     expect(db.queries.none{it.first=="SELECT * FROM ImgInfo2 WHERE msglocalid=?"},"missing migration member cannot loosen the selector")
+   }
+   test("8.0.78/3180 keeps the legacy first-row local lookup"){
     val room="profile-8078@chatroom";val message=msg(talker=room,send=1);val key=listOf("123",room)
     WeChatApis.hostVersion=t.mma.hooks.api.core.Version("8.0.78",3180L)
     db.sentRows[key]=listOf(

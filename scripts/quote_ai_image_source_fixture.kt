@@ -408,6 +408,49 @@ fun main(args: Array<String>) {
         eq(api.requests.size, 0, "complete original avoids CDN")
         bytes(source)
     }
+    test("8.0.80 native new-directory HD path survives an unresolved parent filename", filter) {
+        val source = file(original, "new-directory-HD")
+        api.bestPath = source.absolutePath
+        api.sourceInfo = sourceInfo(originalPath = "unresolved-parent-key.jpg", normalPath = "normal-key.jpg")
+        api.nativeInfo = ImageDownloadInfo(17, 29, 0, 0, original.size.toLong(), original.size.toLong())
+        val progress = mutableListOf<String>()
+        bytes(received(msg(hd = 0, big = "", key = ""), progress = progress::add,
+            allow8080OutgoingStoredPath = true))
+        finalProgress(progress, "高清原图")
+        expect(api.bestCalls == 1 && WeChatApis.db.requests == listOf(123L), "native M2 of the selected message resolves its new directory")
+        expect(api.requests.isEmpty() && api.nativeRequests.isEmpty(), "already-complete native HD avoids both downloads")
+        bytes(source)
+    }
+    test("8.0.80 native new-directory HD still requires independent complete non-thumbnail length", filter) {
+        val source = file(original, "new-directory-candidate")
+        val thumb = file(thumbnail, "new-directory-thumb")
+        api.bestPath = source.absolutePath
+        api.sourceInfo = sourceInfo(originalPath = "unresolved-parent-key.jpg")
+        for (kind in listOf("partial-parent", "wrong-length", "missing-parent", "known-thumb")) {
+            api.nativeInfo = when (kind) {
+                "partial-parent" -> ImageDownloadInfo(17, 29, 0, 0, 0, original.size.toLong())
+                "wrong-length" -> ImageDownloadInfo(17, 29, 0, 0, original.size.toLong() + 1, original.size.toLong() + 1)
+                "missing-parent" -> ImageDownloadInfo(17, 29, 0, 0, original.size.toLong(), original.size.toLong(), false)
+                else -> ImageDownloadInfo(17, 29, 0, 0, thumbnail.size.toLong(), thumbnail.size.toLong())
+            }
+            if (kind == "known-thumb") {
+                api.bestPath = thumb.absolutePath
+                api.sourceInfo = sourceInfo(originalPath = "unresolved-parent-key.jpg", thumbPath = thumb.absolutePath)
+            }
+            val output = directory()
+            val error = runCatching { received(msg(hd = 0, big = "", key = ""), output,
+                timeoutMillis = 100, allow8080OutgoingStoredPath = true) }.exceptionOrNull()
+            expect(error is IOException && output.listFiles().orEmpty().isEmpty(), "invalid $kind never becomes an original snapshot")
+        }
+        expect(api.requests.isEmpty() && api.nativeRequests.isEmpty(), "no invented credentials or native parent admission")
+    }
+    test("other host profiles retain unresolved parent native-path gating", filter) {
+        api.bestPath = file(original).absolutePath
+        api.sourceInfo = sourceInfo(originalPath = "unresolved-parent-key.jpg")
+        api.nativeInfo = ImageDownloadInfo(17, 29, 0, 0, original.size.toLong(), original.size.toLong())
+        incomingFailure(msg(hd = 0, big = "", key = ""), timeoutMillis = 100)
+        eq(api.bestCalls, 0, "8.0.80 native-directory exception does not affect other profiles")
+    }
     test("native download starts with no original XML URL or AES and no gallery preview", filter) {
         api.nativeReady = true
         api.nativeInfo = ImageDownloadInfo(17, 29, 0, 0, 0, original.size.toLong())

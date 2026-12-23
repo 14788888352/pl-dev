@@ -321,8 +321,12 @@ internal object QuoteAiImageSource {
                     }
                 }
             }
+            // 8.0.80's native getBigPicPath can resolve the new resource directory when
+            // the HD parent's filename cannot be expanded by the legacy image2 resolver.
+            // Keep the independent completed-parent length check; the path alone is not HD.
+            val allow8080NativeParentPath = allow8080OutgoingStoredPath && outgoing && completeParentLength > 0
             if (requireOriginal && xmlHdLengths.isEmpty() && (!outgoing || completeParentLength <= 0 ||
-                    !records?.originalPath.isNullOrBlank())) return null
+                    !records?.originalPath.isNullOrBlank() && !allow8080NativeParentPath)) return null
             val completeNormalLength = info?.completeLength(false) ?: 0L
             if (outgoing && !requireOriginal && (completeNormalLength <= 0 || completeNormalLength in thumbLengths ||
                     metadata.any { it.midLength > 0 && it.midLength.toLong() != completeNormalLength })) return null

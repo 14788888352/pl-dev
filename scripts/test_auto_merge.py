@@ -1,6 +1,7 @@
 """Run production auto-merge runtime/owner with explicit JVM host fixtures; no APK/device."""
 from pathlib import Path
 import os
+import re
 import subprocess, tempfile
 repo = Path(__file__).resolve().parents[1]
 base = repo / 'app/src/main/java/t/mma'
@@ -92,7 +93,7 @@ open class View {
 'CheckBox.kt':'package android.widget\nclass CheckBox:android.view.View() {var isChecked=false}\n',
 'Xposed.kt': '''package de.robv.android.xposed
 open class XC_MethodHook {
- class MethodHookParam(val thisObject:Any){fun hasThrowable()=false}
+  class MethodHookParam(val thisObject:Any){val args=emptyArray<Any?>();var result:Any?=null;fun hasThrowable()=false}
  protected open fun afterHookedMethod(p:MethodHookParam){}
  fun fire(a:Any)=afterHookedMethod(MethodHookParam(a))
 }
@@ -129,11 +130,11 @@ import java.lang.reflect.Method
 object HLog {val errors=mutableListOf<String>();fun e(s:String,t:Throwable){errors.add(s+":"+t.message)}}
 object KavaReflector {
  fun loadClass(n:String,c:ClassLoader):Class<*>?=runCatching{Class.forName(n,false,c)}.getOrNull()
- fun findDeclaredMethod(c:Class<*>,n:String):Method?=runCatching{c.getDeclaredMethod(n).apply{isAccessible=true}}.getOrNull()
+  fun findDeclaredMethod(c:Class<*>,n:String,vararg p:Class<*>):Method?=runCatching{c.getDeclaredMethod(n,*p).apply{isAccessible=true}}.getOrNull()
  fun findMethodRecursive(c:Class<*>,n:String):Method?=runCatching{c.getMethod(n).apply{isAccessible=true}}.getOrNull()
  fun findDeclaredField(c:Class<*>,n:String):Field?=runCatching{c.getDeclaredField(n).apply{isAccessible=true}}.getOrNull()
  fun readField(f:Field?,o:Any?):Any?=f?.get(o)
- fun invokeOrThrow(m:Method?,o:Any?):Any?=m!!.invoke(o)
+  fun invokeOrThrow(m:Method?,o:Any?,vararg a:Any?):Any?=m!!.invoke(o,*a)
 }
 ''',
 'Storage.kt': '''package t.mma.preferences
@@ -172,6 +173,8 @@ import com.tencent.mm.plugin.gallery.ui.AlbumPreviewUI
 import com.tencent.mm.plugin.gallery.ui.ImagePreviewUI
 import com.tencent.mm.plugin.gallery.model.GalleryItem.MediaItem
 import t.mma.hooks.core.*
+var assertions=0
+fun verify(value:Boolean){assertions++;check(value)}
 fun main() {
  val ctx=FeatureContext();val feature=AutoMergeFeature();val prefs=t.mma.preferences.HchatStorage.prefs
  val hooks=HookRegistry.get();feature.start(ctx)
@@ -211,10 +214,13 @@ fun main() {
   ctx.host.packageManager.info.versionName="8.0.78";ctx.host.packageManager.info.versionCode=3220
   val wrongCode=AutoMergeFeature();wrongCode.start(ctx);check(hooks.hooks.isEmpty());wrongCode.stop(ctx)
   check(t.mma.utils.HLog.errors.size==2)
- println("PASS production runtime: media threshold 1/2/3/4, 2-photo+1-video, 1-photo+2-video, pure video, unknown types, selected preview paths, native sending state, idempotence, manual uncheck, business/visibility/thread/destroy guards, default-off, 20 enable/disable cycles, destroy cleanup and unverified version rejection")
+  println("PASS production runtime: media threshold 1/2/3/4, 2-photo+1-video, 1-photo+2-video, pure video, unknown types, selected preview paths, native sending state, idempotence, manual uncheck, business/visibility/thread/destroy guards, default-off, 20 enable/disable cycles, destroy cleanup and unverified version rejection")
+  println("PASS 8.0.78 JVM assertions: $assertions")
 }
 '''
 }
+# Count executed behavior checks (including enable/disable loops), not source-token matches.
+sources['Main.kt'] = re.sub(r'\bcheck\(', 'verify(', sources['Main.kt']).replace('assertions++;verify(value)', 'assertions++;check(value)')
 production = list((base/'hooks/items/automerge').glob('*.kt')) + [base/'hooks/core'/n for n in ['PreferenceRuntimeOwner.kt','FeatureResourceScope.kt']]
 test_tmp_root = Path(os.environ.get('HCHAT_TEST_TMPDIR', toolchain / 'ct-tmp'))
 test_tmp_root.mkdir(parents=True, exist_ok=True)

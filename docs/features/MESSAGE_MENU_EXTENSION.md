@@ -15,6 +15,7 @@
 - Hchat 聚合入口拥有独立的 icon-only Hook 租约；即使“消息菜单扩展”默认关闭，也会在已验证的菜单绑定回调中把聚合项的 `ImageView` 更新为猫图标。关闭网格时跳过 `reflow` / `fitPosition`，原生行数、项目顺序、PopupWindow 尺寸及点击索引保持原样。
 - 聚合 icon 与可选网格通过一个共享运行时和引用计数租约共用 binding proxy；开启网格不会再安装重复 Hook，关闭网格后只撤销布局租约，再次打开菜单时默认聚合的图标 Hook 继续有效。生命周期回归也覆盖“disable 与 acquire 重叠时释放晚到租约”；8.0.78 与 8.0.80 合成原生层级回归覆盖 icon-only 行布局不变及关闭网格后的后续图标替换。
 - 8.0.80/3220 的 `zu5.s0` 行适配器先把 `MenuItem.getIcon()` 绑定到 `WeImageView`，再按 `item.v` 调用 `setIconColor`，最后才回调 `ak5.s4.a(View,int,MenuItem)`；聚合回调替换 Drawable 后，`WeImageView.onDraw` 会把旧颜色滤镜重新套到 Hchat 图标上。运行时现在仅在 `8.0.80/3220` 清除该滤镜并请求 `setClearColorFilter(true)`，8.0.78 路径保持不变。
+- 8.0.80/3220 还会在 `zu5.s0.p()` 返回后由 `zu5.r0.getView(int,View,ViewGroup)` 延迟创建或回收菜单行，此时临时 `ak5.s4` 代理已经恢复，单靠创建期间的绑定回调会漏掉聚合图标。运行时对精确的 `zu5.r0.d:zu5.s0` 关系安装延迟 `getView` after Hook，按当前行索引从 `s0.x` 读取 `MenuItem` 并重新应用聚合图标及滤镜清理；普通项目、越界索引和其它版本保持原生。
 - 这些是完整生产 Hook 运行时配合合成 Android/微信宿主的回归，不代表 R8 发布 APK 或设备实际绘制已验收。
 
 ### 2026-11-04 实机失败后的容器修正

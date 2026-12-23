@@ -17,17 +17,234 @@ concurrency:
   group: android-single-release
   cancel-in-progress: false
 permissions:
-  contents: write
+  contents: read
 
 env:
   HCAT_SINGLE_VERSION_NAME_BASE: "5.5.6"
   HCAT_SINGLE_VERSION_CODE_BASE: "491"
 
 jobs:
+  regression-deps:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 拉取回归依赖准备器
+        uses: actions/checkout@v4
+      - name: 缓存固定回归依赖
+        uses: actions/cache@v4
+        with:
+          path: |
+            /tmp/hchat-voice-regression
+            /tmp/hchat-voice-json.jar
+            /tmp/hchat-quote-okhttp.jar
+            /tmp/hchat-quote-okio.jar
+            /tmp/hchat-panel-fastjson.jar
+            /tmp/hchat-monet-regression
+          key: ${{ runner.os }}-hchat-regression-v1-${{ hashFiles('scripts/ci/prepare_regression_deps.py', 'scripts/prepare_monet_regression_deps.py') }}
+      - name: 准备并校验固定回归依赖
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/prepare_regression_deps.py --monet
+
+  regression:
+    name: regression (${{ matrix.suite }})
+    if: github.ref == 'refs/heads/main'
+    needs: regression-deps
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: voice
+            command: |
+              python3 scripts/test_voice_panel_8080.py
+              python3 scripts/test_voice_panel_runtime.py
+              python3 scripts/test_voice_panel_forward.py
+              python3 scripts/test_voice_panel_contracts.py
+              python3 scripts/check_voice_panel_native_apk.py
+              python3 scripts/test_voice_panel_lifecycle.py
+              python3 scripts/test_voice_panel_geometry.py
+              python3 scripts/test_voice_panel_warning.py
+              python3 scripts/test_voice_panel_audio.py
+              python3 scripts/test_voice_panel_player.py
+              python3 scripts/test_voice_panel_encrypted.py
+              python3 scripts/test_voice_api_owner.py
+              python3 scripts/test_voice_message_path.py
+          - suite: quote-ai
+            command: |
+              python3 scripts/test_quote_ai_reference_metadata.py
+              python3 scripts/test_quote_ai_emoji_source.py
+              python3 scripts/test_quote_ai_image_records.py
+              python3 scripts/test_quote_ai_image_discovery.py
+              python3 scripts/test_quote_ai_image_source.py
+              python3 scripts/test_wechat_image_download.py
+              python3 scripts/test_quote_ai_original.py
+              python3 scripts/test_quote_ai_panel.py
+              python3 scripts/test_quote_ai_runtime.py
+              python3 scripts/test_quote_ai_settings.py
+              python3 scripts/test_quote_ai_feature.py
+              python3 scripts/test_quote_ai_sdk.py
+              python3 scripts/test_quote_ai_presets.py
+              python3 scripts/test_quote_ai_cache.py
+              python3 scripts/test_quote_ai_watermark.py
+              python3 scripts/test_quote_ai_ui.py
+              python3 scripts/test_quote_ai_presets_ui.py
+              python3 scripts/test_quote_ai_menu.py
+              python3 scripts/test_message_menu_icon.py
+              python3 scripts/test_quote_ai_prompt.py
+          - suite: contracts
+            command: |
+              python3 scripts/test_chat_toolbar_new_message_chip.py --negative-controls
+              python3 scripts/test_native_new_message_chip_position.py
+              python3 scripts/check_chat_new_message_position_static.py
+              python3 scripts/test_native_jump_bar_header_position.py --negative-controls
+              python3 scripts/check_native_jump_bar_sdk.py --offline
+              python3 -B scripts/test_release_mapping_compression.py --require-bash
+              python3 scripts/test_folded_header_margin.py
+              python3 scripts/check_folded_header_sdk.py
+              python3 scripts/test_contact_header_runtime_reset.py
+              python3 scripts/check_wechat_8080_compatibility_matrix.py
+              python3 scripts/test_unified_release.py
+              python3 scripts/test_ci_regression_parallel.py
+              python3 scripts/tests/config_backup/archive.py
+          - suite: ui1970
+            command: |
+              python3 scripts/test_ui1970_integration.py
+              python3 scripts/test_superpin_1970.py
+              python3 scripts/test_superpin_native_menu.py
+              python3 scripts/test_group_bar.py
+              python3 scripts/test_grouping_1970.py
+              python3 scripts/test_listbeauty_1970.py
+              python3 scripts/test_globalbackground_1970.py
+              python3 scripts/check_background_tag_safety_static.py
+              python3 scripts/test_floatingfooter_1970.py
+              python3 scripts/test_navigation_1970.py
+              python3 scripts/test_custom_bottom_owner.py
+              python3 scripts/test_enabled_features.py
+              python3 scripts/test_home_title_quickread_scope.py
+              python3 scripts/test_mention_snapshot_bottom_scope.py
+              python3 scripts/test_chat_input_focus_1970.py
+              python3 scripts/test_mention_member_runtime.py
+              python3 scripts/test_mention_selection_ui_memory.py
+              python3 scripts/test_text_hidden_at_avatar_selection.py
+          - suite: monet
+            command: |
+              python3 scripts/test_monet_engine.py
+          - suite: panel
+            command: |
+              python3 scripts/test_settings_bottom_bar.py
+              python3 scripts/test_settings_switch_sdk.py
+              python3 scripts/test_home_side_panel_1970.py
+              python3 scripts/test_home_side_panel_sdk.py
+              python3 scripts/test_home_side_panel_hooks.py
+              python3 scripts/test_home_side_panel_lifecycle.py
+              python3 scripts/test_panel_data.py
+              python3 scripts/test_panel_layout.py
+              python3 scripts/test_panel_actions.py
+              python3 scripts/test_panel_editor.py
+          - suite: abi
+            command: |
+              python3 scripts/test_auto_merge.py
+              python3 scripts/test_auto_merge_80.py
+              python3 scripts/test_auto_merge_sdk.py
+              python3 scripts/test_groupbar_install_lifecycle.py
+              python3 scripts/test_step_multiplier_lifecycle.py
+              python3 scripts/test_voice_to_text.py
+              python3 scripts/check_secure_message_entry_sdk.py
+              python3 scripts/test_secure_message_owner.py
+              node scripts/test_appmsg_source_abi.cjs
+              python3 scripts/test_message_menu_native_container.py
+              python3 scripts/test_message_menu_grid_geometry.py
+              python3 scripts/check_message_menu_grid_sdk.py
+              python3 scripts/test_menu_extension_lifecycle.py
+              python3 scripts/test_moments_card.py
+              python3 scripts/test_home_side_panel_8080.py
+              python3 scripts/test_hidden_at_owner.py
+              python3 scripts/test_mention_highlight_capsule.py
+              python3 scripts/test_group_auto_mute.py
+              python3 scripts/test_dpi_override.py
+              python3 scripts/test_chat_input_menu.py
+              python3 scripts/test_emoji_at_profile.py
+              python3 scripts/test_emoji_member_runtime.py
+              python3 -B scripts/test_emoji_modern_runtime.py
+              python3 scripts/test_emoji_at_native_passthrough.py
+              python3 scripts/test_emoji_at_choice_queue.py
+              python3 scripts/test_emoji_at_cleanup.py
+          - suite: media
+            command: |
+              python3 scripts/test_script_media_subscription.py
+              python3 scripts/test_auto_cache_lifecycle.py
+              python3 scripts/test_keyword_notification_avatar_cache.py
+              python3 scripts/test_memory_pressure_callbacks.py
+    env:
+      HCHAT_REGRESSION_BASELINE: HEAD^
+      KOTLIN_LIB_DIR: /tmp/hchat-voice-regression
+      VOICE_TEST_KOTLIN_LIB: /tmp/hchat-voice-regression
+      PL_KOTLIN_LIBS: /tmp/hchat-voice-regression
+      HCHAT_KOTLIN_LIBS: /tmp/hchat-voice-regression
+      JSON_JAR: /tmp/hchat-voice-json.jar
+      OKHTTP_JAR: /tmp/hchat-quote-okhttp.jar
+      OKIO_JAR: /tmp/hchat-quote-okio.jar
+      FASTJSON_JAR: /tmp/hchat-panel-fastjson.jar
+      MONET_TEST_DEPS: /tmp/hchat-monet-regression
+      MONET_ASSETS_DEPS: /tmp/hchat-monet-regression
+      ARSCLIB_JAR: /tmp/hchat-monet-regression/ARSCLib-1.4.0.jar
+      COROUTINES_JAR: /tmp/hchat-voice-regression/kotlinx-coroutines-core-jvm-1.8.0.jar
+      HCHAT_TEST_TMP: /tmp/hchat-regression-${{ matrix.suite }}
+      HCHAT_TEST_TMPDIR: /tmp/hchat-test
+    steps:
+      - name: 拉取回归源码
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: 还原跨 job 回归依赖缓存
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            /tmp/hchat-voice-regression
+            /tmp/hchat-voice-json.jar
+            /tmp/hchat-quote-okhttp.jar
+            /tmp/hchat-quote-okio.jar
+            /tmp/hchat-panel-fastjson.jar
+            /tmp/hchat-monet-regression
+          key: ${{ runner.os }}-hchat-regression-v1-${{ hashFiles('scripts/ci/prepare_regression_deps.py', 'scripts/prepare_monet_regression_deps.py') }}
+      - name: 配置回归 JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: 配置回归 Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: 准备已校验回归依赖
+        run: |
+          set -euo pipefail
+          sdkmanager "platforms;android-36"
+          mkdir -p "$HCHAT_TEST_TMP" "$HCHAT_TEST_TMPDIR"
+          # Each matrix entry runs on a fresh hosted runner. Revalidate restored files;
+          # on cache miss or corruption the helper downloads only missing dependencies.
+          python3 scripts/ci/prepare_regression_deps.py --monet
+      - name: 执行独立回归分组
+        env:
+          REGRESSION_COMMAND: ${{ matrix.command }}
+        run: |
+          set -euo pipefail
+          export JAVA="$JAVA_HOME/bin/java"
+          export HCHAT_JAVA="$JAVA"
+          export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar"
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          export HCHAT_ANDROID_SDK="$ANDROID_JAR"
+          bash -euo pipefail -c "$REGRESSION_COMMAND"
+
   build:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-
+    permissions:
+      contents: read
+    timeout-minutes: 40
     steps:
       - name: 拉取当前频道代码
         uses: actions/checkout@v4
@@ -50,204 +267,6 @@ jobs:
         uses: android-actions/setup-android@v3
         with:
           packages: platform-tools
-
-      - name: 回归引用AI、语音面板与未读提示
-        run: |
-          set -euo pipefail
-          sdkmanager "platforms;android-36"
-          mkdir -p /tmp/hchat-voice-regression
-          base=https://repo.maven.apache.org/maven2
-          artifacts=(
-            org/jetbrains/kotlin/kotlin-compiler-embeddable/2.4.0/kotlin-compiler-embeddable-2.4.0.jar
-            org/jetbrains/kotlin/kotlin-build-tools-api/2.4.0/kotlin-build-tools-api-2.4.0.jar
-            org/jetbrains/kotlin/kotlin-stdlib/2.4.0/kotlin-stdlib-2.4.0.jar
-            org/jetbrains/kotlin/kotlin-script-runtime/2.4.0/kotlin-script-runtime-2.4.0.jar
-            org/jetbrains/kotlin/kotlin-reflect/1.6.10/kotlin-reflect-1.6.10.jar
-            org/jetbrains/kotlin/kotlin-daemon-embeddable/2.4.0/kotlin-daemon-embeddable-2.4.0.jar
-            org/jetbrains/kotlinx/kotlinx-coroutines-core-jvm/1.8.0/kotlinx-coroutines-core-jvm-1.8.0.jar
-            org/jetbrains/annotations/13.0/annotations-13.0.jar
-            org/jetbrains/intellij/deps/trove4j/1.0.20200330/trove4j-1.0.20200330.jar
-          )
-          for artifact in "${artifacts[@]}"; do
-            curl --fail --silent --show-error --location --retry 3 \
-              "$base/$artifact" -o "/tmp/hchat-voice-regression/${artifact##*/}"
-          done
-          curl --fail --silent --show-error --location --retry 3 \
-            "$base/org/json/json/20240303/json-20240303.jar" -o /tmp/hchat-voice-json.jar
-          curl --fail --silent --show-error --location --retry 3 \
-            "$base/com/squareup/okhttp3/okhttp/4.12.0/okhttp-4.12.0.jar" -o /tmp/hchat-quote-okhttp.jar
-          curl --fail --silent --show-error --location --retry 3 \
-            "$base/com/squareup/okio/okio-jvm/3.6.0/okio-jvm-3.6.0.jar" -o /tmp/hchat-quote-okio.jar
-          export OKHTTP_JAR=/tmp/hchat-quote-okhttp.jar
-          export OKIO_JAR=/tmp/hchat-quote-okio.jar
-          export KOTLIN_LIB_DIR=/tmp/hchat-voice-regression
-          export VOICE_TEST_KOTLIN_LIB="$KOTLIN_LIB_DIR"
-          export JSON_JAR=/tmp/hchat-voice-json.jar
-          export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar"
-          python3 scripts/test_voice_panel_8080.py
-          python3 scripts/test_voice_panel_runtime.py
-          python3 scripts/test_voice_panel_forward.py
-          python3 scripts/test_voice_panel_contracts.py
-          python3 scripts/check_voice_panel_native_apk.py
-          python3 scripts/test_voice_panel_lifecycle.py
-          python3 scripts/test_voice_panel_geometry.py
-          python3 scripts/test_voice_panel_warning.py
-          python3 scripts/test_voice_panel_audio.py
-          python3 scripts/test_voice_panel_player.py
-          python3 scripts/test_voice_panel_encrypted.py
-          python3 scripts/test_voice_api_owner.py
-          python3 scripts/test_voice_message_path.py
-          python3 scripts/test_quote_ai_reference_metadata.py
-          python3 scripts/test_quote_ai_emoji_source.py
-          python3 scripts/test_quote_ai_image_records.py
-          python3 scripts/test_quote_ai_image_discovery.py
-          python3 scripts/test_quote_ai_image_source.py
-          python3 scripts/test_wechat_image_download.py
-          python3 scripts/test_quote_ai_original.py
-          python3 scripts/test_quote_ai_panel.py
-          python3 scripts/test_quote_ai_runtime.py
-          python3 scripts/test_quote_ai_settings.py
-          python3 scripts/test_quote_ai_feature.py
-          python3 scripts/test_quote_ai_sdk.py
-          python3 scripts/test_quote_ai_presets.py
-          python3 scripts/test_quote_ai_cache.py
-          python3 scripts/test_quote_ai_watermark.py
-          python3 scripts/test_quote_ai_ui.py
-          python3 scripts/test_quote_ai_presets_ui.py
-          python3 scripts/test_quote_ai_menu.py
-          python3 scripts/test_message_menu_icon.py
-          python3 scripts/test_quote_ai_prompt.py
-          python3 scripts/test_chat_toolbar_new_message_chip.py --negative-controls
-          python3 scripts/test_native_new_message_chip_position.py
-          python3 scripts/check_chat_new_message_position_static.py
-          python3 scripts/test_native_jump_bar_header_position.py --negative-controls
-          python3 scripts/check_native_jump_bar_sdk.py --offline
-          python3 -B scripts/test_release_mapping_compression.py --require-bash
-          python3 scripts/test_folded_header_margin.py
-          python3 scripts/check_folded_header_sdk.py
-          python3 scripts/test_contact_header_runtime_reset.py
-          python3 scripts/check_wechat_8080_compatibility_matrix.py
-          python3 scripts/test_unified_release.py
-          python3 scripts/tests/config_backup/archive.py
-
-      - name: 回归1970首页与聊天交互
-        env:
-          KOTLIN_LIB_DIR: /tmp/hchat-voice-regression
-          JSON_JAR: /tmp/hchat-voice-json.jar
-          COROUTINES_JAR: /tmp/hchat-voice-regression/kotlinx-coroutines-core-jvm-1.8.0.jar
-        run: |
-          set -euo pipefail
-          export JAVA="$JAVA_HOME/bin/java"
-          export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar"
-          python3 scripts/test_ui1970_integration.py
-          python3 scripts/test_superpin_1970.py
-          python3 scripts/test_superpin_native_menu.py
-          python3 scripts/test_group_bar.py
-          python3 scripts/test_grouping_1970.py
-          python3 scripts/test_listbeauty_1970.py
-          python3 scripts/test_globalbackground_1970.py
-          python3 scripts/check_background_tag_safety_static.py
-          python3 scripts/test_floatingfooter_1970.py
-          python3 scripts/test_navigation_1970.py
-          python3 scripts/test_custom_bottom_owner.py
-          python3 scripts/test_enabled_features.py
-          python3 scripts/test_home_title_quickread_scope.py
-          python3 scripts/test_mention_snapshot_bottom_scope.py
-          python3 scripts/test_chat_input_focus_1970.py
-          python3 scripts/test_mention_member_runtime.py
-          python3 scripts/test_mention_selection_ui_memory.py
-          python3 scripts/test_text_hidden_at_avatar_selection.py
-
-      - name: 回归1970莫奈资源表引擎
-        env:
-          KOTLIN_LIB_DIR: /tmp/hchat-voice-regression
-          JSON_JAR: /tmp/hchat-voice-json.jar
-          MONET_TEST_DEPS: /tmp/hchat-monet-regression
-          MONET_ASSETS_DEPS: /tmp/hchat-monet-regression
-          ARSCLIB_JAR: /tmp/hchat-monet-regression/ARSCLib-1.4.0.jar
-          COROUTINES_JAR: /tmp/hchat-voice-regression/kotlinx-coroutines-core-jvm-1.8.0.jar
-        run: |
-          set -euo pipefail
-          export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar"
-          python3 scripts/prepare_monet_regression_deps.py --output "$MONET_TEST_DEPS"
-          python3 scripts/test_monet_engine.py
-
-      - name: 回归负一屏与设置开关
-        env:
-          KOTLIN_LIB_DIR: /tmp/hchat-voice-regression
-          JSON_JAR: /tmp/hchat-voice-json.jar
-          OKHTTP_JAR: /tmp/hchat-quote-okhttp.jar
-          OKIO_JAR: /tmp/hchat-quote-okio.jar
-          FASTJSON_JAR: /tmp/hchat-panel-fastjson.jar
-          MONET_TEST_DEPS: /tmp/hchat-monet-regression
-          COROUTINES_JAR: /tmp/hchat-voice-regression/kotlinx-coroutines-core-jvm-1.8.0.jar
-          HCHAT_TEST_TMP: /tmp/hchat-panel-regression
-        run: |
-          set -euo pipefail
-          export JAVA="$JAVA_HOME/bin/java"
-          export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar"
-          mkdir -p "$HCHAT_TEST_TMP"
-          curl --fail --silent --show-error --location --retry 3 \
-            https://repo.maven.apache.org/maven2/com/alibaba/fastjson2/fastjson2/2.0.61.android8/fastjson2-2.0.61.android8.jar -o "$FASTJSON_JAR"
-          python3 scripts/test_settings_bottom_bar.py
-          python3 scripts/test_settings_switch_sdk.py
-          python3 scripts/test_home_side_panel_1970.py
-          python3 scripts/test_home_side_panel_sdk.py
-          python3 scripts/test_home_side_panel_hooks.py
-          python3 scripts/test_home_side_panel_lifecycle.py
-          python3 scripts/test_panel_data.py
-          python3 scripts/test_panel_layout.py
-          python3 scripts/test_panel_actions.py
-          python3 scripts/test_panel_editor.py
-
-      - name: 回归微信双版本 ABI 与生命周期
-        env:
-          JSON_JAR: /tmp/hchat-voice-json.jar
-          KOTLIN_LIB_DIR: /tmp/hchat-voice-regression
-          PL_KOTLIN_LIBS: /tmp/hchat-voice-regression
-          HCHAT_KOTLIN_LIBS: /tmp/hchat-voice-regression
-          HCHAT_TEST_TMPDIR: /tmp/hchat-test
-        run: |
-          set -euo pipefail
-          export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar"
-          export ANDROID_SDK_ROOT="$ANDROID_HOME"
-          export HCHAT_ANDROID_SDK="$ANDROID_JAR"
-          export JAVA="$JAVA_HOME/bin/java"
-          export HCHAT_JAVA="$JAVA"
-          python3 scripts/test_auto_merge.py
-          python3 scripts/test_auto_merge_80.py
-          python3 scripts/test_auto_merge_sdk.py
-          python3 scripts/test_groupbar_install_lifecycle.py
-          python3 scripts/test_step_multiplier_lifecycle.py
-          python3 scripts/test_voice_to_text.py
-          python3 scripts/check_secure_message_entry_sdk.py
-          python3 scripts/test_secure_message_owner.py
-          node scripts/test_appmsg_source_abi.cjs
-          python3 scripts/test_message_menu_native_container.py
-          python3 scripts/test_message_menu_grid_geometry.py
-          python3 scripts/check_message_menu_grid_sdk.py
-          python3 scripts/test_menu_extension_lifecycle.py
-          python3 scripts/test_moments_card.py
-          python3 scripts/test_home_side_panel_8080.py
-          python3 scripts/test_hidden_at_owner.py
-          python3 scripts/test_mention_highlight_capsule.py
-          python3 scripts/test_group_auto_mute.py
-          python3 scripts/test_dpi_override.py
-          python3 scripts/test_chat_input_menu.py
-          python3 scripts/test_emoji_at_native_passthrough.py
-          python3 scripts/test_emoji_at_choice_queue.py
-          python3 scripts/test_emoji_at_cleanup.py
-
-      - name: 回归自动缓存关闭与真实媒体订阅
-        env:
-          KOTLIN_LIB_DIR: /tmp/hchat-voice-regression
-        run: |
-          set -euo pipefail
-          export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar"
-          python3 scripts/test_script_media_subscription.py
-          python3 scripts/test_auto_cache_lifecycle.py
-          python3 scripts/test_keyword_notification_avatar_cache.py
-          python3 scripts/test_memory_pressure_callbacks.py
 
       - name: 安装 Android NDK
         run: sdkmanager "ndk;26.3.11579264"
@@ -412,32 +431,73 @@ jobs:
           rm -f "$apk_entries"
           sha256sum "dist/${HCAT_APK_NAME}"
 
-      - name: 发布单频道发行版
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: 准备本次构建 R8 映射候选
         run: |
-          set -e
-          tag="${HCAT_RELEASE_TAG}"
-          title="${HCAT_RELEASE_TITLE}"
+          set -euo pipefail
           apk_path="dist/${HCAT_APK_NAME}"
-
           mapping_path="dist/Hchat-release-mapping-${GITHUB_SHA}.txt.gz"
           test -s "$apk_path"
           test -s app/build/outputs/mapping/release/mapping.txt
           gzip -n -9 -c app/build/outputs/mapping/release/mapping.txt > "$mapping_path"
           test -s "$mapping_path"
           gzip -t "$mapping_path"
-          notes_file="$(mktemp)"
-          printf '%s\n' "${HCAT_CHANGE_LOG}" > "$notes_file"
+          python3 scripts/ci/release_candidate.py stage --directory dist
 
+      - name: 交接已签名 APK 与映射候选包
+        uses: actions/upload-artifact@v4
+        with:
+          name: Hchat-release-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            dist/Hchat-release-signed.apk
+            dist/Hchat-release-mapping-${{ github.sha }}.txt.gz
+            dist/release-candidate.json
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    if: github.ref == 'refs/heads/main' && needs.regression.result == 'success' && needs.build.result == 'success'
+    needs:
+      - regression
+      - build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: 拉取正式发布仓库
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 下载本次运行的构建候选包
+        uses: actions/download-artifact@v4
+        with:
+          name: Hchat-release-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: dist
+
+      - name: 校验构建来源、版本、APK 与 R8 映射
+        run: python3 scripts/ci/release_candidate.py verify --directory dist
+
+      - name: 发布唯一单频道发行版
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$HCAT_RELEASE_TAG"
+          apk_path="dist/$HCAT_APK_NAME"
+          mapping_path="dist/Hchat-release-mapping-${GITHUB_SHA}.txt.gz"
+          test -s "$apk_path"
+          test -s "$mapping_path"
+          gzip -t "$mapping_path"
+          notes_file="$(mktemp)"
+          printf '%s\n' "$HCAT_CHANGE_LOG" > "$notes_file"
           gh release create "$tag" \
             "${apk_path}#${HCAT_APK_NAME}" \
             "$mapping_path" \
-            --title "$title" \
+            --title "$HCAT_RELEASE_TITLE" \
             --notes-file "$notes_file" \
-            --target "${GITHUB_SHA}" \
+            --target "$GITHUB_SHA" \
             --latest
-
           git fetch origin "refs/tags/${tag}:refs/tags/${tag}"
           tag_commit="$(git rev-parse "${tag}^{commit}")"
           [[ "$tag_commit" == "$GITHUB_SHA" ]]
@@ -446,20 +506,6 @@ jobs:
           grep -Fxq "$HCAT_APK_NAME" <<<"$release_assets"
           grep -Fxq "Hchat-release-mapping-${GITHUB_SHA}.txt.gz" <<<"$release_assets"
 
-      - name: 上传 APK 产物
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: Hchat-single-release
-          path: dist/${{ env.HCAT_APK_NAME }}
-
-      - name: 保存版本对应的混淆映射
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: Hchat-release-mapping-${{ github.sha }}
-          path: dist/Hchat-release-mapping-${{ github.sha }}.txt.gz
-          if-no-files-found: warn
       - name: 推送 Telegram 私聊安装包
         if: ${{ success() && github.event_name == 'workflow_dispatch' && inputs.notify_telegram }}
         env:

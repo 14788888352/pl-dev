@@ -1,0 +1,70 @@
+{
+  "schema_version": 1,
+  "host": {
+    "version_name": "8.0.80",
+    "version_code": 3220,
+    "apk_sha256": "024c53bfc192c463d56b66a676d9133f6d5b1cdcd435601d02d4f6632a333152",
+    "apk_hash_source": "WECHAT_8078_8080_CHAT_UI_PROFILES.md"
+  },
+  "dex": [
+    {
+      "entry": "classes11.dex",
+      "sha256": "b1168447015341f2226500557f6a26884a188533058d5a3d4a826125e8516659",
+      "classes": ["g61.k0", "g61.j0", "jv5.e0", "yx0.t"]
+    },
+    {
+      "entry": "classes12.dex",
+      "sha256": "e1250b37806b052400fabf4d71445e40a67546f144100d4d9d5bf1471e903884",
+      "classes": ["yx0.s", "mc0.b"]
+    }
+  ],
+  "selected_smali": [
+    {
+      "name": "Lg61.k0.smali",
+      "sha256": "3e2ad9767dc9d57a02a3cd94265fba7051bb4071059018ea3d37b51f603ab1a0",
+      "evidence": [
+        "D3(String,long), lines 1169-1320: j0.b(talker) chooses table; yx0.t.B3(table) selects local-only or local-plus-talker query; both use moveToLast.",
+        "M2(f9), lines 3680-4000: sent messages prefer D3; HD filename resolves through mc0.b.Tj with jv5.e0.g, but fallback can still return a normal image."
+      ]
+    },
+    {
+      "name": "Lg61.j0.smali",
+      "sha256": "d2480fe2b09a8bb087de628291d5f2ec744af5b0325b60650a21dbe51ad27a1f",
+      "evidence": ["b(String), lines 205-313: ordinary chats use ImgInfo2; special suffixes select distinct tables, which this repair does not expand."]
+    },
+    {
+      "name": "Lyx0.t.smali",
+      "sha256": "e0841a625736d3bbb5ab5682597c2bbfe84c86ff790eb6c65baebce2060a09fc",
+      "evidence": ["B3(String), lines 24-34 delegates to yx0.s.a(String)."]
+    },
+    {
+      "name": "Lyx0.s.smali",
+      "sha256": "757f6021797ef7e0e345301faa312ed1712d3bfe081f04760969ea20000b21d6",
+      "evidence": ["a(String), lines 79-117 reads the persisted tableName + _migrated_3 boolean with default false."]
+    },
+    {
+      "name": "Lmc0.b.smali",
+      "sha256": "9119e57dfe5653f701018fde78453b38b6014fb6e4ecb5ee07fece761d4b8b8c",
+      "evidence": ["Tj(fr3.h,jv5.e0,String,String,String,boolean,boolean), lines 3244-3394: tries legacy Rj and resolves the new resource path through jv5.w.c and cb0.b.Nj; prefers non-null new path."]
+    },
+    {
+      "name": "Ljv5.e0.smali",
+      "sha256": "038ec1fd1338da66793077477e8f6558016ef775e9ced982c1536fc94a539c28",
+      "evidence": ["lines 64-70 bind the DEX field g to ORIGIN_IMAGE."]
+    }
+  ],
+  "implementation_boundaries": [
+    "New lookup behavior is gated by exact versionName 8.0.80 and versionCode 3220.",
+    "Native migration state is read afresh using the host class loader; failure keeps the strict talker predicate.",
+    "Empty talker is accepted only for the native unmigrated layout, with exact local id and no conflicting known server/talker identity.",
+    "Native new-directory HD fallback still requires independent completed parent length, thumbnail/normal exclusions and actual decode; native path or file size alone is not new HD evidence.",
+    "Incoming behavior and other host versions retain their existing lookup and native-path gate."
+  ],
+  "verification": {
+    "image_records": {"cases": 59, "assertions": 298},
+    "image_source": {"cases": 139, "assertions": 879},
+    "native_image_download": {"cases": 34, "assertions": 700},
+    "original_cache": {"cases": 19, "assertions": 76},
+    "boundary": "Production Java/Kotlin with explicit JVM database, Android and host fixtures; SDK36 compile/type checks. No local Gradle or live WeChat/device execution."
+  }
+}

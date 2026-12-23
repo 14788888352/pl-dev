@@ -31,6 +31,7 @@ class AutoOriginalImageFeature : BaseFeature() {
     }
 
     override fun onFeatureDestroy(context: FeatureContext) {
+        runtime?.close()
         runtime = null
     }
 
@@ -47,6 +48,7 @@ private class AutoOriginalImageRuntime(
         AutoOriginalImageSettings.PREFS_NAME
     )
     private val hookedMethods = ConcurrentHashMap.newKeySet<Method>()
+    private var picker80: AutoOriginalPicker80Runtime? = null
 
     fun install(): Boolean {
         var installed = 0
@@ -63,7 +65,21 @@ private class AutoOriginalImageRuntime(
         if (installed == 0) {
             HLog.e("$TAG 未找到图片发送页面 onCreate Hook 入口")
         }
+        // 8.0.80 keeps the old gallery AND ships a separate session-based picker.
+        // Its initial original state is copied from typed arguments, not these Intents.
+        val host = context.hostContext()
+        runCatching {
+            val info = host.packageManager.getPackageInfo(host.packageName, 0)
+            if (info.versionName == "8.0.80" && info.versionCode == 3220) {
+                picker80 = AutoOriginalPicker80Runtime(context, prefs).also { it.install() }
+            }
+        }.onFailure { HLog.e("$TAG 微信8.0.80/3220 新相册初值 Hook 安装失败", it) }
         return installed > 0
+    }
+
+    fun close() {
+        picker80?.close()
+        picker80 = null
     }
 
     private fun hookMethod(method: Method): Boolean {

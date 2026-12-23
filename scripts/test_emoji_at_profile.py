@@ -240,7 +240,9 @@ package j82
 import com.tencent.mm.storage.emotion.EmojiInfo
 
 class x(a: String, b: String, c: EmojiInfo, d: Long, e: Int, f: Int)
-class y(a: String, b: String, c: EmojiInfo, d: Long, e: Int, f: Int)
+class y(a: String, b: String, c: EmojiInfo, d: Long, e: Int, f: Int) {
+    constructor(a: String, b: String, c: EmojiInfo, d: Long, e: Int, f: Int, g: String):this(a,b,c,d,e,f)
+}
 class WrongScene(a: String, b: String, c: EmojiInfo, d: Long, e: Int, f: Int)
 class WrongSceneParameters(a: String, b: String, c: String, d: Long, e: Int, f: Int)
 '''
@@ -395,6 +397,11 @@ fun main() {
     check(t80.scene.declaringClass.name == "j82.y")
     check(t80.storage.parameterTypes.contentEquals(arrayOf(f9, Boolean::class.javaPrimitiveType, Boolean::class.javaPrimitiveType)))
     check(t80.talkerName == "O0")
+    check(t80.modern?.gate?.declaringClass?.name == "i82.h")
+    check(t80.modern?.entries?.map { it.name } == listOf("W", "Z"))
+    check(t80.modern?.task?.declaringClass?.name == "k60.p0")
+    check(t80.modern?.prepare?.name == "v" && t80.modern?.dispatch?.name == "l")
+    check(t80.modern?.scene?.parameterCount == 7 && t78.modern == null)
     check(gd5.el0::class.java.getDeclaredField("p").type == String::class.java)
     check(serialize80.returnType == Integer.TYPE && serialize80.parameterTypes.contentEquals(arrayOf(Integer.TYPE, ByteArray::class.java)))
 
@@ -477,6 +484,28 @@ def main() -> None:
         "HostGa5.kt": HOST_GA5,
         "HostSend.kt": HOST_SEND,
         "HostScenes.kt": HOST_SCENES,
+        "HostModern.kt": '''package i82
+class h {
+ fun Y(t:String,e:com.tencent.mm.storage.emotion.EmojiInfo,m:com.tencent.mm.storage.f9,id:com.tencent.mm.plugin.msg.MsgIdTalker,x:ga5.d,i:Int)=true
+ fun W(c:android.content.Context,t:String,md5:String,id:com.tencent.mm.plugin.msg.MsgIdTalker,i:Int)=true
+ fun Z(t:String,e:com.tencent.mm.storage.emotion.EmojiInfo,m:com.tencent.mm.storage.f9,x:ga5.d,i:Int){}
+}
+''',
+        "HostParams.kt": '''package com.tencent.mm.feature.emoji
+class kb
+''',
+        "HostTask.kt": '''package k60
+class p0(@JvmField val i:com.tencent.mm.feature.emoji.kb) {
+ fun v(callback:eb6.l)=hr3.j0()
+ fun l(c:kotlin.coroutines.Continuation<Any?>):Any=Any()
+}
+''',
+        "HostCallback.kt": '''package eb6
+interface l
+''',
+        "HostPrepare.kt": '''package hr3
+class j0
+''',
         "HostStorage.kt": HOST_STORAGE,
         "HostItems.kt": HOST_ITEMS,
         "HostItems80.kt": HOST_ITEMS_80,

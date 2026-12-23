@@ -95,16 +95,17 @@ class WorkflowContract:
         text = path.read_text(encoding="utf-8")
         steps = workflow_steps(text)
         release = unique_step(steps, 'gh release create "$tag"')
-        artifact = unique_step(steps, "- name: 保存版本对应的混淆映射")
-        script = bash_body(release)
+        candidate = unique_step(steps, "- name: 准备本次构建 R8 映射候选")
+        artifact = unique_step(steps, "- name: 交接已签名 APK 与映射候选包")
+        script = bash_body(candidate)
         lines = script.splitlines()
         starts = [i for i, line in enumerate(lines) if line.startswith("mapping_path=")]
-        ends = [i for i, line in enumerate(lines) if line.startswith("notes_file=")]
+        ends = [i for i, line in enumerate(lines) if line.startswith("python3 scripts/ci/release_candidate.py stage")]
         if len(starts) != 1 or len(ends) != 1 or starts[0] >= ends[0]:
             raise AssertionError("Cannot isolate the release mapping compression block")
         block = "\n".join(lines[starts[0] : ends[0]]).rstrip() + "\n"
         assignment = re.search(r'^mapping_path="([^"\n]+)"$', block, re.MULTILINE)
-        artifact_path = re.search(r"(?m)^          path: (.+)$", artifact)
+        artifact_path = re.search(r"(?m)^            (dist/Hchat-release-mapping-.+\.txt\.gz)$", artifact)
         compression = re.search(
             r'^gzip (?P<flags>-n -9 -c) (?P<source>\S+) > "\$mapping_path"$',
             block,
@@ -122,7 +123,7 @@ class WorkflowContract:
             raise AssertionError("Cannot extract release error handling and APK assignment")
         prefix = "\n".join(error_modes + apk_assignments) + "\n"
         return cls(
-            text, release, artifact, script, block,
+            text, release, artifact, bash_body(release), block,
             assignment.group(1), artifact_path.group(1).strip(),
             tuple(compression.group("flags").split()) + (compression.group("source"),),
             prefix,
@@ -144,7 +145,7 @@ class WorkflowContract:
         actual = [line for line in self.compression_block.splitlines() if line.strip()]
         if actual != expected_lines:
             raise AssertionError(f"Unexpected compression block:\n{self.compression_block}")
-        if self.release_prefix.splitlines() != ['set -e', 'apk_path="dist/${HCAT_APK_NAME}"']:
+        if self.release_prefix.splitlines() != ['set -euo pipefail', 'apk_path="dist/${HCAT_APK_NAME}"']:
             raise AssertionError("Release errexit/APK prefix changed; review the runner contract")
 
 
@@ -346,7 +347,7 @@ class ReleaseMappingCompressionTests(unittest.TestCase):
             if "uses: actions/upload-artifact@" in step:
                 self.assertNotIn(SOURCE, step, "An Actions Artifact still uploads raw mapping.txt")
                 if "mapping" in step.lower():
-                    paths = re.findall(r"(?m)^          path: (.+)$", step)
+                    paths = re.findall(r"(?m)^            (dist/Hchat-release-mapping-.+\.txt\.gz)$", step)
                     self.assertEqual(paths, [self.contract.artifact_template])
         self.assertNotIn(SOURCE, self.contract.release_script.split('gh release create "$tag"', 1)[1])
 

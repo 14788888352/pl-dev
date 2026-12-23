@@ -10,7 +10,7 @@
 
 ## 逆向依据和兼容边界
 
-当前启用已核实的微信8.0.78/3180、8.0.80/3220双 profile。运行时严格检查 versionName 与 versionCode 的组合，并在安装前完整解析两个页面的字段和方法类型。不将这些混淆名称套用到其他版本；未适配版本会停止安装并记录 HLog 错误。8.0.76/8.0.77本地存在部分材料，本次未完成横向适配；项目约定其他默认版本未取得本功能完整证据。相同版本的其他ABI、热更新变体也没有实机验证。
+当前保留已核实的微信8.0.78/3180、8.0.80/3220双 profile；本轮新增适配只对8.0.80/3220生效。运行时严格检查 versionName 与 versionCode 的组合，并在安装前完整解析旧相册两个页面的字段和方法类型。8080还独立解析新版 picker reducer 合约，不将这些混淆名称套用到其他版本；未适配版本会停止安装并记录 HLog 错误。8.0.76/8.0.77本地存在部分材料，本次未完成横向适配；项目约定其他默认版本未取得本功能完整证据。相同版本的其他ABI、热更新变体也没有实机验证。
 
 证据来自本轮静态抽取的微信 APK DEX 与 JADX 输出：
 
@@ -34,9 +34,45 @@
 
 运行时同时要求`query_source_type == 3`、`GalleryUI_ToUser`非空、主线程、Activity未结束/销毁、合并容器原生可见且可用、勾选框可用且当前未勾选。只调用合并容器`performClick()`，并检查布尔状态和勾选框同步；不单独改写勾选框或绕过宿主展示条件。
 
+### 8080失效根因：新增 picker 与旧相册并行可达
+
+原实现只调查了 classes10 的旧 gallery 页面；8080聊天新增独立 picker，正常进入此分支时不会执行上述 `db3` 任务。旧任务类和字段本身并未失效，删掉旧路径或只改字段名都不能解决问题。
+
+本轮从同一8.0.80 APK的 classes5、classes11、classes4 交叉核实：
+
+1. classes11 的 `com.tencent.mm.ui.chatting.h4.Y(boolean,int,int,int,int,String,String,Intent)`，`false` 分支调用 `com.tencent.mm.pluginsdk.ui.tools.q7.g(...)`保留旧相册；`true` 分支日志为 `trySelectPicFromMMGalleryWithExperienceOpt`，构造 `ChattingLocalMediaPickerFeatureArguments`，创建 `LocalMediaPickerUI` Intent，写入 `local_media_picker_feature_provider` / `local_media_picker_feature_arguments` 后调用 `startActivityForResult` 或 callback target 的 `startActivity`。这不是仅凭新类存在推测入口。
+2. classes5 的 `ChattingLocalMediaPickerFeatureProvider.createFeatures`创建 `tx3.w2` 聊天 reducer，并把同一个状态源交给原图 feature `tx3.v1` 和合并 feature `tx3.d1`。`LocalMediaPickerUI`与`preview.LocalMediaPreviewUI`通过同一个 `wx3.q2` session和跨页面状态桥共享聊天feature。
+3. `tx3.w2.l(...)`先根据聊天目标、GIF、文件投递等原生条件计算 `tx3.e`（SelectionChanged）；`tx3.q.d(tx3.r2,tx3.e)`按原生可用数量 `>=3`及 canShow 得到合并可见状态，不是简单按预览列表长度显示。
+4. `tx3.w2.d(eg5.a,eg5.d)`先完整处理 SelectionChanged、原图验证/发送取消等状态与effects；`tx3.c.b`为原生 MediaGroupClicked action。其原生分支仅在合并可见、原图验证IDLE、发送IDLE时翻转实际发送状态。
+5. `tx3.z0`将 `r2.i/r2.m`映射到合并UI，`tx3.y0`调用 `LocalMediaPickerMediaGroupBarView.setMediaGroupChecked`；发送规划读取的也是 `r2.m`。仅改 View 的checked会脱离实际发送状态。
+
+新增8080专属 Hook 在 **SelectionChanged reducer 返回后、状态中心消费前** 工作：检查 `toUser`非空、主线程、原生filtered count `h>=3`、原生可见 `i`、未选 `m`、原图验证/发送均IDLE，调用宿主 reducer 的原生 MediaGroupClicked，再用宿主 `Transition.copy$default`仅替换状态，并原样保留原 SelectionChanged 的effects列表引用。既不重做原生媒体过滤，也不直接写final状态字段、不发送、不修改发送计划。手动点击取消是另一action，不触发自动勾选；只有后续原生选择刷新才重新判断。
+
+精确 DEX ABI（已直接核对原始表，未采用JADX显示别名）：
+
+| 成员 | DEX签名/字段 |
+| --- | --- |
+| reducer | `tx3.w2.d(Leg5/a;Leg5/d;)Lcom/tencent/mm/sdk/statecenter/enhanced/l;` |
+| reducer参数 | `tx3.w2.a:ChattingLocalMediaPickerFeatureArguments`，`getToUser()Ljava/lang/String;` |
+| 原生选择action | `tx3.e`，原生点击单例 `tx3.c.b:Ltx3/c;` |
+| reducer状态 | `tx3.r2.h:I` count、`i:Z` visible、`m:Z` checked、`n:Ltx3/e1;` validation、`o:Ltx3/j2;` sending |
+| 两个IDLE常量 | **`tx3.e1.d` / `tx3.j2.d`**；JADX把它们显示成IDLE，真实字段名并不是IDLE |
+| transition | `enhanced.l.a:Leg5/a;`、`b:Ljava/util/List;` |
+| transition copy | `enhanced.l.a(Lenhanced/l;Leg5/a;Ljava/util/List;ILjava/lang/Object;)Lenhanced/l;`，mask=2保留effects |
+
+局部逆向产物位于工作区未跟踪目录 `.toolchain/gallery-8080`：`ChattingGallery80.java`（启动分流1028–1180行）、`ChattingArguments80.java`、`GroupBar80.java`、`OriginalPhase80.java`/`SendPhase80.java`（fallback校验真实枚举字段），以及 `dex5/sources` 内的provider、`tx3/w2.java`、`q.java`、`r2.java`、`z0.java`/`y0.java`和transition。它们仅作本机证据，不提交第三方反编译源码。
+
+原始DEX SHA-256：
+
+- classes5：`b2e423ff8c558759592644362ae33b977ae0e7ed55c5ffe663af319d8c1bf7b8`
+- classes11：`b1168447015341f2226500557f6a26884a188533058d5a3d4a826125e8516659`
+- classes10：`db838be3243ff483953da52d733d2a96d82d24a207c029754b837a76380e2faf`
+
+classes5全量JADX导出有其他类的23处反编译错误；本功能相关调用点、字段和方法已单独核对，状态枚举额外核对原始DEX表与fallback输出。没有将全量反编译exit 1描述为完整无错输出。
+
 ## 生命周期和开销
 
-`PreferenceRuntimeOwner`监听唯一开关键，启用时安装两个精确任务Hook，关闭时通过`FeatureResourceScope`和`HookRegistry.unhook`释放。功能销毁时移除配置监听并清理Hook。已排队宿主任务经过关闭检查后不会继续自动勾选。
+`PreferenceRuntimeOwner`监听唯一开关键，启用时安装两个精确旧任务Hook，8080另外安装一个聊天reducer Hook，关闭时通过`FeatureResourceScope`和`HookRegistry.unhook`全部释放。功能销毁时移除配置监听并清理Hook。已排队宿主任务、已取得的旧回调经过关闭检查后不会继续自动勾选。新版picker合约解析失败只报告该入口错误，已安装的旧8080两个入口保留；旧页面的完整profile解析失败仍按原有方式整体回退。
 
 不新增线程、轮询、全局View Hook或磁盘运行缓存，不持有Activity集合。反射成员在每次启用时解析一次，运行时只遍历当前选中媒体/预览列表。错误每个启用周期仅报告一次，走HLog.e。
 
@@ -48,10 +84,10 @@
 
 ## 已完成验证与剩余边界
 
-- `python3 scripts/test_auto_merge.py`：执行实际新功能、运行时、配置类、Provider和生命周期Owner源码；Android、Xposed、宿主对象、反射适配器和存储使用明确JVM桩。覆盖 8.0.78 的 1/2/3/4 项、两种照片视频混选、纯视频、未知类型、预览已选路径、原生状态同步、重复回调、手动取消、业务/可见/线程/销毁边界、默认关闭、20次启停和销毁释放，以及未适配版本停止安装。
-- `python3 scripts/test_auto_merge_80.py`：静态检查 8.0.80 字段和任务类 profile，验证 `db3.e0$$e`/`db3.s3$$k`、Album `l2/m2/k2`、Image `V1/W1/U1`、JADX 别名与 DEX 成员名差异、精确版本选择及 fail-closed 解析；它不执行 JVM 宿主桩。`test_auto_merge.py` 执行生产 Runtime 的 JVM 生命周期与行为 fixture，`test_auto_merge_sdk.py` 编译完整生产源码及 SDK/依赖 ABI。
-- `python3 scripts/test_auto_merge_sdk.py`：新功能完整源码、实际BaseFeature/FeatureContext/Owner/Scope/HookRegistry/Provider对SDK36和已有依赖ABI直接编译通过。已开启聚合使用明确的编译桩；不包含完整Compose设置页编译、Android打包或R8。
+- `python scripts/test_auto_merge.py`：执行实际功能、运行时、配置类、Provider和生命周期Owner源码；Android、Xposed、宿主对象、反射适配器和存储使用明确JVM桩，**71条执行时断言**通过。覆盖8.0.78的1/2/3/4项、两种照片视频混选、纯视频、未知类型、预览已选路径、原生状态同步、重复回调、手动取消、业务/可见/线程/销毁边界、默认关闭、20次启停和销毁释放，以及未适配版本停止安装。
+- `python scripts/test_auto_merge_80.py`：先运行上述71条旧版回归，再编译并执行实际8080旧Album/Image与新版reducer Hook、原图Hook和生命周期源码，新增 **93条执行时断言**（合计164条）通过。覆盖原图初值默认关闭/开启/手动取消/原生验证、旧8080两个入口、1/2/3/4阈值、filtered count而非总数、原生不可见、原图验证与三个发送busy状态、effects引用保持、主线程/空目标边界、手动合并取消/重新选择、开关关闭/旧回调/20次启停/销毁、新入口缺失保留旧入口、原图8078旧行为和精确构建号。JVM里的微信业务对象和statecenter是显式fixture，不是执行APK。
+- `python scripts/test_auto_merge_sdk.py`：完整9份原图/合并生产源码对SDK36直接编译通过。本工作区没有已有项目编译ABI，实际走明确的core/dependency source fixture；若存在ABI脚本才走实际核心源码/缓存依赖路径，输出会说明所用模式。不能把当前fixture编译称为完整工程依赖编译或Android构建。
 - `python3 scripts/tests/config_backup/archive.py`：实际HchatStorage和HchatConfigBackup配合文件存储/Android桩执行ZIP导出导入，使用实际AutoMergeSettings常量；默认关闭、true/false往返、运行库排除通过，原有归档回归通过。
-- `git diff --check`与既有头像修改指纹校验通过。
+- 本轮`git diff --check`通过；不改动其他团队成员的文件，不运行本地Gradle，不提交或推送。
 
 本轮源码与定向回归不构成微信进程实测；真实选图/预览切换、发送后的合并结果和真实微信 Hook 时序仍需新版 APK 验收。JVM 与 SDK 检查只验证 fixture、源码编译和局部 ABI 合约。

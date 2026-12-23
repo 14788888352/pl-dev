@@ -142,7 +142,8 @@ def verify_8080_sources(manifest, source, menu_source):
     assert manifest['message']['typeGetter'] == 'Lcom/tencent/mm/storage/f9;->getType()I'
     assert manifest['message']['messageIdField'] == 'Llm/d8;->field_msgId:J'
     assert manifest['message']['messageTypeField'] == 'Llm/d8;->field_type:I'
-    assert manifest['message']['getMsgIdDefined'] is False
+    assert manifest['message']['getMsgIdDefined'] is True
+    assert manifest['message']['getMsgIdOwner'] == 'Llm/d8;->getMsgId()J'
 
 
 def verify_8080_apk(path, manifest):
@@ -165,11 +166,11 @@ def verify_8080_apk(path, manifest):
         msg_dex = dexes[message['dex']]
         assert msg_dex.classes[message['class']]['super'] == message['superclasses'][0]
         assert msg_dex.classes[message['superclasses'][0]]['super'] == message['superclasses'][1]
-        for descriptor in (message['typeGetter'], manifest['activityGetter']):
+        for descriptor in (message['typeGetter'], message['getMsgIdOwner'], manifest['activityGetter']):
             flags, code = msg_dex.defined[descriptor]
             assert flags & 1 and not flags & 0x508 and code > 0, descriptor
         assert message['messageIdField'] in msg_dex.fields and message['messageTypeField'] in msg_dex.fields
-        assert not any(method.startswith(message['class'] + '->getMsgId()') for method in msg_dex.methods)
+        assert message['getMsgIdOwner'].split('->', 1)[0] == message['superclasses'][-1]
         menu = manifest['menu']
         menu_dex = dexes[menu['menuDex']]
         assert 'Landroid/view/ContextMenu;' in menu_dex.classes[menu['implementation']]['interfaces']

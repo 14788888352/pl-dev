@@ -46,7 +46,7 @@ internal class WeChatImageDownloadApi(private val context: FeatureContext) {
     private fun submit(message: WeChatMessage, requireOriginal: Boolean, forceNormal: Boolean): Boolean {
         if (!validMessage(message)) return false
         val constructor = imageConstructor ?: return false
-        val record = WeChatImageApi.readImageDownloadInfo(message) ?: return false
+        val record = WeChatImageApi.readImageDownloadInfo(message, context.hostClassLoader()) ?: return false
         val original = !forceNormal && (requireOriginal || record.originalId > 0)
         // Verified 8.0.78 NetSceneGetMsgImg mode=1 dereferences reserved1 immediately;
         // a zero parent becomes scene id 0 and doScene returns -1. A self-link is
@@ -82,7 +82,7 @@ internal class WeChatImageDownloadApi(private val context: FeatureContext) {
 
     fun downloadedLength(message: WeChatMessage, requireOriginal: Boolean): Long {
         if (!validMessage(message)) return 0L
-        val record = WeChatImageApi.readImageDownloadInfo(message) ?: return 0L
+        val record = WeChatImageApi.readImageDownloadInfo(message, context.hostClassLoader()) ?: return 0L
         return record.completeLength(requireOriginal || record.originalId > 0)
     }
 

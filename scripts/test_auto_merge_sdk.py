@@ -30,7 +30,8 @@ if gradle_cache.exists():
  cp+=list((gradle_cache/'modules-2/files-2.1').glob('*/*/*/*/*.jar'))
  cp+=list(gradle_cache.glob('*/transforms/*/transformed/*/jars/classes.jar'))
 cp+=list(libs.glob('*.jar'))
-sources=list((s/'hooks/items/automerge').glob('*.kt'))+[s/'hooks/core'/n for n in ['BaseFeature.kt','Feature.kt','FeatureContext.kt','FeatureResourceScope.kt','PreferenceRuntimeOwner.kt','HookRegistry.kt']]+[s/'ui/SimpleFeatureSettingsProvider.kt',s/'dexkit/DexKitBridgeManager.java']
+feature_sources=list((s/'hooks/items/automerge').glob('*.kt'))+list((s/'hooks/items/autooriginal').glob('*.kt'))
+sources=feature_sources+[s/'hooks/core'/n for n in ['BaseFeature.kt','Feature.kt','FeatureContext.kt','FeatureResourceScope.kt','PreferenceRuntimeOwner.kt','HookRegistry.kt']]+[s/'ui/SimpleFeatureSettingsProvider.kt',s/'dexkit/DexKitBridgeManager.java']
 test_tmp_root=Path(os.environ.get('HCHAT_TEST_TMPDIR',toolchain/'ct-tmp'))
 test_tmp_root.mkdir(parents=True,exist_ok=True)
 with tempfile.TemporaryDirectory(dir=test_tmp_root) as td:
@@ -38,7 +39,7 @@ with tempfile.TemporaryDirectory(dir=test_tmp_root) as td:
         # A clean checkout may not contain Gradle's compiled project ABI. Keep this
         # regression runnable on Windows by compiling the production AutoMerge
         # sources against a minimal source SDK that models only their public seams.
-        sources=list((s/'hooks/items/automerge').glob('*.kt'))
+        sources=list(feature_sources)
         fallback={
             'Core.kt': '''package t.mma.hooks.core
 import android.content.Context
@@ -46,7 +47,7 @@ import android.content.SharedPreferences
 import de.robv.android.xposed.XC_MethodHook
 import java.lang.reflect.Method
 class FeatureContext(private val host: Context) { fun hostContext()=host; fun hostClassLoader()=javaClass.classLoader }
-class FeatureResourceScope { fun isClosed()=false; fun register(action:()->Unit){}; fun close(){} }
+class FeatureResourceScope(private val onError:(Throwable)->Unit) { fun isClosed()=false; fun register(action:()->Unit){}; fun close(){} }
 class PreferenceRuntimeOwner(prefs:SharedPreferences, keys:Set<String>, enabled:()->Boolean, create:(FeatureResourceScope)->Unit, onError:(Throwable)->Unit) { fun start(){}; fun close(){} }
 abstract class BaseFeature { abstract fun featureId():String; abstract fun name():String; protected open fun onFeatureInit(context:FeatureContext){}; protected abstract fun onFeatureInstall(context:FeatureContext); protected open fun onFeatureDestroy(context:FeatureContext){}; protected fun registerSettingsProvider(provider:Any?){} }
 object HookRegistry { private val hooks=mutableListOf<Any>(); fun get()=this; fun hook(method:Method, callback:XC_MethodHook):Any { val h=Any(); hooks+=h; return h }; fun unhook(handle:Any){hooks.remove(handle)} }
@@ -55,11 +56,11 @@ object HookRegistry { private val hooks=mutableListOf<Any>(); fun get()=this; fu
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 object HLog { fun e(message:String, error:Throwable?=null){} }
-object KavaReflector { fun loadClass(name:String?, loader:ClassLoader?):Class<*>?=null; fun findDeclaredMethod(c:Class<*>, n:String, vararg p:Class<*>):Method?=null; fun findMethodRecursive(c:Class<*>,n:String,vararg p:Class<*>):Method?=null; fun findDeclaredField(c:Class<*>,n:String):Field?=null; fun readField(f:Field?,o:Any?):Any?=null; fun invokeOrThrow(m:Method?,o:Any?):Any?=null }
+object KavaReflector { fun loadClass(name:String?, loader:ClassLoader?):Class<*>?=null; fun findDeclaredMethod(c:Class<*>, n:String, vararg p:Class<*>):Method?=null; fun findMethodRecursive(c:Class<*>,n:String,vararg p:Class<*>):Method?=null; fun findDeclaredField(c:Class<*>,n:String):Field?=null; fun readField(f:Field?,o:Any?):Any?=null; fun invokeOrThrow(m:Method?,o:Any?,vararg args:Any?):Any?=null }
 ''',
             'Ui.kt': '''package t.mma.ui
 interface FeatureSettingsProvider { companion object { const val CATEGORY_PRACTICAL="practical"; const val CATEGORY_ENHANCE="enhance" } }
-open class SimpleFeatureSettingsProvider(val id:String,val title:String,val subtitle:String,val category:String,val newFeature:Boolean):FeatureSettingsProvider
+open class SimpleFeatureSettingsProvider(val id:String,val title:String,val subtitle:String,val category:String,val newFeature:Boolean=false):FeatureSettingsProvider
 ''',
             'Prefs.kt': '''package t.mma.preferences
 import android.content.Context
@@ -67,7 +68,7 @@ import android.content.SharedPreferences
 object HchatStorage { fun preferences(context:Context,name:String):SharedPreferences = context.getSharedPreferences(name,0) }
 ''',
             'Xposed.kt': '''package de.robv.android.xposed
-open class XC_MethodHook { open class MethodHookParam { val thisObject:Any?=null; fun hasThrowable()=false }; protected open fun afterHookedMethod(param:MethodHookParam){} }
+open class XC_MethodHook { open class MethodHookParam { val thisObject:Any?=null; val args=emptyArray<Any?>();var result:Any?=null; fun hasThrowable()=false }; protected open fun beforeHookedMethod(param:MethodHookParam){}; protected open fun afterHookedMethod(param:MethodHookParam){} }
 '''
         }
         for name,text in fallback.items():
@@ -86,4 +87,5 @@ open class XC_MethodHook { open class MethodHookParam { val thisObject:Any?=null
     result=subprocess.run([java,'@'+str(arg_file)],capture_output=True,text=True,timeout=90)
     print(result.stdout,end='');print(result.stderr,end='');
     if result.returncode: raise SystemExit(result.returncode)
-print('PASS complete auto merge feature/runtime/settings/provider and production owner/scope/hook registry/BaseFeature SDK36 + cached dependency ABI compile; synthetic enabled-aggregation boundary; UI/Gradle/R8/device excluded')
+mode='cached project/dependency ABI with production core' if abi_roots else 'explicit source fixture for core/dependency seams'
+print(f'PASS {len(feature_sources)} complete auto merge/original production sources + SDK36 compile ({mode}); UI/Gradle/R8/device excluded')
