@@ -73,8 +73,10 @@ internal class PanelDataRequests(
             closed = true
         }
         cancelAll()
-        worker.shutdownNow()
-        timer.shutdownNow()
+        // Each task stops its transport before interrupting its own worker. A second
+        // global interrupt could otherwise race a concurrent task's cancellation hooks.
+        worker.shutdown()
+        timer.shutdown()
     }
 
     internal class Scope {
@@ -112,12 +114,17 @@ internal class PanelDataRequests(
         private val gate = Any()
         private var receiver: ((PanelDataState<T>) -> Unit)? = callback
         private var finished = false
+        private var stopRequested = false
+        private var stopDone = false
         private var future: Future<*>? = null
         private var deadline: Future<*>? = null
         val scope = Scope()
 
         fun setFuture(value: Future<*>) {
-            synchronized(gate) { future = value; if (receiver == null || finished) value.cancel(true) }
+            val interrupt = synchronized(gate) { future = value; stopDone }
+            // A late hand-off must not interrupt while the cancellation owner is
+            // still stopping the transport; normal completion needs no interrupt.
+            if (interrupt) value.cancel(true)
         }
 
         fun setDeadline(value: Future<*>) {
@@ -126,11 +133,13 @@ internal class PanelDataRequests(
 
         fun canFinish(): Boolean = synchronized(gate) { receiver != null && !finished }
 
-        fun publish(value: PanelDataState<T>, terminal: Boolean): Boolean {
-            synchronized(gate) {
+        fun publish(value: PanelDataState<T>, terminal: Boolean, cancelWork: Boolean = false): Boolean {
+            val stop = synchronized(gate) {
                 if (receiver == null || finished) return false
                 if (terminal) { finished = true; deadline?.cancel(false) }
+                if (cancelWork && !stopRequested) { stopRequested = true; true } else false
             }
+            if (stop) stopWork()
             dispatch(Runnable {
                 synchronized(gate) {
                     val current = receiver ?: return@Runnable
@@ -144,22 +153,27 @@ internal class PanelDataRequests(
         }
 
         fun timeout() {
-            if (publish(PanelDataState.Unavailable("请求超时，请稍后重试"), terminal = true)) {
-                scope.stop()
-                synchronized(gate) { future?.cancel(true) }
-            }
+            publish(PanelDataState.Unavailable("请求超时，请稍后重试"), terminal = true, cancelWork = true)
         }
 
-        fun releaseResources() { scope.complete() }
+        // Claiming cancellation and natural completion share the gate; the worker's
+        // finally block cannot clear hooks already owned by a cancellation request.
+        fun releaseResources() { synchronized(gate) { if (!stopRequested) scope.complete() } }
+
+        private fun stopWork() {
+            scope.stop() // Do not introduce a gate lock around resource hooks here.
+            val interrupt = synchronized(gate) { stopDone = true; future }
+            interrupt?.cancel(true)
+        }
 
         override fun cancel() {
-            synchronized(gate) {
+            val stop = synchronized(gate) {
                 receiver = null
                 finished = true
                 deadline?.cancel(false)
-                future?.cancel(true)
+                if (stopRequested) false else { stopRequested = true; true }
             }
-            scope.stop()
+            if (stop) stopWork()
             synchronized(lock) { pending.remove(this) }
         }
     }

@@ -58,6 +58,14 @@ APK 构建不依赖回归 job，只有发布依赖两者。
 
 成员与现代表情测试统一使用 `scripts/ci/jvm_runtime.py`，按 `JAVA` → 真实 `JAVA_HOME/bin/java[.exe]` → PATH → 真实 bundled JDK 选择，显式配置缺失时立即报错。`test_ci_regression_parallel.py` 覆盖 Windows/Linux、空工具目录及各路径优先级；纠正仅影响测试工具链，不修改生产源码或跳过回归。成员、现代 88 条断言及账号竞态负向对照已复跑通过；最终发布以纠正提交的正式运行验收为准。
 
+### 恢复运行发现的面板请求取消竞态
+
+运行 `51220120667` 的第 1 批次被 GitHub 账单门禁挡在 runner 启动前；账号问题处理后，第 2 批次实际执行，面板组的既有生产运行测试报 `Cancel did not stop transport`。这不是 JVM 路径或等待时间问题：测试已经等待 worker 注册取消回调，而 `Task.cancel()` 先 `Future.cancel(true)`，worker 的 `finally` 可抢先 `Scope.complete()` 清掉回调，随后 `Scope.stop()` 看见已结束就跳过。既有 HTTP `Call.cancel()` 与取消时清理节流状态都依赖此类回调；日志直接证明取消资源回调丢失，不把它夸大为已观察到真实网络泄漏。
+
+请求任务现在在同一 gate 内认领取消/超时，再在停止已注册资源回调后标记停止完成并中断 Future。worker 的完成清理与认领共享 gate；晚到的 Future 交接在停止完成前仅登记，重复取消不能越过正在执行的资源回调。owner 关闭不再另发 `shutdownNow()` 绕过逐任务顺序；自然完成仍只清理注册，不误执行取消回调。
+
+`test_panel_data.py` 在保留五份生产数据源码 Android 36 SDK 编译、真实 OkHttp 取消及全部旧解析/生命周期断言的基础上，反射创建真实生产 Task，注入可控 Future 强制执行真实 `releaseResources()`，确定性覆盖取消、超时、晚 Future、并发重复取消、异常钩子、自然完成和关闭重入。`--cancel-race-negative-control` 只在临时副本恢复旧的先中断/无条件清理顺序，必须在指定的“取消回调丢失”断言失败；生产源码摘要前后一致。`--cancel-race-repetitions` 用于重复执行相同确定性交错，默认 CI 每次运行均保留这组测试，不靠放宽超时或随机重跑变绿。
+
 矩阵 checkout 使用 `fetch-depth: 2`，供 `HEAD^` 命令基线对比读取父提交。
 `scripts/ci/parallel_regressions.py` 从矩阵的真实 `command` 段提取命令，验证上一提交的全部回归仍恰好存在一次。
 这能捕获拆分过程中漏测或把同一昂贵测试放入多组；新回归可以追加，不会移除旧覆盖。
