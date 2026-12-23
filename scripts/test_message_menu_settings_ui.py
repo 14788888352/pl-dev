@@ -285,6 +285,13 @@ def main() -> None:
         subprocess.run([java,"-cp",os.pathsep.join((str(classes),str(std))),
                         "t.mma.ui.miuix.MainKt"],check=True,timeout=30)
     print("PASS production MessageMenuAggregateMiuixPage.kt + Settings.kt compile with narrow Compose/Android signatures")
+    # The existing release-CI entry owns every related regression, so new
+    # suites cannot silently remain local-only when the workflow is unchanged.
+    for name in ("test_message_menu_icon_source.py", "test_message_menu_aggregate_insert.py",
+                 "test_message_menu_extension_ui.py", "test_message_menu_popup_route.py",
+                 "test_message_menu_extension_sdk.py"):
+        subprocess.run([__import__("sys").executable, "-B", str(Path(__file__).with_name(name))],
+                       check=True, timeout=360)
 
 
 if __name__ == "__main__":

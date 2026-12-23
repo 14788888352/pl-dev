@@ -66,7 +66,7 @@ private class MessageMenuAggregateRuntime(
         }
         val logger: (String, Throwable?) -> Unit = { message, error -> HLog.e("[Hchat:MessageMenuAggregate] $message", error) }
         val hidePrefs = HideChatMenuSettings.preferences(context.hostContext())
-        val resourceFallback80 = MessageMenuAggregateSettings.savesImmediately(context.hostContext())
+        val nativeBitmap80 = MessageMenuAggregateSettings.savesImmediately(context.hostContext())
         val installed = SingleMessageMenuAggregateApi.install(
             context = context,
             excludedTitles = {
@@ -81,13 +81,13 @@ private class MessageMenuAggregateRuntime(
             ownsScriptItem = { ScriptMenuDispatcher.ownsMessageMenuItem(it) },
             showDialog = MessageMenuAggregateDialog::show,
             createGroupIcon = {
-                val resource = {
+                if (nativeBitmap80) {
+                    MessageMenuAggregateIcon.createHostBitmap(context.hostContext().resources)
+                } else {
                     context.moduleContext().resources.getDrawable(t.mma.R.drawable.hchat_message_menu_plugin, null).mutate()
                 }
-                if (resourceFallback80) MessageMenuAggregateIcon.load(
-                    context.hostContext().resources.displayMetrics.density, resource, logger
-                ) else resource()
             },
+            standardIconAdd = nativeBitmap80,
             logger = logger
         ) ?: return false
         handle = installed

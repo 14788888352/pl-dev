@@ -358,7 +358,6 @@ def main() -> None:
         "hooks/items/quoteai/QuoteAiTrigger.kt", "hooks/items/quoteai/QuoteAiTaskState.kt", "hooks/items/quoteai/QuoteAiClient.kt",
         "hooks/items/quoteai/QuoteAiImageSource.kt", "hooks/items/quoteai/QuoteAiEmojiSource.kt", "hooks/items/quoteai/QuoteAiModels.kt",
         "hooks/items/quoteai/QuoteAiCache.kt", "hooks/items/quoteai/QuoteAiNativeBackend.kt", "hooks/items/quoteai/QuoteAiOriginalResolver.kt",
-        "hooks/items/quoteai/QuoteAiXiaoweiHandoff80.kt",
         "hooks/items/quoteai/QuoteAiSettingsProvider.kt", "hooks/api/model/WeChatMessage.kt",
         "hooks/api/model/WeChatMessageTypes.kt", "hooks/api/model/DatabaseChange.kt",
         "ui/FeatureSettingsProvider.kt", "ui/SimpleFeatureSettingsProvider.kt", "event/Events.kt", "event/EventHandler.kt",
@@ -409,10 +408,10 @@ def main() -> None:
                 assert (output / "t/mma/hooks/items/quoteai/sdkfixture" / f"{name}.class").is_file(), name
             assert (output / "t/mma/hooks/api/media/WeChatImageApi$ImageSourceInfo.class").is_file()
             classes = ("QuoteAiFeature", "QuoteAiRuntime", "QuoteAiTrigger", "QuoteAiImageSource", "QuoteAiSettings",
-                       "QuoteAiTaskState", "QuoteAiTaskSnapshot", "QuoteAiTaskPhase", "QuoteAiEmojiSource", "QuoteAiClient", "QuoteAiNativeBackend", "QuoteAiNativeHandoff", "QuoteAiXiaoweiHandoff80", "QuoteAiOriginalResolver")
+                       "QuoteAiTaskState", "QuoteAiTaskSnapshot", "QuoteAiTaskPhase", "QuoteAiEmojiSource", "QuoteAiClient", "QuoteAiNativeBackend", "QuoteAiOriginalResolver")
             for name in classes:
                 assert (output / "t/mma/hooks/items/quoteai" / f"{name}.class").is_file(), name
-        print(f"PASS quote-AI SDK typecheck: real android-36, Feature/Runtime/TaskState/Trigger/ImageSource/EmojiSource/Client/Models/NativeHandoff/XiaoweiHandoff80; {signatures} public signature checks, {len(classes)} production class outputs")
+        print(f"PASS quote-AI SDK typecheck: real android-36, Feature/Runtime/TaskState/Trigger/ImageSource/EmojiSource/Client/Models/NativeBackend; {signatures} public signature checks, {len(classes)} production class outputs")
         print("PASS image API Java/Kotlin call fixtures: resolveReadableImagePath(String):String, resolveImageStoragePath(String):String, downloadNormalForMessage(WeChatMessage):boolean, imageSourceInfoForMessage(WeChatMessage):ImageSourceInfo + 6 public final String fields; K2 + javac --release 17")
         print("Boundary: host-hooking/API/Panel implementations use narrow signature fixtures; Client uses real Android/OkHttp/okio APIs; real Panel/CompareView has a separate suite; no Android/image/device execution, Gradle, or R8")
     finally:

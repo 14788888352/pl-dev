@@ -277,6 +277,8 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
     var xiaoweiTakeover by remember(context) {
         mutableStateOf(xiaoweiSupported && QuoteAiSettings.isXiaoweiTakeover(context))
     }
+    var savedXiaoweiKeyword by remember(context) { mutableStateOf(QuoteAiSettings.xiaoweiKeyword(context)) }
+    var xiaoweiKeyword by remember(context) { mutableStateOf(savedXiaoweiKeyword) }
     // In native mode even reading legacy model settings can migrate them. Defer ALL model
     // and keyword initialization until this page actually resumes the external-model mode.
     val initialPresets = remember(context) {
@@ -526,12 +528,14 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
                     item {
                         SettingsCard {
                             SwitchRow(enabled, "引用问 AI",
-                                if (xiaoweiTakeover) "小微接管实验模式：引用内容和问题请求转交微信原生界面；是否受理及结果请在小微查看，本模块不回填；长按问豆包仍使用已保存模型"
+                                if (xiaoweiTakeover) "引用内容后发送 $savedXiaoweiKeyword+问题或图片要求；任务保留在本模块面板，后台回答接口正在适配；长按问豆包仍使用已保存模型"
                                 else if (!modelInitialized) "模型方案尚未载入，请先重试读取方案；原配置保持，长按问豆包独立使用已保存模型"
                                 else "引用消息后，${QuoteAiSettings.keyword(context)} 用于文字回答/识图，${QuoteAiSettings.imageKeyword(context)} 用于生图/改图；开关立即生效") { checked ->
                                 try {
                                     check(prefs.edit().putBoolean(QuoteAiSettings.KEY_ENABLE, checked).commit())
                                     enabled = checked
+                                    xiaoweiKeyword = savedXiaoweiKeyword
+                                    if (xiaoweiTakeover) validationError = null
                                     syncConnectionActivity()
                                     if (!checked) {
                                         presetEpoch++
@@ -562,11 +566,12 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
                                 if (xiaoweiSupported) {
                                     InsetDivider()
                                     SwitchRow(xiaoweiTakeover, "小微接管（实验）",
-                                        "仅微信 8.0.80 / 3220；引用内容和问题请求转交微信小微原生界面，图片沿用原生图片问小微入口及资格检查。是否受理和结果请在小微查看；回答回传接口尚未就绪，回答回填 Hchat 尚未接通。开启后暂停引用模型方案与关键词，保留已保存配置和本页草稿；关闭恢复。长按问豆包仍独立使用已保存模型。") { checked ->
+                                        "仅微信 8.0.80 / 3220；使用下方自定义指令发起引用提问。后台回答接口尚未接通，当前在本模块任务面板显示状态。开启后暂停引用模型方案与关键词，保留已保存配置和本页草稿；关闭恢复。长按问豆包仍独立使用已保存模型。") { checked ->
                                         if (!enabled) return@SwitchRow
                                         try {
                                             QuoteAiSettings.setXiaoweiTakeover(context, checked)
                                             xiaoweiTakeover = checked
+                                            xiaoweiKeyword = savedXiaoweiKeyword
                                             presetEpoch++
                                             // Invalidate network ownership before recomposition; a same-key
                                             // off/on cycle must not revive a retired fetch, test or picker.
@@ -579,6 +584,26 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
                                         } catch (error: Exception) {
                                             HLog.e("[Hchat:QuoteAi] 保存小微接管开关失败")
                                             Toast.makeText(context, "小微接管开关保存失败，请重试", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                    if (xiaoweiTakeover) {
+                                        InsetDivider()
+                                        val nativeInputEpoch = presetEpoch
+                                        InputRow("小微触发指令", "当前生效：$savedXiaoweiKeyword；引用文字、图片或表情后发送 $savedXiaoweiKeyword+问题或要求；支持直接接正文，有效修改立即保存", xiaoweiKeyword) { value ->
+                                            if (enabled && xiaoweiTakeover && nativeInputEpoch == presetEpoch) {
+                                                xiaoweiKeyword = value
+                                                validationError = QuoteAiSettings.xiaoweiKeywordValidationError(value)
+                                                if (validationError == null) {
+                                                    try {
+                                                        QuoteAiSettings.saveXiaoweiKeyword(context, value)
+                                                        savedXiaoweiKeyword = value.trim()
+                                                    } catch (error: Exception) {
+                                                        HLog.e("[Hchat:QuoteAi] 保存小微指令失败", error)
+                                                        validationError = "小微指令保存失败，请重试"
+                                                        Toast.makeText(context, validationError, Toast.LENGTH_SHORT).show()
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }

@@ -70,6 +70,8 @@ object QuoteAiSettings {
     const val KEY_ENABLE = "enabled"
     const val KEY_LONG_PRESS = "quote_ai_long_press"
     const val KEY_XIAOWEI_TAKEOVER = "xiaowei_takeover"
+    const val KEY_XIAOWEI_KEYWORD = "xiaowei_keyword"
+    const val DEFAULT_XIAOWEI_KEYWORD = "#小微"
     const val KEY_KEYWORD = "keyword"
     const val DEFAULT_KEYWORD = "#豆包"
     const val KEY_IMAGE_KEYWORD = "image_keyword"
@@ -156,6 +158,26 @@ object QuoteAiSettings {
     @Synchronized
     fun setXiaoweiTakeover(context: Context, enabled: Boolean) {
         transaction(context, mapOf(KEY_XIAOWEI_TAKEOVER to enabled))
+    }
+
+    /** A native-only trigger, independent of model presets and their migration. */
+    @JvmStatic
+    fun xiaoweiKeyword(context: Context): String = prefs(context)
+        .getString(KEY_XIAOWEI_KEYWORD, DEFAULT_XIAOWEI_KEYWORD).orEmpty().trim()
+        .ifBlank { DEFAULT_XIAOWEI_KEYWORD }
+
+    @JvmStatic
+    fun xiaoweiKeywordValidationError(value: String): String? = when {
+        value.trim().isBlank() || value.trim().any(Char::isWhitespace) -> "小微指令请填写为连续文字"
+        value.trim().length > 40 -> "小微指令最多40个字符"
+        else -> null
+    }
+
+    @JvmStatic
+    @Synchronized
+    fun saveXiaoweiKeyword(context: Context, value: String) {
+        require(xiaoweiKeywordValidationError(value) == null) { xiaoweiKeywordValidationError(value).orEmpty() }
+        transaction(context, mapOf(KEY_XIAOWEI_KEYWORD to value.trim()))
     }
 
     @JvmStatic

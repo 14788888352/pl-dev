@@ -31,6 +31,7 @@ fun main(args:Array<String>)=runBlocking {
  val restored=Context(File(base,"restore"),"com.quote.native.restore")
  if(args.getOrNull(1)=="restart") {
   expect(QuoteAiSettings.isXiaoweiTakeover(context) && QuoteAiSettings.longPressEnabled(context),"independent mode and long-press survive fresh JVM")
+  expect(QuoteAiSettings.xiaoweiKeyword(context)=="#问微" && QuoteAiSettings.xiaoweiKeyword(restored)=="#问微","custom native command survives backup and fresh JVM")
   expect(QuoteAiSettings.isXiaoweiTakeover(restored) && QuoteAiSettings.longPressEnabled(restored),"backup mode survives fresh JVM")
   expect(Store.preferences(restored,QuoteAiSettings.PREFS_NAME).all==prefs.all,"whole store bytes restored")
   println("PASS native settings fresh JVM: mode, long-press, preserved presets/keywords and backup")
@@ -51,13 +52,13 @@ fun main(args:Array<String>)=runBlocking {
  fun action(title:String){Ui.actions.getValue(title)();render()}
  fun toggle(value:Boolean){Ui.switches.getValue("小微接管（实验）")(value);render()}
  fun hidden(){
-  expect(Ui.inputs.isEmpty() && Ui.choices.isEmpty() && Ui.icons.isEmpty() && Ui.primary==null,"native mode hides ALL model inputs, presets, secrets and save action")
+  expect(Ui.inputs.keys==setOf("小微触发指令") && Ui.choices.isEmpty() && Ui.icons.isEmpty() && Ui.primary==null,"native mode exposes only its own command, hides all model inputs/presets/secrets/save")
   expect(Ui.switches.keys==setOf("引用问 AI","长按问豆包","小微接管（实验）"),"native mode keeps independent long-press toggle")
   expect(Ui.checked.getValue("长按问豆包") && Ui.checked.getValue("小微接管（实验）"),"both native and long-press enabled")
  }
  render();hidden()
  expect(prefs.all==nativeBytes && !prefs.contains("image_keyword") && !prefs.contains("image_base_url"),"first native render leaves presets and legacy migration untouched")
- expect(Ui.summaries.getValue("小微接管（实验）").contains("回答回传接口尚未就绪"),"UI truthfully labels unavailable answer path")
+ expect(Ui.summaries.getValue("小微接管（实验）").contains("后台回答接口尚未接通"),"UI truthfully labels unavailable answer path")
  delay(800);expect(QuoteAiClient.calls.isEmpty(),"first native render dispatches zero model requests")
  for(fault in listOf("false-clean","false-mutated","throw-mutated")) {
   FastKV.fault=fault;toggle(false)
@@ -68,6 +69,27 @@ fun main(args:Array<String>)=runBlocking {
  toggle(false)
  expect("重试读取方案" in Ui.actions && prefs.getString(QuoteAiSettings.KEY_PRESETS,null)=="{broken KEEP-ME","model resume reports malformed presets without replacement")
  toggle(true);hidden()
+ expect(Ui.values.getValue("小微触发指令")=="#小微" && !prefs.contains(QuoteAiSettings.KEY_XIAOWEI_KEYWORD),"default native command does not initialize storage")
+ val beforeCommand=prefs.all
+ for(value in listOf("","含 空格","x".repeat(41))) {
+  input("小微触发指令",value)
+  expect(prefs.all==beforeCommand,"invalid command remains a draft: $value")
+  expect(Ui.summaries.getValue("小微触发指令").startsWith("当前生效：#小微；")&&Ui.summaries.getValue("引用问 AI").contains("#小微+"),"invalid draft never replaces effective-command examples")
+  toggle(false);toggle(true)
+  expect(Ui.values.getValue("小微触发指令")=="#小微","mode round trip restores effective token after invalid draft")
+ }
+ for(fault in listOf("false-clean","false-mutated","throw-mutated")) {
+  FastKV.fault=fault;input("小微触发指令","#失败")
+  expect(prefs.all==beforeCommand && Toast.shown.last().contains("小微指令保存失败"),"native command rolls back failed commit: $fault")
+  expect(Ui.values.getValue("小微触发指令")=="#失败"&&Ui.summaries.getValue("小微触发指令").startsWith("当前生效：#小微；"),"failed save keeps editable draft separate from effective token")
+  toggle(false);toggle(true)
+  expect(Ui.values.getValue("小微触发指令")=="#小微"&&Ui.summaries.getValue("引用问 AI").contains("#小微+"),"failed command never appears effective after mode ABA")
+ }
+ input("小微触发指令"," #问微 ")
+ expect(QuoteAiSettings.xiaoweiKeyword(context)=="#问微" && prefs.all==beforeCommand+(QuoteAiSettings.KEY_XIAOWEI_KEYWORD to "#问微"),"native command saves alone without model migration")
+ val staleNative=Ui.inputs.getValue("小微触发指令")
+ toggle(false);toggle(true);val savedCommand=prefs.all;staleNative("#旧回调");render()
+ expect(prefs.all==savedCommand && Ui.values.getValue("小微触发指令").trim()=="#问微","retired native callback stays inert across mode ABA")
  expect(!prefs.contains("image_keyword"),"failed resume still did not initialize image keyword")
 
  // Build a real saved model in the same store, then open native-first once more.
@@ -148,7 +170,7 @@ fun main(args:Array<String>)=runBlocking {
  pageContext=Context(File(base,"empty"),"com.quote.native.empty")
  val empty=Store.preferences(pageContext,QuoteAiSettings.PREFS_NAME)
  empty.edit().putBoolean(QuoteAiSettings.KEY_ENABLE,true).putBoolean(QuoteAiSettings.KEY_XIAOWEI_TAKEOVER,true).commit()
- render();expect(Ui.inputs.isEmpty() && !empty.contains(QuoteAiSettings.KEY_PRESETS),"empty native-first store remains uninitialized")
+ render();expect(Ui.inputs.keys==setOf("小微触发指令") && !empty.contains(QuoteAiSettings.KEY_PRESETS),"empty native-first store remains uninitialized")
  Ui.switches.getValue("长按问豆包")(true);render()
  expect(QuoteAiSettings.longPressEnabled(pageContext) && QuoteAiSettings.isXiaoweiTakeover(pageContext),"long-press independently enabled with native mode and no model validation")
  expect(empty.all.keys==setOf(QuoteAiSettings.KEY_ENABLE,QuoteAiSettings.KEY_XIAOWEI_TAKEOVER,QuoteAiSettings.KEY_LONG_PRESS),"switches never create model or keyword defaults")

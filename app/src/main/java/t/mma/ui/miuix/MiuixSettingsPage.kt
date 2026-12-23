@@ -1033,7 +1033,16 @@ object MiuixSettingsPage {
 
         val hostTag = SettingsPageHostTag(floatingAgent)
         val owner = EmbeddedComposeOwner()
-        val detailPage = mutableStateOf(initialPage)
+        val menuExtensionPopup80 = t.mma.hooks.items.messagemenuaggregate.MessageMenuAggregateSettings.savesImmediately(activity)
+        fun menuExtensionPopup(page: DetailPage?): DetailPage.Feature? = (page as? DetailPage.Feature)?.takeIf {
+            menuExtensionPopup80 && it.provider.featureId() == t.mma.hooks.items.messagemenuextension.MessageMenuExtensionSettings.ID
+        }
+        val menuExtensionModal = mutableStateOf(menuExtensionPopup(initialPage))
+        val detailPage = mutableStateOf(if (menuExtensionModal.value != null) previousDetailPage(initialPage) else initialPage)
+        fun openFeature(target: DetailPage.Feature) {
+            if (menuExtensionPopup(target) != null) menuExtensionModal.value = target
+            else detailPage.value = target
+        }
         val readmeDialogPlugin = mutableStateOf<ScriptPluginRuntime.ScriptPlugin?>(null)
         val configVersion = mutableStateOf(0)
         val settingsBackHandlers = SettingsBackHandlerRegistry()
@@ -1101,7 +1110,11 @@ object MiuixSettingsPage {
                 return
             }
             val selected = detailPage.value
-            if (selected is DetailPage.ScriptPluginAgent && agentExitHandler != null) {
+            if (menuExtensionModal.value != null) {
+                // A modal settings layer owns Back before the still-composed
+                // background page's handlers; do not pop that page as well.
+                menuExtensionModal.value = null
+            } else if (selected is DetailPage.ScriptPluginAgent && agentExitHandler != null) {
                 agentExitHandler?.invoke()
             } else if (settingsBackHandlers.handle()) {
                 // The current nested settings route owns this back event.
@@ -1187,6 +1200,7 @@ object MiuixSettingsPage {
                 setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
                 setContent {
                 val selected = detailPage.value
+                val menuPopup = menuExtensionModal.value
                 val mainListState = rememberLazyListState()
                 val featureGroupListStates = remember { mutableMapOf<String, LazyListState>() }
                 CompositionLocalProvider(
@@ -1212,7 +1226,11 @@ object MiuixSettingsPage {
                                 }
                             )
                         }
+                        Box(Modifier.fillMaxSize()) {
                         AnimatedContent(
+                            // Opening the menu settings popup leaves this target
+                            // unchanged: preserve the real prior page, its effects,
+                            // search input and remembered scroll position beneath it.
                             targetState = selected,
                             transitionSpec = {
                                 val forward = detailPageDepth(targetState) > detailPageDepth(initialState)
@@ -1238,7 +1256,7 @@ object MiuixSettingsPage {
                                     configVersion = configVersion.value,
                                     onSelectedTab = { selectedTab.value = it },
                                     onOpenSearch = { detailPage.value = DetailPage.Search },
-                                    onOpenProvider = { detailPage.value = DetailPage.Feature(it) },
+                                    onOpenProvider = { openFeature(DetailPage.Feature(it)) },
                                     onOpenGroup = { detailPage.value = DetailPage.FeatureGroup(it) },
                                     onOpenScriptPluginReadme = { readmeDialogPlugin.value = it },
                                     onOpenScriptPluginAgent = { detailPage.value = DetailPage.ScriptPluginAgent() },
@@ -1253,11 +1271,11 @@ object MiuixSettingsPage {
                                     providers = UIRegistry.get().getAllProviders(),
                                     onBack = { detailPage.value = null },
                                     onOpenProvider = { provider, group ->
-                                        detailPage.value = DetailPage.Feature(
+                                        openFeature(DetailPage.Feature(
                                             provider = provider,
                                             sourceGroup = group,
                                             returnToSearch = true
-                                        )
+                                        ))
                                     },
                                     onOpenScriptPluginReadme = { readmeDialogPlugin.value = it }
                                 )
@@ -1267,7 +1285,7 @@ object MiuixSettingsPage {
                                     listState = featureGroupListStates.getOrPut(targetPage.group.title) { LazyListState() },
                                     onBack = { detailPage.value = null },
                                     onOpenProvider = {
-                                        detailPage.value = DetailPage.Feature(it, targetPage.group)
+                                        openFeature(DetailPage.Feature(it, targetPage.group))
                                     }
                                 )
                             } else if (targetPage is DetailPage.Feature) {
@@ -1317,6 +1335,14 @@ object MiuixSettingsPage {
                                     onBack = { detailPage.value = null }
                                 )
                             }
+                        }
+                        menuPopup?.let { popup ->
+                            MessageMenuExtensionMiuixPage(
+                                context = activity,
+                                provider = popup.provider,
+                                onBack = { menuExtensionModal.value = null }
+                            )
+                        }
                         }
                     }
                 }

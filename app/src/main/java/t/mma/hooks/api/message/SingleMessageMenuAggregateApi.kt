@@ -60,12 +60,13 @@ object SingleMessageMenuAggregateApi {
         ownsScriptItem: (MenuItem) -> Boolean,
         showDialog: (Activity, List<MenuItem>, (MenuItem?) -> Unit) -> AutoCloseable,
         createGroupIcon: (() -> Drawable?)? = null,
+        standardIconAdd: Boolean = false,
         logger: (String, Throwable?) -> Unit
     ): AutoCloseable? {
         val create = SingleMessageMenuLocator.menuCreateMethods(context, logger).distinct()
         val click = SingleMessageMenuLocator.menuClickMethods(context, logger).distinct()
         if (create.isEmpty() || click.isEmpty()) return null
-        val runtime = Runtime(excludedTitles, ownsScriptItem, showDialog, createGroupIcon, logger)
+        val runtime = Runtime(excludedTitles, ownsScriptItem, showDialog, createGroupIcon, standardIconAdd, logger)
         val hooks = ArrayList<XC_MethodHook.Unhook>()
         fun unhook() = hooks.asReversed().forEach { handle ->
             runCatching { HookRegistry.get().unhook(handle) }
@@ -125,6 +126,7 @@ object SingleMessageMenuAggregateApi {
         val ownsScriptItem: (MenuItem) -> Boolean,
         val showDialog: (Activity, List<MenuItem>, (MenuItem?) -> Unit) -> AutoCloseable,
         val createGroupIcon: (() -> Drawable?)?,
+        val standardIconAdd: Boolean,
         val logger: (String, Throwable?) -> Unit
     ) {
         val active = AtomicBoolean(false)
@@ -189,9 +191,9 @@ object SingleMessageMenuAggregateApi {
             try {
                 val first = actions.firstOrNull()
                 val icon = runCatching { createGroupIcon?.invoke() }
-                    .onFailure { logger("读取 Hchat 菜单猫图标失败", it) }
+                    .onFailure { logger("创建 Hchat 菜单图标失败", it) }
                     .getOrNull()
-                val group = first?.let { addGroup(menu, it.groupId, icon) }
+                val group = first?.let { addGroup(menu, it.groupId, icon, standardIconAdd) }
                 if (group != null) {
                     check(entries.size == original.size + 1 && group.itemId == GROUP_ITEM_ID &&
                         entries.any { it === group } && menu.findItem(GROUP_ITEM_ID) === group)
@@ -294,13 +296,16 @@ object SingleMessageMenuAggregateApi {
         addAll(items)
     }
 
-    private fun addGroup(menu: Menu, groupId: Int, customIcon: Drawable?): MenuItem {
-        // WeChat's ContextMenu has a drawable-aware item-add overload.  Its integer
-        // parameter is the item ID (the group is always zero), and it assigns the
-        // drawable before appending to the backing list, so the native adapter
-        // cannot snapshot a placeholder resource as the final icon.
-        // The five-argument overload below is retained for older hosts, but its
-        // resource icon is only a fallback when the drawable overload is absent.
+    private fun addGroup(menu: Menu, groupId: Int, customIcon: Drawable?, standardIconAdd: Boolean): MenuItem {
+        if (standardIconAdd) {
+            // Verified 8.0.80/3220: ak5.i4#getIcon reads the Drawable field first,
+            // and s0.p/r0.getView pass it directly to setImageDrawable. Match the
+            // working script path: ordinary add + setIcon(Drawable), never a
+            // module resource ID or a placeholder. Failed creation stays flat.
+            checkNotNull(customIcon) { "8.0.80/3220 Hchat 菜单位图为空" }
+            return rememberIcon(menu.add(groupId, GROUP_ITEM_ID, 0, GROUP_TITLE), customIcon)
+        }
+        // Preserve other hosts' existing drawable-aware insertion route.
         if (customIcon != null) {
             findDrawableAddMethod(menu)?.let { addDrawable ->
                 runCatching {
@@ -318,8 +323,7 @@ object SingleMessageMenuAggregateApi {
             }
         }
         val int = Integer.TYPE
-        // Do not seed the native item with the wrench placeholder: WeChat's grid
-        // adapter snapshots this field before a later Drawable assignment.
+        // No placeholder resource is needed when a Drawable is available.
         val icon = 0
         val add = KavaReflector.findMethodRecursive(menu.javaClass, "c", int, int, int, CharSequence::class.java, int)
         if (add != null && !KavaReflector.isStatic(add) && MenuItem::class.java.isAssignableFrom(add.returnType)) {

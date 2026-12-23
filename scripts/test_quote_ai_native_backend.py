@@ -66,11 +66,16 @@ private fun nativeImage(name:String="native.png"):(File)->QuoteAiResult={dir->Qu
 
 private fun testNativeTrigger(){
  group="native-trigger"
- expect(QuoteAiTrigger.nativeCommand(quote(title="  直接解释这段话  "))==QuoteAiTrigger.Command("直接解释这段话",false),"native quote title is instruction without a keyword")
- expect(QuoteAiTrigger.nativeCommand(quote(title="#豆包 总结"))?.question=="#豆包 总结","native title is not rewritten using model keywords")
+  for(title in listOf("  #小微 直接解释这段话  ","#小微直接解释这段话","#小微+直接解释这段话","#小微：直接解释这段话"))
+   expect(QuoteAiTrigger.nativeCommand(quote(title=title))==QuoteAiTrigger.Command("直接解释这段话",false),"native strips only its configured command: $title")
+  for(title in listOf("普通引用回复","#豆包 总结","#小微","#小微 +  "))
+   expect(QuoteAiTrigger.nativeCommand(quote(title=title))==null,"ordinary quotes and blank instructions stay untouched: $title")
+  expect(QuoteAiTrigger.nativeCommand(quote(title="#问微+总结")," #问微 ")==QuoteAiTrigger.Command("总结",false),"custom native command is independent of model tokens")
+  expect(QuoteAiTrigger.nativeCommand(quote(title="#小微 总结"),"#问微")==null,"retired command no longer matches")
+  for(token in listOf("","含 空格","x".repeat(41)))expect(QuoteAiTrigger.nativeCommand(quote(title=token+"问题"),token)==null,"invalid imported command cannot claim a task")
  for(type in listOf(3,47,0x10003,0x1002f)) {
-  expect(QuoteAiTrigger.nativeCommand(quote(title="识别图片",type=type))==QuoteAiTrigger.Command("识别图片",true),"native image/emoji flags describe original source")
-  expect(QuoteAiTrigger.nativeCommand(quote(title="/generate cat",type=type))==QuoteAiTrigger.Command("/generate cat",false,true),"explicit generation remains source-free")
+   expect(QuoteAiTrigger.nativeCommand(quote(title="#小微识别图片",type=type))==QuoteAiTrigger.Command("识别图片",true),"native image/emoji flags describe original source")
+   expect(QuoteAiTrigger.nativeCommand(quote(title="#小微+/generate cat",type=type))==QuoteAiTrigger.Command("/generate cat",true),"native keeps selected source even when instruction requests a new image")
  }
  expect(QuoteAiTrigger.nativeCommand(quote(title=" \n\t"))==null,"blank native instruction ignored")
  expect(QuoteAiTrigger.nativeCommand(quote(title="question",out=0))==null&&QuoteAiTrigger.nativeCommand(original(out=1))==null,"native only consumes outgoing references")
@@ -82,13 +87,13 @@ private fun testNativeUnavailable(){
   var reason="";try{QuoteAiNativeBackend.Unavailable.createRequest()}catch(e:IllegalStateException){reason=e.message.orEmpty()}
   expect(reason==QuoteAiNativeBackend.Unavailable.REASON,"default factory cannot create a fake native result")
   for(type in listOf(1,3,47)){
-   val ui=panel(runtime,quote(title="直接解释引用内容",type=type,cover="<img imgpath=\"outer-cover\"/>"))
+    val ui=panel(runtime,quote(title="#小微直接解释引用内容",type=type,cover="<img imgpath=\"outer-cover\"/>"))
    until("unavailable status rendered"){ui.latest().phase==QuoteAiTaskPhase.FAILED};idle(runtime)
    expect(ui.latest().error==reason,"unavailable status stays explicit in local review")
    ui.actions.send("fabricated answer",0);ui.actions.cancel();Handler.drain()
   }
   val count=QuoteAiTaskPanel.shown.size
-  for(message in listOf(quote(title=" "),quote(out=0),quote(time=1),quote(id=0),quote(account="foreign")))runtime.onMessage(message)
+   for(message in listOf(quote(title=" "),quote(title="#小微测试",out=0),quote(title="#小微测试",time=1),quote(title="#小微测试",id=0),quote(title="#小微测试",account="foreign")))runtime.onMessage(message)
   idle(runtime)
   expect(QuoteAiTaskPanel.shown.size==count,"native retains freshness, outgoing, account and identity gates")
   expect(QuoteAiImageSource.prepared.isEmpty()&&QuoteAiEmojiSource.prepared.isEmpty()&&WeChatApis.messages.storeApi.requests.isEmpty(),"unavailable admission precedes media and original-message lookup")
@@ -99,7 +104,7 @@ private fun testNativeUnavailable(){
 }
 private fun testNativeText(){withNative("text"){runtime,_,backend->
  WeChatApis.messages.storeApi.original=original()
- val p=backend.plan(NativePlan(gated=true));val ui=panel(runtime,quote(title="总结原文"));nativeEntered(p)
+  val p=backend.plan(NativePlan(gated=true));val ui=panel(runtime,quote(title="#小微总结原文"));nativeEntered(p)
  expect(p.input==QuoteAiInput("总结原文","native original text"),"native gets exact instruction and verified quoted text")
  expect(p.createThread=="Hchat-QuoteAi"&&p.executeThread=="Hchat-QuoteAi","factory and execution both run on worker")
  expect(ui.latest().phase==QuoteAiTaskPhase.CONNECTING,"native shares existing connection/review states")
@@ -114,7 +119,7 @@ private fun testNativeText(){withNative("text"){runtime,_,backend->
 }}
 private fun testNativeImages(){withNative("images"){runtime,_,backend->
  for(type in listOf(3,47)){
-  val vision=backend.plan();val text=panel(runtime,quote(title="解释原图",type=type));ready(runtime,text)
+   val vision=backend.plan();val text=panel(runtime,quote(title="#小微解释原图",type=type));ready(runtime,text)
   val input=checkNotNull(vision.input)
   expect(input.question=="解释原图"&&input.imageFile?.isFile==true&&input.quotedText=="[引用图片]","native recognition receives original image/emoji")
   expect(input.editImage&&!input.generateImage&&input.emojiSource==(type==47),"native flags describe source without requiring image output")
@@ -122,7 +127,7 @@ private fun testNativeImages(){withNative("images"){runtime,_,backend->
   text.actions.cancel();Handler.drain()
  }
  val p=backend.plan(NativePlan(result={dir->QuoteAiResult("caption",listOf(output(dir,"a.png"),output(dir,"b.png")))}))
- val ui=panel(runtime,quote(title="加上红鼻子",type=3,quoteContent="<img imgpath=\"selected\"/>",cover="<img imgpath=\"outer-cover\"/>"));ready(runtime,ui)
+  val ui=panel(runtime,quote(title="#小微加上红鼻子",type=3,quoteContent="<img imgpath=\"selected\"/>",cover="<img imgpath=\"outer-cover\"/>"));ready(runtime,ui)
  expect(p.input?.question=="加上红鼻子"&&p.input?.editImage==true&&ui.latest().imageTask,"actual native images upgrade the review send type")
  expect(QuoteAiImageSource.quotedContents.last().contains("selected")&&!QuoteAiImageSource.quotedContents.last().contains("outer-cover"),"native source excludes outer command cover")
  ui.actions.send("",-1);ui.actions.send("",2);expect(images.sent.isEmpty()&&sender.sent.isEmpty(),"invalid image selection has no sends")
@@ -132,18 +137,22 @@ private fun testNativeImages(){withNative("images"){runtime,_,backend->
 }}
 private fun testNativeGeneration(){withNative("generation"){runtime,context,backend->
  for(type in listOf(1,3,47)){
-  val p=backend.plan(NativePlan(result=nativeImage()));val ui=panel(runtime,quote(title="生新图 星空",type=type));ready(runtime,ui)
-  expect(p.input==QuoteAiInput("生新图 星空","",generateImage=true),"explicit generation carries no quoted source")
-  expect(ui.latest().generationMode&&ui.latest().imageTask&&ui.latest().originalImage==null,"actual generation images use image review")
-  expect(QuoteAiFiles.cacheInfo(context).activeDirectories==1,"one current generation directory lease")
+  WeChatApis.messages.storeApi.original=if(type==1)original() else null
+  val p=backend.plan(NativePlan(result=nativeImage()));val ui=panel(runtime,quote(title="#小微+生成图片：按引用内容画星空",type=type));ready(runtime,ui)
+  val input=checkNotNull(p.input)
+  expect(input.question=="生成图片：按引用内容画星空"&&!input.generateImage,"native instruction does not discard quoted context")
+  if(type==1)expect(input.quotedText=="native original text"&&input.imageFile==null&&!input.editImage,"native text-to-image retains selected text description")
+  else expect(input.imageFile?.isFile==true&&input.editImage&&input.emojiSource==(type==47),"native image/emoji-to-image retains selected full source")
+  expect(!ui.latest().generationMode&&ui.latest().imageTask&&ui.latest().originalImage==input.imageFile,"actual returned images choose existing image review")
+  expect(QuoteAiFiles.cacheInfo(context).activeDirectories==1,"one current native directory lease")
   ui.actions.cancel();Handler.drain()
  }
- expect(QuoteAiImageSource.prepared.isEmpty()&&QuoteAiEmojiSource.prepared.isEmpty()&&WeChatApis.messages.storeApi.requests.isEmpty(),"source-free generation bypasses every media resolver")
- expect(sender.sent.isEmpty()&&images.sent.isEmpty(),"generation remains review-only")
+ expect(QuoteAiImageSource.prepared.size==1&&QuoteAiEmojiSource.prepared.size==1&&WeChatApis.messages.storeApi.requests.isNotEmpty(),"native image-generation instructions resolve their selected text/photo/emoji context")
+ expect(sender.sent.isEmpty()&&images.sent.isEmpty(),"native images remain review-only")
 }}
 private fun testNativeRegenerate(){withNative("regenerate"){runtime,context,backend->
  val old=backend.plan(NativePlan(gated=true,ignoreInterrupt=true,result=nativeImage("obsolete.png")))
- val ui=panel(runtime,quote(title="修改背景",type=3));nativeEntered(old);val previous=future(runtime,ui)
+  val ui=panel(runtime,quote(title="#小微修改背景",type=3));nativeEntered(old);val previous=future(runtime,ui)
  val source=checkNotNull(ui.latest().originalImage)
  val fresh=backend.plan(NativePlan(gated=true,result=nativeImage("fresh.png")));ui.actions.generate("新的背景");nativeEntered(fresh)
  expect(previous.isCancelled&&old.cancellations.get()==1&&old.closes.get()==0,"regenerate immediately aborts old request but defers release until its worker exits")
@@ -157,7 +166,7 @@ private fun testNativeRegenerate(){withNative("regenerate"){runtime,context,back
  ui.actions.send("",0);idle(runtime);expect(images.sent.single().second.endsWith("fresh.png"),"only current revision selected image sends")
 }}
 private fun testNativeCancel(){withNative("cancel"){runtime,context,backend->
- val p=backend.plan(NativePlan(gated=true,ignoreInterrupt=true));val ui=panel(runtime,quote(title="解释"));nativeEntered(p);val pending=future(runtime,ui)
+  val p=backend.plan(NativePlan(gated=true,ignoreInterrupt=true));val ui=panel(runtime,quote(title="#小微解释"));nativeEntered(p);val pending=future(runtime,ui)
  ui.actions.cancel();Handler.drain();val renders=ui.snapshots.size
  until("native worker interrupted"){p.interruptions.get()>0}
  expect(pending.isCancelled&&p.cancellations.get()==1&&p.closes.get()==0,"cancel invalidates request and future before worker finally")
@@ -168,7 +177,7 @@ private fun testNativeCancel(){withNative("cancel"){runtime,context,backend->
  expect(ui.snapshots.size==renders&&sender.sent.isEmpty()&&images.sent.isEmpty(),"late callback/result/actions cannot revive cancellation")
 }}
 private fun testNativeCreateRace(){withNative("create-race"){runtime,context,backend->
- val p=backend.plan(NativePlan(ignoreInterrupt=true,gateCreate=true));val ui=panel(runtime,quote(title="解释"))
+  val p=backend.plan(NativePlan(ignoreInterrupt=true,gateCreate=true));val ui=panel(runtime,quote(title="#小微解释"))
  until("native factory blocked"){p.created.count==0L};val pending=future(runtime,ui)
  ui.actions.cancel();Handler.drain();p.createRelease.countDown();idle(runtime)
  expect(ui.closed&&pending.isCancelled&&p.entered.count==1L,"factory race never enters execute after cancellation")
@@ -178,7 +187,7 @@ private fun cancellationErrors()=t.mma.utils.HLog.errors.count{it.contains("小�
 private fun testNativeCancelThrows(){
  for(closeOwner in listOf(false,true))withNative("cancel-throws-$closeOwner"){runtime,context,backend->
   val p=backend.plan(NativePlan(gated=true,ignoreInterrupt=true,cancelError=IllegalStateException("injected cancellation failure")))
-  val ui=panel(runtime,quote(title="解释"));nativeEntered(p);val pending=future(runtime,ui);val errors=cancellationErrors()
+   val ui=panel(runtime,quote(title="#小微解释"));nativeEntered(p);val pending=future(runtime,ui);val errors=cancellationErrors()
   if(closeOwner)runtime.close() else ui.actions.cancel()
   Handler.drain();val renders=ui.snapshots.size
   expect(pending.isCancelled&&ui.closed&&sessions(runtime).isEmpty(),"throwing adapter cancel never interrupts Future or panel/session cleanup")
@@ -194,7 +203,7 @@ private fun testNativeCancelThrows(){
 }
 private fun testNativeCreateCancelThrows(){withNative("create-cancel-throws"){runtime,context,backend->
  val p=backend.plan(NativePlan(ignoreInterrupt=true,gateCreate=true,cancelError=IllegalStateException("late-created cancel failure")))
- val ui=panel(runtime,quote(title="解释"));until("throwing-cancel factory blocks"){p.created.count==0L}
+  val ui=panel(runtime,quote(title="#小微解释"));until("throwing-cancel factory blocks"){p.created.count==0L}
  val pending=future(runtime,ui);ui.actions.cancel();Handler.drain();val errors=cancellationErrors()
  p.createRelease.countDown();idle(runtime)
  expect(ui.closed&&pending.isCancelled&&p.entered.count==1L,"late-created throwing-cancel request never enters execute")
@@ -205,12 +214,12 @@ private fun testNativeRoutingCancelThrows(){withNative("routing-cancel-throws"){
  val running=mutableListOf<NativePlan>();val reviews=mutableListOf<QuoteAiTaskPanel>();val pending=mutableListOf<Future<*>>()
  repeat(2){
   val p=backend.plan(NativePlan(gated=true,ignoreInterrupt=true,cancelError=IllegalStateException("route cancellation failure")))
-  val ui=panel(runtime,quote(title="running-$it"));nativeEntered(p);running+=p;reviews+=ui;pending+=future(runtime,ui)
+   val ui=panel(runtime,quote(title="#小微running-$it"));nativeEntered(p);running+=p;reviews+=ui;pending+=future(runtime,ui)
  }
  val queued=mutableListOf<NativePlan>()
  repeat(2){
   queued+=backend.plan(NativePlan(cancelError=IllegalStateException("uncreated request")))
-  val ui=panel(runtime,quote(title="queued-$it"));reviews+=ui;pending+=future(runtime,ui)
+   val ui=panel(runtime,quote(title="#小微queued-$it"));reviews+=ui;pending+=future(runtime,ui)
  }
  expect(executor(runtime).queue.size==2&&sessions(runtime).size==4,"two active and two queued native tasks before route cancellation")
  val errors=cancellationErrors();QuoteAiSettings.xiaowei=false;runtime.onRoutingChanged();Handler.drain()
@@ -223,7 +232,7 @@ private fun testNativeRoutingCancelThrows(){withNative("routing-cancel-throws"){
 }}
 private fun testNativeRegenerateCancelThrows(){withNative("regenerate-cancel-throws"){runtime,context,backend->
  val old=backend.plan(NativePlan(gated=true,ignoreInterrupt=true,cancelError=IllegalStateException("old revision cancel failure"),result=nativeImage("obsolete.png")))
- val ui=panel(runtime,quote(title="修改图片",type=3));nativeEntered(old);val previous=future(runtime,ui);val source=checkNotNull(ui.latest().originalImage)
+  val ui=panel(runtime,quote(title="#小微修改图片",type=3));nativeEntered(old);val previous=future(runtime,ui);val source=checkNotNull(ui.latest().originalImage)
  val fresh=backend.plan(NativePlan(gated=true,result=nativeImage("after-cancel-error.png")));val errors=cancellationErrors()
  ui.actions.generate("新的背景");nativeEntered(fresh)
  expect(previous.isCancelled&&old.cancellations.get()==1&&cancellationErrors()==errors+1,"regenerate continues cancelling old Future after adapter cancel throws")
@@ -236,21 +245,21 @@ private fun testNativeRegenerateCancelThrows(){withNative("regenerate-cancel-thr
  expect(images.sent.single().second.endsWith("after-cancel-error.png")&&sender.sent.isEmpty()&&QuoteAiFiles.cacheInfo(context).activeDirectories==0,"replacement after cancel failure retains normal reviewed send and lease cleanup")
 }}
 private fun testNativeRoutingAba(){withNative("routing-aba"){runtime,_,backend->
- val old=backend.plan(NativePlan(gated=true,ignoreInterrupt=true));val stale=panel(runtime,quote(title="旧问题"));nativeEntered(old)
+  val old=backend.plan(NativePlan(gated=true,ignoreInterrupt=true));val stale=panel(runtime,quote(title="#小微旧问题"));nativeEntered(old)
  QuoteAiSettings.xiaowei=false;runtime.onRoutingChanged();QuoteAiSettings.xiaowei=true;runtime.onRoutingChanged();Handler.drain()
  expect(stale.closed&&old.cancellations.get()==1&&stale.latest().phase==QuoteAiTaskPhase.CANCELLED,"routing epoch revokes automatic task across quick A-B-A")
- val current=backend.plan();val ui=panel(runtime,quote(title="新问题"));until("current route READY while obsolete worker is blocked"){ui.latest().phase==QuoteAiTaskPhase.READY}
+  val current=backend.plan();val ui=panel(runtime,quote(title="#小微新问题"));until("current route READY while obsolete worker is blocked"){ui.latest().phase==QuoteAiTaskPhase.READY}
  val renders=ui.snapshots.size;old.emit("旧模式进度");old.release.countDown();idle(runtime)
  expect(ui.snapshots.size==renders&&ui.latest().resultText=="native answer"&&current.closes.get()==1,"old routing callbacks/results cannot touch current same-runtime task")
  expect(sender.sent.isEmpty()&&images.sent.isEmpty(),"mode switch itself never sends content")
  ui.actions.cancel();Handler.drain()
 }}
 private fun testNativeAccountAndClose(){withNative("account-close"){runtime,context,backend->
- val old=backend.plan(NativePlan(gated=true,ignoreInterrupt=true));val ui=panel(runtime,quote(title="解释"));nativeEntered(old)
- WeChatApis.accountApi.id="account-b";old.emit("observe account switch");WeChatApis.accountApi.id="account-a";Handler.drain()
+  val old=backend.plan(NativePlan(gated=true,ignoreInterrupt=true));val ui=panel(runtime,quote(title="#小微解释"));nativeEntered(old)
+  WeChatApis.accountApi.id="account-b";old.emit("observe account switch");WeChatApis.accountApi.id="account-a";Handler.drain()
  expect(ui.closed&&old.cancellations.get()==1,"observed account switch cannot be undone by ABA")
  old.release.countDown();idle(runtime)
- val last=backend.plan(NativePlan(gated=true,ignoreInterrupt=true));val lastUi=panel(runtime,quote(title="close"));nativeEntered(last)
+  val last=backend.plan(NativePlan(gated=true,ignoreInterrupt=true));val lastUi=panel(runtime,quote(title="#小微close"));nativeEntered(last)
  runtime.close();runtime.close();Handler.drain();val renders=lastUi.snapshots.size
  expect(lastUi.closed&&last.cancellations.get()==1&&last.closes.get()==0&&WeChatApis.lifecycleApi.listeners.isEmpty(),"owner close revokes once without closing an active worker's request")
  last.emit("late close");last.release.countDown();until("closed native executors exit"){executor(runtime).isTerminated&&executor(runtime,"failures").isTerminated};Handler.drain()
@@ -259,7 +268,7 @@ private fun testNativeAccountAndClose(){withNative("account-close"){runtime,cont
 }}
 private fun testNativeErrors(){withNative("errors"){runtime,_,backend->
  for(p in listOf(NativePlan(error=java.io.IOException("https://private/result?secret=credential")),NativePlan(createError=IllegalStateException("native-id-sensitive")),NativePlan(result={QuoteAiResult()}),NativePlan(error=java.io.InterruptedIOException("private interruption")))){
-  backend.plan(p);val ui=panel(runtime,quote(title="解释"));until("native failure rendered"){ui.latest().phase==QuoteAiTaskPhase.FAILED};idle(runtime)
+   backend.plan(p);val ui=panel(runtime,quote(title="#小微解释"));until("native failure rendered"){ui.latest().phase==QuoteAiTaskPhase.FAILED};idle(runtime)
   expect(ui.latest().error in setOf("小微任务失败，请检查原生回答通道","小微任务已中断"),"native errors expose only fixed local status")
   expect(p.closes.get()==if(p.createError==null)1 else 0,"returned request closes once even on native error")
   ui.actions.send("fake answer",0);ui.actions.cancel();Handler.drain()

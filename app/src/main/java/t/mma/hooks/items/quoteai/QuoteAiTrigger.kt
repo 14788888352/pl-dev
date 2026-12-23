@@ -6,15 +6,23 @@ import t.mma.hooks.api.model.WeChatMessage
 internal object QuoteAiTrigger {
     data class Command(val question: String, val editImage: Boolean, val generateImage: Boolean = false)
 
-    /** Native takeover owns the quoted instruction itself, not the model keywords. */
-    fun nativeCommand(message: WeChatMessage): Command? {
+    /** Only the native trigger claims a quote; ordinary quoted conversation stays untouched. */
+    fun nativeCommand(message: WeChatMessage, keyword: String = "#小微"): Command? {
         if (!message.isOutgoing() || !message.isQuote()) return null
         val quote = message.getQuoteMsg() ?: return null
-        val question = quote.title.trim()
+        val token = keyword.trim()
+        if (token.isBlank() || token.length > 40 || token.any(Char::isWhitespace)) return null
+        val title = quote.title.trimStart()
+        if (!title.startsWith(token)) return null
+        // Native commands also accept '#小微问题' and '#小微+问题'. Do not apply
+        // the external-model keyword parser, which requires a word separator.
+        val question = title.substring(token.length).trimStart()
+            .trimStart('：', ':', '，', ',', '+', '＋').trim()
         if (question.isBlank()) return null
         val hasImage = (quote.type and 0xffff) in setOf(3, 47)
-        val generate = wantsFreshImage(question)
-        return Command(question, editImage = hasImage && !generate, generateImage = generate)
+        // Native owns interpretation and output modality. A phrase such as
+        // “生成图片” must not make Runtime discard the selected quote's context.
+        return Command(question, editImage = hasImage)
     }
 
     fun match(

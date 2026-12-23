@@ -1,4 +1,4 @@
-"""Verify the plugin glyph and the native drawable-first menu insertion path."""
+"""Execute the production resource-independent bitmap factory and native-row tint."""
 from pathlib import Path
 import os
 import runpy
@@ -48,25 +48,40 @@ class Info(val versionName:String?,val versionCode:Int)
 object Color {const val BLACK:Int=-0x1000000;const val WHITE:Int=-1
  fun alpha(c:Int)=c ushr 24;fun red(c:Int)=c ushr 16 and 255;fun green(c:Int)=c ushr 8 and 255;fun blue(c:Int)=c and 255}
 class Paint {var color=0}
-class Path {val commands=mutableListOf<Pair<String,List<Float>>>()
- fun moveTo(x:Float,y:Float){commands+="M" to listOf(x,y)}
- fun lineTo(x:Float,y:Float){commands+="L" to listOf(x,y)}
- fun cubicTo(a:Float,b:Float,c:Float,d:Float,e:Float,f:Float){commands+="C" to listOf(a,b,c,d,e,f)}
- fun close(){commands+="Z" to emptyList<Float>()}}
+class Path {val actual=java.awt.geom.Path2D.Float()
+ fun moveTo(x:Float,y:Float){actual.moveTo(x.toDouble(),y.toDouble())}
+ fun lineTo(x:Float,y:Float){actual.lineTo(x.toDouble(),y.toDouble())}
+ fun cubicTo(a:Float,b:Float,c:Float,d:Float,e:Float,f:Float){actual.curveTo(a.toDouble(),b.toDouble(),c.toDouble(),d.toDouble(),e.toDouble(),f.toDouble())}
+ fun close(){actual.closePath()}}
+class Bitmap(val width:Int,val height:Int) {
+ var density=0
+ val actual=java.awt.image.BufferedImage(width,height,java.awt.image.BufferedImage.TYPE_INT_ARGB)
+ enum class Config {ARGB_8888}
+ fun pixel(x:Int,y:Int)=actual.getRGB(x,y)
+ companion object {fun createBitmap(w:Int,h:Int,c:Config)=Bitmap(w,h)}
+}
+class Canvas(val bitmap:Bitmap)
 ''',
         "Drawables.kt": '''package android.graphics.drawable
 import android.content.res.Resources
 import android.content.res.ColorStateList
-open class Drawable {open val constantState:ConstantState?=ConstantState();var tint:ColorStateList?=null;open fun mutate()=this;fun setTintList(v:ColorStateList?){tint=v}
+open class Drawable {open val constantState:ConstantState?=ConstantState();var tint:ColorStateList?=null;var alpha=255;var visible=true;var bounds=listOf(0,0,0,0);open fun mutate()=this;fun setTintList(v:ColorStateList?){tint=v}
+ fun setBounds(a:Int,b:Int,c:Int,d:Int){bounds=listOf(a,b,c,d)};fun setVisible(v:Boolean,restart:Boolean){visible=v}
  open class ConstantState {open fun newDrawable(r:Resources)=Drawable()}}
-  open class ShapeDrawable(val shape:android.graphics.drawable.shapes.PathShape):Drawable(){val paint=android.graphics.Paint();override val constantState:ConstantState get()=object:ConstantState(){override fun newDrawable(r:Resources)=ShapeDrawable(shape)};open fun getIntrinsicWidth()=0;open fun getIntrinsicHeight()=0;fun drawPixel()=tint?.defaultColor?:paint.color}
+ open class ShapeDrawable(val shape:android.graphics.drawable.shapes.PathShape):Drawable(){val paint=android.graphics.Paint()
+  fun draw(canvas:android.graphics.Canvas){val g=canvas.bitmap.actual.createGraphics();try{g.scale((bounds[2]-bounds[0])/shape.width.toDouble(),(bounds[3]-bounds[1])/shape.height.toDouble());g.color=java.awt.Color(paint.color,true);g.fill(shape.path.actual)}finally{g.dispose()}}}
+ class BitmapDrawable(val resources:Resources,val bitmap:android.graphics.Bitmap):Drawable(){
+  override val constantState:ConstantState get()=object:ConstantState(){override fun newDrawable(r:Resources)=BitmapDrawable(r,bitmap)}
+  fun getIntrinsicWidth()=bitmap.width;fun getIntrinsicHeight()=bitmap.height
+  fun drawPixel():Int {val raw=bitmap.pixel(bitmap.width/2,bitmap.height/2);return if(raw ushr 24==0) raw else tint?.defaultColor?:raw}}
  class ColorDrawable(val color:Int):Drawable()
 ''',
         "Tint.kt": '''package android.content.res
 class ColorStateList private constructor(val color:Int){val defaultColor get()=color;fun getColorForState(s:IntArray,d:Int)=color
  companion object{fun valueOf(c:Int)=ColorStateList(c)}}
 class TypedArray {fun getColor(i:Int,d:Int)=d;fun recycle(){}}
-class Resources
+class Resources {val displayMetrics=Metrics()}
+class Metrics {var density=1f;var densityDpi=480}
 ''',
         "Android.kt": '''package android
 object R {object attr {const val colorBackground=1}}
@@ -92,7 +107,7 @@ class PathShape(val path:android.graphics.Path,val width:Float,val height:Float)
         "Main.kt": '''package t.mma.hooks.items.messagemenuaggregate
 import t.mma.preferences.HchatStorage
 import android.graphics.drawable.Drawable
-import android.graphics.drawable.ShapeDrawable
+import android.graphics.drawable.BitmapDrawable
 fun main(){
  val c=android.content.Context();val p=HchatStorage.prefs
  check(MessageMenuAggregateSettings.savesImmediately(c))
@@ -102,43 +117,44 @@ fun main(){
  check(MessageMenuAggregateSettings.setEnabled(c,false)&&!p.value&&p.commits==1)
  p.accepted=false;check(!MessageMenuAggregateSettings.setEnabled(c,true)&&!p.value&&p.commits==2)
  p.accepted=true;check(MessageMenuAggregateSettings.setEnabled(c,true)&&p.value&&p.commits==3)
- val logs=mutableListOf<Pair<String,Throwable?>>()
- val logger:(String,Throwable?)->Unit={m,t->logs+=m to t}
- val real=Drawable();check(MessageMenuAggregateIcon.load(3f,{real},logger)===real&&logs.isEmpty())
- val original=IllegalStateException("resource missing")
- val fallback=MessageMenuAggregateIcon.load(3f,{throw original},logger) as ShapeDrawable
-  check(fallback.paint.color==0xff175921.toInt()&&fallback.getIntrinsicWidth()==72&&fallback.getIntrinsicHeight()==72)
- check(fallback.shape.width==24f&&fallback.shape.height==24f&&fallback.shape.path.commands.first()==("M" to listOf(20.5f,11f)))
-  check(fallback.shape.path.commands.last().first=="Z"&&fallback.shape.path.commands.size==30)
-  check(fallback.shape.path.commands[28]==("C" to listOf(23f,10.12f,21.88f,11f,20.5f,11f)))
- check(logs.size==1&&logs.single().second===original&&logs.single().first.contains("version=8.0.80/3220 stage=iconResource"))
- for(density in listOf(1f,0f,-1f,Float.NaN,Float.POSITIVE_INFINITY)){
-  val next=MessageMenuAggregateIcon.load(density,{null},logger) as ShapeDrawable
-  check(next!==fallback&&next.getIntrinsicWidth()==24&&next.getIntrinsicHeight()==24)}
-   check(logs.size==1);check(MessageMenuAggregateIcon.load(1f,{real},logger)===real)
+  val resources=android.content.res.Resources().apply{displayMetrics.density=3f}
+  val fallback=MessageMenuAggregateIcon.createHostBitmap(resources)
+  check(fallback.resources===resources&&fallback.getIntrinsicWidth()==72&&fallback.getIntrinsicHeight()==72)
+  check(fallback.bitmap.density==resources.displayMetrics.densityDpi)
+  check(fallback.alpha==255&&fallback.visible&&fallback.bounds==listOf(0,0,72,72))
+  var opaque=0;var transparent=0
+  for(y in 0 until 72)for(x in 0 until 72){val pixel=fallback.bitmap.pixel(x,y)
+   if(pixel ushr 24==0)transparent++ else {opaque++;check(pixel==0xff175921.toInt())}}
+  check(opaque>1500&&transparent>500) { "Path must rasterize visible pixels, not only return a non-null Drawable: $opaque/$transparent" }
+  check(fallback.bitmap.pixel(0,0)==0&&fallback.drawPixel()==0xff175921.toInt())
+  for(density in listOf(1f,0f,-1f,Float.NaN,Float.POSITIVE_INFINITY)){
+   resources.displayMetrics.density=density
+   val next=MessageMenuAggregateIcon.createHostBitmap(resources)
+   check(next!==fallback&&next.bitmap!==fallback.bitmap&&next.getIntrinsicWidth()==24&&next.getIntrinsicHeight()==24)}
+  resources.displayMetrics.density=10000f;check(MessageMenuAggregateIcon.createHostBitmap(resources).getIntrinsicWidth()==384)
    val bright=android.view.ViewGroup();val brightText=android.widget.TextView().apply{text="native";textColors=android.content.res.ColorStateList.valueOf(0xfff7fff7.toInt())};bright.addView(brightText)
-  val brightBound=MessageMenuAggregateTint.forNativeRow(fallback,bright) as ShapeDrawable
+   val brightBound=MessageMenuAggregateTint.forNativeRow(fallback,bright) as BitmapDrawable
   check(brightBound!==fallback&&brightBound.tint?.defaultColor==0xfff7fff7.toInt())
   brightText.textColors=android.content.res.ColorStateList.valueOf(0xff202020.toInt())
-  check((MessageMenuAggregateTint.forNativeRow(fallback,bright) as ShapeDrawable).tint?.defaultColor==0xff202020.toInt())
+   check((MessageMenuAggregateTint.forNativeRow(fallback,bright) as BitmapDrawable).tint?.defaultColor==0xff202020.toInt())
   val dark=android.view.ViewGroup().apply{background=android.graphics.drawable.ColorDrawable(0xff143b20.toInt())}
   val darkText=android.widget.TextView().apply{text="native";textColors=android.content.res.ColorStateList.valueOf(0xff175921.toInt())};dark.addView(darkText)
-  val darkBound=MessageMenuAggregateTint.forNativeRow(fallback,dark) as ShapeDrawable
+   val darkBound=MessageMenuAggregateTint.forNativeRow(fallback,dark) as BitmapDrawable
   check(darkBound.tint?.defaultColor==android.graphics.Color.WHITE&&contrast(darkBound.drawPixel(),0xff143b20.toInt())>=4.5)
   dark.background=android.graphics.drawable.ColorDrawable(android.graphics.Color.WHITE)
   darkText.textColors=android.content.res.ColorStateList.valueOf(0xfff7fff7.toInt())
-  val lightBound=MessageMenuAggregateTint.forNativeRow(fallback,dark) as ShapeDrawable
+   val lightBound=MessageMenuAggregateTint.forNativeRow(fallback,dark) as BitmapDrawable
   check(lightBound.tint?.defaultColor==android.graphics.Color.BLACK&&contrast(lightBound.drawPixel(),android.graphics.Color.WHITE)>=4.5)
   val nativeWhite=android.widget.TextView().apply{text="native";textColors=android.content.res.ColorStateList.valueOf(0xfff7fff7.toInt())}
   val nativeRow=android.view.ViewGroup().apply{background=android.graphics.drawable.ColorDrawable(0xff143b20.toInt());addView(nativeWhite)}
-  val nativeBound=MessageMenuAggregateTint.forNativeRow(fallback,nativeRow) as ShapeDrawable
+   val nativeBound=MessageMenuAggregateTint.forNativeRow(fallback,nativeRow) as BitmapDrawable
   check(nativeBound.drawPixel()==0xfff7fff7.toInt()&&contrast(nativeBound.drawPixel(),0xff143b20.toInt())>=4.5)
   nativeWhite.textColors=android.content.res.ColorStateList.valueOf(0xff202020.toInt())
-  val rebind=MessageMenuAggregateTint.forNativeRow(fallback,nativeRow) as ShapeDrawable
+   val rebind=MessageMenuAggregateTint.forNativeRow(fallback,nativeRow) as BitmapDrawable
   check(rebind.drawPixel()==android.graphics.Color.WHITE&&nativeBound.drawPixel()==0xfff7fff7.toInt())
   println("PASS 8.0.80 bind/draw fixture: same-row native foreground, deep-green/light background WCAG contrast, dynamic rebind and isolated Drawable clones")
  println("PASS production settings: exact 8.0.80/3220 gate, synchronous commit success/failure")
- println("PASS production icon factory: resource success, exception/null fallback, shape/color/density, bounded log")
+  println("PASS production icon factory: actual rasterized Path pixels, host BitmapDrawable, density bounds, fresh bitmaps, alpha/visibility")
 }
  fun contrast(a:Int,b:Int):Double {fun lum(c:Int):Double {fun ch(v:Int):Double {val x=v/255.0;return if(x<=0.04045)x/12.92 else Math.pow((x+0.055)/1.055,2.4)};return 0.2126*ch(c ushr 16 and 255)+0.7152*ch(c ushr 8 and 255)+0.0722*ch(c and 255)};val x=lum(a);val y=lum(b);return (maxOf(x,y)+0.05)/(minOf(x,y)+0.05)}
 ''',
@@ -177,8 +193,10 @@ def main():
     api = (ROOT / "app/src/main/java/t/mma/hooks/api/message/SingleMessageMenuAggregateApi.kt").read_text(encoding="utf-8")
     assert "createGroupIcon = {" in feature
     assert "context.moduleContext().resources.getDrawable(t.mma.R.drawable.hchat_message_menu_plugin, null).mutate()" in feature
-    assert "if (resourceFallback80) MessageMenuAggregateIcon.load(" in feature
-    assert "resourceFallback80 = MessageMenuAggregateSettings.savesImmediately(context.hostContext())" in feature
+    assert "if (nativeBitmap80) {" in feature
+    assert "MessageMenuAggregateIcon.createHostBitmap(context.hostContext().resources)" in feature
+    assert "nativeBitmap80 = MessageMenuAggregateSettings.savesImmediately(context.hostContext())" in feature
+    assert "standardIconAdd = nativeBitmap80" in feature
     page = (ROOT / "app/src/main/java/t/mma/ui/miuix/MessageMenuAggregateMiuixPage.kt").read_text(encoding="utf-8")
     assert "if (!savesImmediately) BottomActionBar(" in page
     assert "开关立即保存，下次长按消息时生效" in page and "onBack = onBack.takeIf { savesImmediately }" in page
@@ -206,62 +224,10 @@ def main():
     assert "MessageMenuGridBindings.acquireGrid(context)" in (ROOT / "app/src/main/java/t/mma/hooks/items/messagemenuextension/MessageMenuExtensionFeature.kt").read_text(encoding="utf-8")
     assert "if (!gridRequested || !prefs.getBoolean(MessageMenuExtensionSettings.KEY_ENABLE, false)) return" in grid
 
-    # Reproduce the host's relevant behavior: an adapter may snapshot a resource
-    # ID before a later Drawable assignment, so bind-time replacement is required.
-    class NativeItem:
-        def __init__(self, icon_res=0, drawable=None):
-            self.icon_res = icon_res
-            self.drawable = drawable
-
-        def set_icon_res(self, icon_res):
-            self.icon_res = icon_res
-
-        def set_icon_drawable(self, drawable):
-            self.drawable = drawable
-
-        def adapter_icon(self):
-            return self.drawable if self.drawable is not None else self.icon_res
-
-    wrench = "android.R.drawable.ic_menu_manage"
-    plugin = "hchat_message_menu_plugin.xml"
-    late = NativeItem(icon_res=wrench)
-    # The old route can be snapshotted by a native adapter before the late write.
-    old_snapshot = late.adapter_icon()
-    late.set_icon_drawable(plugin)
-    assert old_snapshot == wrench and late.adapter_icon() == plugin
-
-    native = NativeItem()
-    native.set_icon_drawable(plugin)
-    assert native.icon_res == 0 and native.adapter_icon() == plugin
-    bound = NativeItem(icon_res=wrench)
-    pre_bind_snapshot = bound.adapter_icon()
-    bound.set_icon_drawable(plugin)
-    assert pre_bind_snapshot == wrench and bound.adapter_icon() == plugin
-
-    # 8.0.80 WeImageView applies its cached tint after native binding; the
-    # host-specific clear request must leave the replacement drawable untinted.
-    class WeImageItem(NativeItem):
-        def __init__(self, *args, **kwargs):
-            super().__init__(*args, **kwargs)
-            self.tinted = True
-            self.clear_filter_requests = 0
-
-        def clear_color_filter(self):
-            self.tinted = False
-
-        def set_clear_color_filter(self, enabled):
-            if enabled:
-                self.clear_filter_requests += 1
-                self.tinted = False
-
-    bound80 = WeImageItem(icon_res=wrench)
-    bound80.set_icon_drawable(plugin)
-    bound80.clear_color_filter()
-    bound80.set_clear_color_filter(True)
-    assert bound80.adapter_icon() == plugin and not bound80.tinted and bound80.clear_filter_requests == 1
-    print("PASS 24dp green plugin/puzzle VectorDrawable and menu resource wiring")
-    print("PASS native menu fixture: late drawable replacement reproduces wrench snapshot; plugin glyph binds on native rows")
-    print("PASS 8.0.80/3220 WeImageView fixture: filter, alpha, visibility and clear-on-draw reset")
+    # The old Python fixture invented a resource snapshot/clear-filter model.
+    # Execute the production factory below instead; host drawing/binding is
+    # exercised by test_message_menu_native_container.py, not asserted here.
+    print("PASS legacy 24dp vector retained; 8.0.80/3220 uses host bitmap and standard Drawable insertion")
     production_factory_regression()
 
 

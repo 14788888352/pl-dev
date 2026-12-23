@@ -176,8 +176,10 @@ object QuoteAiSettings {
  @Volatile var rejectKeywordRead=false
  val modelLoads=AtomicInteger();val keywordReads=AtomicInteger()
  @Volatile var config=QuoteAiConfig()
- fun longPressEnabled(c:Context)=longPress
- fun isXiaoweiTakeover(c:Context)=xiaowei
+  fun longPressEnabled(c:Context)=longPress
+  fun isXiaoweiTakeover(c:Context)=xiaowei
+  @Volatile var nativeKeyword="#小微"
+  fun xiaoweiKeyword(c:Context)=nativeKeyword
  @Volatile var chatValue=DEFAULT_KEYWORD
  @Volatile var imageValue=DEFAULT_IMAGE_KEYWORD
  fun isEnabled(c:Context)=enabled
@@ -348,12 +350,13 @@ fun entered(plan:Plan){until("client entered"){plan.entered.count==0L}}
 private fun ready(runtime:QuoteAiRuntime,panel:QuoteAiTaskPanel){until("panel READY"){panel.latest().phase==QuoteAiTaskPhase.READY};idle(runtime)}
 fun output(directory:File,name:String)=File(directory,name).also{it.writeText("result image $name")}
 private fun withRuntime(name:String,takeover:Boolean=false,nativeBackend:QuoteAiNativeBackend=QuoteAiNativeBackend.Unavailable,
- hostName:String?="8.0.80",hostCode:Long=3220L,nativeHandoff:QuoteAiNativeHandoff?=null,action:(QuoteAiRuntime,Context)->Unit){
+ hostName:String?="8.0.80",hostCode:Long=3220L,action:(QuoteAiRuntime,Context)->Unit){
  group=name;Handler.drain();android.app.Decor.drainFrame();sender.sent.clear();sender.accepted=true;sender.hook=null;images.sent.clear();images.accepted=true
   WeChatApis.accountApi.id="account-a";WeChatApis.accountApi.fields.clear();WeChatApis.contactsApi.displayNamePrefix="name:";WeChatApis.messages.storeApi.original=null;WeChatApis.messages.storeApi.byId.clear();WeChatApis.messages.storeApi.requests.clear()
   WeChatApis.messages.storeApi.intervalRows.clear();WeChatApis.messages.storeApi.intervalQueries.clear()
  WeChatApis.activityApi.value=Activity();WeChatApis.chatApi.talker="source-chat";QuoteAiSettings.enabled=true
- QuoteAiSettings.longPress=false;QuoteAiSettings.config=QuoteAiConfig();QuoteAiSettings.xiaowei=takeover
+  QuoteAiSettings.longPress=false;QuoteAiSettings.config=QuoteAiConfig();QuoteAiSettings.xiaowei=takeover
+  QuoteAiSettings.nativeKeyword="#小微"
  QuoteAiSettings.rejectModelLoad=false;QuoteAiSettings.rejectKeywordRead=false
  QuoteAiSettings.modelLoads.set(0);QuoteAiSettings.keywordReads.set(0);QuoteAiClient.created.set(0);QuoteAiClient.failureReasons.set(0)
  QuoteAiTaskPanel.prompts.clear();QuoteAiTaskPanel.rejectPrompt=false;Toast.shown.clear()
@@ -364,7 +367,7 @@ private fun withRuntime(name:String,takeover:Boolean=false,nativeBackend:QuoteAi
  QuoteAiImageSource.sourceInfo="源图：高清原图 · 2048×1536 · 1234KB"
  QuoteAiEmojiSource.prepared.clear();QuoteAiEmojiSource.failure=null
  android.content.HostVersion.name=hostName;android.content.HostVersion.code=hostCode
-  val context=Context(File(root,name).also{it.mkdirs()});val runtime=QuoteAiRuntime(context,nativeBackend,nativeHandoff)
+  val context=Context(File(root,name).also{it.mkdirs()});val runtime=QuoteAiRuntime(context,nativeBackend)
  try{action(runtime,context)}finally{
   sender.hook=null;QuoteAiClient.calls.forEach{it.release.countDown()};QuoteAiClient.plans.forEach{it.release.countDown()}
    runtime.close();until("closed executors terminate"){executor(runtime).isTerminated&&executor(runtime,"failures").isTerminated};android.app.Decor.drainFrame();Handler.drain()
