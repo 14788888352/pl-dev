@@ -1,0 +1,65 @@
+# 语音悬浮播放器（微信 8.0.80 / 3220）
+
+## 入口与操作
+
+- 语音消息播放器原有「接管微信语音播放」行下面新增「语音悬浮窗」，默认关闭，右侧有带背景的矢量齿轮设置按钮。
+- 设置沿用现有 `VoiceForwardMiuixDialog.show` 的微信 Activity 内嵌 Miuix 宿主，不启动模块 Activity，不新增系统悬浮窗权限。
+- 设置顺序：顶部「悬浮窗播放」开关、2×2 样式预览单选、收起到悬浮窗按钮、底部原有「接管微信语音播放」开关。绿色边框表示已选款式，样式即时保存。
+- 四款预览直接使用实际播放器的 `VoiceFloatingPlayerView` 绘制，不是单独截图：
+  - **胶囊**：无文字，绿色播放键、短进度条、关闭键。
+  - **标准**：白色/暗色圆角卡片，绿色播放圆钮，`0:45 / 3:05` 位于进度上方，右上角关闭。
+  - **唱片**：圆形唱片，环形进度、中心播放键、下方已播时间。
+  - **横条**：左右端时间、中间长进度、播放键与关闭键。
+- 开启后收起面板，在微信当前页面右侧中部显示播放器。面板右上角改为收起符号；返回键和点遮罩也收起。设置页「返回」回完整面板，「收起到悬浮窗」才进入小窗。
+- 点播放/暂停、点进度跳转，点其余空白回完整面板，点小窗 × 停止并释放整个播放会话。
+- **先长按，再拖动**才能移动；移动超过触摸阈值但未达到长按时只取消点击，不触发播放或跳转。长按拖动抬手也不合成点击。
+
+## 单会话与页面生命周期
+
+`VoiceFloatingPlaybackSession` 是消息级所有者，不持有 Activity/View。异步音频准备、唯一 `MediaPlayer`、当前音轨、播放意图、进度、倍速与唯一播放文件 lease 全部归它管理。完整面板和浮窗只观察同一份 Snapshot、调用同一组控制方法；显示预览、换款式、收起、返回聊天列表、重新打开同一条语音不会另建播放器。
+
+- 通过精确 `versionName == 8.0.80 && versionCode == 3220` 才启用新的宿主/共享会话。其它版本继续原面板路径及生命周期。
+- **默认关闭**：Activity 暂停就暂停播放，恢复不自动继续，关闭面板/Activity 销毁释放；尚未显示首帧时暂停也释放，设置页面后台后释放，避免无界面会话。
+- **开启**：只拆除旧 Activity 的 View/Compose 层，解码、播放器和 retain 保持。同一个 `LauncherUI` 内聊天返回列表不依赖 `chatPage`；跨 Activity 在新 resumed Activity 的 decor 重挂，不申请 `SYSTEM_ALERT_WINDOW`。
+- 跨 Activity、旋转与小窗口用扣除系统栏、刘海与控件大小后的可移动区间保存归一化位置；所有坐标夹紧。decor 尚未测量时小窗保持不可见，测量完成再定位。
+- 新旧完整 Compose 层切换先关闭，再 `postOnAnimation` 创建；presentation token 与 session/owner 身份拦截后台、换语音或销毁后的旧帧。创建面板、设置或挂载 View 失败均清理会话。
+- 切音轨先失效旧 generation，再释放旧 player/lease，封面轨默认选中；元数据、导出与转发操作跟随当前唯一选中音轨。播放结束释放 MediaPlayer 与播放 lease，保留准备结果供重播；末尾拖拽后再播放也从头开始。
+- 切消息、关闭、账号退休及功能销毁释放会话。未完成解码被取消，晚到 prepared/completion/error 通过 generation + 实例检查隔离。缺文件等终态准备失败允许再次点击同一消息重新准备。
+
+## 文件与账号归属
+
+- 准备目录仍由现有 `VoicePanelPreparation` 管理：只有已关闭、后台准备已退出且全部 retain 都归零才删除，关闭 UI 不提前回收仍在播放/导出/转发的文件。
+- 转发从当前音轨先取得 bridge lease，再关闭共享会话，下一帧交给原 forwarder；若 owner 在下一帧前销毁，lifecycle handoff 精确释放一次，旧帧不再发送。
+- `VoicePanelForwarder` 新增默认 `{ true }` 的可选账号 guard，仅新 floating 路由显式传入；联系人加载、选择、确认与发送前沿用同一个 guard。既有转发调用和全部原有回归继续保留。
+- 账号检查复用 `WeChatAccountApi.selfWxId()` 的已有缓存（不做每秒 DB 查询）。另外订阅已存在的 `databaseChanges`，只处理 `userinfo` 的 `FIELD_WXID=2` 成功写入/删除，同值和其它字段忽略，账号变化退休播放和待转发操作。账号事件退休的旧缓存 API 实例在重建前不重新准入，防止缓存 A 身份误当成新账号。
+- 没有新增微信内部类反射、全局 View/Activity Hook 或未经核验的宿主签名。
+
+## 持久化与配置备份
+
+全部新增值写入现有 `Hchat_voice_preview_config`，初始化只读取默认值，不覆盖旧配置。既有自动发现的 Hchat 配置备份会连同该库归档/恢复，无额外迁移库。
+
+| 生产常量 | 类型 / 默认 | 含义 |
+| --- | --- | --- |
+| `KEY_FLOATING_ENABLE` | Boolean / `false` | 与原 takeover 开关独立 |
+| `KEY_FLOATING_STYLE` | String / `standard` | `capsule` / `standard` / `record` / `bar` |
+| `KEY_FLOATING_POSITION_X` | Float / `1f` | 可移动区间横向 fraction |
+| `KEY_FLOATING_POSITION_Y` | Float / `.5f` | 可移动区间纵向 fraction |
+
+原 `voice_panel_takeover_enable` 和历史 `voice_preview_enable` 均不重命名，不强制打开，不拿悬浮开关替代接管开关。
+
+## 已执行验证
+
+未执行本地 Gradle、提交或推送。
+
+1. `python -B scripts/test_voice_floating_player.py`：直接编译完整生产 `VoiceFloatingPlaybackSession`、`VoiceFloatingRuntime`、`VoiceFloatingPlayerView`、`VoiceFloatingGeometry` 与 `DatabaseChange`；Android/媒体/UI 外围是显式 JVM doubles，不复制播放状态机。覆盖默认 OFF、跨列表/Activity 同 player/lease、播放/进度、长按与误触、位置/小窗口/首测量、四款真实绘制、双轨、延迟准备/销毁/重试、账号变化、面板/设置/挂载故障与 listener 清理；另外逐字提取生产 `forwardShared()` 验证 owner 下一帧前销毁释放。
+2. `python -B scripts/test_voice_panel_runtime.py`：原 8.0.78 入口、发送者、准备与 modern bridge 全部通过；只增加明确的新功能边界 stub，不改变旧路由断言。
+3. `python -B scripts/test_voice_panel_forward.py`：原完整联系人/确认/发送/取消/retain 回归通过，新增账号 guard 在加载前、选择期、确认后、原生发送准备期失效时零跨账号发送与精确释放。
+4. `python -B scripts/check_voice_panel_ui_sdk.py --offline --toolchain <缓存工具链>`：完整七份目标源码与原设置页、生产 `HchatSwitchColors`、真实 Android SDK36 / Compose / Miuix / Compose compiler 编译通过；Java listener/Subscription SAM 签名同实际源文件核验，未以 Kotlin lambda stub 代替 Java 入口。
+5. 原 `test_voice_panel_player.py`、`test_voice_panel_lifecycle.py`、`test_voice_panel_contracts.py` 通过，保留旧默认 OFF player/effect 逐字提取检查。共享布局的 geometry 锚点由集成方随 `PanelContent` 抽取做窄调整；集成方另验证 geometry / warning / encrypted 原回归通过。
+6. 集成方的配置备份往返验证包含四样式、独立开关、Float 位置和旧备份缺省 OFF。
+
+### 待验边界
+
+- 当前没有 adb 设备，Android 真机的声焦点、系统来电、不同微信页面 decor/insets、TalkBack 与四款最终像素排版尚待设备验收；JVM 测试不是实机结果。
+- `test_voice_panel_8080.py` 本地编译因 Windows 临时目录写入 `classes/android/app/Activity.class` 返回 `Permission denied` 中止；未修改该测试、未修改权限、未换目录绕行。由正式 CI 干净环境继续验证该既有 ABI 套件。
+- 本功能是微信应用内悬浮，不在其它 App 或系统桌面显示窗口，也不提供前台服务/锁屏媒体通知。

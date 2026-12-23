@@ -28,9 +28,12 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 MAIN = ROOT / "app/src/main/java/t/mma"
 TARGETS = [MAIN / "ui/miuix" / name for name in (
-    "VoicePreviewPanelDialog.kt", "VoicePanelFiles.kt")]
+    "VoicePreviewPanelDialog.kt", "VoicePanelFiles.kt", "VoiceFloatingSettingsDialog.kt")]
+TARGETS += [MAIN / "hooks/items/voicepreview" / name for name in (
+    "VoiceFloatingPlaybackSession.kt", "VoiceFloatingRuntime.kt", "VoiceFloatingGeometry.kt", "VoiceFloatingPlayerView.kt")]
 SETTINGS_PAGE = MAIN / "ui/miuix/MiuixSettingsPagePart09.kt"
 PRODUCTION_INPUTS = [*TARGETS, SETTINGS_PAGE,
+    MAIN / "ui/miuix/MiuixSettingsPagePart02.kt",
     MAIN / "ui/miuix/MiuixSettingsPagePart20.kt",
     MAIN / "ui/miuix/MiuixSettingsPagePart21.kt",
     MAIN / "ui/miuix/MiuixSettingsPagePart22.kt",
@@ -79,6 +82,23 @@ import java.io.File
 object HchatStorage {
     fun preferences(context: Context, name: String): SharedPreferences = TODO()
 }
+''',
+    "ProjectFloatingApis.kt": '''package t.mma.hooks.api.core
+object WeChatApis {
+    fun account(): t.mma.hooks.api.contact.WeChatAccountApi? = TODO()
+    fun databaseChanges(): t.mma.hooks.api.runtime.WeChatDatabaseListenerApi? = TODO()
+}
+''',
+    "WeChatDatabaseListenerApi.java": '''package t.mma.hooks.api.runtime;
+import t.mma.hooks.api.model.DatabaseChange;
+public final class WeChatDatabaseListenerApi {
+    public interface Listener { void onDatabaseChanged(DatabaseChange change); }
+    public final class Subscription { public void unsubscribe() {} }
+    public synchronized Subscription subscribe(Listener listener) { return null; }
+}
+''',
+    "ProjectFloatingAccount.kt": '''package t.mma.hooks.api.contact
+class WeChatAccountApi { fun selfWxId(): String = TODO(); companion object { const val FIELD_WXID = 2 } }
 ''',
     "ProjectCodec.kt": '''package t.mma.media
 open class AudioTransformBridge {
@@ -274,7 +294,18 @@ import top.yukonga.miuix.kmp.blur.Backdrop
                 "settings_page_function_sha256": hashlib.sha256(block.encode("utf-8")).hexdigest(),
                 "body_unchanged": True, "project_ui_boundaries": boundaries}
     (report / "settings-extraction.json").write_text(json.dumps(evidence, indent=2), encoding="utf-8")
-    return [settings, rows, MAIN / "ui/FeatureSettingsProvider.kt"], boundaries
+    colors = synthetic / "ProductionSwitchColors.kt"
+    colors.write_text("package t.mma.ui.miuix\nimport androidx.compose.runtime.Composable\n"
+        "import top.yukonga.miuix.kmp.basic.SwitchDefaults\nimport top.yukonga.miuix.kmp.theme.MiuixTheme\n" +
+        switch_colors() + "\n", encoding="utf-8")
+    return [settings, rows, colors, MAIN / "ui/FeatureSettingsProvider.kt"], boundaries
+
+
+def switch_colors() -> str:
+    text = (MAIN / "ui/miuix/MiuixSettingsPagePart02.kt").read_text(encoding="utf-8")
+    start = text.index("@Composable\ninternal fun HchatSwitchColors()")
+    end = text.index("\n)\n", start) + 2
+    return text[start:end]
 
 
 def discover_toolchain() -> Path:
@@ -315,6 +346,7 @@ def compilation_dependency_hashes() -> dict[str, str]:
         signature = declaration[:re.search(r"\)\s*\{", declaration).end() - 1].rstrip()
         values[str(path.relative_to(ROOT)) + f"::{name}[{overload}] signature"] = hashlib.sha256(signature.encode()).hexdigest()
     values["MiuixSettingsPage.kt::preferSystemDocumentsUi"] = hashlib.sha256(document_extension().encode()).hexdigest()
+    values["MiuixSettingsPagePart02.kt::HchatSwitchColors"] = hashlib.sha256(switch_colors().encode()).hexdigest()
     return values
 
 
@@ -325,6 +357,18 @@ def main() -> int:
     parser.add_argument("--offline", action="store_true", default=True, help="Always offline; retained for compatibility")
     parser.add_argument("--timeout", type=int, default=180)
     args = parser.parse_args()
+    # Tie the Java SAM boundary to actual source declarations; Kotlin-only function
+    # doubles would hide mismatched listener/Subscription names or parameter types.
+    listener = (MAIN / "hooks/api/runtime/WeChatDatabaseListenerApi.java").read_text(encoding="utf-8")
+    for signature in ("public interface Listener {", "void onDatabaseChanged(DatabaseChange change);",
+                      "public final class Subscription {", "public void unsubscribe() {",
+                      "public synchronized Subscription subscribe(Listener listener) {"):
+        if signature not in listener:
+            raise ValueError("Floating listener boundary changed: " + signature)
+    account = (MAIN / "hooks/api/contact/WeChatAccountApi.java").read_text(encoding="utf-8")
+    for signature in ("public static final int FIELD_WXID = 2;", "public String selfWxId() {"):
+        if signature not in account:
+            raise ValueError("Floating account boundary changed: " + signature)
     toolchain = (args.toolchain or discover_toolchain()).resolve()
     report = args.report_dir.resolve()
     report.mkdir(parents=True, exist_ok=True)
@@ -402,6 +446,7 @@ def main() -> int:
         extension.write_text("package t.mma.ui.miuix\nimport android.content.Intent\nimport android.content.Context\n" + document_extension() + "\n", encoding="utf-8")
         settings_sources, settings_boundaries = extracted_settings_sources(synthetic, report)
         sources += [*settings_sources, extension, MAIN / "hooks/items/voicepreview/VoicePreviewSettings.kt",
+                    MAIN / "hooks/api/model/DatabaseChange.kt",
                     ROOT / "app/src/modern/java/de/robv/android/xposed/XC_MethodHook.java"]
         output = report / "voice-panel-ui.jar"
         options = ["-jvm-target", "17", "-no-stdlib", "-no-reflect",

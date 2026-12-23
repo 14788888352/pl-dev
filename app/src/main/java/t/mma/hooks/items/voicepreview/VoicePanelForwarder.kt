@@ -29,7 +29,7 @@ internal class VoicePanelForwarder(private val logger: (String, Throwable?) -> U
     private enum class Phase { LOADING, PICKING, SENDING, FINISHED }
 
     private inner class Operation(val activity: Activity, val sourcePath: String, val durationMillis: Int,
-        val sourceLease: AutoCloseable) {
+        val sourceLease: AutoCloseable, val accountIsCurrent: () -> Boolean) {
         val session = SelectedMessageContactRepository.openSession()
         val stop = CountDownLatch(1)
         var phase = Phase.LOADING // guarded by lock, together with active and closed
@@ -53,18 +53,19 @@ internal class VoicePanelForwarder(private val logger: (String, Throwable?) -> U
     }
 
     fun forward(activity: Activity, sourcePath: String, durationMillis: Int) {
-        start(activity, sourcePath, durationMillis, AutoCloseable { })
+        start(activity, sourcePath, durationMillis, AutoCloseable { }, { true })
     }
 
-    fun forward(activity: Activity, audio: VoicePanelAudio) {
-        start(activity, audio.sourcePath, audio.realDurationMillis, audio.retain())
+    fun forward(activity: Activity, audio: VoicePanelAudio, accountIsCurrent: () -> Boolean = { true }) {
+        start(activity, audio.sourcePath, audio.realDurationMillis, audio.retain(), accountIsCurrent)
     }
 
-    private fun start(activity: Activity, sourcePath: String, durationMillis: Int, lease: AutoCloseable) {
+    private fun start(activity: Activity, sourcePath: String, durationMillis: Int, lease: AutoCloseable,
+                      accountIsCurrent: () -> Boolean) {
         val operation = try {
             synchronized(lock) {
                 if (closed || active != null || !usable(activity)) null
-                else Operation(activity, sourcePath, durationMillis, lease).also { active = it }
+                else Operation(activity, sourcePath, durationMillis, lease, accountIsCurrent).also { active = it }
             }
         } catch (error: Throwable) {
             lease.close()
@@ -140,7 +141,8 @@ internal class VoicePanelForwarder(private val logger: (String, Throwable?) -> U
 
     private fun confirm(operation: Operation, selected: List<VoiceForwardMiuixDialog.ContactItem>) {
         val targets = synchronized(lock) {
-            if (!current(operation) || operation.phase != Phase.PICKING || !operation.confirmRequested) return
+            if (!current(operation)) { finish(operation); return }
+            if (operation.phase != Phase.PICKING || !operation.confirmRequested) return
             operation.phase = Phase.SENDING // consumes this picker, including delayed/repeated callbacks
             selected.map { it.id }.filter { it.isNotBlank() && it in operation.allowedIds }.distinct()
         }
@@ -155,7 +157,7 @@ internal class VoicePanelForwarder(private val logger: (String, Throwable?) -> U
 
     private fun sendTargets(operation: Operation, targets: List<String>) {
         synchronized(lock) {
-            if (!current(operation)) return
+            if (!current(operation)) { finish(operation); return }
             operation.sourceUsers++
         }
         try {
@@ -204,8 +206,11 @@ internal class VoicePanelForwarder(private val logger: (String, Throwable?) -> U
 
     private fun usable(activity: Activity) = !activity.isFinishing && !activity.isDestroyed
     private fun current(operation: Operation): Boolean = synchronized(lock) {
-        !closed && active === operation && operation.phase != Phase.FINISHED && usable(operation.activity)
+        !closed && active === operation && operation.phase != Phase.FINISHED && usable(operation.activity) &&
+            runCatching(operation.accountIsCurrent).getOrDefault(false)
     }
+
+    fun cancelPending() { synchronized(lock) { active }?.let(::finish) }
 
     private fun finish(operation: Operation, message: String? = null) {
         synchronized(lock) {

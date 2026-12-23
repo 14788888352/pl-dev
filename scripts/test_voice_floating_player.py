@@ -1,0 +1,588 @@
+"""Run the whole production floating session/runtime/view/geometry against JVM Android doubles.
+
+No Gradle, device, network or copied playback state machine. The Compose panel is
+an explicit boundary here; check_voice_panel_ui_sdk.py separately compiles it and
+the four previews against real Android/Compose/Miuix APIs.
+"""
+from pathlib import Path
+import os
+import shutil
+import subprocess
+import tempfile
+import textwrap
+
+ROOT = Path(__file__).resolve().parents[1]
+MAIN = ROOT / 'app/src/main/java/t/mma'
+TOOLCHAIN = next((p / '.toolchain' for p in ROOT.parents if (p / '.toolchain/folded-kotlin').is_dir()), ROOT.parent / '.toolchain')
+JAVA = os.environ.get('VOICE_TEST_JAVA') or shutil.which('java') or str(TOOLCHAIN / 'jdk-21.0.13+9/bin/java.exe')
+LIB = Path(os.environ.get('VOICE_TEST_KOTLIN_LIB') or os.environ.get('KOTLIN_LIB_DIR') or TOOLCHAIN / 'folded-kotlin')
+STDLIB = next(LIB.glob('kotlin-stdlib-[0-9]*.jar'))
+
+STUBS = {
+    'Context.kt': '''package android.content
+open class Context {
+ open val applicationContext: Context get() = this
+ val packageName = "com.tencent.mm"
+ val resources = android.content.res.Resources()
+ val packageManager = android.content.pm.PackageManager()
+}
+interface SharedPreferences {
+ fun getBoolean(key:String, default:Boolean):Boolean
+ fun getString(key:String, default:String?):String?
+ fun getFloat(key:String, default:Float):Float
+ fun edit():Editor
+ fun registerOnSharedPreferenceChangeListener(listener:OnSharedPreferenceChangeListener)
+ fun unregisterOnSharedPreferenceChangeListener(listener:OnSharedPreferenceChangeListener)
+ fun interface OnSharedPreferenceChangeListener { fun onSharedPreferenceChanged(prefs:SharedPreferences,key:String?) }
+ interface Editor {fun putBoolean(key:String,value:Boolean):Editor;fun putString(key:String,value:String?):Editor;fun putFloat(key:String,value:Float):Editor;fun apply()}
+}
+class Prefs:SharedPreferences {
+ val values=linkedMapOf<String,Any?>();val listeners=linkedSetOf<SharedPreferences.OnSharedPreferenceChangeListener>()
+ override fun getBoolean(key:String,default:Boolean)=values[key] as? Boolean ?: default
+ override fun getString(key:String,default:String?)=values[key] as? String ?: default
+ override fun getFloat(key:String,default:Float)=values[key] as? Float ?: default
+ override fun registerOnSharedPreferenceChangeListener(listener:SharedPreferences.OnSharedPreferenceChangeListener){check(listeners.add(listener))}
+ override fun unregisterOnSharedPreferenceChangeListener(listener:SharedPreferences.OnSharedPreferenceChangeListener){check(listeners.remove(listener))}
+ override fun edit()=object:SharedPreferences.Editor {
+  val changed=linkedMapOf<String,Any?>()
+  override fun putBoolean(key:String,value:Boolean)=apply{changed[key]=value}
+  override fun putString(key:String,value:String?)=apply{changed[key]=value}
+  override fun putFloat(key:String,value:Float)=apply{changed[key]=value}
+  override fun apply(){values.putAll(changed);changed.keys.forEach{key->listeners.toList().forEach{it.onSharedPreferenceChanged(this@Prefs,key)}}}
+ }
+}
+class ContentValues {
+ val values=mutableMapOf<String,String>()
+ constructor()
+ constructor(other:ContentValues){values.putAll(other.values)}
+ fun put(key:String,value:String){values[key]=value}
+ fun containsKey(key:String)=values.containsKey(key)
+ fun getAsString(key:String)=values[key]
+}
+''',
+    'Package.kt': '''package android.content.pm
+class PackageInfo {var versionName:String?="8.0.80";var versionCode=3220;var longVersionCode=3220L}
+class PackageManager {val info=PackageInfo();fun getPackageInfo(name:String,flags:Int)=info}
+''',
+    'Resources.kt': '''package android.content.res
+class Configuration {var uiMode=0;companion object{const val UI_MODE_NIGHT_MASK=48;const val UI_MODE_NIGHT_YES=32}}
+class Resources {val configuration=Configuration();val displayMetrics=Metrics()}
+class Metrics {var density=1f}
+''',
+    'Os.kt': '''package android.os
+class Bundle
+object Build {object VERSION {var SDK_INT=36}}
+object SystemClock {var now=1000L;fun uptimeMillis()=now}
+class Looper {companion object{private val main=Looper();fun getMainLooper()=main;fun myLooper()=main}}
+class Handler(looper:Looper) {
+ fun post(action:Runnable):Boolean=postDelayed(action,0)
+ fun postDelayed(action:Runnable,delay:Long):Boolean {synchronized(queue){queue+=Entry(this,action,SystemClock.now+delay)};return true}
+ fun removeCallbacks(action:Runnable){synchronized(queue){queue.removeAll{it.handler===this&&it.action===action}}}
+ companion object {
+  data class Entry(val handler:Handler,val action:Runnable,val at:Long)
+  val queue=mutableListOf<Entry>()
+  fun drain(){repeat(1000){val entry=synchronized(queue){queue.firstOrNull{it.at<=SystemClock.now}?.also{queue.remove(it)}}?:return;entry.action.run()};error("unbounded immediate handler loop")}
+  fun advance(ms:Long){SystemClock.now+=ms;drain()}
+ }
+}
+''',
+    'Activity.kt': '''package android.app
+open class Application:android.content.Context() {
+ interface ActivityLifecycleCallbacks {
+  fun onActivityCreated(activity:Activity,state:android.os.Bundle?);fun onActivityStarted(activity:Activity)
+  fun onActivityResumed(activity:Activity);fun onActivityPaused(activity:Activity);fun onActivityStopped(activity:Activity)
+  fun onActivitySaveInstanceState(activity:Activity,state:android.os.Bundle);fun onActivityDestroyed(activity:Activity)
+ }
+ val callbacks=linkedSetOf<ActivityLifecycleCallbacks>()
+ fun registerActivityLifecycleCallbacks(value:ActivityLifecycleCallbacks){check(callbacks.add(value))}
+ fun unregisterActivityLifecycleCallbacks(value:ActivityLifecycleCallbacks){check(callbacks.remove(value))}
+ fun pause(activity:Activity){callbacks.toList().forEach{it.onActivityPaused(activity)}}
+ fun resume(activity:Activity){callbacks.toList().forEach{it.onActivityResumed(activity)}}
+ fun destroy(activity:Activity){activity.isDestroyed=true;callbacks.toList().forEach{it.onActivityDestroyed(activity)}}
+}
+class Activity(val application:Application):android.content.Context() {
+ override val applicationContext get()=application
+ var isFinishing=false;var isDestroyed=false
+ val window=android.view.Window(this)
+}
+''',
+    'View.kt': '''package android.view
+open class View(val context:android.content.Context) {
+ val resources get()=context.resources
+ var parent:ViewGroup?=null;var layoutParams:ViewGroup.LayoutParams?=null
+ var visibility=VISIBLE;var width=0;var height=0;var measuredWidth=0;var measuredHeight=0
+ var contentDescription:CharSequence="";var isClickable=false;var isFocusable=false;var importantForAccessibility=0
+ var rootWindowInsets:WindowInsets?=WindowInsets()
+ fun setLayerType(type:Int,paint:Any?){};fun requestLayout(){};fun invalidate(){};fun bringToFront(){}
+ fun performHapticFeedback(type:Int)=true
+ fun postOnAnimation(action:Runnable){frames+=action}
+ val frames=mutableListOf<Runnable>()
+ fun frame(){val items=frames.toList();frames.clear();items.forEach{it.run()}}
+ fun setMeasuredDimension(w:Int,h:Int){measuredWidth=w;measuredHeight=h}
+ open fun onMeasure(w:Int,h:Int){}
+ open fun onDraw(canvas:android.graphics.Canvas){}
+ open fun onTouchEvent(event:MotionEvent)=false
+ open fun performClick()=false
+ open fun onDetachedFromWindow(){}
+ open fun onInitializeAccessibilityNodeInfo(info:android.view.accessibility.AccessibilityNodeInfo){}
+ open fun performAccessibilityAction(action:Int,args:android.os.Bundle?)=false
+ fun interface OnLayoutChangeListener{fun onLayoutChange(v:View,l:Int,t:Int,r:Int,b:Int,ol:Int,ot:Int,or:Int,ob:Int)}
+ companion object {
+  const val VISIBLE=0;const val INVISIBLE=4;const val LAYER_TYPE_SOFTWARE=1;const val IMPORTANT_FOR_ACCESSIBILITY_NO=2;const val IMPORTANT_FOR_ACCESSIBILITY_YES=1
+  fun resolveSize(size:Int,spec:Int)=if(spec>0) spec else size
+ }
+}
+open class ViewGroup(context:android.content.Context):View(context) {
+ open class LayoutParams(var width:Int,var height:Int)
+ val children=mutableListOf<View>();val listeners=linkedSetOf<View.OnLayoutChangeListener>()
+ var failAdd=false
+ fun addView(view:View,params:LayoutParams){if(failAdd)error("injected addView failure");check(view.parent==null);view.layoutParams=params;view.parent=this;children+=view}
+ fun removeView(view:View?){if(view!=null&&children.remove(view)){view.parent=null;view.onDetachedFromWindow()}}
+ fun addOnLayoutChangeListener(value:View.OnLayoutChangeListener){listeners+=value}
+ fun removeOnLayoutChangeListener(value:View.OnLayoutChangeListener){listeners-=value}
+ fun requestDisallowInterceptTouchEvent(disallow:Boolean){}
+ fun resize(w:Int,h:Int){val ow=width;val oh=height;width=w;height=h;listeners.toList().forEach{it.onLayoutChange(this,0,0,w,h,0,0,ow,oh)}}
+}
+class Window(activity:android.app.Activity){val decorView=ViewGroup(activity).apply{width=400;height=800}}
+object Gravity {const val TOP=48;const val START=8388611}
+object HapticFeedbackConstants {const val LONG_PRESS=0}
+class ViewConfiguration {val scaledTouchSlop=8;companion object{fun get(context:android.content.Context)=ViewConfiguration();fun getLongPressTimeout()=500}}
+class MotionEvent(val actionMasked:Int,val x:Float,val y:Float,val rawX:Float=x,val rawY:Float=y){companion object{const val ACTION_DOWN=0;const val ACTION_UP=1;const val ACTION_MOVE=2;const val ACTION_CANCEL=3}}
+class WindowInsets {
+ var systemWindowInsetLeft=0;var systemWindowInsetTop=24;var systemWindowInsetRight=0;var systemWindowInsetBottom=20
+ fun getInsets(type:Int)=Insets(systemWindowInsetLeft,systemWindowInsetTop,systemWindowInsetRight,systemWindowInsetBottom)
+ data class Insets(val left:Int,val top:Int,val right:Int,val bottom:Int)
+ object Type {fun systemBars()=1;fun displayCutout()=2}
+}
+''',
+    'Graphics.kt': '''package android.graphics
+class Paint(flags:Int){var color=0;var strokeWidth=0f;var strokeCap=Cap.ROUND;var style=Style.FILL;var textSize=0f;var typeface:Typeface?=null;fun setShadowLayer(a:Float,b:Float,c:Float,d:Int){};fun clearShadowLayer(){};enum class Cap{ROUND};enum class Style{FILL,STROKE};companion object{const val ANTI_ALIAS_FLAG=1}}
+object Color {const val WHITE=-1;fun rgb(r:Int,g:Int,b:Int)=(255 shl 24) or (r shl 16) or (g shl 8) or b}
+class Typeface {companion object{val DEFAULT=Typeface();val DEFAULT_BOLD=Typeface()}}
+class RectF {var left=0f;var right=0f;var top=0f;var bottom=0f;fun set(l:Float,t:Float,r:Float,b:Float){left=l;top=t;right=r;bottom=b};fun width()=right-left;fun contains(x:Float,y:Float)=x>=left&&x<=right&&y>=top&&y<=bottom}
+class Path {fun moveTo(x:Float,y:Float){};fun lineTo(x:Float,y:Float){};fun close(){}}
+class Canvas {
+ val texts=mutableListOf<String>();var arcs=0
+ fun save(){};fun restore(){};fun scale(x:Float,y:Float){}
+ fun drawRoundRect(l:Float,t:Float,r:Float,b:Float,rx:Float,ry:Float,p:Paint){}
+ fun drawCircle(x:Float,y:Float,r:Float,p:Paint){};fun drawLine(x:Float,y:Float,x2:Float,y2:Float,p:Paint){}
+ fun drawText(text:String,x:Float,y:Float,p:Paint){texts+=text};fun drawPath(path:Path,p:Paint){}
+ fun drawArc(l:Float,t:Float,r:Float,b:Float,start:Float,sweep:Float,useCenter:Boolean,p:Paint){arcs++}
+}
+''',
+    'Accessibility.kt': '''package android.view.accessibility
+class AccessibilityNodeInfo {var className:CharSequence="";fun addAction(action:AccessibilityAction){};class AccessibilityAction(val id:Int,val label:String)}
+''',
+    'FrameLayout.kt': '''package android.widget
+class FrameLayout {class LayoutParams(width:Int,height:Int,val gravity:Int):android.view.ViewGroup.LayoutParams(width,height){var leftMargin=0;var topMargin=0}}
+''',
+    'Media.kt': '''package android.media
+class PlaybackParams {var speed=1f;private set;fun setSpeed(value:Float)=apply{speed=value};fun setPitch(value:Float)=this}
+class MediaPlayer {
+ var currentPosition=0;var starts=0;var pauses=0;var releases=0;var playbackParams=PlaybackParams()
+ var isPlaying=false
+ private var onPrepared:((MediaPlayer)->Unit)?=null;private var onCompletion:((MediaPlayer)->Unit)?=null
+ private var onError:((MediaPlayer,Int,Int)->Boolean)?=null
+ private var capturedPrepared:((MediaPlayer)->Unit)?=null
+ private var capturedCompletion:((MediaPlayer)->Unit)?=null
+ init{created+=this}
+ fun setDataSource(path:String){if(failData) error("injected dataSource failure")}
+ fun setOnPreparedListener(value:((MediaPlayer)->Unit)?){onPrepared=value;if(value!=null)capturedPrepared=value}
+ fun setOnCompletionListener(value:((MediaPlayer)->Unit)?){onCompletion=value;if(value!=null)capturedCompletion=value}
+ fun setOnErrorListener(value:((MediaPlayer,Int,Int)->Boolean)?){onError=value}
+ fun prepareAsync(){}
+ fun prepared(){onPrepared?.invoke(this)}
+ fun complete(){onCompletion?.invoke(this)}
+ fun fail(){onError?.invoke(this,1,2)}
+ fun latePrepared(){capturedPrepared?.invoke(this)}
+ fun lateComplete(){capturedCompletion?.invoke(this)}
+ fun start(){if(failStart)error("injected start failure");isPlaying=true;starts++;check(created.count{it.isPlaying}==1){"two players are audible"}}
+ fun pause(){isPlaying=false;pauses++}
+ fun seekTo(value:Int){currentPosition=value}
+ fun release(){isPlaying=false;releases++}
+ companion object{val created=mutableListOf<MediaPlayer>();var failData=false;var failStart=false}
+}
+''',
+    'Storage.kt': '''package t.mma.preferences
+object HchatStorage {val prefs=android.content.Prefs();fun preferences(context:android.content.Context,name:String)=prefs}
+''',
+    'ApiLog.kt': '''package t.mma.hooks.api.core
+object WeChatApis {
+ val self=t.mma.hooks.api.contact.WeChatAccountApi();fun account()=self
+ val changes=Changes();fun databaseChanges()=changes
+}
+class Changes {
+ val listeners=linkedSetOf<(t.mma.hooks.api.model.DatabaseChange?)->Unit>()
+ fun subscribe(callback:(t.mma.hooks.api.model.DatabaseChange?)->Unit):Subscription{listeners+=callback;return Subscription(callback)}
+ inner class Subscription(val callback:(t.mma.hooks.api.model.DatabaseChange?)->Unit){fun unsubscribe(){check(listeners.remove(callback))}}
+ fun dispatch(change:t.mma.hooks.api.model.DatabaseChange){listeners.toList().forEach{it(change)}}
+}
+''',
+    'Account.kt': '''package t.mma.hooks.api.contact
+class WeChatAccountApi {var id="wxid_fixture";fun selfWxId()=id;companion object{const val FIELD_WXID=2}}
+''',
+    'Log.kt': '''package t.mma.utils
+object HLog {val errors=mutableListOf<Throwable>();fun e(message:String,error:Throwable){errors+=error}}
+''',
+    'Ui.kt': '''package t.mma.ui.miuix
+data class VoicePanelAudio(val playablePath:String,val sourcePath:String,val realDurationMillis:Int,val format:String="WAV",val sampleRate:Int=24000,val sourceBytes:Long=1000,val pcmPath:String="",val pcmSampleRate:Int=24000,val retain:()->AutoCloseable={AutoCloseable{}},val alternative:VoicePanelAudio?=null,val trackLabel:String="",val notice:String="")
+object VoiceForwardMiuixDialog {
+ interface DialogHandle{fun close();fun isShowing():Boolean}
+ class Handle(val dismissed:()->Unit):DialogHandle{var showing=true;override fun close(){if(showing){showing=false;active--;dismissed()}};override fun isShowing()=showing;init{active++;check(active==1){"overlapping full-screen layers"}}}
+ var active=0
+}
+object VoicePreviewPanelDialog {
+ var last:VoiceForwardMiuixDialog.Handle?=null;var session:t.mma.hooks.items.voicepreview.VoiceFloatingPlaybackSession?=null
+ var settings:(()->Unit)?=null;var forwards:((VoicePanelAudio)->Unit)?=null;var shows=0;var failShow=false
+ fun show(activity:android.app.Activity,declaredDurationMillis:Int,sender:String,sentAtMillis:Long,takeoverEnabled:Boolean,onTakeoverChanged:(Boolean)->Unit,prepareAudio:()->VoicePanelAudio?,onDismiss:()->Unit,onForward:((VoicePanelAudio)->Unit)?=null,floatingSession:t.mma.hooks.items.voicepreview.VoiceFloatingPlaybackSession?=null,onFloatingSettings:(()->Unit)?=null):VoiceForwardMiuixDialog.DialogHandle {
+  if(failShow)error("injected panel creation failure")
+  shows++;session=floatingSession;settings=onFloatingSettings;forwards=onForward
+  return VoiceForwardMiuixDialog.Handle(onDismiss).also{last=it}
+ }
+}
+object VoiceFloatingSettingsDialog {
+ var last:VoiceForwardMiuixDialog.Handle?=null;var collapse:(()->Unit)?=null;var failShow=false
+ fun show(activity:android.app.Activity,changed:(Boolean)->Unit,onCollapse:()->Unit,onDismiss:()->Unit):VoiceForwardMiuixDialog.DialogHandle{
+  if(failShow)error("injected settings creation failure")
+  collapse=onCollapse;return VoiceForwardMiuixDialog.Handle(onDismiss).also{last=it}
+ }
+}
+''',
+}
+
+TEST = '''package t.mma.hooks.items.voicepreview
+import android.app.Activity
+import android.app.Application
+import android.os.Handler
+import android.media.MediaPlayer
+import android.view.MotionEvent
+import android.view.View
+import android.widget.FrameLayout
+import t.mma.ui.miuix.*
+import t.mma.preferences.HchatStorage
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
+
+private fun finishPreparation(session:VoiceFloatingPlaybackSession) {
+ val field=session.javaClass.getDeclaredField("work").apply{isAccessible=true}
+ (field.get(session) as? Future<*>)?.get(5,TimeUnit.SECONDS)
+ Handler.drain()
+}
+private fun playback(runtime:VoiceFloatingRuntime):VoiceFloatingPlaybackSession? =
+ runtime.javaClass.getDeclaredField("session").apply{isAccessible=true}.get(runtime) as? VoiceFloatingPlaybackSession
+private fun bubble(activity:Activity)=activity.window.decorView.children.single() as VoiceFloatingPlayerView
+private fun setFloating(value:Boolean){HchatStorage.prefs.edit().putBoolean(VoicePreviewSettings.KEY_FLOATING_ENABLE,value).apply()}
+private fun frame(activity:Activity){activity.window.decorView.frame();Handler.drain()}
+private fun shown(runtime:VoiceFloatingRuntime,activity:Activity,id:Long=1,onRelease:()->Unit={},retain:()->AutoCloseable={AutoCloseable{}}):VoiceFloatingPlaybackSession {
+ check(runtime.show(activity,id,185000,"sender",0,{VoicePanelAudio("play-$id.wav","source-$id.silk",185000,retain=retain)},onRelease){_,_,_->})
+ val current=playback(runtime)!!;finishPreparation(current);frame(activity);return current
+}
+private fun draw(view:VoiceFloatingPlayerView) {
+ val params=view.layoutParams!!;view.width=params.width;view.height=params.height
+ view.onDraw(android.graphics.Canvas())
+}
+ fun main() {
+ runForwardHandoffTests()
+ // Exact gate keeps older/currently-unverified builds on the old path.
+ val app=Application();val chat=Activity(app);val home=Activity(app)
+ check(VoiceFloatingRuntime.supports(chat))
+ for((version,code) in listOf("8.0.80" to 3219L,"8.0.78" to 3180L,"8.0.81" to 3220L)){
+  chat.packageManager.info.versionName=version;chat.packageManager.info.longVersionCode=code
+  check(!VoiceFloatingRuntime.supports(chat))
+ }
+ chat.packageManager.info.versionName="8.0.80";chat.packageManager.info.longVersionCode=3220
+ check(!HchatStorage.prefs.getBoolean(VoicePreviewSettings.KEY_FLOATING_ENABLE,VoicePreviewSettings.DEFAULT_FLOATING_ENABLE))
+
+ // OFF pending presentation: owner pause before the first frame retires rather than hiding an orphan.
+ val offPending=VoiceFloatingRuntime(chat,onTakeoverChanged={})
+ check(offPending.show(chat,99,0,"",0,{VoicePanelAudio("pending","pending",1000)},{}){_,_,_->})
+ val abandoned=playback(offPending)!!
+ app.pause(chat);frame(chat)
+ check(abandoned.snapshot.closed&&playback(offPending)==null&&VoiceForwardMiuixDialog.active==0)
+ offPending.close()
+
+ // OFF: original owner pause/no resume autoplay, dismiss and destroy retire resources.
+ var releases=0;var leases=0
+ val off=VoiceFloatingRuntime(chat,onTakeoverChanged={})
+ val old=shown(off,chat,onRelease={releases++},retain={leases++;AutoCloseable{leases--}})
+ val oldMedia=MediaPlayer.created.last();oldMedia.prepared();check(old.snapshot.playing&&leases==1)
+ app.pause(home);check(old.snapshot.playing)
+ app.pause(chat);check(!old.snapshot.playing&&oldMedia.pauses==1)
+ app.resume(chat);check(oldMedia.starts==1)
+ old.togglePlayback();check(old.snapshot.playing)
+ old.pause();old.seek(1f);old.togglePlayback()
+ check(old.snapshot.playing&&old.snapshot.position==0&&oldMedia.currentPosition==0)
+ VoicePreviewPanelDialog.last!!.close()
+ check(old.snapshot.closed&&oldMedia.releases==1&&leases==0&&releases==1)
+ check(chat.window.decorView.children.isEmpty())
+ shown(off,chat,2,onRelease={releases++});app.destroy(chat)
+ check(playback(off)==null&&releases==2)
+ off.close();check(app.callbacks.isEmpty()&&HchatStorage.prefs.listeners.isEmpty())
+ println("PASS default OFF: exact version gate, foreign owner ignored, owner pause/no-auto-resume, dismiss/destroy release and callbacks removed")
+ val settingsOwner=Activity(app);val offSettings=VoiceFloatingRuntime(settingsOwner,onTakeoverChanged={})
+ val settingsPlayback=shown(offSettings,settingsOwner,98)
+ VoicePreviewPanelDialog.settings!!();frame(settingsOwner)
+ app.pause(settingsOwner);app.resume(settingsOwner);VoiceFloatingSettingsDialog.last!!.close();frame(settingsOwner)
+ check(settingsPlayback.snapshot.closed&&playback(offSettings)==null&&VoiceForwardMiuixDialog.active==0)
+ offSettings.close()
+
+ // ON: close only the panel, keep the exact player and lease through same-Activity chat-list return.
+ val a=Activity(app);val b=Activity(app);setFloating(true)
+ val runtime=VoiceFloatingRuntime(a,onTakeoverChanged={})
+ val current=shown(runtime,a,3,onRelease={releases++},retain={leases++;AutoCloseable{leases--}})
+ val media=MediaPlayer.created.last();media.prepared();val count=MediaPlayer.created.size
+ media.currentPosition=45000;Handler.advance(100);check(current.snapshot.position==45000)
+ VoicePreviewPanelDialog.last!!.close()
+ check(bubble(a).state.position==45000&&current.snapshot.playing&&leases==1&&media.releases==0)
+ val original=bubble(a);original.onOpen();check(VoiceForwardMiuixDialog.active==0)
+ frame(a);check(VoicePreviewPanelDialog.session===current&&MediaPlayer.created.size==count)
+ VoicePreviewPanelDialog.last!!.close();check(bubble(a).state.playing)
+ app.pause(a);check(current.snapshot.playing&&a.window.decorView.children.isEmpty())
+ app.resume(b)
+ check(bubble(b).state.playing&&playback(runtime)===current&&MediaPlayer.created.size==count&&media.releases==0)
+ app.destroy(a);check(current.snapshot.playing&&leases==1)
+ bubble(b).onToggle();check(!current.snapshot.playing)
+ bubble(b).onSeek(.5f);check(current.snapshot.position==92500&&media.currentPosition==92500)
+ bubble(b).onToggle();check(current.snapshot.playing&&MediaPlayer.created.size==count)
+
+ // Real view touch handling: long-press drag never dispatches play/seek/open/close.
+ val v=bubble(b);draw(v);var toggles=0;var opens=0;var closes=0;var seeks=0;var drags=0
+ val toggle=v.onToggle;val open=v.onOpen;val close=v.onClose;val seek=v.onSeek;val drag=v.onDrag
+ v.onToggle={toggles++;toggle()};v.onOpen={opens++;open()};v.onClose={closes++;close()};v.onSeek={seeks++;seek(it)}
+ v.onDrag={x,y->drags++;drag(x,y)}
+ v.onTouchEvent(MotionEvent(0,29f,41f));Handler.advance(500)
+ v.onTouchEvent(MotionEvent(2,29f,41f,5000f,-5000f));v.onTouchEvent(MotionEvent(1,29f,41f,5000f,-5000f))
+ check(drags==1&&toggles==0&&opens==0&&closes==0&&seeks==0)
+ var params=v.layoutParams as FrameLayout.LayoutParams
+ check(params.leftMargin==110&&params.topMargin==32)
+ check(HchatStorage.prefs.getFloat(VoicePreviewSettings.KEY_FLOATING_POSITION_X,0f)==1f)
+ check(HchatStorage.prefs.getFloat(VoicePreviewSettings.KEY_FLOATING_POSITION_Y,1f)==0f)
+ v.onTouchEvent(MotionEvent(0,29f,41f));v.onTouchEvent(MotionEvent(1,29f,41f));check(toggles==1)
+ v.onTouchEvent(MotionEvent(0,100f,51f));v.onTouchEvent(MotionEvent(1,100f,51f));check(seeks==1)
+ v.onTouchEvent(MotionEvent(0,29f,41f));v.onTouchEvent(MotionEvent(2,49f,61f));Handler.advance(600)
+ v.onTouchEvent(MotionEvent(1,49f,61f));check(toggles==1&&drags==1)
+ b.window.decorView.resize(160,240);params=v.layoutParams as FrameLayout.LayoutParams
+ check(params.width==144&&params.leftMargin==8&&params.topMargin==32)
+ app.pause(b);val c=Activity(app);c.window.decorView.resize(0,0);app.resume(c)
+ check(bubble(c).visibility==View.INVISIBLE)
+ c.window.decorView.resize(500,400);params=bubble(c).layoutParams as FrameLayout.LayoutParams
+ check(bubble(c).visibility==View.VISIBLE&&params.leftMargin==210&&params.topMargin==32)
+ check(MediaPlayer.created.size==count)
+ println("PASS ON: same player+state+retain across panel/list/Activity, seek/pause/resume, long-press drag without click, normalized saved position, insets/small-window clamp, invisible pre-layout attach")
+
+ // Switching style changes the real view only, never the player; settings remove old full-screen layer first.
+ bubble(c).onOpen();frame(c)
+ VoicePreviewPanelDialog.settings!!();check(VoiceForwardMiuixDialog.active==0);frame(c)
+ check(VoiceFloatingSettingsDialog.last!!.isShowing())
+ for(style in VoiceFloatingStyle.entries){
+  HchatStorage.prefs.edit().putString(VoicePreviewSettings.KEY_FLOATING_STYLE,style.key).apply()
+  check(MediaPlayer.created.size==count)
+ }
+ VoiceFloatingSettingsDialog.collapse!!();VoiceFloatingSettingsDialog.last!!.close();frame(c)
+ check(bubble(c).style==VoiceFloatingStyle.BAR&&MediaPlayer.created.size==count)
+
+ // Reopen same message keeps identity; switching retires old one before preparing another.
+ var discarded=0
+ check(runtime.show(c,3,185000,"ignored",0,{error("same message re-decoded")},{discarded++}){_,_,_->})
+ check(discarded==1&&playback(runtime)===current);frame(c)
+ val replacement=shown(runtime,c,4,onRelease={releases++},retain={leases++;AutoCloseable{leases--}})
+ check(current.snapshot.closed&&media.releases==1&&leases==1)
+ val replacementMedia=MediaPlayer.created.last();replacementMedia.prepared()
+ media.latePrepared();media.lateComplete();check(playback(runtime)===replacement&&replacement.snapshot.playing)
+ replacementMedia.complete();check(!replacement.snapshot.playing&&replacement.snapshot.completed&&leases==0&&replacementMedia.releases==1)
+ replacement.togglePlayback();val replay=MediaPlayer.created.last();check(replay!==replacementMedia)
+ replay.prepared();check(replacement.snapshot.playing&&replacement.snapshot.position==0&&leases==1)
+ VoicePreviewPanelDialog.last!!.close();bubble(c).onClose()
+ check(replacement.snapshot.closed&&leases==0&&replay.releases==1&&playback(runtime)==null)
+ println("PASS style/settings: all four persisted styles are view-only, next-frame handoff, same-message reuse, replacement/stale callbacks, completion releases playback lease, replay and explicit close")
+
+ // The very same drawing used in 2x2 previews has genuinely distinct geometries and labels.
+ for(style in VoiceFloatingStyle.entries){
+  val preview=VoiceFloatingPlayerView(c,true);preview.style=style
+  preview.width=style.widthDp;preview.height=style.heightDp
+  preview.state=VoiceFloatingPlaybackSession.Snapshot(preparedAudio=VoicePanelAudio("","",185000),loading=false,position=45000)
+  val canvas=android.graphics.Canvas();preview.onDraw(canvas)
+  when(style){
+   VoiceFloatingStyle.CAPSULE -> check(canvas.texts.isEmpty()&&canvas.arcs==0)
+   VoiceFloatingStyle.STANDARD -> check(canvas.texts==listOf("0:45 / 3:05")&&canvas.arcs==0)
+   VoiceFloatingStyle.RECORD -> check(canvas.texts==listOf("0:45")&&canvas.arcs==1&&style.widthDp<120)
+   VoiceFloatingStyle.BAR -> check(canvas.texts==listOf("0:45","3:05")&&canvas.arcs==0)
+  }
+ }
+ println("PASS actual preview/player drawing: no-text capsule, time-above-progress standard, circular ring-progress record with elapsed time, two-endpoint-time bar")
+
+ // Cover/real track selection is exclusive, metadata follows selection, stale callbacks cannot revive it.
+ var trackLeases=0
+ val real=VoicePanelAudio("real.wav","real.silk",1700,format="SILK",retain={trackLeases++;AutoCloseable{trackLeases--}})
+ val cover=VoicePanelAudio("cover.wav","cover.silk",4000,alternative=real,retain={trackLeases++;AutoCloseable{trackLeases--}})
+ val dual=VoiceFloatingPlaybackSession(20,45000,"",0,{cover},{},{true})
+ dual.start();finishPreparation(dual);val coverMedia=MediaPlayer.created.last();coverMedia.prepared()
+ check(dual.snapshot.selectedIndex==0&&dual.snapshot.audio===cover&&trackLeases==1)
+ dual.selectTrack(1);val realMedia=MediaPlayer.created.last();check(coverMedia.releases==1&&trackLeases==1)
+ check(dual.snapshot.audio===real&&dual.snapshot.duration==1700)
+ dual.seek(.5f);realMedia.prepared();check(realMedia.currentPosition==850&&dual.snapshot.playing)
+ coverMedia.latePrepared();coverMedia.lateComplete();check(dual.snapshot.audio===real&&dual.snapshot.playing)
+ dual.pause();dual.selectTrack(0);val pausedCover=MediaPlayer.created.last();pausedCover.prepared()
+ check(!dual.snapshot.playing&&dual.snapshot.selectedIndex==0)
+ dual.close();dual.togglePlayback(1);pausedCover.latePrepared();check(trackLeases==0&&pausedCover.starts==0)
+ println("PASS shared dual track: cover default, unique selection/metadata, prepare-time seek, paused intent, stale callbacks, close blocks track replay")
+
+ // ON may finish preparation after owner navigation; OFF remains silent and retires its pending owner.
+ val prepareOwner=Activity(app);val destination=Activity(app)
+ val lateRuntime=VoiceFloatingRuntime(prepareOwner,onTakeoverChanged={})
+ val prepareEntered=java.util.concurrent.CountDownLatch(1);val prepareLeave=java.util.concurrent.CountDownLatch(1)
+ check(lateRuntime.show(prepareOwner,70,0,"",0,{
+  prepareEntered.countDown();prepareLeave.await(5,TimeUnit.SECONDS);VoicePanelAudio("ready-late","ready-late",2000)
+ },{}){_,_,_->})
+ val lateSession=playback(lateRuntime)!!;check(prepareEntered.await(5,TimeUnit.SECONDS))
+ app.pause(prepareOwner);app.resume(destination);prepareLeave.countDown();finishPreparation(lateSession)
+ val lateMedia=MediaPlayer.created.last();lateMedia.prepared()
+ check(bubble(destination).state.playing&&playback(lateRuntime)===lateSession)
+ lateRuntime.close();lateMedia.latePrepared();check(lateMedia.releases==1&&!lateSession.snapshot.playing)
+
+ val retryOwner=Activity(app);val retryRuntime=VoiceFloatingRuntime(retryOwner,onTakeoverChanged={})
+ check(retryRuntime.show(retryOwner,71,0,"",0,{null},{}){_,_,_->})
+ val missing=playback(retryRuntime)!!;finishPreparation(missing);frame(retryOwner)
+ check(!missing.snapshot.loading&&missing.snapshot.preparedAudio==null)
+ val available=shown(retryRuntime,retryOwner,71)
+ check(available!==missing&&missing.snapshot.closed&&available.snapshot.audio!=null)
+ retryRuntime.close()
+ println("PASS prepare navigation/retry: ON late decode survives owner transfer, close prevents late playback, missing-to-available same-message retry replaces only terminal failed preparation")
+
+ // Close before asynchronous prepare completes: queued completion must never construct/start a late player.
+ val entered=java.util.concurrent.CountDownLatch(1);val leave=java.util.concurrent.CountDownLatch(1)
+ var cleanup=0
+ val exited=java.util.concurrent.CountDownLatch(1)
+ val delayed=VoiceFloatingPlaybackSession(10,0,"",0,{
+  entered.countDown();while(true){try{leave.await();break}catch(_:InterruptedException){}}
+  VoicePanelAudio("late.wav","late.silk",1000).also{exited.countDown()}
+ },{cleanup++},{true})
+ delayed.start();check(entered.await(5,TimeUnit.SECONDS));val prior=MediaPlayer.created.size
+ delayed.close();leave.countDown();check(exited.await(5,TimeUnit.SECONDS));finishPreparation(delayed)
+ check(delayed.snapshot.closed&&cleanup==1&&MediaPlayer.created.size==prior)
+ delayed.close();check(cleanup==1)
+
+ // A pending next-frame old panel/settings must not resurrect on account change, pause or replacement.
+ val pending=VoiceFloatingRuntime(c,onTakeoverChanged={})
+ check(pending.show(c,30,0,"",0,{VoicePanelAudio("x","x",1000)},{cleanup++}){_,_,_->})
+ val pendingSession=playback(pending)!!;finishPreparation(pendingSession)
+ app.pause(c);frame(c);check(VoiceForwardMiuixDialog.active==0)
+ app.resume(c);check(bubble(c).state.preparedAudio!=null)
+ bubble(c).onOpen();frame(c);VoicePreviewPanelDialog.settings!!();app.pause(c);frame(c)
+ check(VoiceForwardMiuixDialog.active==0)
+ app.resume(c);bubble(c).onOpen();frame(c)
+ val callback=VoicePreviewPanelDialog.forwards!!
+ pending.close();callback(VoicePanelAudio("source","source",1000))
+ check(pendingSession.snapshot.closed&&app.callbacks.size==1)
+ // Account change closes while floating or paused, not just when clicking the panel.
+ val account=shown(runtime,c,40,onRelease={cleanup++})
+ MediaPlayer.created.last().prepared();VoicePreviewPanelDialog.last!!.close()
+ t.mma.hooks.api.core.WeChatApis.self.id="wxid_switched"
+ Handler.advance(1000)
+ check(account.snapshot.closed&&playback(runtime)==null&&c.window.decorView.children.isEmpty())
+ runtime.close();check(app.callbacks.isEmpty()&&HchatStorage.prefs.listeners.isEmpty())
+ t.mma.hooks.api.core.WeChatApis.self.id="wxid_fixture"
+ // A captured callback remains bound after its session is retired for forwarding, until account epoch changes.
+ var delivered=0;var cancelled=0
+ val bound=VoiceFloatingRuntime(c,onTakeoverChanged={},onAccountRetired={cancelled++})
+ check(bound.show(c,41,0,"",0,{VoicePanelAudio("source","source",1000)},{}){_,_,guard->if(guard())delivered++})
+ finishPreparation(playback(bound)!!);frame(c)
+ val captured=VoicePreviewPanelDialog.forwards!!
+ playback(bound)!!.close()
+ captured(VoicePanelAudio("source","source",1000));check(delivered==1)
+ fun userInfo(value:String,id:String="2") {
+  val values=android.content.ContentValues();values.put("id",id);values.put("value",value)
+  t.mma.hooks.api.core.WeChatApis.changes.dispatch(t.mma.hooks.api.model.DatabaseChange("update","userinfo",null,values,"id=?",arrayOf(id),1,"update"))
+ }
+ userInfo("other-field","4");captured(VoicePanelAudio("source","source",1000));check(delivered==2)
+ userInfo("wxid_fixture");captured(VoicePanelAudio("source","source",1000));check(delivered==3)
+ userInfo("wxid_new_account");captured(VoicePanelAudio("source","source",1000));check(delivered==3&&cancelled>=1)
+ var discardedOldAccount=0
+ check(!bound.show(c,42,0,"",0,{error("stale account must never decode")},{discardedOldAccount++}){_,_,_->})
+ check(discardedOldAccount==1&&playback(bound)==null)
+ bound.close();check(t.mma.hooks.api.core.WeChatApis.changes.listeners.isEmpty())
+
+ // Failed host mounting / deferred UI creation retires the session, never leaves an inaudible or uncontrollable owner.
+ for(fault in listOf("addView","panel","settings")) {
+  val activity=Activity(app);val broken=VoiceFloatingRuntime(activity,onTakeoverChanged={})
+  check(broken.show(activity,50,0,"",0,{VoicePanelAudio("x","x",1000)},{}){_,_,_->})
+  val owned=playback(broken)!!;finishPreparation(owned)
+  if(fault=="panel")VoicePreviewPanelDialog.failShow=true
+  frame(activity)
+  if(fault=="addView"){activity.window.decorView.failAdd=true;VoicePreviewPanelDialog.last!!.close()}
+  if(fault=="settings"){VoiceFloatingSettingsDialog.failShow=true;VoicePreviewPanelDialog.settings!!();frame(activity)}
+  check(owned.snapshot.closed&&playback(broken)==null&&activity.window.decorView.children.isEmpty())
+  VoicePreviewPanelDialog.failShow=false;VoiceFloatingSettingsDialog.failShow=false;broken.close()
+ }
+ println("PASS async/lifecycle: close-before-prepare, queued stale callbacks, paused pending frames, account switch, idempotent release, lifecycle/preference listener cleanup")
+
+ // Production geometry handles invalid stored fractions, rotation and zero travel deterministically.
+ val bounds=VoiceFloatingGeometry.Bounds(8,32,392,772)
+ check(VoiceFloatingGeometry.position(bounds,282,82,Float.NaN,Float.POSITIVE_INFINITY)==VoiceFloatingGeometry.Position(110,361))
+ check(VoiceFloatingGeometry.fractions(bounds,282,82,-10000f,10000f)==(0f to 1f))
+ check(VoiceFloatingGeometry.position(bounds,999,999,1f,1f)==VoiceFloatingGeometry.Position(8,32))
+ println("PASS production geometry: invalid/finite fraction normalization, edge clamp and zero travel")
+}
+'''
+
+
+def handoff_fixture():
+    source = (MAIN / 'ui/miuix/VoicePreviewPanelDialog.kt').read_text(encoding='utf-8')
+    start = source.index('        fun forwardShared() {')
+    end = source.index('        fun exportShared(kind: String)', start)
+    production = textwrap.dedent(source[start:end]).rstrip()
+    return '''package t.mma.hooks.items.voicepreview
+import android.app.Activity
+import android.app.Application
+import android.os.Handler
+import t.mma.ui.miuix.VoicePanelAudio
+import t.mma.utils.HLog
+import java.util.concurrent.atomic.AtomicBoolean
+class ForwardHandoffFixture(val activity:Activity,val session:VoiceFloatingPlaybackSession,
+                           val onForward:((VoicePanelAudio)->Unit)?) {
+ val state get()=session.snapshot
+ var busy=false;var closes=0
+ fun close(){closes++}
+PRODUCTION
+}
+fun runForwardHandoffTests() {
+ for(destroy in listOf(false,true)) {
+  val app=Application();val activity=Activity(app);var leases=0;var delivered=0
+  val audio=VoicePanelAudio("source.wav","source.silk",3000,retain={leases++;AutoCloseable{leases--}})
+  val playback=VoiceFloatingPlaybackSession(1,3000,"",0,{audio},{},{true})
+  playback.start()
+  (playback.javaClass.getDeclaredField("work").apply{isAccessible=true}.get(playback) as java.util.concurrent.Future<*>).get()
+  Handler.drain()
+  val fixture=ForwardHandoffFixture(activity,playback){check(leases==1);check(it===audio);delivered++}
+  fixture.forwardShared()
+  check(fixture.closes==1&&playback.snapshot.closed&&leases==1&&delivered==0)
+  if(destroy){app.destroy(activity);check(leases==0)}
+  activity.window.decorView.frame()
+  check(delivered==if(destroy)0 else 1)
+  check(leases==0&&app.callbacks.isEmpty())
+  activity.window.decorView.frame();check(leases==0)
+ }
+ println("PASS verbatim floating forward handoff: acquire-before-close, exact audio survives session cleanup, next-frame callback, owner destroy before frame releases once, stale frame inert")
+}
+'''.replace('PRODUCTION', production)
+
+
+def main():
+    with tempfile.TemporaryDirectory(prefix='.voice-floating-', dir=ROOT) as directory:
+        target = Path(directory)
+        for name, content in {**STUBS, 'Test.kt': TEST, 'ProductionHandoff.kt': handoff_fixture()}.items():
+            (target / name).write_text(content, encoding='utf-8')
+        sources = [*target.glob('*.kt'), MAIN / 'hooks/api/model/DatabaseChange.kt', *[MAIN / 'hooks/items/voicepreview' / name for name in (
+            'VoicePreviewSettings.kt', 'VoiceFloatingPlaybackSession.kt', 'VoiceFloatingRuntime.kt',
+            'VoiceFloatingGeometry.kt', 'VoiceFloatingPlayerView.kt')]]
+        subprocess.run([JAVA, '-Xmx384m', '-cp', str(LIB / '*'),
+                        'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-nowarn', '-no-stdlib', '-no-reflect',
+                        '-classpath', str(STDLIB), '-d', str(target / 'classes'), *map(str, sources)],
+                       check=True, timeout=90)
+        subprocess.run([JAVA, '-cp', os.pathsep.join([str(target / 'classes'), str(STDLIB)]),
+                        't.mma.hooks.items.voicepreview.TestKt'], check=True, timeout=30)
+    print('PASS whole production voice floating owner/player/view/geometry regressions; temporary files cleaned')
+
+
+if __name__ == '__main__':
+    main()

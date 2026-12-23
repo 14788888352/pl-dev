@@ -62,6 +62,8 @@ private class VoicePreviewRuntime(
     private val clickHooks = VoicePanelMessageClicks(context, { enabled() && takeoverEnabled() }, ::interceptNativeVoice, logger)
     private val forwarder = VoicePanelForwarder(logger)
     private val menuHooks = VoicePanelMenus(context, ::addPreviewMenu, ::handlePreviewClick, logger)
+    private val floating = if (VoiceFloatingRuntime.supports(context.hostContext()))
+        VoiceFloatingRuntime(context.hostContext(), ::setTakeover, forwarder::cancelPending) else null
     @Volatile private var closed = false
     private var previewDialog: VoiceForwardMiuixDialog.DialogHandle? = null
     private var preparation: VoicePanelPreparation? = null
@@ -97,6 +99,7 @@ private class VoicePreviewRuntime(
             clearMenuMessageBinding()
             previewDialog?.close(); previewDialog = null
             preparation?.close(); preparation = null
+            floating?.close()
         }
         if (Looper.myLooper() == Looper.getMainLooper()) cleanup.run() else main.post(cleanup)
     }
@@ -167,6 +170,13 @@ private class VoicePreviewRuntime(
             roomName = { if (message.isGroupChat()) contacts?.getGroupMemberRoomDisplayName(message.talker, it).orEmpty() else "" },
             selfName = { WeChatApis.account()?.selfName().orEmpty() })
         val sentAt = message.createTime.let { if (it in 1L..99_999_999_999L) it * 1000L else it }
+        if (floating != null) {
+            preparation = null // The shared session, not an Activity-bound panel, now owns preparation.
+            return floating.show(activity, message.msgId, declared, senderLabel, sentAt,
+                session::prepare, session::close) { owner, audio, accountIsCurrent ->
+                if (alive(owner) && accountIsCurrent()) forwarder.forward(owner, audio, accountIsCurrent)
+            }
+        }
         return runCatching {
             var handle: VoiceForwardMiuixDialog.DialogHandle? = null
             handle = VoicePreviewPanelDialog.show(

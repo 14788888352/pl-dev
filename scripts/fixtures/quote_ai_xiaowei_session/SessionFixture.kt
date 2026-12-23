@@ -37,6 +37,8 @@ object Host {
     var constructorBeforeLifecycle = false
     var constructorAfterLifecycle = false
     var constructForeign = false
+    var concurrentForeign = false
+    var allowOffMain = false
     var foreignObserver: c3? = null
     var dropThrows = false
     var synchronousFence = false
@@ -55,7 +57,7 @@ object Host {
     var originalDismiss = 0
     var originalDestroy = 0
     val presentations = ArrayList<Pair<String, Long>>()
-    fun native(event: String) { check(Handler.executing) { "JNI off main: $event" }; events.add(event) }
+    fun native(event: String) { check(Handler.executing || allowOffMain) { "JNI off main: $event" }; events.add(event) }
     fun emit(type: Int, sid: String, query: Long, answer: Long, trace: String) {
         reportStub?.ZIDL_A(type, sid.toByteArray(), query, answer, 777, 888, trace.toByteArray())
     }
@@ -76,7 +78,7 @@ object Host {
         pictureRevision = 1; pictureError = 0; pictureReport = false; submitRevision = 1; submitError = 0
         changeRevision = false; imageBusy = false; constructorBeforeLifecycle = false
         constructorAfterLifecycle = false; dropThrows = false; synchronousFence = false
-        constructForeign = false; foreignObserver = null
+        constructForeign = false; concurrentForeign = false; allowOffMain = false; foreignObserver = null
         startHook = null; encodingHook = null; reportStub = null; attached = null; detached = null
         cancelled = 0; destroyedReuse = ""; fence = null; alive = true
         originalLifecycle = 0; originalReports = 0; originalLaunch = 0; originalDismiss = 0; originalDestroy = 0
@@ -261,6 +263,22 @@ private fun foreignObserverConstruction() {
     }
 }
 
+private fun concurrentForeignObserverConstruction() {
+    Host.reset(); Host.concurrentForeign = true
+    val test = TestSession(); test.start(); Handler.drain()
+    check(test.errors.isEmpty() && Host.foreignObserver != null)
+    check(Host.references.size == 2 && Host.originalLifecycle == 1) {
+        "concurrent foreign c3 keeps its original lifecycle"
+    }
+    check(Host.attached !== Host.foreignObserver)
+    val globalRef = Host.references.first { it.get() === Host.foreignObserver }
+    test.finish()
+    check(Host.detached !== Host.foreignObserver && !globalRef.isEnqueued &&
+        globalRef.get() === Host.foreignObserver) {
+        "never detach, clear or enqueue the concurrent host-global observer"
+    }
+}
+
 private fun uncertainCleanup() {
     Host.reset(); Host.synchronousFence = true
     val fence = TestSession(); fence.start(); Handler.drain(); fence.session.close(); Handler.drain()
@@ -294,7 +312,8 @@ private fun uncertainCleanup() {
 
 fun main() {
     val tests = listOf(::textIdentity, ::cancellationRaces, ::installationFailures,
-        ::reportFailure, ::pictureFlow, ::strictIdentityReports, ::foreignObserverConstruction, ::uncertainCleanup)
+        ::reportFailure, ::pictureFlow, ::strictIdentityReports, ::foreignObserverConstruction,
+        ::concurrentForeignObserverConstruction, ::uncertainCleanup)
     for (test in tests) { test(); println("PASS ${test.name}") }
     println("PASS ${tests.size} production-session groups; fake JNI/Handler/Xposed ABI only")
 }

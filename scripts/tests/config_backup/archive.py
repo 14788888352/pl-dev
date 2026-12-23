@@ -98,6 +98,7 @@ import android.content.Context
 import android.net.Uri
 import t.mma.preferences.HchatStorage as Store
 import t.mma.hooks.items.conversationlistbeauty.ConversationListBeautySettings as ListSettings
+import t.mma.hooks.items.voicepreview.VoicePreviewSettings as PanelSettings
 import t.mma.hooks.items.floatingfooter.FooterConfig
 import t.mma.hooks.items.globalbackground.GlobalBackgroundSettings as Background
 import t.mma.hooks.items.globalbackground.GlobalBackgroundStore
@@ -516,28 +517,50 @@ fun main(args:Array<String>){
  voicePrefs.edit().putBoolean("enable",false).commit();HchatConfigBackup.exportToUri(voice,Uri(voiceZip));HchatConfigBackup.importFromUri(voiceOut,Uri(voiceZip))
  check(!Store.preferences(voiceOut,"Hchat_voice_to_text_config").getBoolean("enable",true))
  println("PASS: voice-to-text toggle true/false round trip and runtime exclusion")
- for(mask in 0..3) {
-   val panel=Context(File(base,"panel-source-$mask"),"com.panel.source.$mask")
-   val panelOut=Context(File(base,"panel-target-$mask"),"com.panel.target.$mask")
-   val prefs=Store.preferences(panel,"Hchat_voice_preview_config")
-   check(!prefs.getBoolean("voice_preview_enable",false) && !prefs.getBoolean("voice_panel_takeover_enable",false))
-   prefs.edit().putBoolean("voice_preview_enable",mask and 1 != 0).putBoolean("voice_panel_takeover_enable",mask and 2 != 0).commit()
-   val resources=Store.resourceDirectory(panel,"voice_panel")
-   File(resources,"saved.wav").writeBytes(byteArrayOf(82,73,70,70,1,2,3))
-   File(resources,"saved.json").writeText(JSONObject().put("file","saved.wav").toString())
-   Store.runtimePreferences(panel,"Hchat_voice_panel_method_cache").edit().putString("locator","exclude").commit()
-   val panelZip=File(base,"voice-panel-$mask.zip")
-   val exported=HchatConfigBackup.exportToUri(panel,Uri(panelZip))
-   check(exported.resources==2 && exported.items==2)
-   HchatConfigBackup.importFromUri(panelOut,Uri(panelZip))
-   val restoredPanel=Store.preferences(panelOut,"Hchat_voice_preview_config")
-   check(restoredPanel.getBoolean("voice_preview_enable",false)==(mask and 1 != 0))
-   check(restoredPanel.getBoolean("voice_panel_takeover_enable",false)==(mask and 2 != 0))
-   check(File(Store.resourceDirectory(panelOut,"voice_panel"),"saved.wav").readBytes().contentEquals(byteArrayOf(82,73,70,70,1,2,3)))
-   check(JSONObject(File(Store.resourceDirectory(panelOut,"voice_panel"),"saved.json").readText()).getString("file")=="saved.wav")
-   check("Hchat_voice_panel_method_cache" !in Store.backupPreferenceNames(panelOut))
- }
-  println("PASS: voice panel four toggle combinations, saved audio/relative metadata archive round trip, runtime exclusion")
+  for(mask in 0..7) {
+    val panel=Context(File(base,"panel-source-$mask"),"com.panel.source.$mask")
+    val panelOut=Context(File(base,"panel-target-$mask"),"com.panel.target.$mask")
+    val prefs=Store.preferences(panel,PanelSettings.PREFS_NAME)
+    check(!prefs.getBoolean("voice_preview_enable",false) && !prefs.getBoolean("voice_panel_takeover_enable",false))
+    check(!prefs.getBoolean(PanelSettings.KEY_FLOATING_ENABLE,PanelSettings.DEFAULT_FLOATING_ENABLE))
+    check(prefs.getString(PanelSettings.KEY_FLOATING_STYLE,PanelSettings.DEFAULT_FLOATING_STYLE)=="standard")
+    val style=listOf("capsule","standard","record","bar")[mask%4]
+    val positionX=(mask%4)/3f;val positionY=1f-(mask%4)/3f
+    prefs.edit().putBoolean("voice_preview_enable",mask and 1 != 0).putBoolean("voice_panel_takeover_enable",mask and 2 != 0)
+     .putBoolean(PanelSettings.KEY_FLOATING_ENABLE,mask and 4 != 0).putString(PanelSettings.KEY_FLOATING_STYLE,style)
+     .putFloat(PanelSettings.KEY_FLOATING_POSITION_X,positionX).putFloat(PanelSettings.KEY_FLOATING_POSITION_Y,positionY).commit()
+    val resources=Store.resourceDirectory(panel,"voice_panel")
+    File(resources,"saved.wav").writeBytes(byteArrayOf(82,73,70,70,1,2,3))
+    File(resources,"saved.json").writeText(JSONObject().put("file","saved.wav").toString())
+    File(panel.cacheDir,"floating-current.wav").writeBytes(byteArrayOf(1,2,3))
+    Store.runtimePreferences(panel,"Hchat_voice_panel_method_cache").edit().putString("locator","exclude").commit()
+    val panelZip=File(base,"voice-panel-$mask.zip")
+    val exported=HchatConfigBackup.exportToUri(panel,Uri(panelZip))
+    check(exported.resources==2 && exported.items==6)
+    ZipFile(panelZip).use { archive -> check(archive.entries().asSequence().none { it.name.contains("floating-current") }) }
+    HchatConfigBackup.importFromUri(panelOut,Uri(panelZip))
+    val restoredPanel=Store.preferences(panelOut,PanelSettings.PREFS_NAME)
+    check(restoredPanel.getBoolean("voice_preview_enable",false)==(mask and 1 != 0))
+    check(restoredPanel.getBoolean("voice_panel_takeover_enable",false)==(mask and 2 != 0))
+    check(restoredPanel.getBoolean(PanelSettings.KEY_FLOATING_ENABLE,false)==(mask and 4 != 0))
+    check(restoredPanel.getString(PanelSettings.KEY_FLOATING_STYLE,"")==style)
+    check(restoredPanel.getFloat(PanelSettings.KEY_FLOATING_POSITION_X,-1f)==positionX)
+    check(restoredPanel.getFloat(PanelSettings.KEY_FLOATING_POSITION_Y,-1f)==positionY)
+    check(File(Store.resourceDirectory(panelOut,"voice_panel"),"saved.wav").readBytes().contentEquals(byteArrayOf(82,73,70,70,1,2,3)))
+    check(JSONObject(File(Store.resourceDirectory(panelOut,"voice_panel"),"saved.json").readText()).getString("file")=="saved.wav")
+    check("Hchat_voice_panel_method_cache" !in Store.backupPreferenceNames(panelOut))
+  }
+   val legacyPanel=Context(File(base,"panel-legacy-source"),"com.panel.legacy.source")
+   val legacyPanelOut=Context(File(base,"panel-legacy-target"),"com.panel.legacy.target")
+   Store.preferences(legacyPanel,PanelSettings.PREFS_NAME).edit().putBoolean(PanelSettings.KEY_TAKEOVER_ENABLE,true).commit()
+   val legacyPanelZip=File(base,"voice-panel-legacy.zip")
+   HchatConfigBackup.exportToUri(legacyPanel,Uri(legacyPanelZip));HchatConfigBackup.importFromUri(legacyPanelOut,Uri(legacyPanelZip))
+   val legacyResult=Store.preferences(legacyPanelOut,PanelSettings.PREFS_NAME)
+   check(legacyResult.getBoolean(PanelSettings.KEY_TAKEOVER_ENABLE,false))
+   check(!legacyResult.getBoolean(PanelSettings.KEY_FLOATING_ENABLE,PanelSettings.DEFAULT_FLOATING_ENABLE))
+   check(legacyResult.getString(PanelSettings.KEY_FLOATING_STYLE,PanelSettings.DEFAULT_FLOATING_STYLE)=="standard")
+   check(legacyResult.all.keys==setOf(PanelSettings.KEY_TAKEOVER_ENABLE))
+   println("PASS: voice panel eight toggle combinations, four floating styles, normalized drag positions, saved audio/relative metadata round trip, runtime exclusion and unchanged legacy defaults")
   // The 1970 home panel stores extensionless image IDs under side_panel/panel_1970.
   // The temporary sibling .part and cache drafts are not user resources and must stay out of backup.
   val homePanel=Context(File(base,"home-panel-source"),"com.home.panel.source")
@@ -848,6 +871,7 @@ with tempfile.TemporaryDirectory() as td:
   'hooks/items/globalbackground/GlobalBackgroundSettings.kt',
   'hooks/items/groupbar/GroupBarStore.kt',
   'hooks/items/groupautomute/GroupAutoMuteSettings.kt',
+  'hooks/items/voicepreview/VoicePreviewSettings.kt',
   'hooks/items/quoteai/QuoteAiModels.kt',
   'preferences/HchatStorage.kt','preferences/ConversationGroupingExclusion.kt',
   'ui/miuix/HchatConfigBackup.kt',

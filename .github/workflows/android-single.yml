@@ -72,6 +72,7 @@ jobs:
               python3 scripts/test_voice_panel_encrypted.py
               python3 scripts/test_voice_api_owner.py
               python3 scripts/test_voice_message_path.py
+              python3 scripts/test_voice_floating_player.py
           - suite: quote-ai
             command: |
               python3 scripts/test_quote_ai_reference_metadata.py
@@ -92,6 +93,7 @@ jobs:
               python3 scripts/test_quote_ai_xiaowei_media.py
               python3 scripts/test_quote_ai_xiaowei_coordinator.py
               python3 scripts/test_quote_ai_xiaowei_runtime.py
+              python3 scripts/test_xiaowei_backend_recovery.py
               python3 scripts/test_quote_ai_original_resolver.py
               python3 scripts/test_quote_ai_settings.py
               python3 scripts/test_quote_ai_xiaowei_settings.py
@@ -141,6 +143,9 @@ jobs:
               python3 scripts/test_mention_member_runtime.py
               python3 scripts/test_mention_selection_ui_memory.py
               python3 scripts/test_text_hidden_at_avatar_selection.py
+              python3 scripts/test_home_extension_8080_regression.py
+              python3 scripts/test_home_extension_shutdown.py
+              python3 scripts/tests/home-extension-recycle/run.py
           - suite: monet
             command: |
               python3 scripts/test_monet_engine.py

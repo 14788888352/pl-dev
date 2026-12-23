@@ -305,12 +305,25 @@ object VoicePreviewPanelDialog {
 class VoicePanelForwarder(logger:(String,Throwable?)->Unit):AutoCloseable {
   fun forward(activity:android.app.Activity,sourcePath:String,durationMillis:Int){check(!closed);calls+=Triple(activity,sourcePath,durationMillis)}
   fun forward(activity:android.app.Activity,audio:t.mma.ui.miuix.VoicePanelAudio)=forward(activity,audio.sourcePath,audio.realDurationMillis)
+  fun forward(activity:android.app.Activity,audio:t.mma.ui.miuix.VoicePanelAudio,current:()->Boolean){if(current())forward(activity,audio)}
+  fun cancelPending(){}
  override fun close(){closed=true}
  companion object{val calls=mutableListOf<Triple<android.app.Activity,String,Int>>();var closed=false}
 }
 ''',
 'SettingsProvider.kt': '''package t.mma.hooks.items.voicepreview
 class VoicePreviewSettingsProvider
+''',
+'FloatingBoundary.kt': '''package t.mma.hooks.items.voicepreview
+// This suite covers the pre-existing 8.0.78 route; the actual 8.0.80 floating
+// owner/player is compiled and exercised separately by test_voice_floating_player.py.
+class VoiceFloatingRuntime(context:android.content.Context,changed:(Boolean)->Unit,retired:()->Unit={}):AutoCloseable {
+ fun show(activity:android.app.Activity,id:Long,declared:Int,sender:String,sentAt:Long,
+   prepare:()->t.mma.ui.miuix.VoicePanelAudio?,release:()->Unit,
+   forward:(android.app.Activity,t.mma.ui.miuix.VoicePanelAudio,()->Boolean)->Unit):Boolean=error("8078 must retain the original panel path")
+ override fun close(){}
+ companion object {fun supports(context:android.content.Context)=false}
+}
 ''',
 'NativeBase.kt': '''package im
 // Verified c8.smali: private native fields; inherited getMsgId/getType are stable names.

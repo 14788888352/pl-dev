@@ -70,12 +70,13 @@ fun main() {
  }
 }
 '''}
-with tempfile.TemporaryDirectory() as d:
+with tempfile.TemporaryDirectory(dir=os.environ.get('HCHAT_TEST_TMP')) as d:
  p=Path(d)
  for name,text in files.items(): (p/name).write_text(text,encoding='utf-8')
  (p/'Surface.kt').write_bytes((base/'HomeExtensionSurface.kt').read_bytes())
- subprocess.run([java,'-Xmx256m','-cp',str(lib/'*'),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-classpath',str(std),'-d',str(p/'test.jar'),*map(str,p.glob('*.kt'))],check=True,timeout=45)
- subprocess.run([java,'-cp',f'{p}/test.jar{os.pathsep}{std}','TestKt'],check=True,timeout=10)
+ classes=p/'classes';classes.mkdir()
+ subprocess.run([java,'-Xmx256m','-cp',str(lib/'*'),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-classpath',str(std),'-d',str(classes),*map(str,p.glob('*.kt'))],check=True,timeout=45)
+ subprocess.run([java,'-cp',f'{classes}{os.pathsep}{std}','TestKt'],check=True,timeout=10)
 ui=r/'app/src/main/java/t/mma/ui/miuix'
 # The unified 1970 navigation editor has no legacy opacity slider. Exercise its
 # retained normalizer above and the actual floating-background draw paths here.

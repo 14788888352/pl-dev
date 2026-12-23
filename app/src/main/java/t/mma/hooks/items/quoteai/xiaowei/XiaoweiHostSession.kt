@@ -49,8 +49,16 @@ internal class XiaoweiHostSession(
     private var observer: Any? = null
     private var destructor: Reference<*>? = null
     private var constructing: Thread? = null
-    private var constructingObserver: Any? = null
     private var constructionUnknown = false
+    /**
+     * Constructor hooks on API 102 run before a receiver exists, so a
+     * constructor callback cannot be used to capture `thisObject`.  Keep a
+     * per-thread stack instead: every exact c3(d3) constructor gets a frame,
+     * including foreign nested observers, and readyForLifeCycle consumes only
+     * the top frame belonging to this request's marker.
+     */
+    private data class ConstructionFrame(val target: Boolean, val receiver: Any?)
+    private val constructionFrames = ThreadLocal<MutableList<ConstructionFrame>>()
     private var observerReleased = false
     private var destructorQueued = false
     private var detachRequested = false
@@ -210,6 +218,7 @@ internal class XiaoweiHostSession(
             a.create(a.observerConstructor, marker)
         } finally {
             synchronized(lock) { constructing = null }
+            constructionFrames.remove()
         }
         synchronized(lock) {
             check(observer === created && destructor != null && !constructionUnknown) {
@@ -336,22 +345,36 @@ internal class XiaoweiHostSession(
                 }
             }
         })
-        // Same-thread construction alone is insufficient: native initialization can
-        // re-enter Java to construct a host-global observer before our lifecycle call.
+        // Constructor callbacks have no reliable receiver on API 102.  Track the
+        // exact constructor argument on a per-thread stack so nested/foreign
+        // observers cannot steal this request's lifecycle callback.
         constructorHook = HookRegistry.get().hook(a.observerConstructor, object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 synchronized(lock) {
-                    if (constructing === Thread.currentThread() && marker != null && param.args[0] === marker) {
-                        constructingObserver = param.thisObject
-                    }
+                    if (constructing !== Thread.currentThread() || marker == null) return
+                    val argument = param.args.firstOrNull()
+                    val stack = constructionFrames.get()
+                        ?: ArrayList<ConstructionFrame>().also { constructionFrames.set(it) }
+                    // Record every exact c3 constructor on our construction
+                    // thread; a foreign nested c3 must occupy the top frame.
+                    stack += ConstructionFrame(argument === marker, param.thisObject)
                 }
+            }
+
+            override fun afterHookedMethod(param: MethodHookParam) {
+                val stack = constructionFrames.get() ?: return
+                if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex)
+                if (stack.isEmpty()) constructionFrames.remove()
             }
         })
         captureHook = HookRegistry.get().hook(a.lifecycle, object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 val capture = synchronized(lock) {
-                    constructing === Thread.currentThread() && constructingObserver === param.thisObject &&
-                        observer == null &&
+                    val frame = constructionFrames.get()?.lastOrNull()
+                    val receiverMatches = frame != null &&
+                        (frame.receiver == null || frame.receiver === param.thisObject)
+                    constructing === Thread.currentThread() && frame?.target == true &&
+                        receiverMatches && observer == null &&
                         param.thisObject?.javaClass === a.observerClass
                 }
                 if (!capture) return
@@ -635,7 +658,6 @@ internal class XiaoweiHostSession(
                 if (constructorHook === handle) constructorHook = null
             }
         }
-        synchronized(lock) { if (constructorHook == null) constructingObserver = null }
     }
 
     private fun fail(stage: String, error: Throwable, reschedule: Boolean = true) {

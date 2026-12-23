@@ -4,6 +4,7 @@
 
 目标仅为微信 **8.0.80 / versionCode 3220**。
 生产默认使用 `QuoteAiXiaoweiBackend`，参照 Nice 1.0.139 的普通 DEX 实现已编码 headless 文字提交、图片 launch/claim/revision、专属 report observer、消息落库读取、图文卡片解析和宿主图片下载。
+本轮修复了 API 102 构造拦截的确定性故障：在当前 API 102 适配实现与本地宿主夹具中，`c3(d3)` 构造回调的 `thisObject` 可能为空，当前夹具已复现为空；会话现在按线程栈和精确构造参数跟踪后续 `readyForLifeCycle`，不再依赖提前读取实例。
 图文结果回填现有 Hchat 审阅面板，文字处理中展示完整快照，完成后才允许编辑与发送；没有复制 Nice 的独立 Activity。
 **这里的“已接入”指生产代码与离线回归，不表示已经在真实微信设备上完成问答、生图、改图验收。**
 旧的原生 UI 转交适配器与 Runtime 分支继续保持删除状态；半屏出现、页面关闭、RPC 回执或短暂无更新均不是回答完成。
@@ -34,6 +35,8 @@
 ### 专属会话、数据库与快照
 
 - report marker 是实际新建的 `ia3.y5(ia3.a6.a)`，再创建 `c3(d3)` observer；**不是以 Proxy 代替 report marker**。其它 completion 接口可以使用按真实接口构造的 Proxy，两者用途分开。
+- `c3(d3)` 的 API 102 构造回调不提供可用 receiver，不能在 constructor `beforeHookedMethod` 中保存 `thisObject`；生产 Session 使用线程局部构造帧，记录每个精确 `c3(d3)` 的 marker 归属，并只在同线程、同精确类的 `readyForLifeCycle` 中认领本请求 observer。
+- 构造帧按栈处理同线程嵌套 observer，并按线程隔离并发的 host-global observer；外部 observer 继续原生命周期，既不被本请求 attach/detach，也不被本请求 destructor 清理。
 - hook `ZIDL_E4jAvA0rDGB.ZIDL_A(...)` 后先比 receiver 内 marker 对象同一性，只消费本请求 signal1/3。早到报告有界暂存，SID、query 与 trace 冲突会失败。
 - 文字会话要求 `j3.g(ownRound) == l2.j(ownInstance)` 且双方非空后才接受该 SID；这是会话域门槛，不单凭该等值声称 query、DB dialogue、answer 已完整配对。
 - `XiaoweiMessageStore` 用普通 WCDB 按路径读取宿主小微消息落库。先由提交后、晚于 baseline、包含随机编号的唯一发出记录绑定 DB `dialogueId/trace/userQaSeq`；不再把 report query 参数直接当作 DB dialogue ID。
@@ -100,15 +103,19 @@ Nice 参考 APK 为 `com.nice.mm / 1.0.139 / 148`，APK SHA-256 为 `c72d938ec8f
 - `scripts/test_quote_ai_xiaowei_handoff.py` 保留历史 CI 文件名，验证生产默认 backend/版本和描述符门的接线、显式未就绪夹具零副作用、自定义指令、普通引用、其它版本、独立长按和人工发送，并检查旧 UI 转交入口保持删除。
 - `scripts/test_quote_ai_xiaowei_wire.py`：生产 wire/card parser 的请求字段、编号、双 ID、UTF-8、损坏 PB 和资源解析。
 - `scripts/test_quote_ai_xiaowei_session.py`：生产 Session 与宿主反射/Xposed 夹具，覆盖真实 marker、专属 observer、SID、早到报告、实例过滤、presentation 及清理。
+- `scripts/test_xiaowei_backend_recovery.py`：串行执行 Session、Wire、Store、Coordinator 生产回归，Session 夹具额外把构造 callback receiver 固定为 `null`，并覆盖同线程/跨线程 foreign observer 隔离。
 - `scripts/test_quote_ai_xiaowei_store.py`：生产 Store 与 SQL/数据库夹具，覆盖提交前 baseline、随机编号唯一绑定、trace/sequence、卡片身份、旧缓存和冲突拒绝。
 - `scripts/test_quote_ai_xiaowei_media.py`：生产下载器与宿主媒体/Android 解码夹具，覆盖结果归属、宿主回调、私有复制、格式尺寸、取消和迟到清理。
 - `scripts/test_quote_ai_xiaowei_coordinator.py`：生产 Backend/Coordinator，覆盖无副作用精确准入、report/DB 分层、早到或乱序 final、冲突、single-flight、worker/宿主释放门和私有输入副本。
 - `scripts/test_quote_ai_xiaowei_runtime.py`：生产 Runtime/State/Panel 契约，覆盖完整文字快照、终态编辑发送、实际 presentation 转发及取消代次。
+- `scripts/test_xiaowei_backend_recovery.py`：在不执行 Gradle 的前提下串行复跑 Session、Wire、Store、Coordinator 四个生产套件，并保留 `build/reports/quote-ai-xiaowei-recovery/result.json` 及子套件日志。
 - `scripts/test_quote_ai_feature.py` 验证开关不重装或移除长按菜单、不重建当前运行实例，以及停用/销毁隔离。
 - `scripts/test_quote_ai_xiaowei_settings.py` 执行真实设置页、事务、备份和新进程重启；覆盖默认值零写入、非法/失败草稿与生效值分离、回滚、旧回调/ABA、精确版本、原生首入零模型迁移、模型草稿保留及四请求取消。
 - `scripts/test_quote_ai_sdk.py` 使用真实 Android 36 SDK 联合编译 Feature、Runtime、模型、客户端、原媒体源、`QuoteAiXiaoweiBackend` 与 `xiaowei/*.kt` 全部生产文件，以及真实 KavaReflector/KavaRef/HookRegistry；Xposed dispatch 和宿主服务为明确签名夹具，不以空 backend 替换待编译生产类。
 - `android-single.yml` 的 `quote-ai` 分组执行上述六个新小微套件及既有回归；正式主线签名、R8、资源压缩与 ARM 64/32 构建规则保持。
 - 所有注入式回归均不执行微信真实网络或 native 库；最终 R8 产物核验也不等于设备业务验收。
+
+本轮根因证据是同一版本的 API 102 Xposed 适配和可复现实验：`ModernXposedRuntime` 从 `chain.getThisObject()` 取得构造拦截 receiver，当前构造夹具把尚未完成构造的 receiver 复现为空；旧 Session 在 constructor before 保存 `param.thisObject`，随后以对象相等性等待 `readyForLifeCycle`，因此该实现路径无法完成专属 observer 生命周期认领。当前证据未把“receiver 必为空”提升为 API 102 官方普遍契约。Nice 参考实现没有依赖 constructor receiver，而是在 `readyForLifeCycle` 的具体对象上建立 destructor；当前修复以精确 `c3(d3)` 参数 marker + 线程局部构造栈关联同一请求，并保留外部 observer 原始路径。离线夹具把 constructor receiver 固定为 `null`，另覆盖同线程嵌套和跨线程 foreign observer，9 组 Session 全部通过。
 
 设备验收应覆盖：账号具备/缺少小微资格，单聊和群聊的引用文字、原图、表情，识图返回文字、生成/编辑图片，编号和 trace 落库，type3 与最终 svrid 的时序，取消、超时、页面隐藏、账号切换和迟到回调，以及其它小微会话继续正常展示。
 只有在实际结果可见并人工点击发送后检查原会话送达；本地编译、夹具、正式签名 APK 或 Release 发布本身均不能替代这项验收。

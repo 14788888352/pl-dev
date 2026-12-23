@@ -55,6 +55,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import t.mma.hooks.items.voicepreview.VoicePreviewSettings
+import t.mma.hooks.items.voicepreview.VoiceFloatingPlaybackSession
 import t.mma.preferences.HchatStorage
 import t.mma.utils.HLog
 import top.yukonga.miuix.kmp.basic.Switch
@@ -92,7 +93,9 @@ object VoicePreviewPanelDialog {
         onTakeoverChanged: (Boolean) -> Unit,
         prepareAudio: () -> VoicePanelAudio?,
         onDismiss: () -> Unit,
-        onForward: ((VoicePanelAudio) -> Unit)? = null
+        onForward: ((VoicePanelAudio) -> Unit)? = null,
+        floatingSession: VoiceFloatingPlaybackSession? = null,
+        onFloatingSettings: (() -> Unit)? = null
     ): VoiceForwardMiuixDialog.DialogHandle {
         return VoiceForwardMiuixDialog.show(activity, onDismiss) { close ->
             NavigationBackHandler(
@@ -100,8 +103,12 @@ object VoicePreviewPanelDialog {
                 isBackEnabled = true,
                 onBackCompleted = close
             )
-            Panel(activity, declaredDurationMillis, sender, sentAtMillis,
-                onTakeoverChanged, prepareAudio, close, onForward)
+            if (floatingSession != null) {
+                FloatingPanel(activity, floatingSession, onTakeoverChanged, close, onForward, onFloatingSettings)
+            } else {
+                Panel(activity, declaredDurationMillis, sender, sentAtMillis,
+                    onTakeoverChanged, prepareAudio, close, onForward)
+            }
         }
     }
 
@@ -397,6 +404,135 @@ object VoicePreviewPanelDialog {
                 }
             }
         }
+        PanelContent(activity, declared, sender, sentAtMillis, preparedAudio, tracks, selectedIndex, audio,
+            loading, failure, ready, playing, position, speed, busy, panelVisible, takeover,
+            onTakeoverChanged, ::syncTakeoverFromPreferences, close, onForward,
+            ::selectTrack, ::togglePlayback, ::seek, ::forward, ::export, { rate ->
+                val media = player
+                if (media != null) try {
+                    val wasPlaying = playing
+                    media.playbackParams = PlaybackParams().setSpeed(rate).setPitch(1f)
+                    if (!wasPlaying) media.pause()
+                    speed = rate
+                } catch (error: Throwable) { HLog.e("[Hchat:VoicePanel] 倍速调整失败", error) }
+            }, null)
+    }
+
+    @Composable
+    private fun FloatingPanel(
+        activity: Activity, session: VoiceFloatingPlaybackSession, onTakeoverChanged: (Boolean) -> Unit,
+        close: () -> Unit, onForward: ((VoicePanelAudio) -> Unit)?, onFloatingSettings: (() -> Unit)?
+    ) {
+        var state by remember(session) { mutableStateOf(session.snapshot) }
+        var busy by remember { mutableStateOf(false) }
+        val scope = rememberCoroutineScope()
+        val visible by rememberPanelVisible(activity)
+        val prefs = remember(activity) { HchatStorage.preferences(activity, VoicePreviewSettings.PREFS_NAME) }
+        var takeover by remember { mutableStateOf(prefs.getBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE, false)) }
+        var floating by remember { mutableStateOf(prefs.getBoolean(VoicePreviewSettings.KEY_FLOATING_ENABLE, false)) }
+        fun syncSettings() {
+            takeover = prefs.getBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE, false)
+            floating = prefs.getBoolean(VoicePreviewSettings.KEY_FLOATING_ENABLE, false)
+        }
+        DisposableEffect(session, prefs) {
+            val observing = AtomicBoolean(true)
+            val subscription = session.observe { state = it }
+            val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+                activity.runOnUiThread { if (observing.get()) syncSettings() }
+            }
+            prefs.registerOnSharedPreferenceChangeListener(listener)
+            syncSettings()
+            onDispose { observing.set(false); subscription.close(); prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+        }
+        fun forwardShared() {
+            val audio = state.audio ?: return
+            val callback = onForward ?: return
+            if (busy) return
+            val lease = runCatching { audio.retain() }.getOrNull() ?: return
+            session.pause(); busy = true
+            // Acquire the bridge before session.close can release its playback lease and preparation.
+            val released = AtomicBoolean(false)
+            lateinit var handoff: android.app.Application.ActivityLifecycleCallbacks
+            fun releaseHandoff() {
+                if (released.compareAndSet(false, true)) {
+                    try { activity.application.unregisterActivityLifecycleCallbacks(handoff) }
+                    finally { lease.close() }
+                }
+            }
+            handoff = object : android.app.Application.ActivityLifecycleCallbacks {
+                override fun onActivityCreated(owner: Activity, state: android.os.Bundle?) = Unit
+                override fun onActivityStarted(owner: Activity) = Unit
+                override fun onActivityResumed(owner: Activity) = Unit
+                override fun onActivityPaused(owner: Activity) = Unit
+                override fun onActivityStopped(owner: Activity) = Unit
+                override fun onActivitySaveInstanceState(owner: Activity, state: android.os.Bundle) = Unit
+                override fun onActivityDestroyed(owner: Activity) { if (owner === activity) releaseHandoff() }
+            }
+            try {
+                activity.application.registerActivityLifecycleCallbacks(handoff)
+                close(); session.close()
+                activity.window.decorView.postOnAnimation {
+                    try { if (!released.get() && !activity.isFinishing && !activity.isDestroyed) callback(audio) }
+                    catch (error: Throwable) { HLog.e("[Hchat:VoiceFloating] 转发失败", error) }
+                    finally { releaseHandoff() }
+                }
+            } catch (error: Throwable) {
+                releaseHandoff()
+                HLog.e("[Hchat:VoiceFloating] 转发交接失败", error)
+                busy = false
+            }
+        }
+        fun exportShared(kind: String) {
+            val audio = state.audio ?: return
+            if (busy) return
+            session.pause(); busy = true
+            scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                val staged = java.util.concurrent.atomic.AtomicReference<java.io.File?>(null)
+                var delivered = false
+                var lease: AutoCloseable? = null
+                try {
+                    lease = audio.retain()
+                    val file = withContext(Dispatchers.IO) { VoicePanelFiles.stage(activity, audio, kind).also(staged::set) }
+                    delivered = true
+                    close(); session.close()
+                    activity.window.decorView.postOnAnimation {
+                        if (!activity.isFinishing && !activity.isDestroyed) VoicePanelFiles.export(activity, file, kind)
+                        else file.delete()
+                    }
+                } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                catch (error: Throwable) {
+                    HLog.e("[Hchat:VoiceFloating] 导出失败", error)
+                    Toast.makeText(activity, "导出失败，请重试", Toast.LENGTH_SHORT).show()
+                } finally { lease?.close(); if (!delivered) staged.get()?.delete(); busy = false }
+            }
+        }
+        PanelContent(activity, session.declaredDurationMillis, session.sender, session.sentAtMillis,
+            state.preparedAudio, state.tracks, state.selectedIndex, state.audio, state.loading, state.failure,
+            state.ready, state.playing, state.position, state.speed, busy, visible, takeover,
+            onTakeoverChanged, ::syncSettings, close, onForward, { session.selectTrack(it) },
+            { session.togglePlayback(it) }, session::seek, ::forwardShared, ::exportShared, session::setSpeed,
+            onFloatingSettings, floating)
+    }
+
+    @Composable
+    private fun PanelContent(
+        activity: Activity, declared: Int, sender: String, sentAtMillis: Long,
+        preparedAudio: VoicePanelAudio?, tracks: List<VoicePanelAudio>, selectedIndex: Int, audio: VoicePanelAudio?,
+        loading: Boolean, failure: String, ready: Boolean, playing: Boolean, position: Int, speed: Float,
+        busy: Boolean, panelVisible: Boolean, takeover: Boolean, onTakeoverChanged: (Boolean) -> Unit,
+        syncTakeoverFromPreferences: () -> Unit, close: () -> Unit, onForward: ((VoicePanelAudio) -> Unit)?,
+        selectTrack: (Int) -> Unit, togglePlayback: (Int) -> Unit, seek: (Float) -> Unit,
+        forward: () -> Unit, export: (String) -> Unit, changeSpeed: (Float) -> Unit,
+        onFloatingSettings: (() -> Unit)?, floating: Boolean = false
+    ) {
+        val night = activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        val background = if (night) Color(0xF2232428) else Color(0xF2F7F8FB)
+        val tile = if (night) Color.White.copy(alpha = .045f) else Color.Black.copy(alpha = .035f)
+        val ink = if (night) Color(0xFFF5F5F7) else Color(0xFF22252D)
+        val secondary = if (night) Color(0xFFC0C1C8) else Color(0xFF595F6B)
+        val outline = ink.copy(alpha = if (night) .22f else .16f)
+        val blue = if (night) Color(0xFF8DB8FF) else Color(0xFF155CC5)
+        val selectedBlue = if (night) Color(0xFF3D609C) else Color(0xFF2365CA)
         val duration = audio?.realDurationMillis ?: 0
         val mismatch = duration > 0 && declared > 0 && abs(duration.toLong() - declared.toLong()) > 600L
         Box(
@@ -416,13 +552,18 @@ object VoicePreviewPanelDialog {
                         modifier = Modifier.weight(1f))
                     Box(Modifier.size(38.dp).clip(CircleShape).background(tile)
                         .border(1.dp, outline, CircleShape)
-                        .semantics { contentDescription = "关闭语音消息播放器" }
+                         .semantics { contentDescription = if (onFloatingSettings != null && floating) "收起到悬浮窗" else "关闭语音消息播放器" }
                         .clickable(role = Role.Button, onClick = close), contentAlignment = Alignment.Center) {
-                        Canvas(Modifier.size(18.dp)) {
-                            drawLine(ink, Offset(size.width * .2f, size.height * .2f),
-                                Offset(size.width * .8f, size.height * .8f), 2.dp.toPx(), StrokeCap.Round)
-                            drawLine(ink, Offset(size.width * .8f, size.height * .2f),
-                                Offset(size.width * .2f, size.height * .8f), 2.dp.toPx(), StrokeCap.Round)
+                         Canvas(Modifier.size(18.dp)) {
+                             if (onFloatingSettings != null && floating) {
+                                 drawLine(ink, Offset(size.width * .2f, size.height * .5f),
+                                     Offset(size.width * .8f, size.height * .5f), 2.dp.toPx(), StrokeCap.Round)
+                             } else {
+                                 drawLine(ink, Offset(size.width * .2f, size.height * .2f),
+                                     Offset(size.width * .8f, size.height * .8f), 2.dp.toPx(), StrokeCap.Round)
+                                 drawLine(ink, Offset(size.width * .8f, size.height * .2f),
+                                     Offset(size.width * .2f, size.height * .8f), 2.dp.toPx(), StrokeCap.Round)
+                             }
                         }
                     }
                 }
@@ -502,16 +643,10 @@ object VoicePreviewPanelDialog {
                 Row(Modifier.fillMaxWidth().padding(bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     listOf(.5f, .75f, 1f, 1.5f, 2f).forEach { rate ->
                         Box(Modifier.weight(1f).clip(RoundedCornerShape(20.dp))
-                            .background(if (speed == rate) selectedBlue else ink.copy(alpha = .08f))
-                            .border(1.dp, if (speed == rate) blue.copy(alpha = .3f) else Color.Transparent, RoundedCornerShape(20.dp))
-                            .clickable(enabled = ready && !busy, role = Role.Button) {
-                                val media = player ?: return@clickable
-                                try {
-                                    val wasPlaying = playing
-                                    media.playbackParams = PlaybackParams().setSpeed(rate).setPitch(1f)
-                                    if (!wasPlaying) media.pause()
-                                    speed = rate
-                                } catch (error: Throwable) { HLog.e("[Hchat:VoicePanel] 倍速调整失败", error) }
+                             .background(if (speed == rate) selectedBlue else ink.copy(alpha = .08f))
+                             .border(1.dp, if (speed == rate) blue.copy(alpha = .3f) else Color.Transparent, RoundedCornerShape(20.dp))
+                             .clickable(enabled = ready && !busy, role = Role.Button) {
+                                 changeSpeed(rate)
                             }.padding(vertical = 9.dp), contentAlignment = Alignment.Center) {
                             Text("${rate}×", color = if (speed == rate) Color.White else ink, fontSize = 12.sp,
                                 fontWeight = if (speed == rate) FontWeight.Bold else FontWeight.Normal)
@@ -545,6 +680,33 @@ object VoicePreviewPanelDialog {
                             }
                         }
                     })
+                }
+                if (onFloatingSettings != null) {
+                    Row(Modifier.fillMaxWidth().padding(bottom = 14.dp).clip(RoundedCornerShape(15.dp))
+                        .background(tile).padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text("语音悬浮窗", color = ink, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                        Box(Modifier.padding(end = 10.dp).size(36.dp).clip(RoundedCornerShape(11.dp))
+                            .background(ink.copy(alpha = .10f)).semantics { contentDescription = "语音悬浮窗设置" }
+                            .clickable(role = Role.Button) { onFloatingSettings() }, contentAlignment = Alignment.Center) {
+                            Canvas(Modifier.size(21.dp)) {
+                                val center = Offset(size.width / 2f, size.height / 2f)
+                                val radius = size.minDimension * .31f
+                                drawCircle(ink, radius, center, style = Stroke(2.dp.toPx()))
+                                drawCircle(ink, radius * .36f, center, style = Stroke(1.6.dp.toPx()))
+                                repeat(8) { tooth ->
+                                    val angle = tooth * Math.PI / 4.0
+                                    val direction = Offset(kotlin.math.cos(angle).toFloat(), kotlin.math.sin(angle).toFloat())
+                                    drawLine(ink, center + direction * radius,
+                                        center + direction * (radius + 3.dp.toPx()), 2.5.dp.toPx(), StrokeCap.Round)
+                                }
+                            }
+                        }
+                        Switch(checked = floating, colors = HchatSwitchColors(), onCheckedChange = { value ->
+                            HchatStorage.preferences(activity, VoicePreviewSettings.PREFS_NAME).edit()
+                                .putBoolean(VoicePreviewSettings.KEY_FLOATING_ENABLE, value).apply()
+                        })
+                    }
                 }
                 Row(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -463,7 +463,31 @@ fun main(args:Array<String>) {
    f.forwarder.forward(f.activity,selected);val p=f.picker();check(cancelledOwned.exists())
    p.close();Handler.drain();check(!cancelledOwned.exists()&&release.get()==1&&f.voice.sends.isEmpty())
   }
-  println("PASS selected-track lease: panel-close bridge through picker, in-flight send close/destroy preserves source until consumer exits, cancel releases once")
+   println("PASS selected-track lease: panel-close bridge through picker, in-flight send close/destroy preserves source until consumer exits, cancel releases once")
+  // 8080 floating callers bind an account guard; legacy overloads above retain their original behavior.
+  for(stage in listOf("before-load","picking","after-confirm","readiness")) {
+   Fixture(source).use { f ->
+    val valid=java.util.concurrent.atomic.AtomicBoolean(stage!="before-load")
+    val releases=java.util.concurrent.atomic.AtomicInteger()
+    val selected=VoicePanelAudio(source.path,source.path,1234,"SILK",24000,source.length(),retain={AutoCloseable{releases.incrementAndGet()}})
+    f.forwarder.forward(f.activity,selected){valid.get()}
+    if(stage!="before-load") {
+     val p=f.picker()
+     when(stage) {
+      "picking" -> {valid.set(false);f.forwarder.cancelPending();check(!p.showing);p.select(p.contacts);Picker.confirmPending()}
+      "after-confirm" -> {p.select(p.contacts);valid.set(false);Picker.confirmPending()}
+      "readiness" -> {
+       val entered=CountDownLatch(1);val resume=CountDownLatch(1)
+       f.voice.readiness={entered.countDown();resume.await(3,TimeUnit.SECONDS)}
+       p.select(p.contacts);Picker.confirmPending();check(entered.await(3,TimeUnit.SECONDS))
+       valid.set(false);f.forwarder.cancelPending();resume.countDown()
+      }
+     }
+    }
+    idle();check(f.voice.sends.isEmpty()){stage};check(releases.get()==1){stage};checkNoResources(f.activity)
+   }
+  }
+  println("PASS floating account guard: invalid before load, picker cancellation, account switch after confirm, readiness recheck, zero cross-account sends and exact lease cleanup")
 }
 ''',
 }

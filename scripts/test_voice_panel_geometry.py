@@ -104,7 +104,13 @@ def verify_layout(source):
     assert cell.count('maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis') == 2
     row = production_block(source, '@Composable private fun MetadataRow(')
     assert row.count('MetadataCell(') == 2 and row.count('Modifier.weight(1f)') == 2
-    panel = production_block(source, 'private fun Panel(')
+    legacy = production_block(source, 'private fun Panel(')
+    floating = production_block(source, 'private fun FloatingPanel(')
+    # Both player owners now render the same production controls. Inspect the
+    # shared body, not the legacy owner's state/effects wrapper, and keep both
+    # call-site guards so neither route can silently drop the existing layout.
+    assert legacy.count('PanelContent(') == 1 and floating.count('PanelContent(') == 1
+    panel = production_block(source, 'private fun PanelContent(')
     assert panel.count('MetadataRow(') == 4
     assert 'if (mismatch) {' in panel and '.border(1.dp, outline, RoundedCornerShape(30.dp))' in panel
     assert 'listOf(.5f, .75f, 1f, 1.5f, 2f)' in panel

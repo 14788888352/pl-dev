@@ -31,13 +31,23 @@ class b3(obj: Any, handler: Long) : DestructorThread.Destructor(obj) {
 class c3(stub: d3) : ZidlBaseCaller() {
     init {
         val constructor = c3::class.java.getDeclaredConstructor(d3::class.java)
-        Hooks.run(constructor, this, arrayOf(stub)) {
+        // API 102 constructor interception has no receiver before the
+        // constructor returns; the production hook must still associate the
+        // following readyForLifeCycle callback with this exact argument.
+        Hooks.run(constructor, null, arrayOf(stub)) {
         Host.native("construct-observer")
         if (Host.constructorBeforeLifecycle) throw IllegalStateException("constructor before lifecycle")
         nativeHandler = 77L
         if (Host.constructForeign) {
             Host.constructForeign = false
             Host.foreignObserver = c3(ia3.y5(ia3.a6.a))
+        }
+        if (Host.concurrentForeign) {
+            Host.concurrentForeign = false
+            Host.allowOffMain = true
+            val thread = Thread { Host.foreignObserver = c3(ia3.y5(ia3.a6.a)) }
+            thread.start(); thread.join()
+            Host.allowOffMain = false
         }
         Host.reportStub = ZIDL_E4jAvA0rDGB(stub)
         readyForLifeCycle()

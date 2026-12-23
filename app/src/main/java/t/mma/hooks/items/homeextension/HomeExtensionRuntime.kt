@@ -32,7 +32,7 @@ import java.time.format.DateTimeFormatter
 import java.util.WeakHashMap
 import java.util.concurrent.Executors
 
-/** A native header preserves ListView scrolling and header-position accounting. */
+/** A native header preserves host scrolling and header-position accounting. */
 internal class HomeExtensionRuntime(private val context: FeatureContext) {
     private val prefs = HomeExtensionSettings.preferences(context.hostContext())
     private val main = Handler(Looper.getMainLooper())
@@ -46,7 +46,10 @@ internal class HomeExtensionRuntime(private val context: FeatureContext) {
     private val avatarDisk by lazy { java.io.File(context.hostContext().cacheDir, "hchat_contact_avatars").apply { mkdirs() } }
     private val musicDataKeys = setOf("title", "artist", "url", "cover", "lyric", "source", "source_id", "music_favorites", HomeExtensionSettings.LYRIC_X, HomeExtensionSettings.LYRIC_Y, HomeExtensionSettings.LYRIC_COLOR, HomeExtensionSettings.LYRIC_ALPHA)
     private val hooks = mutableListOf<XC_MethodHook.Unhook>()
-    private val sessions = WeakHashMap<ListView, Session>()
+    private val sessions = WeakHashMap<View, Session>()
+    private var host8080: HomeExtension8080Host? = null
+    private var recover8080 = false
+    private val reportedStages = mutableSetOf<String>()
     private val avatars = object : LruCache<String, Bitmap>(4 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount
     }
@@ -69,6 +72,17 @@ internal class HomeExtensionRuntime(private val context: FeatureContext) {
             }
         }
         prefs.registerOnSharedPreferenceChangeListener(listener)
+        recover8080 = try {
+            val hostInfo = context.hostContext().packageManager.getPackageInfo(context.hostContext().packageName, 0)
+            @Suppress("DEPRECATION")
+            val hostCode = if (android.os.Build.VERSION.SDK_INT >= 28) hostInfo.longVersionCode else hostInfo.versionCode.toLong()
+            HomeExtension8080Host.supports(hostInfo.versionName, hostCode)
+        } catch (error: Throwable) { reportStage("host version", error); false }
+        if (recover8080) {
+            try {
+                host8080 = HomeExtension8080Host(context.hostClassLoader()).also(::install8080Hooks)
+            } catch (error: Throwable) { reportStage("8.0.80/3220 recycler ABI/install", error) }
+        }
         val owner = KavaReflector.loadClass("com.tencent.mm.ui.conversation.ConversationListView", context.hostClassLoader()) ?: return
         KavaReflector.findMethodRecursive(owner, "setAdapter", ListAdapter::class.java)?.let { method ->
             hooks += HookRegistry.get().hook(method, object : XC_MethodHook() {
@@ -93,30 +107,90 @@ internal class HomeExtensionRuntime(private val context: FeatureContext) {
             hooks += HookRegistry.get().hook(method, object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     if (destroyed) return
-                    if (param.thisObject is Activity) main.post { if (!destroyed) sessions.values.toList().forEach { it.safeRender() } }
+                    if (param.thisObject is Activity) main.post {
+                        if (!destroyed) {
+                            if (recover8080) attachVisibleLists(param.thisObject as Activity)
+                            sessions.values.toList().forEach { it.safeRender() }
+                        }
+                    }
                 }
             })
         }
         attachVisibleLists()
     }
+    private fun reportStage(stage: String, error: Throwable) {
+        val original = (error as? java.lang.reflect.InvocationTargetException)?.targetException ?: error
+        if (reportedStages.add(stage)) HLog.e("[Hchat:HomeExtension] $stage", original)
+    }
+    private fun install8080Hooks(host: HomeExtension8080Host) {
+        listOf(host.setAdapter, host.attached).forEach { method ->
+            hooks += HookRegistry.get().hook(method, object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    if (destroyed) return
+                    (param.thisObject as? View)?.takeIf(host::accepts)?.let(::scheduleAttach)
+                }
+            })
+        }
+        hooks += HookRegistry.get().hook(host.detached, object : XC_MethodHook() {
+            override fun afterHookedMethod(param: MethodHookParam) {
+                if (destroyed) return
+                val source = param.thisObject as? View ?: return
+                main.post { if (!destroyed && !source.isAttachedToWindow) detach8080(source) }
+            }
+        })
+        val mainUi = KavaReflector.loadClass("com.tencent.mm.ui.conversation.MainUI", context.hostClassLoader())
+            ?: error("com.tencent.mm.ui.conversation.MainUI")
+        val resumed = KavaReflector.findDeclaredMethod(mainUi, "onResume") ?: error("MainUI.onResume():void")
+        check(resumed.returnType == Void.TYPE && !KavaReflector.isAbstract(resumed))
+        hooks += HookRegistry.get().hook(resumed, object : XC_MethodHook() {
+            override fun afterHookedMethod(param: MethodHookParam) {
+                main.post { if (!destroyed) attachVisibleLists() }
+            }
+        })
+    }
+    private fun detach8080(source: View) {
+        val session = sessions.remove(source) ?: return
+        releaseSafely { session.dispose() }
+        releaseSafely { session.nativeHeader?.close() }
+    }
     // Run once per enable, not on scroll: existing lists do not receive setAdapter again.
-    private fun attachVisibleLists() {
-        val activity = WeChatApis.currentActivity()?.currentActivity() ?: return
+    private fun attachVisibleLists(activity: Activity? = WeChatApis.currentActivity()?.currentActivity()) {
+        activity ?: return
         if (activity.isFinishing || activity.isDestroyed) return
         fun visit(view: View) {
             if (view is ListView && view.javaClass.name == "com.tencent.mm.ui.conversation.ConversationListView") scheduleAttach(view)
+            else if (host8080?.accepts(view) == true) scheduleAttach(view)
             if (view is android.view.ViewGroup) for (i in 0 until view.childCount) visit(view.getChildAt(i))
         }
         activity.window?.decorView?.let(::visit)
     }
-    private val pendingAttach = java.util.Collections.newSetFromMap(WeakHashMap<ListView, Boolean>())
-    private fun scheduleAttach(list: ListView) {
+    private val pendingAttach = java.util.Collections.newSetFromMap(WeakHashMap<View, Boolean>())
+    private fun scheduleAttach(list: View) {
         if (destroyed || !pendingAttach.add(list)) return
         list.post {
             pendingAttach.remove(list)
             // Never change header indices while WeChat initializes its own title/task headers.
-            if (!destroyed && list.adapter != null && list.isAttachedToWindow) attach(list)
+            if (!destroyed && list.isAttachedToWindow) {
+                if (list is ListView && list.adapter != null) attach(list)
+                else if (host8080?.accepts(list) == true) attach8080(list)
+            }
         }
+    }
+    private fun attach8080(source: View) {
+        val host = host8080 ?: return
+        try {
+            val adapter = host.adapter(source) ?: run { detach8080(source); return }
+            sessions[source]?.let { previous ->
+                if (previous.nativeHeader?.belongsTo(adapter) == true) { previous.safeRender(); return }
+                detach8080(source)
+            }
+            val session = Session(source)
+            try {
+                session.nativeHeader = host.addHeader(source, session.root) ?: run { session.dispose(); return }
+                sessions[source] = session
+                main.post { session.safeRender() }
+            } catch (error: Throwable) { session.dispose(); throw error }
+        } catch (error: Throwable) { reportStage("8.0.80/3220 recycler header attach", error) }
     }
     private fun attach(list: ListView) {
         if (destroyed) return
@@ -169,8 +243,11 @@ internal class HomeExtensionRuntime(private val context: FeatureContext) {
         sessions.clear()
         ownedSessions.forEach { (list, session) ->
             releaseSafely { session.dispose() }
-            releaseSafely { list.removeHeaderView(session.root) }
+            releaseSafely {
+                if (list is ListView) list.removeHeaderView(session.root) else session.nativeHeader?.close()
+            }
         }
+        host8080 = null
         releaseSafely { worker.queue.clear(); worker.shutdownNow() }
         releaseSafely { avatarWorker.queue.clear(); avatarWorker.shutdownNow() }
         pendingAttach.clear()
@@ -233,7 +310,10 @@ internal class HomeExtensionRuntime(private val context: FeatureContext) {
     }
 
     private data class Contact(val id: String, val name: String, val avatar: String, val group: Boolean, val fallbackAvatar: String)
-    private inner class Session(list: ListView) {
+    private inner class Session(list: View) {
+        var nativeHeader: HomeExtension8080Host.Header? = null
+        private var closed = false
+        private val listHeader = list is ListView
         private val ctx = list.context
         val root: LinearLayout = object : LinearLayout(ctx), HomeExtensionSurface.Root {
             override fun onAttachedToWindow() {
@@ -273,6 +353,7 @@ internal class HomeExtensionRuntime(private val context: FeatureContext) {
         private var photoSignature: String? = null
         private val mediaVisibleRect = android.graphics.Rect()
         private fun updatePlayback() {
+            if (closed) return
             val current = media ?: return
             if (!current.needsPlaybackChecks) return
             val frame = playbackFrame
@@ -289,11 +370,13 @@ internal class HomeExtensionRuntime(private val context: FeatureContext) {
             contactsWereVisible = visible
         }
         private fun contactsVisible(): Boolean {
+            if (closed) return false
             val panel = contactsPanel ?: return false
             return panel.isAttachedToWindow && panel.isShown && panel.hasWindowFocus() &&
                 panel.getGlobalVisibleRect(contactVisibleArea)
         }
         private fun observeContactVisibility() {
+            if (closed) return
             stopContactVisibility()
             contactObserver = root.viewTreeObserver.also { it.addOnScrollChangedListener(contactScroll) }
         }
@@ -309,6 +392,9 @@ internal class HomeExtensionRuntime(private val context: FeatureContext) {
             retryMissingAvatars()
         }
         fun dispose() {
+            if (closed) return
+            closed = true
+            contactsGeneration++
             releaseSafely { stopContactVisibility() }
             releaseSafely { clearMedia() }
             cardCache.clear()
@@ -354,12 +440,19 @@ internal class HomeExtensionRuntime(private val context: FeatureContext) {
             }
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(12), dp(5), dp(12), dp(5)) }
         }
+        private fun resizeHeader(height: Int) {
+            root.layoutParams = if (listHeader) AbsListView.LayoutParams(-1, height)
+            else (root.layoutParams ?: android.view.ViewGroup.LayoutParams(-1, height)).apply {
+                width = -1
+                this.height = height
+            }
+        }
         fun safeRender() {
-            if (destroyed || renderQueued) return
+            if (destroyed || closed || renderQueued) return
             renderQueued = true
             main.post {
                 renderQueued = false
-                if (!destroyed && !refreshing) {
+                if (!destroyed && !closed && !refreshing) {
                     refreshing = true
                     val started = SystemClock.uptimeMillis()
                     try { render() } catch (error: Throwable) { HLog.e("[Hchat:HomeExtension] 刷新失败", error) }
@@ -372,7 +465,7 @@ internal class HomeExtensionRuntime(private val context: FeatureContext) {
             }
         }
         private fun render() {
-            if (destroyed) return
+            if (destroyed || closed) return
             val date = LocalDate.now()
             if (today != date) { today = date; week = date }
             renderConfig = prefs.all.filterKeys { it !in musicDataKeys }
@@ -394,7 +487,7 @@ internal class HomeExtensionRuntime(private val context: FeatureContext) {
             val music = enabled && prefs.getBoolean(HomeExtensionSettings.MUSIC, false)
             if (!photo) clearMedia()
             root.visibility = if (calendar || recent || photo || weather || music) View.VISIBLE else View.GONE
-            root.layoutParams = AbsListView.LayoutParams(-1, if (calendar || recent || photo || weather || music) -2 else 0)
+            resizeHeader(if (calendar || recent || photo || weather || music) -2 else 0)
             val active = setOfNotNull(if(calendar) "calendar" else null, if(recent) "contacts" else null,
                 if(photo) "photo" else null, if(weather) "weather" else null, if(music) "music" else null)
             val order = HomeExtensionSettings.order(prefs.getString(HomeExtensionSettings.ORDER, null))
@@ -646,7 +739,7 @@ internal class HomeExtensionRuntime(private val context: FeatureContext) {
                     }
                 }
                 if (!destroyed) main.post {
-                    if (destroyed) return@post
+                    if (destroyed || closed) return@post
                     loading = false
                     val currentConfig = prefs.getBoolean(HomeExtensionSettings.FAVORITES, false).toString() + prefs.getString(HomeExtensionSettings.FAVORITE_IDS, "")
                     if (currentConfig != config) { refreshContactsIfNeeded(); return@post }
