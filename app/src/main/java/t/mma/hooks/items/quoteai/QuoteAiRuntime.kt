@@ -26,7 +26,8 @@ import java.util.concurrent.atomic.AtomicLong
 /** A generated answer belongs to a review session; only its Send action uses WeChat. */
 internal class QuoteAiRuntime(
     private val context: Context,
-    private val nativeBackend: QuoteAiNativeBackend = QuoteAiNativeBackend.Unavailable
+    private val nativeBackend: QuoteAiNativeBackend = QuoteAiNativeBackend.Unavailable,
+    private val nativeHandoff: QuoteAiNativeHandoff? = null
 ) : AutoCloseable {
     private val startedAt = System.currentTimeMillis()
     private val worker = executor(2, 6, "Hchat-QuoteAi")
@@ -157,6 +158,14 @@ internal class QuoteAiRuntime(
             else notifyFailure(task, reason)
         }
         if (sessions.size >= 4) return failed("任务面板已满，请先完成或取消现有任务")
+        if (task.native && nativeHandoff != null) {
+            if (WeChatApis.currentActivity()?.currentActivity() !== activity ||
+                WeChatApis.chatPage()?.currentTalker() != task.talker) {
+                return failed("请保持在发起引用的聊天页面，再转交小微")
+            }
+            try { nativeHandoff.checkAvailable(activity, task.source, !task.command.generateImage && task.sourceType in setOf(3, 47)) }
+            catch (error: Exception) { return failed(nativeReason(error)) }
+        }
         val command = task.command
         val state = QuoteAiTaskState(QuoteAiTaskSnapshot(
             id = UUID.randomUUID().toString(), description = command.question,
@@ -167,9 +176,9 @@ internal class QuoteAiRuntime(
         val session = Session(task, WeakReference(activity), state)
         sessions[state.snapshot().id] = session
         session.panel = QuoteAiTaskPanel.show(activity, state.snapshot(), object : QuoteAiTaskPanel.Actions {
-            override fun cancel() = cancel(session)
-            override fun send(text: String, imageIndex: Int) = send(session, text, imageIndex)
-            override fun generate(prompt: String) = generate(session, prompt)
+            override fun cancel() { if (!session.nativeHandoffPending) cancel(session) }
+            override fun send(text: String, imageIndex: Int) { if (!session.nativeHandoffPending) send(session, text, imageIndex) }
+            override fun generate(prompt: String) { if (!session.nativeHandoffPending) generate(session, prompt) }
         })
         if (session.panel == null) {
             cancel(session)
@@ -191,7 +200,7 @@ internal class QuoteAiRuntime(
                 require(snapshot.description.isNotBlank()) { "请在关键词后填写问题或改图要求" }
                 // Never prepare images, call an external model or mistake UI launch for
                 // an answer when no verified native result adapter has been installed.
-                if (session.task.native) {
+                if (session.task.native && nativeHandoff == null) {
                     check(nativeBackend.available) { QuoteAiNativeBackend.Unavailable.REASON }
                     val created = nativeBackend.createRequest()
                     nativeRequest = created
@@ -276,6 +285,13 @@ internal class QuoteAiRuntime(
                 val input = QuoteAiInput(snapshot.description, quotedText, image,
                     editImage = image != null && !snapshot.generationMode && (session.task.command.editImage || !initial),
                     generateImage = snapshot.generationMode, emojiSource = session.emojiSource)
+                if (session.task.native && nativeHandoff != null) {
+                    val displayName = try { WeChatApis.contacts()?.getDisplayName(session.task.talker) }
+                        catch (_: Exception) { null }
+                    val launch = nativeHandoff.prepare(input, snapshot.id, displayName.orEmpty().ifBlank { session.task.talker })
+                    if (validOrCancel(session, revision)) transferToNative(session, revision, launch, image != null)
+                    return@submit
+                }
                 val progress: (String) -> Unit = { publishProgress(session, revision, it, image) }
                 val result = if (session.task.native) checkNotNull(nativeRequest).execute(input, taskDirectory, progress)
                     else checkNotNull(client).execute(session.task.config, input, taskDirectory, progress)
@@ -290,6 +306,46 @@ internal class QuoteAiRuntime(
                     if (session.nativeRequest === nativeRequest) session.nativeRequest = null
                 }
                 nativeRequest?.let { request -> runCatching { request.close() }.onFailure { HLog.e("$TAG 小微请求释放失败", it) } }
+            }
+        }
+    }
+
+    /** Close the module window, then let the native UI own submission and results. */
+    private fun transferToNative(session: Session, revision: Long, launch: QuoteAiNativeHandoff.Launch, image: Boolean) {
+        main.post {
+            if (!validOrCancel(session, revision)) return@post
+            val activity = session.activity.get()
+            if (activity == null || !usable(activity) || WeChatApis.currentActivity()?.currentActivity() !== activity ||
+                WeChatApis.chatPage()?.currentTalker() != session.task.talker) { cancel(session); return@post }
+            val panel = session.panel
+            session.panel = null
+            // Closing a real review panel calls Actions.cancel(). This close is a
+            // transfer, not a user dismissal; explicit runtime cancellation stays live.
+            session.nativeHandoffPending = true
+            panel?.close()
+            // WindowDialog teardown must complete before the host creates its half-screen.
+            val decor = activity.window?.decorView
+            if (decor == null) { cancel(session); return@post }
+            decor.postOnAnimation {
+                if (!validOrCancel(session, revision)) return@postOnAnimation
+                if (!usable(activity) || WeChatApis.currentActivity()?.currentActivity() !== activity ||
+                    WeChatApis.chatPage()?.currentTalker() != session.task.talker) { cancel(session); return@postOnAnimation }
+                try {
+                    checkNotNull(nativeHandoff).checkAvailable(activity, session.task.source, image)
+                    if (!validOrCancel(session, revision) || !usable(activity) ||
+                        WeChatApis.currentActivity()?.currentActivity() !== activity ||
+                        WeChatApis.chatPage()?.currentTalker() != session.task.talker) {
+                        cancel(session)
+                        return@postOnAnimation
+                    }
+                    launch.open(activity, session.task.source)
+                    // Dispatch is deliberately neither complete(result) nor sent().
+                    Toast.makeText(activity, "已请求转交微信小微，请在原生界面继续", Toast.LENGTH_SHORT).show()
+                    finish(session)
+                } catch (error: Exception) {
+                    Toast.makeText(activity, nativeReason(error), Toast.LENGTH_SHORT).show()
+                    cancel(session)
+                }
             }
         }
     }
@@ -567,6 +623,7 @@ internal class QuoteAiRuntime(
     private class DirectoryLease(val revision: Long, val directory: File, var retained: Boolean)
 
     private class Session(val task: Task, val activity: WeakReference<Activity>, val state: QuoteAiTaskState) {
+        @Volatile var nativeHandoffPending = false
         val emojiSource = !task.command.generateImage && task.sourceType == 47
         @Volatile var ended = false
         @Volatile var panel: QuoteAiTaskPanel? = null
@@ -638,6 +695,7 @@ internal class QuoteAiRuntime(
 
         private fun nativeReason(error: Exception): String {
             if (error is java.io.InterruptedIOException || error is InterruptedException) return "小微任务已中断"
+            if (error is QuoteAiNativeHandoff.Failure) return error.status
             val message = error.message.orEmpty()
             if (message == QuoteAiNativeBackend.Unavailable.REASON) return message
             // Native payloads, URLs and request identifiers are not user-facing errors.

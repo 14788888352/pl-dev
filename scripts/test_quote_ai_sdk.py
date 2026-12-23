@@ -39,6 +39,7 @@ public final class ImageApiJavaCalls {
 """,
     "WeChatApis.java": """package t.mma.hooks.api.core;
 import t.mma.hooks.api.contact.WeChatAccountApi;
+import t.mma.hooks.api.contact.WeChatContactApi;
 import t.mma.hooks.api.media.WeChatMediaApi;
 import t.mma.hooks.api.message.*;
 import t.mma.hooks.api.runtime.WeChatDatabaseApi;
@@ -47,6 +48,7 @@ public final class WeChatApis {
  public static MessageGroup message(){return null;}
  public static WeChatMediaApi media(){return null;}
  public static WeChatAccountApi account(){return null;}
+ public static WeChatContactApi contacts(){return null;}
  public static WeChatDatabaseApi database(){return null;}
  public static WeChatLifecycleApi lifecycle(){return null;}
  public static WeChatCurrentActivityApi currentActivity(){return null;}
@@ -63,8 +65,11 @@ public final class WeChatAccountApi {
  public static final int FIELD_WXID=2;
  public String getSelfProfileField(int fieldCode){return null;}
  public String selfWxId(){return null;}
-}
-""",
+ }
+ """,
+    "WeChatContactApi.java": """package t.mma.hooks.api.contact;
+ public final class WeChatContactApi {public String getDisplayName(String wxid){return null;}}
+ """,
     "WeChatMediaApi.java": """package t.mma.hooks.api.media;
 public final class WeChatMediaApi {public WeChatImageApi images(){return null;} public WeChatEmojiApi emojis(){return null;}}
 """,
@@ -189,7 +194,7 @@ internal object ImageApiKotlinCalls {
 import android.content.Context
 import t.mma.event.EventHandler
 import t.mma.ui.FeatureSettingsProvider
-open class FeatureContext {fun hostContext():Context=error("SDK typecheck only")}
+open class FeatureContext {fun hostContext():Context=error("SDK typecheck only");fun hostClassLoader():ClassLoader=error("SDK typecheck only")}
 abstract class BaseFeature {
  open fun featureId():String="";open fun name():String=""
  open fun isEnabled(context:FeatureContext)=true
@@ -240,6 +245,18 @@ object HchatStorage {fun preferences(context:Context,name:String):SharedPreferen
     "Log.kt": """package t.mma.utils
 object HLog {fun e(message:String,error:Throwable?=null){}}
 """,
+    "KavaReflector.kt": """package t.mma.utils
+import java.lang.reflect.Field
+import java.lang.reflect.Method
+object KavaReflector {
+ fun loadClass(name:String?,classLoader:ClassLoader?):Class<*>?=error("SDK typecheck only")
+ fun findDeclaredMethod(clazz:Class<*>?,name:String?,vararg parameterTypes:Class<*>):Method?=error("SDK typecheck only")
+ fun findDeclaredField(clazz:Class<*>?,name:String?):Field?=error("SDK typecheck only")
+ fun readField(field:Field?,receiver:Any?):Any?=error("SDK typecheck only")
+ fun readFieldOrThrow(field:Field?,receiver:Any?):Any?=error("SDK typecheck only")
+ fun invokeOrThrow(method:Method?,receiver:Any?,vararg args:Any?):Any?=error("SDK typecheck only")
+}
+""",
 }
 
 
@@ -248,7 +265,7 @@ def check_public_signatures() -> int:
     signatures = {
         "hooks/api/core/WeChatApis.java": [
             "public static MessageGroup message()", "public static WeChatMediaApi media()",
-            "public static WeChatAccountApi account()", "public static WeChatDatabaseApi database()",
+            "public static WeChatAccountApi account()", "public static WeChatContactApi contacts()", "public static WeChatDatabaseApi database()",
             "public static WeChatLifecycleApi lifecycle()", "public static WeChatCurrentActivityApi currentActivity()",
             "public static WeChatChatPageApi chatPage()", "public WeChatMessageChangeApi changes()", "public WeChatMessageStoreApi store()", "public WeChatMessageApi sender()"],
         "hooks/api/contact/WeChatAccountApi.java": ["public static final int FIELD_WXID = 2", "public String getSelfProfileField(int fieldCode)", "public String selfWxId()"],
@@ -298,7 +315,16 @@ def check_public_signatures() -> int:
             "public final DatabaseChange databaseChange", "public final WeChatMessage message", "public boolean isInsert()",
             "public final class Subscription", "public void unsubscribe()", "public boolean isActive()",
             "public boolean isAvailable()", "public boolean isInstalled()",
-            "public synchronized Subscription subscribe(Listener listener)", "public synchronized void install()"],
+             "public synchronized Subscription subscribe(Listener listener)", "public synchronized void install()"],
+        "hooks/core/FeatureContext.kt": [
+            "fun hostContext(): Context", "fun hostClassLoader(): ClassLoader"],
+        "utils/KavaReflector.kt": [
+            "fun loadClass(name: String?, classLoader: ClassLoader?): Class<*>?",
+            "fun findDeclaredMethod(clazz: Class<*>?, name: String?, vararg parameterTypes: Class<*>): Method?",
+            "fun findDeclaredField(clazz: Class<*>?, name: String?): Field?",
+            "fun readField(field: Field?, receiver: Any?): Any?",
+            "fun readFieldOrThrow(field: Field?, receiver: Any?): Any?",
+            "fun invokeOrThrow(method: Method?, receiver: Any?, vararg args: Any?): Any?"],
     }
     for path, declarations in signatures.items():
         text = re.sub(r"\s+", "", (ROOT / path).read_text(encoding="utf-8"))
@@ -332,12 +358,13 @@ def main() -> None:
         "hooks/items/quoteai/QuoteAiTrigger.kt", "hooks/items/quoteai/QuoteAiTaskState.kt", "hooks/items/quoteai/QuoteAiClient.kt",
         "hooks/items/quoteai/QuoteAiImageSource.kt", "hooks/items/quoteai/QuoteAiEmojiSource.kt", "hooks/items/quoteai/QuoteAiModels.kt",
         "hooks/items/quoteai/QuoteAiCache.kt", "hooks/items/quoteai/QuoteAiNativeBackend.kt", "hooks/items/quoteai/QuoteAiOriginalResolver.kt",
+        "hooks/items/quoteai/QuoteAiXiaoweiHandoff80.kt",
         "hooks/items/quoteai/QuoteAiSettingsProvider.kt", "hooks/api/model/WeChatMessage.kt",
         "hooks/api/model/WeChatMessageTypes.kt", "hooks/api/model/DatabaseChange.kt",
         "ui/FeatureSettingsProvider.kt", "ui/SimpleFeatureSettingsProvider.kt", "event/Events.kt", "event/EventHandler.kt",
     )]
     api_paths = [ROOT / "hooks/api" / section / name for section, name in (
-        ("core", "WeChatApis.java"), ("contact", "WeChatAccountApi.java"), ("media", "WeChatMediaApi.java"),
+        ("core", "WeChatApis.java"), ("contact", "WeChatAccountApi.java"), ("contact", "WeChatContactApi.java"), ("media", "WeChatMediaApi.java"),
         ("media", "WeChatImageApi.java"), ("media", "WeChatEmojiApi.java"), ("message", "WeChatMessageApi.java"), ("message", "WeChatMessageStoreApi.java"),
         ("message", "WeChatMessageChangeApi.java"), ("runtime", "WeChatDatabaseApi.java"),
         ("ui", "WeChatLifecycleApi.java"), ("ui", "WeChatCurrentActivityApi.java"), ("ui", "WeChatChatPageApi.java"),
@@ -382,10 +409,10 @@ def main() -> None:
                 assert (output / "t/mma/hooks/items/quoteai/sdkfixture" / f"{name}.class").is_file(), name
             assert (output / "t/mma/hooks/api/media/WeChatImageApi$ImageSourceInfo.class").is_file()
             classes = ("QuoteAiFeature", "QuoteAiRuntime", "QuoteAiTrigger", "QuoteAiImageSource", "QuoteAiSettings",
-                       "QuoteAiTaskState", "QuoteAiTaskSnapshot", "QuoteAiTaskPhase", "QuoteAiEmojiSource", "QuoteAiClient", "QuoteAiNativeBackend", "QuoteAiOriginalResolver")
+                       "QuoteAiTaskState", "QuoteAiTaskSnapshot", "QuoteAiTaskPhase", "QuoteAiEmojiSource", "QuoteAiClient", "QuoteAiNativeBackend", "QuoteAiNativeHandoff", "QuoteAiXiaoweiHandoff80", "QuoteAiOriginalResolver")
             for name in classes:
                 assert (output / "t/mma/hooks/items/quoteai" / f"{name}.class").is_file(), name
-        print(f"PASS quote-AI SDK typecheck: real android-36, Feature/Runtime/TaskState/Trigger/ImageSource/EmojiSource/Client/Models; {signatures} public signature checks, {len(classes)} production class outputs")
+        print(f"PASS quote-AI SDK typecheck: real android-36, Feature/Runtime/TaskState/Trigger/ImageSource/EmojiSource/Client/Models/NativeHandoff/XiaoweiHandoff80; {signatures} public signature checks, {len(classes)} production class outputs")
         print("PASS image API Java/Kotlin call fixtures: resolveReadableImagePath(String):String, resolveImageStoragePath(String):String, downloadNormalForMessage(WeChatMessage):boolean, imageSourceInfoForMessage(WeChatMessage):ImageSourceInfo + 6 public final String fields; K2 + javac --release 17")
         print("Boundary: host-hooking/API/Panel implementations use narrow signature fixtures; Client uses real Android/OkHttp/okio APIs; real Panel/CompareView has a separate suite; no Android/image/device execution, Gradle, or R8")
     finally:

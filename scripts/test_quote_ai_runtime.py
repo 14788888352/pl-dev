@@ -56,9 +56,18 @@ open class Context(val cacheDir: java.io.File) {
 }
 ''',
     "Activity.kt": '''package android.app
-class Decor { var isAttachedToWindow=true; var windowToken:Any?=Any() }
+class Decor {
+ var isAttachedToWindow=true; var windowToken:Any?=Any()
+ fun postOnAnimation(action:()->Unit){frames.add(action)}
+ companion object {
+  private val frames=java.util.concurrent.ConcurrentLinkedQueue<()->Unit>()
+  fun pendingFrames()=frames.size
+  // A frame is separate from Handler dispatch; nested animation work waits again.
+  fun drainFrame():Int {val batch=mutableListOf<()->Unit>();while(true){batch+=frames.poll()?:break};batch.forEach{it()};return batch.size}
+ }
+}
 class Window { var decorView:Decor?=Decor() }
-open class Activity { var isFinishing=false;var isDestroyed=false;var window:Window?=Window() }
+open class Activity:android.content.Context(java.io.File(".")) { var isFinishing=false;var isDestroyed=false;var window:Window?=Window() }
 ''',
     "Toast.kt": '''package android.widget
 class Toast(private val message:String) {
@@ -84,14 +93,19 @@ class Handler(looper:Looper) {
 import android.app.Activity
 import t.mma.hooks.api.model.WeChatMessage
 object WeChatApis {
- val accountApi=Account();val messages=Messages();val mediaApi=Media()
- val lifecycleApi=Lifecycle();val activityApi=CurrentActivity();val chatApi=ChatPage()
+  val accountApi=Account();val messages=Messages();val mediaApi=Media();val contactsApi=Contacts()
+  val lifecycleApi=Lifecycle();val activityApi=CurrentActivity();val chatApi=ChatPage()
  fun account():Account?=accountApi
  fun message()=messages
  fun media():Media?=mediaApi
  fun lifecycle():Lifecycle?=lifecycleApi
- fun currentActivity():CurrentActivity?=activityApi
- fun chatPage():ChatPage?=chatApi
+  fun currentActivity():CurrentActivity?=activityApi
+  fun chatPage():ChatPage?=chatApi
+  fun contacts():Contacts?=contactsApi
+}
+class Contacts {
+ @Volatile var displayNamePrefix="name:"
+ fun getDisplayName(id:String):String = displayNamePrefix+id
 }
 class Account {
  @Volatile var id="account-a";val fields=java.util.concurrent.CopyOnWriteArrayList<Int>()
@@ -247,12 +261,14 @@ internal class QuoteAiTaskPanel private constructor(val activity:Activity,initia
  }
  interface Actions {fun cancel();fun send(text:String,imageIndex:Int);fun generate(prompt:String)}
  val snapshots=java.util.concurrent.CopyOnWriteArrayList<QuoteAiTaskSnapshot>().also{it+=initial}
- @Volatile var closed=false
- fun render(snapshot:QuoteAiTaskSnapshot){check(!closed){"Render after panel close"};snapshots+=snapshot}
- fun close(){closed=true}
+  @Volatile var closed=false
+  var closeCalls=0
+  fun render(snapshot:QuoteAiTaskSnapshot){check(!closed){"Render after panel close"};snapshots+=snapshot}
+  fun close(){if(closed)return;closed=true;closeCalls++;if(cancelOnClose){closeCancellations++;actions.cancel()}}
  fun latest()=snapshots.last()
  companion object {
-  val shown=java.util.concurrent.CopyOnWriteArrayList<QuoteAiTaskPanel>();var reject=false
+   val shown=java.util.concurrent.CopyOnWriteArrayList<QuoteAiTaskPanel>();var reject=false
+   var cancelOnClose=false;var closeCancellations=0
   val prompts=mutableListOf<Prompt>();var rejectPrompt=false
   fun prompt(activity:Activity,sourceLabel:String,image:Boolean,emoji:Boolean,onSubmit:(String,Mode)->Unit):AutoCloseable? {
    if(rejectPrompt)return null
@@ -332,9 +348,9 @@ fun entered(plan:Plan){until("client entered"){plan.entered.count==0L}}
 private fun ready(runtime:QuoteAiRuntime,panel:QuoteAiTaskPanel){until("panel READY"){panel.latest().phase==QuoteAiTaskPhase.READY};idle(runtime)}
 fun output(directory:File,name:String)=File(directory,name).also{it.writeText("result image $name")}
 private fun withRuntime(name:String,takeover:Boolean=false,nativeBackend:QuoteAiNativeBackend=QuoteAiNativeBackend.Unavailable,
- hostName:String?="8.0.80",hostCode:Long=3220L,action:(QuoteAiRuntime,Context)->Unit){
- group=name;Handler.drain();sender.sent.clear();sender.accepted=true;sender.hook=null;images.sent.clear();images.accepted=true
-  WeChatApis.accountApi.id="account-a";WeChatApis.accountApi.fields.clear();WeChatApis.messages.storeApi.original=null;WeChatApis.messages.storeApi.byId.clear();WeChatApis.messages.storeApi.requests.clear()
+ hostName:String?="8.0.80",hostCode:Long=3220L,nativeHandoff:QuoteAiNativeHandoff?=null,action:(QuoteAiRuntime,Context)->Unit){
+ group=name;Handler.drain();android.app.Decor.drainFrame();sender.sent.clear();sender.accepted=true;sender.hook=null;images.sent.clear();images.accepted=true
+  WeChatApis.accountApi.id="account-a";WeChatApis.accountApi.fields.clear();WeChatApis.contactsApi.displayNamePrefix="name:";WeChatApis.messages.storeApi.original=null;WeChatApis.messages.storeApi.byId.clear();WeChatApis.messages.storeApi.requests.clear()
   WeChatApis.messages.storeApi.intervalRows.clear();WeChatApis.messages.storeApi.intervalQueries.clear()
  WeChatApis.activityApi.value=Activity();WeChatApis.chatApi.talker="source-chat";QuoteAiSettings.enabled=true
  QuoteAiSettings.longPress=false;QuoteAiSettings.config=QuoteAiConfig();QuoteAiSettings.xiaowei=takeover
@@ -342,16 +358,16 @@ private fun withRuntime(name:String,takeover:Boolean=false,nativeBackend:QuoteAi
  QuoteAiSettings.modelLoads.set(0);QuoteAiSettings.keywordReads.set(0);QuoteAiClient.created.set(0);QuoteAiClient.failureReasons.set(0)
  QuoteAiTaskPanel.prompts.clear();QuoteAiTaskPanel.rejectPrompt=false;Toast.shown.clear()
  QuoteAiSettings.chatValue=QuoteAiSettings.DEFAULT_KEYWORD;QuoteAiSettings.imageValue=QuoteAiSettings.DEFAULT_IMAGE_KEYWORD
- QuoteAiTaskPanel.shown.clear();QuoteAiTaskPanel.reject=false;QuoteAiClient.plans.clear();QuoteAiClient.calls.clear();QuoteAiImageSource.prepared.clear();QuoteAiImageSource.quotedContents.clear()
+  QuoteAiTaskPanel.shown.clear();QuoteAiTaskPanel.reject=false;QuoteAiTaskPanel.cancelOnClose=false;QuoteAiTaskPanel.closeCancellations=0;QuoteAiClient.plans.clear();QuoteAiClient.calls.clear();QuoteAiImageSource.prepared.clear();QuoteAiImageSource.quotedContents.clear()
   QuoteAiImageSource.expectedAccounts.clear();QuoteAiImageSource.beforeAccess=null
   QuoteAiImageSource.failure=null
  QuoteAiImageSource.sourceInfo="源图：高清原图 · 2048×1536 · 1234KB"
  QuoteAiEmojiSource.prepared.clear();QuoteAiEmojiSource.failure=null
  android.content.HostVersion.name=hostName;android.content.HostVersion.code=hostCode
- val context=Context(File(root,name).also{it.mkdirs()});val runtime=QuoteAiRuntime(context,nativeBackend)
+  val context=Context(File(root,name).also{it.mkdirs()});val runtime=QuoteAiRuntime(context,nativeBackend,nativeHandoff)
  try{action(runtime,context)}finally{
   sender.hook=null;QuoteAiClient.calls.forEach{it.release.countDown()};QuoteAiClient.plans.forEach{it.release.countDown()}
-  runtime.close();until("closed executors terminate"){executor(runtime).isTerminated&&executor(runtime,"failures").isTerminated};Handler.drain()
+   runtime.close();until("closed executors terminate"){executor(runtime).isTerminated&&executor(runtime,"failures").isTerminated};android.app.Decor.drainFrame();Handler.drain()
   expect(WeChatApis.lifecycleApi.listeners.isEmpty(),"lifecycle subscription released")
  }
 }
@@ -1163,30 +1179,32 @@ fun main(args:Array<String>){
 }
 
 
-def main(stubs: dict[str, str] | None = None) -> None:
+def main(stubs: dict[str, str] | None = None, extra_sources: list[Path] | None = None) -> None:
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
     java, libraries, stdlib = compiler_tools()
     utf8 = ["-Dfile.encoding=UTF-8", "-Dsun.stdout.encoding=UTF-8", "-Dsun.stderr.encoding=UTF-8"]
-    checked = list(dict.fromkeys(SOURCES + [BASE / "QuoteAiFeature.kt"]))
+    sources = SOURCES + (extra_sources or [])
+    checked = list(dict.fromkeys(sources + [BASE / "QuoteAiFeature.kt"]))
     before = source_hashes(checked)
     temp_root = Path(os.environ.get("HCHAT_TEST_TMP", str(ROOT.parent.parent)))
     try:
         with tempfile.TemporaryDirectory(prefix=".quote-runtime-", dir=temp_root) as td:
             temp = Path(td)
-            (temp / "out").mkdir()
+            output = temp / "out"
+            output.mkdir()
             fixtures = []
             for name, text in (STUBS if stubs is None else stubs).items():
                 path = temp / name
                 path.write_text(text, encoding="utf-8")
                 fixtures.append(path)
             arguments = ["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-nowarn",
-                         "-classpath", str(stdlib), "-d", str(temp / "out"), *map(str, SOURCES + fixtures)]
+                         "-classpath", str(stdlib), "-d", str(output), *map(str, sources + fixtures)]
             argfile = temp / "compile.args"
             argfile.write_text("\n".join('"' + arg.replace("\\", "/").replace('"', '\\"') + '"' for arg in arguments), encoding="utf-8")
             subprocess.run([java, *utf8, "-Xmx384m", "-cp", str(libraries / "*"), "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
                             "@" + str(argfile)], check=True, timeout=90)
-            subprocess.run([java, *utf8, "-cp", os.pathsep.join([str(temp / "out"), str(stdlib)]),
+            subprocess.run([java, *utf8, "-cp", os.pathsep.join([str(output), str(stdlib)]),
                             "t.mma.hooks.items.quoteai.MainKt", str(temp / "cache")], check=True, timeout=90)
         feature = (BASE / "QuoteAiFeature.kt").read_text(encoding="utf-8")
         assert "changes.subscribe" in feature and "change.isInsert()" in feature

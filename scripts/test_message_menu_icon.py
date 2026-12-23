@@ -146,6 +146,7 @@ fun main(){
     with tempfile.TemporaryDirectory(prefix="aggregate-icon-", dir=os.getenv("HCHAT_TEST_TMP")) as folder:
         root = Path(folder)
         for mode, fixtures in (("jvm", common | jvm), ("sdk", common)):
+            (root / mode).mkdir()
             for name, text in fixtures.items():
                 (root / name).write_text(text, encoding="utf-8")
             cp = [str(std)] + ([str(sdk["sdk_path"]())] if mode == "sdk" else [])
@@ -194,8 +195,9 @@ def main():
     grid = (ROOT / "app/src/main/java/t/mma/hooks/items/messagemenuextension/MessageMenuGridRuntime.kt").read_text(encoding="utf-8")
     assert "applyAggregateIcon(view, item)" in grid and "current.setImageDrawable(" in grid
     assert 'profile.version == "8.0.80/3220"' in grid
-    assert "setClearColorFilter" in grid and "current.clearColorFilter()" in grid
-    assert "MessageMenuAggregateTint.forNativeRow(icon, view)" in grid
+    assert "setIconColor" in grid and "colorForNativeRow(row)" in grid
+    assert "finalNativeDrawBindIcon" in grid
+    assert "MessageMenuAggregateTint.forNativeRow(icon, row)" in grid
     assert "customIconForItemId(item)" in grid
     assert "object MessageMenuGridBindings" in grid and "fun acquireIcon(context: FeatureContext)" in grid
     aggregate = (ROOT / "app/src/main/java/t/mma/hooks/items/messagemenuaggregate/MessageMenuAggregateFeature.kt").read_text(encoding="utf-8")
@@ -259,7 +261,7 @@ def main():
     assert bound80.adapter_icon() == plugin and not bound80.tinted and bound80.clear_filter_requests == 1
     print("PASS 24dp green plugin/puzzle VectorDrawable and menu resource wiring")
     print("PASS native menu fixture: late drawable replacement reproduces wrench snapshot; plugin glyph binds on native rows")
-    print("PASS 8.0.80/3220 WeImageView tint fixture: clearColorFilter + setClearColorFilter preserves plugin glyph")
+    print("PASS 8.0.80/3220 WeImageView fixture: filter, alpha, visibility and clear-on-draw reset")
     production_factory_regression()
 
 

@@ -188,6 +188,15 @@ object KavaReflector {
         }.getOrNull()
     }
 
+    /** Nullable field values must remain distinguishable from reflective access failure. */
+    @JvmStatic
+    @Throws(Exception::class)
+    fun readFieldOrThrow(field: Field?, receiver: Any?): Any? {
+        if (field == null) throw NoSuchFieldException("field is null")
+        field.accessible()
+        return field.get(receiver)
+    }
+
     @JvmStatic
     fun readField(receiver: Any?, fieldName: String?): Any? {
         if (receiver == null || fieldName.isNullOrEmpty()) return null

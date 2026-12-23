@@ -526,7 +526,7 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
                     item {
                         SettingsCard {
                             SwitchRow(enabled, "引用问 AI",
-                                if (xiaoweiTakeover) "小微接管实验模式：引用模型方案与关键词已暂停；小微回答回传尚未就绪，长按问豆包仍独立使用已保存模型"
+                                if (xiaoweiTakeover) "小微接管实验模式：引用内容和问题请求转交微信原生界面；是否受理及结果请在小微查看，本模块不回填；长按问豆包仍使用已保存模型"
                                 else if (!modelInitialized) "模型方案尚未载入，请先重试读取方案；原配置保持，长按问豆包独立使用已保存模型"
                                 else "引用消息后，${QuoteAiSettings.keyword(context)} 用于文字回答/识图，${QuoteAiSettings.imageKeyword(context)} 用于生图/改图；开关立即生效") { checked ->
                                 try {
@@ -562,7 +562,7 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
                                 if (xiaoweiSupported) {
                                     InsetDivider()
                                     SwitchRow(xiaoweiTakeover, "小微接管（实验）",
-                                        "仅微信 8.0.80 / 3220；小微回答回传接口尚未就绪。开启后暂停引用模型方案与关键词，折叠模型设置，保留已保存配置和本页草稿；关闭恢复。长按问豆包仍独立使用已保存模型。") { checked ->
+                                        "仅微信 8.0.80 / 3220；引用内容和问题请求转交微信小微原生界面，图片沿用原生图片问小微入口及资格检查。是否受理和结果请在小微查看；回答回传接口尚未就绪，回答回填 Hchat 尚未接通。开启后暂停引用模型方案与关键词，保留已保存配置和本页草稿；关闭恢复。长按问豆包仍独立使用已保存模型。") { checked ->
                                         if (!enabled) return@SwitchRow
                                         try {
                                             QuoteAiSettings.setXiaoweiTakeover(context, checked)

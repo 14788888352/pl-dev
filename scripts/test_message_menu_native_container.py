@@ -38,9 +38,9 @@ class HookRegistry {
   object SingleMessageMenuAggregateApi {const val GROUP_ITEM_ID:Int=0x48434D47;val cat=android.graphics.drawable.Drawable();fun customIconFor(item:android.view.MenuItem):android.graphics.drawable.Drawable?=if(!android.content.HostProfile.use80&&item.itemId==GROUP_ITEM_ID)cat else null;fun customIconForItemId(item:android.view.MenuItem):android.graphics.drawable.Drawable?=if(item.itemId==GROUP_ITEM_ID)cat else null}
  ''',
  'Tint.kt':'''package t.mma.hooks.items.messagemenuaggregate
-import android.view.View
-import android.graphics.drawable.Drawable
-object MessageMenuAggregateTint {fun forNativeRow(icon:Drawable,row:View):Drawable=icon}
+ import android.view.View
+ import android.graphics.drawable.Drawable
+ object MessageMenuAggregateTint {fun colorForNativeRow(row:View)=0xfff7fff7.toInt();fun forNativeRow(icon:Drawable,row:View):Drawable=icon}
 ''',
 'Reflect.kt':'''package t.mma.utils
 object HLog {val errors=mutableListOf<String>();fun i(s:String){};fun e(s:String,t:Throwable?=null){errors+=s+":"+t}}
@@ -81,7 +81,7 @@ class Rect {var left=0;var top=0;var right=0;var bottom=0;val isEmpty get()=righ
 'View.kt':'''package android.view
 import android.content.Context
 open class View(val context:Context=Context()) {
- var id=0;var parent:ViewGroup?=null;var visibility=VISIBLE;var paddingLeft=0;var paddingRight=0;var paddingTop=0;var paddingBottom=0
+ var id=0;var alpha=1f;var parent:ViewGroup?=null;var visibility=VISIBLE;var paddingLeft=0;var paddingRight=0;var paddingTop=0;var paddingBottom=0
  var layoutParams=ViewGroup.LayoutParams(-2,-2);var measuredWidth=0;var measuredHeight=0
  var nativeWidth=96;var nativeHeight=56;var click:(()->Unit)?=null
  val resources get()=context.resources
@@ -128,7 +128,7 @@ open class LinearLayout(context:Context=Context()):ViewGroup(context){
  companion object {const val HORIZONTAL=0;const val VERTICAL=1}
 }
  open class FrameLayout(context:Context=Context()):ViewGroup(context){class LayoutParams(w:Int,h:Int):ViewGroup.LayoutParams(w,h)}
- open class ImageView(context:Context=Context()):View(context){var drawable:Drawable?=null;var tinted=false;var clearFilterRequests=0;fun setImageDrawable(value:Drawable?){drawable=value};fun clearColorFilter(){tinted=false};fun setClearColorFilter(value:Boolean){if(value){clearFilterRequests++;tinted=false}}}
+ open class ImageView(context:Context=Context()):View(context){var drawable:Drawable?=null;var imageTintList:Any?=null;var imageAlpha=255;var tinted=false;var clearFilterRequests=0;fun setImageDrawable(value:Drawable?){drawable=value};fun clearColorFilter(){tinted=false}}
 class ScrollView(context:Context=Context()):FrameLayout(context){var isFillViewport=false;var isHorizontalScrollBarEnabled=false;var isVerticalScrollBarEnabled=false;override fun measure(w:Int,h:Int){children.forEach{it.measure(0,0)};measuredWidth=if(layoutParams.width>0)layoutParams.width else children.maxOfOrNull{it.measuredWidth}?:0;measuredHeight=if(layoutParams.height>0)layoutParams.height else children.maxOfOrNull{it.measuredHeight}?:0}}
 open class PopupWindow {
  var contentView:View?=null;var width=500;var height=400
@@ -150,14 +150,14 @@ import t.mma.hooks.core.HookRegistry
 class Creator {fun create(m:Menu){HookRegistry.get().invoke(this,Creator::class.java.getDeclaredMethod("create",Menu::class.java),arrayOf(m)){null}}}
 class s0 {
  @JvmField var t:kj5.t4?=null;@JvmField var x:Menu=Items(35);@JvmField var m=kj5.f5();@JvmField var f=View();@JvmField var F=true
- var success=true;var wrappedArgument=false;lateinit var root:LinearLayout;lateinit var rows:List<LinearLayout>;var clicks=mutableListOf<Int>();var originals=emptyList<View>();var originalParams=emptyList<ViewGroup.LayoutParams>()
+   var success=true;var wrappedArgument=false;lateinit var root:LinearLayout;lateinit var rows:List<LinearLayout>;var clicks=mutableListOf<Int>();var originals=emptyList<View>();var originalParams=emptyList<ViewGroup.LayoutParams>()
  fun p(a:Int,b:Int):Boolean=HookRegistry.get().invoke(this,s0::class.java.getDeclaredMethod("p",Integer.TYPE,Integer.TYPE),arrayOf(a,b)){
   Creator().create(x)
   root=LinearLayout();val parent=LinearLayout().apply{orientation=LinearLayout.VERTICAL;setPadding(8,0,8,0)};root.addView(parent)
   rows=listOf(0x7f0a48cf,0x7f0a48d2,0x7f0a48d1).map{key->LinearLayout().apply{id=key;orientation=LinearLayout.HORIZONTAL}}
   rows.forEachIndexed{i,row->parent.addView(row);if(i<2)parent.addView(View().apply{nativeHeight=1})}
   originals=(0 until x.size()).map{i->LinearLayout().apply{nativeHeight=56;orientation=LinearLayout.VERTICAL;addView(ImageView(),LinearLayout.LayoutParams(96,56));click={clicks+=i};t?.a(this,i,x.getItem(i));if(i<15)rows[i/5].addView(this)}}
-  originalParams=originals.map{it.layoutParams}
+    originalParams=originals.map{it.layoutParams}
   val passed:View=if(wrappedArgument)FrameLayout().apply{addView(root)} else root
   m.setContentView(passed)
   m.showAtLocation(f,Gravity.LEFT or Gravity.TOP,a,b)
@@ -166,7 +166,19 @@ class s0 {
  }
  ''',
  'Drawable.kt':'''package android.graphics.drawable
- open class Drawable
+ open class Drawable {var alpha=255;var visible=true;fun setVisible(v:Boolean,restart:Boolean):Boolean{visible=v;return true}}
+ ''',
+ 'WeImage.kt':'''package com.tencent.mm.ui.widget.imageview
+ class WeImageView:android.widget.ImageView(){
+  var g=0f;var i=0;var m=0;var n=true;var o=true;var p=false;@JvmField var iconColor=0
+  init{id=0x7f0a3896;alpha=0f;visibility=8;imageAlpha=0}
+  fun setClearColorFilter(value:Boolean){o=value;n=true;if(value)clearFilterRequests++}
+  fun setEnableColorFilter(value:Boolean){p=value;n=true;if(!value)i=255}
+  fun setIconAlpha(value:Float){g=value;n=true}
+  fun setIconColor(value:Int){iconColor=value;n=true;tinted=false}
+  fun draw(){if(o&&n){o=false;n=false;return};if(!p&&n){i=255;drawable?.alpha=255;n=false;return};if(p&&n){i=if(g==1f)iconColor ushr 24 else (g*255).toInt();drawable?.alpha=i;n=false}}
+  fun stateChanged(){if(i!=m){m=i;drawable?.alpha=i}}
+ }
  ''',
 'Popup80.kt':'''package ak5
  import android.view.View
@@ -180,16 +192,18 @@ class s0 {
  import android.widget.*
  import t.mma.hooks.core.HookRegistry
  import t.mma.hooks.api.message.SingleMessageMenuAggregateApi
+ import com.tencent.mm.ui.widget.imageview.WeImageView
  class Creator {fun create(m:Menu){HookRegistry.get().invoke(this,Creator::class.java.getDeclaredMethod("create",Menu::class.java),arrayOf(m)){null}}}
  class s0 {
   @JvmField var t:ak5.s4?=null;@JvmField var x:Menu=Items(35);@JvmField var m=ak5.e5();@JvmField var f=View();@JvmField var F=true
-  var success=true;var wrappedArgument=false;lateinit var root:LinearLayout;lateinit var rows:List<LinearLayout>;var clicks=mutableListOf<Int>();var originals=emptyList<View>();var originalParams=emptyList<ViewGroup.LayoutParams>()
+   var success=true;var wrappedArgument=false;var overwriteAfterBind=false;lateinit var root:LinearLayout;lateinit var rows:List<LinearLayout>;var clicks=mutableListOf<Int>();var originals=emptyList<View>();var originalParams=emptyList<ViewGroup.LayoutParams>()
   fun p(a:Int,b:Int):Boolean=HookRegistry.get().invoke(this,s0::class.java.getDeclaredMethod("p",Integer.TYPE,Integer.TYPE),arrayOf(a,b)){
    Creator().create(x)
    root=LinearLayout();val parent=LinearLayout().apply{orientation=LinearLayout.VERTICAL;setPadding(8,0,8,0)};root.addView(parent)
    rows=listOf(0x7f0a4811,0x7f0a4814,0x7f0a4813).map{key->LinearLayout().apply{id=key;orientation=LinearLayout.HORIZONTAL}}
    rows.forEachIndexed{i,row->parent.addView(row);if(i<2)parent.addView(View().apply{nativeHeight=1})}
-     originals=(0 until x.size()).map{i->LinearLayout().apply{nativeHeight=56;orientation=LinearLayout.VERTICAL;addView(ImageView().apply{if(x.getItem(i).itemId==SingleMessageMenuAggregateApi.GROUP_ITEM_ID)tinted=true},LinearLayout.LayoutParams(96,56));click={clicks+=i};t?.a(this,i,x.getItem(i));if(i<15)rows[i/5].addView(this)} }
+       originals=(0 until x.size()).map{i->LinearLayout().apply{nativeHeight=56;orientation=LinearLayout.VERTICAL;addView((if(x.getItem(i).itemId==SingleMessageMenuAggregateApi.GROUP_ITEM_ID)WeImageView() else ImageView()).apply{if(x.getItem(i).itemId==SingleMessageMenuAggregateApi.GROUP_ITEM_ID)tinted=true},LinearLayout.LayoutParams(96,56));click={clicks+=i};t?.a(this,i,x.getItem(i));if(i<15)rows[i/5].addView(this)} }
+    if(overwriteAfterBind)originals.filterIsInstance<ViewGroup>().forEach{row->(row.children.firstOrNull() as? WeImageView)?.apply{setIconAlpha(0f);imageAlpha=0;alpha=0f;visibility=View.GONE;setImageDrawable(null)}}
    originalParams=originals.map{it.layoutParams}
    val passed:View=if(wrappedArgument)FrameLayout().apply{addView(root)} else root
    m.setContentView(passed)
@@ -205,6 +219,7 @@ class s0 {
 'Test.kt':'''package t.mma.hooks.items.messagemenuextension
 import android.view.*
 import android.widget.*
+import com.tencent.mm.ui.widget.imageview.WeImageView
 import t.mma.hooks.core.*
 import t.mma.preferences.HchatStorage
 fun main(){
@@ -287,18 +302,28 @@ fun main(){
     val iconOwner80=zu5.s0();iconOwner80.x=Items(5,includeAggregate=true)
      check(iconOwner80.p(100,100));check(iconOwner80.root.children.single() is LinearLayout)
      check(iconOwner80.rows.map{it.childCount}==listOf(5,1,0))
-     val boundIcon80=((iconOwner80.originals.first() as ViewGroup).children.single() as ImageView)
+      val boundIcon80=((iconOwner80.originals.first() as ViewGroup).children.single() as WeImageView)
       check(boundIcon80.drawable===t.mma.hooks.api.message.SingleMessageMenuAggregateApi.cat)
-      check(!boundIcon80.tinted&&boundIcon80.clearFilterRequests==1)
+       check(!boundIcon80.tinted&&(boundIcon80 as WeImageView).iconColor==0xfff7fff7.toInt())
+       boundIcon80.draw();boundIcon80.stateChanged()
+       check(boundIcon80.visibility==View.VISIBLE&&boundIcon80.alpha==1f&&boundIcon80.imageAlpha==255)
+       check(boundIcon80.drawable!!.alpha==255&&!boundIcon80.o&&boundIcon80.p&&boundIcon80.g==1f)
+       // The actual s0.p grid loop never calls getView; a host state override
+       // after t.a() must be repaired from that loop's final captured item view.
+       iconOwner80.overwriteAfterBind=true
+       check(iconOwner80.p(100,100))
+       val finalIcon=(iconOwner80.originals.first() as ViewGroup).children.single() as WeImageView
+       finalIcon.draw();finalIcon.stateChanged()
+       check(finalIcon.drawable!=null&&finalIcon.drawable!!.alpha==255&&finalIcon.alpha==1f&&finalIcon.visibility==View.VISIBLE)
       // 8.0.80 recreates/recycles rows through zu5.r0 after s0.p() has restored
       // the temporary binding proxy; the late adapter hook must still bind the
       // aggregate icon by itemId and clear the native tint.
       val adapter80=zu5.r0(iconOwner80)
-      val recycled=LinearLayout().apply{addView(ImageView().apply{tinted=true})}
+       val recycled=LinearLayout().apply{addView(WeImageView().apply{tinted=true})}
       val lateAggregate=adapter80.getView(0,recycled,iconOwner80.root)
       val lateImage=(lateAggregate as ViewGroup).children.single() as ImageView
       check(lateImage.drawable===t.mma.hooks.api.message.SingleMessageMenuAggregateApi.cat)
-      check(!lateImage.tinted&&lateImage.clearFilterRequests==1)
+       check(!lateImage.tinted&&(lateImage as WeImageView).iconColor==0xfff7fff7.toInt())
       // Ordinary rows and an out-of-range adapter index stay untouched.
       val ordinary=LinearLayout().apply{addView(ImageView().apply{tinted=true})}
       val ordinaryImage=(adapter80.getView(1,ordinary,iconOwner80.root) as ViewGroup).children.single() as ImageView

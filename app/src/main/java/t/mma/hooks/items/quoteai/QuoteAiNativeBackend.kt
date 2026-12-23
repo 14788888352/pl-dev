@@ -1,5 +1,7 @@
 package t.mma.hooks.items.quoteai
 
+import android.app.Activity
+import t.mma.hooks.api.model.WeChatMessage
 import java.io.File
 
 /**
@@ -26,4 +28,22 @@ internal interface QuoteAiNativeBackend {
         override val available = false
         override fun createRequest(): Request = error(REASON)
     }
+}
+
+/**
+ * An explicitly UI-owned submission, separate from the answer-returning backend.
+ * A successful open only dispatches the native screen; it never creates a READY answer.
+ */
+internal interface QuoteAiNativeHandoff {
+    /** Main thread; preserve the host's current eligibility and anti-nesting checks. */
+    fun checkAvailable(activity: Activity, source: WeChatMessage, image: Boolean)
+    /** Worker only; hash/read media here, never in the UI launch callback. */
+    fun prepare(input: QuoteAiInput, requestId: String, chatName: String): Launch
+
+    fun interface Launch {
+        /** Main thread, after closing the Hchat window and revalidating its owner. */
+        fun open(activity: Activity, source: WeChatMessage)
+    }
+
+    class Failure(val status: String) : IllegalStateException(status)
 }

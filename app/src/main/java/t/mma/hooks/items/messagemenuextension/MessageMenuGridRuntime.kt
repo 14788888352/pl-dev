@@ -47,7 +47,8 @@ internal class MessageMenuGridRuntime(private val context: FeatureContext) {
     private lateinit var flag: Field
     private lateinit var bindMethod: Method
     private lateinit var profile: AbiProfile
-    private var clearNativeIconFilterMethod: Method? = null
+    private var nativeIconMethods: List<Method>? = null
+    private var reportedIconBindingFailure = false
     private var installed = false
     @Volatile private var iconBindingRequested = false
     @Volatile private var gridRequested = false
@@ -99,8 +100,9 @@ internal class MessageMenuGridRuntime(private val context: FeatureContext) {
             val show = requireNotNull(KavaReflector.findDeclaredMethod(owner, "p", Integer.TYPE, Integer.TYPE))
             check(show.returnType == java.lang.Boolean.TYPE)
             if (profile.version == "8.0.80/3220") {
-                // MMListPopupWindow asks its adapter for visible/recycled rows after
-                // p() returns. The temporary t proxy has already been restored then.
+                // Keep the independently observed adapter/recycled-row path covered.
+                // The actual message long-press drawing also has a direct s0.p loop;
+                // it calls t.a(view,index,item) and never has to enter getView().
                 val adapter = requireNotNull(KavaReflector.loadClass("zu5.r0", context.hostClassLoader()))
                 val adapterOwner = requireNotNull(KavaReflector.findDeclaredField(adapter, "d"))
                 check(adapterOwner.type == owner)
@@ -165,6 +167,17 @@ internal class MessageMenuGridRuntime(private val context: FeatureContext) {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val frame = param.getObjectExtra(EXTRA) as? Frame ?: return
                     try {
+                        if (!param.hasThrowable() && param.result == true && profile.version == "8.0.80/3220") {
+                            // s0.p() builds message-menu views itself, calls its
+                            // temporary t.a(View,int,MenuItem) binding, then shows
+                            // the popup. Reapply after that full native draw loop so
+                            // item-id-bound icon state wins over any later host bind.
+                            frame.views.forEach { (item, view) ->
+                                if (item.itemId == SingleMessageMenuAggregateApi.GROUP_ITEM_ID) {
+                                    attempt("finalNativeDrawBindIcon") { applyAggregateIcon(view, item) }
+                                }
+                            }
+                        }
                         if (param.hasThrowable() || param.result != true) frame.undo?.invoke()
                     } catch (error: Throwable) { HLog.e("$TAG stage=rollback", error) }
                     finally {
@@ -234,28 +247,63 @@ internal class MessageMenuGridRuntime(private val context: FeatureContext) {
                 SingleMessageMenuAggregateApi.customIconForItemId(item)
             } else null
             ) ?: return
+        if (profile.version == "8.0.80/3220") {
+            bindNativeAggregateIcon80(view, icon)
+            return
+        }
         val queue = ArrayDeque<View>()
         queue.add(view)
         var visited = 0
         while (queue.isNotEmpty() && visited++ < 64) {
             val current = queue.removeFirst()
             when (current) {
-                is ImageView -> current.setImageDrawable(
-                    if (profile.version == "8.0.80/3220") {
-                        t.mma.hooks.items.messagemenuaggregate.MessageMenuAggregateTint.forNativeRow(icon, view)
-                    } else icon
-                )
+                is ImageView -> current.setImageDrawable(icon)
                 is ViewGroup -> for (index in 0 until current.childCount) queue.addLast(current.getChildAt(index))
             }
-            if (current is ImageView && profile.version == "8.0.80/3220") {
-                // The native delayed clear removes WeImageView's explicit filter. A
-                // Drawable tint survives it and follows this exact row's visible title.
-                current.clearColorFilter()
-                val clear = clearNativeIconFilterMethod ?: current.javaClass.methods.firstOrNull { method ->
-                    method.name == "setClearColorFilter" &&
-                        method.parameterTypes.contentEquals(arrayOf(Boolean::class.javaPrimitiveType))
-                }?.also { clearNativeIconFilterMethod = it }
-                runCatching { clear?.let { KavaReflector.invokeOrThrow(it, current, true) } }
+        }
+    }
+
+    private fun bindNativeAggregateIcon80(row: View, icon: android.graphics.drawable.Drawable) {
+        try {
+            // Both s0.p's actual grid item and r0's icon row use this verified ID.
+            // Never overwrite decorative arrows or every ImageView in a custom row.
+            val image = row.findViewById<ImageView>(0x7f0a3896) ?: error("Native menu icon View missing")
+            check(image.javaClass.name == "com.tencent.mm.ui.widget.imageview.WeImageView") {
+                "Unsupported native menu icon ${image.javaClass.name}"
+            }
+            val methods = nativeIconMethods ?: listOf(
+                "setClearColorFilter" to Boolean::class.javaPrimitiveType!!,
+                "setEnableColorFilter" to Boolean::class.javaPrimitiveType!!,
+                "setIconAlpha" to Float::class.javaPrimitiveType!!,
+                "setIconColor" to Integer.TYPE
+            ).map { (name, type) ->
+                requireNotNull(KavaReflector.findDeclaredMethod(image.javaClass, name, type))
+            }.also { nativeIconMethods = it }
+            val color = t.mma.hooks.items.messagemenuaggregate.MessageMenuAggregateTint.colorForNativeRow(row)
+            // Clearing only the current filter leaves WeImageView's g/i/m alpha
+            // cache and one-shot o/n flag untouched. Its next draw or state change
+            // can therefore hide a replacement Drawable again. Rebind through the
+            // verified public host setters; retain normal host onDraw semantics.
+            KavaReflector.invokeOrThrow(methods[0], image, false)
+            // false resets the host's cached i alpha to 255 immediately;
+            // setIconAlpha(1f) alone only updates g until the next onDraw.
+            KavaReflector.invokeOrThrow(methods[1], image, false)
+            KavaReflector.invokeOrThrow(methods[1], image, true)
+            KavaReflector.invokeOrThrow(methods[2], image, 1f)
+            KavaReflector.invokeOrThrow(methods[3], image, color)
+            image.imageTintList = null
+            image.clearColorFilter()
+            image.imageAlpha = 255
+            image.alpha = 1f
+            image.visibility = View.VISIBLE
+            val drawable = t.mma.hooks.items.messagemenuaggregate.MessageMenuAggregateTint.forNativeRow(icon, row)
+            drawable.alpha = 255
+            drawable.setVisible(true, false)
+            image.setImageDrawable(drawable)
+        } catch (error: Throwable) {
+            if (!reportedIconBindingFailure) {
+                reportedIconBindingFailure = true
+                HLog.e("$TAG version=${profile.version} stage=nativeAggregateIcon descriptor=WeImageView#0x7f0a3896", error)
             }
         }
     }

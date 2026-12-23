@@ -10,18 +10,28 @@ import kotlin.math.pow
 
 /** Binds the Hchat glyph to the current native menu row, never to a previous icon tint. */
 object MessageMenuAggregateTint {
+    /** Return the exact native-row color selected for a fresh icon instance. */
+    fun colorForNativeRow(row: View): Int {
+        val tint = tintForNativeRow(row)
+        return tint.getColorForState(row.drawableState, tint.defaultColor)
+    }
+
     fun forNativeRow(icon: Drawable, row: View): Drawable {
+        val tint = tintForNativeRow(row)
+        val instance = icon.constantState?.newDrawable(row.resources)?.mutate() ?: icon.mutate()
+        instance.setTintList(tint)
+        return instance
+    }
+
+    private fun tintForNativeRow(row: View): ColorStateList {
         val background = opaqueBackground(row)
         val foreground = textForeground(row)
-        val tint = when {
+        return when {
             background == null -> foreground?.colors ?: ColorStateList.valueOf(contrastFallback(row))
             foreground != null && Color.alpha(foreground.current) == 0xff &&
                 contrastRatio(foreground.current, background) >= MIN_CONTRAST -> ColorStateList.valueOf(foreground.current)
             else -> ColorStateList.valueOf(bestContrast(background))
         }
-        val instance = icon.constantState?.newDrawable(row.resources)?.mutate() ?: icon.mutate()
-        instance.setTintList(tint)
-        return instance
     }
 
     private data class Foreground(val colors: ColorStateList, val current: Int)

@@ -47,7 +47,7 @@ object Events { class DexReady }
 ''',
     "Core.kt": '''package t.mma.hooks.core
 import android.content.Context
-class FeatureContext {private val context=Context();fun hostContext()=context}
+class FeatureContext {private val context=Context();fun hostContext()=context;fun hostClassLoader():ClassLoader=FeatureContext::class.java.classLoader}
 open class BaseFeature {
  private val resources=mutableListOf<()->Unit>()
  private val handlers=mutableMapOf<Class<*>,(Any)->Unit>()
@@ -111,6 +111,12 @@ object QuoteAiSettings {
  fun longPressEnabled(context:Context)=HchatStorage.prefs.longPress
 }
 class QuoteAiSettingsProvider
+internal interface QuoteAiNativeHandoff
+internal object QuoteAiXiaoweiHandoff80 {
+ var supported=true;val contexts=mutableListOf<t.mma.hooks.core.FeatureContext>()
+ val adapter=object:QuoteAiNativeHandoff{}
+ fun create(context:t.mma.hooks.core.FeatureContext):QuoteAiNativeHandoff? {contexts+=context;return if(supported)adapter else null}
+}
 internal class QuoteAiMenu(context:t.mma.hooks.core.FeatureContext,val enabled:()->Boolean,val click:(String,String)->Unit) {
  var closed=false;var ready=true;var installs=0
  init {created+=this}
@@ -118,7 +124,7 @@ internal class QuoteAiMenu(context:t.mma.hooks.core.FeatureContext,val enabled:(
  fun close(){check(!closed);closed=true}
  companion object {val created=mutableListOf<QuoteAiMenu>()}
 }
-internal class QuoteAiRuntime(context:Context) {
+internal class QuoteAiRuntime(context:Context,val nativeHandoff:QuoteAiNativeHandoff?=null) {
  var closed=false;var closes=0;val messages=mutableListOf<String>()
  var cancellations=0;var routingChanges=0;val prompts=mutableListOf<Pair<String,String>>()
  init {created+=this}
@@ -140,7 +146,7 @@ import t.mma.preferences.HchatStorage
 import t.mma.preferences.MemoryPrefs
 private var checks=0
 private fun expect(value:Boolean,message:String){checks++;check(value){message}}
-private fun reset(){HchatStorage.prefs=MemoryPrefs();QuoteAiRuntime.created.clear();DexInstallScheduler.tickets.clear();WeChatApis.messages.api=WeChatMessageChangeApi();WeChatApis.image.ready=true;WeChatApis.image.attempts=0;WeChatApis.mediaAvailable=true}
+private fun reset(){HchatStorage.prefs=MemoryPrefs();QuoteAiRuntime.created.clear();QuoteAiXiaoweiHandoff80.contexts.clear();QuoteAiXiaoweiHandoff80.supported=true;DexInstallScheduler.tickets.clear();WeChatApis.messages.api=WeChatMessageChangeApi();WeChatApis.image.ready=true;WeChatApis.image.attempts=0;WeChatApis.mediaAvailable=true}
 private fun lifecycle(){
  reset();val context=FeatureContext();val feature=QuoteAiFeature();val prefs=HchatStorage.prefs
  feature.onFeatureInit(context);expect(feature.providers.single() is QuoteAiSettingsProvider,"one settings provider")
@@ -150,14 +156,16 @@ private fun lifecycle(){
  prefs.emit("presets_json")
  expect(QuoteAiRuntime.created.isEmpty()&&ticket.schedules==0,"preset change alone never enables master")
  prefs.enabled=true;prefs.emit(QuoteAiSettings.KEY_ENABLE)
- val model=QuoteAiRuntime.created.single()
- expect(!model.closed&&ticket.schedules==1,"enable creates model owner")
+  val model=QuoteAiRuntime.created.single()
+  expect(!model.closed&&ticket.schedules==1,"enable creates model owner")
+  expect(model.nativeHandoff===QuoteAiXiaoweiHandoff80.adapter&&QuoteAiXiaoweiHandoff80.contexts.single()===context,"Feature wires native UI adapter from the exact installation context")
  expect(ticket.run()&&changes.listeners.size==1&&changes.installCalls==1,"one insert-only subscription installed")
  changes.emit("first");changes.emit("update",false)
  expect(model.messages==listOf("first"),"database updates never trigger backend")
  val count=ticket.schedules;prefs.emit("model");expect(ticket.schedules==count&&QuoteAiRuntime.created.size==1,"unrelated model preference does not recreate owner")
  prefs.emit(QuoteAiSettings.KEY_ENABLE);feature.emit(Events.DexReady());expect(QuoteAiRuntime.created.size==1&&!model.closed,"matching refresh and DexReady retain owner")
- expect(ticket.run()&&changes.listeners.size==1&&changes.installCalls==1,"supplemental install never duplicates message subscription")
+  expect(ticket.run()&&changes.listeners.size==1&&changes.installCalls==1,"supplemental install never duplicates message subscription")
+  expect(QuoteAiXiaoweiHandoff80.contexts.size==1,"retained Runtime never reconstructs its handoff adapter")
  prefs.enabled=false;prefs.emit(null)
  expect(model.closed&&model.closes==1,"imported disabled state closes the runtime")
  prefs.enabled=true;prefs.emit(null);val imported=QuoteAiRuntime.created.last()
@@ -261,9 +269,15 @@ private fun takeoverRouting(){
  prefs.emit(null);expect(owner.routingChanges==before+1&&QuoteAiRuntime.created.single()===owner,"configuration import invalidates old automatic route without replacing runtime")
  val retired=prefs.listeners.single();feature.dispose();val routed=owner.routingChanges
  retired.onSharedPreferenceChanged(prefs,QuoteAiSettings.KEY_XIAOWEI_TAKEOVER)
- expect(owner.closed&&owner.routingChanges==routed,"retired takeover callback never touches closed owner")
+  expect(owner.closed&&owner.routingChanges==routed,"retired takeover callback never touches closed owner")
 }
-fun main(){lifecycle();supplementation();ownership();longPress();takeoverRouting();println("PASS real QuoteAiFeature lifecycle: $checks checks");println("Boundary: deterministic preference/Dex scheduler/host/Runtime fixtures; real Feature compiled and executed; no Android/native/network/Gradle")}
+private fun unsupportedHandoff(){
+ reset();QuoteAiXiaoweiHandoff80.supported=false;HchatStorage.prefs.enabled=true
+ val feature=QuoteAiFeature();val context=FeatureContext();feature.onFeatureInstall(context)
+ expect(QuoteAiRuntime.created.single().nativeHandoff==null&&QuoteAiXiaoweiHandoff80.contexts.single()===context,"unsupported adapter stays null without replacing the existing Runtime path")
+ feature.dispose();expect(QuoteAiRuntime.created.single().closed,"null-adapter Runtime retains normal lifecycle cleanup")
+}
+fun main(){lifecycle();supplementation();ownership();longPress();takeoverRouting();unsupportedHandoff();println("PASS real QuoteAiFeature lifecycle: $checks checks");println("Boundary: deterministic preference/Dex scheduler/host/Runtime fixtures; real Feature compiled and executed; no Android/native/network/Gradle")}
 ''',
 }
 

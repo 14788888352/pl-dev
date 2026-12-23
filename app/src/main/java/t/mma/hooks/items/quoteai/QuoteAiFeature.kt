@@ -61,7 +61,8 @@ class QuoteAiFeature : BaseFeature() {
                     menu = null
                 }
                 if (enabled) {
-                    val owner = runtime ?: QuoteAiRuntime(host).also { runtime = it }
+                    val owner = runtime ?: QuoteAiRuntime(host,
+                        nativeHandoff = QuoteAiXiaoweiHandoff80.create(context)).also { runtime = it }
                     schedule()
                     if (longPress) {
                         val binding = menu ?: MenuBinding(context, owner).also { menu = it }
