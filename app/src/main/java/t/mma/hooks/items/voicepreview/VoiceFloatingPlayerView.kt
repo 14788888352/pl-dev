@@ -39,6 +39,8 @@ class VoiceFloatingPlayerView(context: Context, private val preview: Boolean = f
             if (field != value) {
                 updateRecordRotation(SystemClock.uptimeMillis(), false)
                 field = value
+                timeCount = 0
+                pressedTime = -1
             }
             requestLayout(); invalidate()
         }
@@ -71,7 +73,7 @@ class VoiceFloatingPlayerView(context: Context, private val preview: Boolean = f
             updateRecordRotation(now, recordAnimationVisible() && value.playing)
             contentDescription = "语音悬浮播放器，${if (value.playing) "正在播放" else "已暂停"}，" +
                 "${time(value.position)} / ${time(value.duration)}，" +
-                (if (style == VoiceFloatingStyle.RECORD) "点击唱臂播放或暂停，" else "") + "点击空白返回面板，长按拖动"
+                (if (style == VoiceFloatingStyle.RECORD) "点击唱臂播放或暂停，" else "") + "点击时间胶囊返回面板，长按拖动"
             invalidate()
         }
     var onToggle: () -> Unit = {}
@@ -94,6 +96,11 @@ class VoiceFloatingPlayerView(context: Context, private val preview: Boolean = f
     private val playBounds = RectF()
     private val closeBounds = RectF()
     private val seekBounds = RectF()
+    // Keep time hit regions in the same logical coordinates as drawTime().
+    // The bar has two time capsules; all other styles have one.
+    private val timeBounds = arrayOf(RectF(), RectF())
+    private var timeCount = 0
+    private var pressedTime = -1
     private var downX = 0f
     private var downY = 0f
     private var previousX = 0f
@@ -125,6 +132,7 @@ class VoiceFloatingPlayerView(context: Context, private val preview: Boolean = f
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        timeCount = 0
         val sx = width.toFloat() / style.widthDp
         val sy = height.toFloat() / style.heightDp
         canvas.save()
@@ -271,11 +279,27 @@ class VoiceFloatingPlayerView(context: Context, private val preview: Boolean = f
         if (textWidth > maxWidth - 12f) paint.textSize = size * (maxWidth - 12f) / textWidth
         val height = size + 8f
         val width = paint.measureText(label) + 12f
+        timeBounds[timeCount++].set(left, top, left + width, top + height)
         paint.color = 0x88000000.toInt()
         canvas.drawRoundRect(left, top, left + width, top + height, height / 2f, height / 2f, paint)
         paint.color = Color.WHITE
         val metrics = paint.fontMetrics
         canvas.drawText(label, left + 6f, top + height / 2f - (metrics.ascent + metrics.descent) / 2f, paint)
+    }
+
+    private fun timeIndexAt(x: Float, y: Float): Int {
+        if (width <= 0 || height <= 0) return -1
+        val px = x * style.widthDp / width
+        val py = y * style.heightDp / height
+        for (index in 0 until timeCount) {
+            val bounds = timeBounds[index]
+            if (!bounds.contains(px, py)) continue
+            val radius = (bounds.bottom - bounds.top) / 2f
+            val dx = px - px.coerceIn(bounds.left + radius, bounds.right - radius)
+            val dy = py - (bounds.top + bounds.bottom) / 2f
+            if (dx * dx + dy * dy <= radius * radius) return index
+        }
+        return -1
     }
 
     private fun drawClose(canvas: Canvas, x: Float, y: Float, sx: Float, sy: Float) {
@@ -310,6 +334,7 @@ class VoiceFloatingPlayerView(context: Context, private val preview: Boolean = f
                 pressed = true; dragging = false; moved = false
                 downX = event.rawX; downY = event.rawY
                 previousX = event.rawX; previousY = event.rawY
+                pressedTime = timeIndexAt(event.x, event.y)
                 main.postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
             }
             MotionEvent.ACTION_MOVE -> {
@@ -324,6 +349,14 @@ class VoiceFloatingPlayerView(context: Context, private val preview: Boolean = f
                 pressed = false; main.removeCallbacks(longPress)
                 if (dragging) onDragEnd()
                 else if (!moved) when {
+                    // A time capsule takes priority over the record's larger seek
+                    // region. Both ends of the tap must stay in the same capsule.
+                    pressedTime >= 0 || timeIndexAt(event.x, event.y) >= 0 -> {
+                        if (pressedTime >= 0 && pressedTime == timeIndexAt(event.x, event.y)) {
+                            performClick()
+                            onOpen()
+                        }
+                    }
                     closeBounds.contains(event.x, event.y) -> onClose()
                     playBounds.contains(event.x, event.y) -> onToggle()
                     seekBounds.contains(event.x, event.y) && state.duration > 0 -> {
@@ -334,12 +367,13 @@ class VoiceFloatingPlayerView(context: Context, private val preview: Boolean = f
                         } else ((event.x - seekBounds.left) / seekBounds.width()).coerceIn(0f, 1f)
                         onSeek(fraction)
                     }
-                    else -> performClick()
                 }
+                pressedTime = -1
                 dragging = false; parent?.requestDisallowInterceptTouchEvent(false)
             }
             MotionEvent.ACTION_CANCEL -> {
                 pressed = false; main.removeCallbacks(longPress)
+                pressedTime = -1
                 if (dragging) onDragEnd()
                 dragging = false; parent?.requestDisallowInterceptTouchEvent(false)
             }
@@ -347,7 +381,7 @@ class VoiceFloatingPlayerView(context: Context, private val preview: Boolean = f
         return true
     }
 
-    override fun performClick(): Boolean { super.performClick(); onOpen(); return true }
+    override fun performClick(): Boolean { super.performClick(); return true }
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         updateRecordRotation(SystemClock.uptimeMillis(), recordAnimationVisible() && state.playing)
@@ -366,6 +400,7 @@ class VoiceFloatingPlayerView(context: Context, private val preview: Boolean = f
     override fun onDetachedFromWindow() {
         updateRecordRotation(SystemClock.uptimeMillis(), false)
         pressed = false; main.removeCallbacks(longPress)
+        pressedTime = -1
         super.onDetachedFromWindow()
     }
     override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
@@ -373,16 +408,19 @@ class VoiceFloatingPlayerView(context: Context, private val preview: Boolean = f
         info.className = "android.widget.Button"
         info.addAction(AccessibilityNodeInfo.AccessibilityAction(ACTION_TOGGLE, "播放或暂停"))
         info.addAction(AccessibilityNodeInfo.AccessibilityAction(ACTION_CLOSE, "关闭播放器"))
+        info.addAction(AccessibilityNodeInfo.AccessibilityAction(ACTION_OPEN, "播放时间：返回完整面板"))
     }
     override fun performAccessibilityAction(action: Int, arguments: android.os.Bundle?): Boolean = when (action) {
         ACTION_TOGGLE -> { onToggle(); true }
         ACTION_CLOSE -> { onClose(); true }
+        ACTION_OPEN -> { onOpen(); true }
         else -> super.performAccessibilityAction(action, arguments)
     }
     private fun time(ms: Int) = String.format(Locale.US, "%d:%02d", ms.coerceAtLeast(0) / 60000, ms.coerceAtLeast(0) / 1000 % 60)
     private companion object {
         const val ACTION_TOGGLE = 0x48435631
         const val ACTION_CLOSE = 0x48435632
+        const val ACTION_OPEN = 0x48435633
         const val RECORD_REVOLUTION_MILLIS = 12_000L
     }
 }

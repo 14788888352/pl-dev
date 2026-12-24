@@ -189,7 +189,7 @@ class Canvas {
 }
 ''',
     'Accessibility.kt': '''package android.view.accessibility
-class AccessibilityNodeInfo {var className:CharSequence="";fun addAction(action:AccessibilityAction){};class AccessibilityAction(val id:Int,val label:String)}
+class AccessibilityNodeInfo {var className:CharSequence="";val actions=mutableListOf<AccessibilityAction>();fun addAction(action:AccessibilityAction){actions+=action};class AccessibilityAction(val id:Int,val label:String)}
 ''',
     'FrameLayout.kt': '''package android.widget
 class FrameLayout {class LayoutParams(width:Int,height:Int,val gravity:Int):android.view.ViewGroup.LayoutParams(width,height){var leftMargin=0;var topMargin=0}}
@@ -470,6 +470,7 @@ private fun draw(view:VoiceFloatingPlayerView) {
    record.onDraw(android.graphics.Canvas())
    fun tap(x:Float,y:Float){record.onTouchEvent(MotionEvent(0,x*scale,y*scale));record.onTouchEvent(MotionEvent(1,x*scale,y*scale))}
     tap(106f,64f);tap(108f,12f);tap(58f,28f);tap(82f,80f);tap(58f,132f);tap(6f,80f);tap(30f,8f)
+    check(openCount==0) { "record whitespace must not open the panel" };tap(80f,125f)
     check(play==1&&closeCount==1&&openCount==1&&positions==listOf(0f,.25f,.5f,.75f)) { "scale=$scale play=$play close=$closeCount open=$openCount seeks=$positions" }
      fun arm(canvas:android.graphics.Canvas)=canvas.turns.single{it.x==104f&&it.y==32f}.degrees
      val paused=android.graphics.Canvas();record.onDraw(paused);check(arm(paused)==-22f)
@@ -491,6 +492,65 @@ private fun draw(view:VoiceFloatingPlayerView) {
     tap(117f,96f);tap(93f,96f);check(play==3)
    }
    println("PASS actual preview/player drawing: four translucent time capsules/circular close buttons, bounded labels, shared circular artwork, record arm controls/ring seek at 0.5x/1x/2x, smooth arm park/lower/reverse, no invisible or paused-settled animation frames")
+
+   // Compare real production touch dispatch to the actual rounded badges emitted
+   // by drawTime(), across all styles/scales and loading/failure/long labels.
+   for(style in VoiceFloatingStyle.entries)for(scale in listOf(.5f,1f,2f)){
+    val view=VoiceFloatingPlayerView(c).apply{this.style=style;width=(style.widthDp*scale).toInt();height=(style.heightDp*scale).toInt()}
+    var opened=0;var toggled=0;var closed=0;var sought=0;var dragged=0;var dragEnded=0
+    view.onOpen={opened++};view.onToggle={toggled++};view.onClose={closed++};view.onSeek={sought++}
+    view.onDrag={_,_->dragged++};view.onDragEnd={dragEnded++}
+    view.performClick();check(opened==0) { "whole-view click is not a time capsule" }
+    val accessibility=android.view.accessibility.AccessibilityNodeInfo();view.onInitializeAccessibilityNodeInfo(accessibility)
+    val openAction=accessibility.actions.single{it.label=="播放时间：返回完整面板"}
+    check(view.performAccessibilityAction(openAction.id,null)&&opened==1)
+    opened=0
+    fun event(action:Int,x:Float,y:Float)=view.onTouchEvent(MotionEvent(action,x*scale,y*scale))
+    fun tap(x:Float,y:Float){event(0,x,y);event(1,x,y)}
+    // No stale or uninitialised rectangle is an entry point before the first draw.
+    tap(1f,1f);check(opened==0)
+    val normal=VoiceFloatingPlaybackSession.Snapshot(preparedAudio=VoicePanelAudio("","",185000),loading=false,position=45000)
+    for(snapshot in listOf(normal,normal.copy(loading=true),normal.copy(failure="fixture failure"),
+      normal.copy(position=Int.MAX_VALUE,preparedAudio=VoicePanelAudio("","",Int.MAX_VALUE)),
+      VoiceFloatingPlaybackSession.Snapshot(loading=false))){
+     view.state=snapshot
+     val canvas=android.graphics.Canvas();view.onDraw(canvas)
+     fun inBadge(x:Float,y:Float)=canvas.badges.any{b ->
+      val radius=(b[3]-b[1])/2f
+      val nearest=x.coerceIn(b[0]+radius,b[2]-radius)
+      x>=b[0]&&x<=b[2]&&y>=b[1]&&y<=b[3]&&
+       (x-nearest)*(x-nearest)+(y-(b[1]+b[3])/2f)*(y-(b[1]+b[3])/2f)<=radius*radius
+     }
+     for(x in 1 until style.widthDp step 5)for(y in 1 until style.heightDp step 5){
+      val before=opened;tap(x.toFloat(),y.toFloat())
+      check(opened==before+if(inBadge(x.toFloat(),y.toFloat()))1 else 0){"$style scale=$scale returned from ($x,$y) outside the drawn time capsule"}
+     }
+     for(badge in canvas.badges){
+      val x=(badge[0]+badge[2])/2f;val y=(badge[1]+badge[3])/2f
+      val before=opened
+      tap(x,y);tap(badge[0]+1f,y);tap(badge[2]-1f,y)
+      check(opened==before+3) { "padding inside $style time capsule must be clickable" }
+      tap(badge[0]+.1f,badge[1]+.1f);check(opened==before+3) { "rounded transparent corner is not a time capsule" }
+      event(0,x,y);event(3,x,y);event(1,x,y);check(opened==before+3)
+      // Crossing a capsule edge without exceeding touch slop must not synthesize a tap.
+      event(0,badge[0]-1f,y);event(1,badge[0]+1f,y);check(opened==before+3)
+      event(0,badge[0]+1f,y);event(1,badge[0]-1f,y);check(opened==before+3)
+      event(0,x,y);Handler.advance(500);event(2,x+20f,y);event(1,x+20f,y)
+      check(opened==before+3&&dragged>0&&dragEnded>0)
+     }
+     check(view.contentDescription.toString().contains("点击时间胶囊返回面板"))
+    }
+    view.state=normal;view.onDraw(android.graphics.Canvas())
+    val beforeOpen=opened;val beforeToggle=toggled;val beforeClose=closed;val beforeSeek=sought
+    if(style==VoiceFloatingStyle.RECORD){tap(106f,64f);tap(108f,12f);tap(58f,28f);tap(30f,8f)}
+    else {tap(29f,style.heightDp/2f);tap(style.widthDp-19f,if(style==VoiceFloatingStyle.STANDARD)19f else style.heightDp/2f)
+     tap(if(style==VoiceFloatingStyle.BAR)150f else 110f,when(style){VoiceFloatingStyle.STANDARD->51f;VoiceFloatingStyle.CAPSULE->40f;else->style.heightDp/2f});tap(3f,3f)}
+    check(opened==beforeOpen&&toggled==beforeToggle+1&&closed==beforeClose+1&&sought==beforeSeek+1)
+    // A style change invalidates old time regions before the next draw.
+    view.style=if(style==VoiceFloatingStyle.RECORD)VoiceFloatingStyle.BAR else VoiceFloatingStyle.RECORD
+    tap(80f,125f);check(opened==beforeOpen)
+   }
+   println("PASS time-only return: all four styles at 0.5x/1x/2x, drawn rounded boundaries and padding, both bar times, record seek overlap, blank/corners/zero-duration/loading/failure/long labels, cancel/cross-edge/long-drag; play/close/seek preserved")
 
   // Actual Canvas transforms and frame scheduling, with a deterministic monotonic clock.
   val spinning=VoiceFloatingPlayerView(c).apply {

@@ -19,9 +19,12 @@ import android.os.Build
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.MenuItem
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ImageView
 import android.widget.ScrollView
@@ -87,44 +90,62 @@ internal object MessageMenuAggregateDialog {
             setPadding(0, 0, 0, dp(14))
         })
         val list = column()
-        fun capsule(item: MenuItem, color: Int): View = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(62)
-            setPaddingRelative(dp(14), dp(12), dp(14), dp(12))
+        fun capsule(item: MenuItem, color: Int): View = object : FrameLayout(activity) {
+            // The visible capsule owns the gesture, even if a host styles its label
+            // as selectable/clickable. The ancestor ScrollView can still intercept a drag.
+            override fun onInterceptTouchEvent(event: MotionEvent) = true
+        }.apply {
+            minimumHeight = dp(48)
+            setPaddingRelative(dp(10), dp(8), dp(10), dp(8))
+            descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
             background = feedback(color, 1000)
             isEnabled = item.isEnabled
+            isFocusable = item.isEnabled
             alpha = if (isEnabled) 1f else .45f
             contentDescription = item.title
+            var hasIcon = false
             if (item.itemId == SingleMessageMenuLocator.HCHAT_REPEAT_MENU_ITEM_ID) {
+                hasIcon = true
                 addView(TextView(activity).apply {
                     text = "+1"
                     textSize = 17f
                     setTextColor(ink)
                     gravity = Gravity.CENTER
                     typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                }, LinearLayout.LayoutParams(dp(24), dp(24)).apply { marginEnd = dp(8) })
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    isClickable = false
+                    isFocusable = false
+                }, FrameLayout.LayoutParams(dp(22), dp(24), Gravity.START or Gravity.CENTER_VERTICAL))
             } else {
                 // Only an isolated copy is handed to ImageView or receives the configured tint.
                 val icon = capsuleIcon(item, resources, dp(22))
                 if (icon != null) {
+                    hasIcon = true
                     if (appearance.foreground.isNotEmpty()) icon.setTint(ink)
                     addView(ImageView(activity).apply {
                         setImageDrawable(icon)
                         scaleType = ImageView.ScaleType.FIT_CENTER
                         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                    }, LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(8) })
+                        isClickable = false
+                        isFocusable = false
+                    }, FrameLayout.LayoutParams(dp(22), dp(22), Gravity.START or Gravity.CENTER_VERTICAL))
                 }
             }
             addView(TextView(activity).apply {
                 text = item.title
                 textSize = 14f
                 setTextColor(ink)
-                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                gravity = Gravity.CENTER
+                // Reserve equal space on both sides so the name is centred in
+                // the capsule itself, regardless of whether its icon is present.
+                val inset = if (hasIcon) dp(30) else 0
+                setPaddingRelative(inset, 0, inset, 0)
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }, LinearLayout.LayoutParams(0, -2, 1f))
+                isClickable = false
+                isFocusable = false
+            }, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
             setOnClickListener {
                 if (!finished && selected == null && item.isEnabled && item.isVisible) {
                     selected = item

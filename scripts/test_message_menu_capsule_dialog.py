@@ -87,9 +87,20 @@ open class View(val context:Context) {
  var isAccessibilityHeading=false;var clipToOutline=false
  var layoutParams:ViewGroup.LayoutParams?=null
  var padding=listOf(0,0,0,0)
- var click:(()->Unit)?=null
- fun setOnClickListener(f:()->Unit){click=f}
+ var click:(()->Unit)?=null;var isClickable=false;var isFocusable=false
+ private var pressed=false
+ fun setOnClickListener(f:()->Unit){click=f;isClickable=true}
  fun performClick(){if(isEnabled)click?.invoke()}
+ open fun dispatchTouchEvent(event:MotionEvent)=onTouchEvent(event)
+ open fun onTouchEvent(event:MotionEvent):Boolean {
+  if(!isClickable)return false
+  when(event.actionMasked){
+   MotionEvent.ACTION_DOWN -> pressed=isEnabled
+   MotionEvent.ACTION_MOVE -> if(event.x !in 0f..width.toFloat()||event.y !in 0f..height.toFloat())pressed=false
+   MotionEvent.ACTION_CANCEL -> pressed=false
+   MotionEvent.ACTION_UP -> {if(pressed&&event.x in 0f..width.toFloat()&&event.y in 0f..height.toFloat())performClick();pressed=false}
+  };return true
+ }
  fun setPadding(a:Int,b:Int,c:Int,d:Int){padding=listOf(a,b,c,d)}
  fun setPaddingRelative(a:Int,b:Int,c:Int,d:Int)=setPadding(a,b,c,d)
  fun setBackgroundColor(c:Int){background=android.graphics.drawable.ColorDrawable(c)}
@@ -104,8 +115,19 @@ open class View(val context:Context) {
 open class ViewGroup(c:Context):View(c) {
  open class LayoutParams(var width:Int,var height:Int)
  val children=mutableListOf<View>()
+ var descendantFocusability=0
+ open fun onInterceptTouchEvent(event:MotionEvent)=false
+ override fun dispatchTouchEvent(event:MotionEvent):Boolean {
+  if(!onInterceptTouchEvent(event))for(child in children.asReversed())
+   if(child.dispatchTouchEvent(event))return true
+  return onTouchEvent(event)
+ }
  fun addView(v:View){children+=v}
  fun addView(v:View,p:LayoutParams){v.layoutParams=p;children+=v}
+ companion object {const val FOCUS_BLOCK_DESCENDANTS=393216}
+}
+class MotionEvent(val actionMasked:Int,val x:Float,val y:Float) {
+ companion object {const val ACTION_DOWN=0;const val ACTION_UP=1;const val ACTION_MOVE=2;const val ACTION_CANCEL=3}
 }
 object Gravity {const val START=1;const val CENTER_VERTICAL=2;const val CENTER=4;const val END=8}
 class Window(c:Context) {
@@ -135,6 +157,9 @@ open class LinearLayout(c:Context):ViewGroup(c) {
   var topMargin=0;var bottomMargin=0;var marginStart=0;var marginEnd=0;var gravity=0
  }
  companion object {const val HORIZONTAL=0;const val VERTICAL=1}
+}
+open class FrameLayout(c:Context):ViewGroup(c) {
+ class LayoutParams(w:Int,h:Int,val gravity:Int):ViewGroup.LayoutParams(w,h)
 }
 class TextView(c:Context):View(c) {
  var text:CharSequence?=null;var textSize=0f;var gravity=0;var minHeight=0
@@ -210,7 +235,7 @@ private fun list()=scroll().children.single() as LinearLayout
 private fun rows()=list().children.filterIsInstance<LinearLayout>()
 private fun heading()=list().children.filterIsInstance<TextView>().map{it.text.toString()}
 private fun fill(v:View)=((v.background as RippleDrawable).content).fill
-private fun titles(row:LinearLayout)=row.children.filterIsInstance<LinearLayout>().map{tile ->
+private fun titles(row:LinearLayout)=row.children.filterIsInstance<FrameLayout>().map{tile ->
  (tile.children.last() as TextView).text.toString()}
 fun main(){
  val c=Activity();val p=HchatStorage.prefs
@@ -232,11 +257,17 @@ fun main(){
   for((index,tile) in row.children.withIndex()){
    val lp=tile.layoutParams as LinearLayout.LayoutParams
    check(lp.width==0&&lp.weight==1f&&lp.marginStart==(if(index==0)0 else 8))
-   if(tile is LinearLayout){
+   if(tile is FrameLayout){
     check(lp.height==-2) { "weighted row must measure real content, including an odd final item" }
-    check(tile.minimumHeight>=48&&(tile.background as RippleDrawable).content.cornerRadius>=1000f)
+    check(tile.minimumHeight==48&&tile.padding==listOf(10,8,10,8)&&(tile.background as RippleDrawable).content.cornerRadius>=1000f)
     val text=tile.children.last() as TextView
     check(text.maxLines==2&&text.ellipsize==android.text.TextUtils.TruncateAt.END)
+    check(text.gravity==Gravity.CENTER)
+    val textLayout=text.layoutParams as FrameLayout.LayoutParams
+    check(textLayout.width==-1&&textLayout.height==-2&&textLayout.gravity==Gravity.CENTER)
+    check(text.padding[0]==text.padding[2]&&text.padding[0]==if(tile.children.size>1)30 else 0)
+    check(tile.children.all{!it.isClickable&&!it.isFocusable})
+    check(tile.descendantFocusability==ViewGroup.FOCUS_BLOCK_DESCENDANTS)
     check(tile.contentDescription==text.text)
    } else check(lp.height==0)
   }
@@ -248,7 +279,7 @@ fun main(){
  check(View.MeasureSpec.getMode(scroll().measuredHeight)==View.MeasureSpec.AT_MOST&&View.MeasureSpec.getSize(scroll().measuredHeight)==limit)
  check(Dialog.last.window.layout.first==360)
  // Cloning before resize/tint leaves native MenuItem icons untouched.
- val shownIcon=(rows()[2].children[0] as LinearLayout).children.first() as ImageView
+ val shownIcon=(rows()[2].children[0] as FrameLayout).children.first() as ImageView
   check(shownIcon.drawable!==a.icon&&a.icon!!.tint==null&&a.icon!!.bounds==Rect())
   check(shownIcon.drawable is CloneableDrawable)
  val pluginTile=rows()[2].children[0];pluginTile.performClick();pluginTile.performClick()
@@ -257,6 +288,37 @@ fun main(){
  lease=show();val stale=rows()[0].children[0];lease.close();stale.click!!.invoke();check(calls==2)
  lease=show();a.isVisible=false;rows()[2].children[0].performClick();check(calls==2);a.isVisible=true
  Dialog.last.dismiss();check(calls==3&&selected==null);lease.close()
+ // Exercise DOWN/UP through the production capsule's ViewGroup boundary, including
+ // a hostile clickable child. These are touch-routing ports, not Android layout.
+ var childClicks=0
+ val plain=FrameLayout(c).apply{width=170;height=48;setOnClickListener{error("plain parent stole child tap")}}
+ plain.addView(TextView(c).apply{width=170;height=48;setOnClickListener{childClicks++}})
+ plain.dispatchTouchEvent(MotionEvent(0,85f,24f));plain.dispatchTouchEvent(MotionEvent(1,85f,24f))
+ check(childClicks==1) { "negative control must allow a clickable child to consume input" }
+ for(item in actions.filter{it.isEnabled})for(point in listOf(2f to 24f,168f to 24f,85f to 2f,85f to 46f,21f to 24f,85f to 24f)){
+  val before=calls;lease=show(listOf(item))
+  val tile=rows().single().children.first() as FrameLayout
+  tile.width=170;tile.height=48
+  tile.children.forEach{it.width=170;it.height=48;it.setOnClickListener{childClicks++}}
+  tile.dispatchTouchEvent(MotionEvent(0,point.first,point.second))
+  check(calls==before&&Dialog.last.showing)
+  tile.dispatchTouchEvent(MotionEvent(1,point.first,point.second))
+  tile.dispatchTouchEvent(MotionEvent(1,point.first,point.second))
+  check(calls==before+1&&selected===item&&childClicks==1&&!Dialog.last.showing)
+  lease.close()
+ }
+ lease=show(listOf(edit));val disabledTile=rows().single().children.first() as FrameLayout
+ disabledTile.width=170;disabledTile.height=48
+ val beforeDisabled=calls
+ disabledTile.dispatchTouchEvent(MotionEvent(0,85f,24f));disabledTile.dispatchTouchEvent(MotionEvent(1,85f,24f))
+ check(calls==beforeDisabled&&Dialog.last.showing);lease.close()
+ for(end in listOf(MotionEvent(3,85f,24f),MotionEvent(1,190f,24f))){
+  lease=show(listOf(a));val tile=rows().single().children.first() as FrameLayout
+  tile.width=170;tile.height=48;val before=calls
+  tile.dispatchTouchEvent(MotionEvent(0,85f,24f));tile.dispatchTouchEvent(end)
+  if(end.actionMasked==3)tile.dispatchTouchEvent(MotionEvent(1,85f,24f))
+  check(calls==before&&Dialog.last.showing);lease.close()
+ }
  // A single section has no empty header/divider; an odd item stays half-width.
  lease=show(listOf(a));check(heading()==listOf("插件功能 · 1")&&rows().single().children.size==2)
  check(list().children.none{it.javaClass==View::class.java});lease.close()
@@ -267,7 +329,7 @@ fun main(){
  lease=show()
  check((root().background as GradientDrawable).fill==0x80112233.toInt())
  check(fill(rows()[0].children[0])==0xffffeedd.toInt()&&fill(rows()[2].children[0])==0xff112244.toInt())
-  check(((rows()[2].children[0] as LinearLayout).children.first() as ImageView).drawable!!.tint==0xffccffaa.toInt())
+  check(((rows()[2].children[0] as FrameLayout).children.first() as ImageView).drawable!!.tint==0xffccffaa.toInt())
   check(a.icon!!.tint==null&&(root().children.last() as TextView).ink==0xffccffaa.toInt());lease.close()
   // Real custom Drawable default: no ConstantState. Exercise draw and inspect
   // the independent bitmap's recorded commands; these are not pixel evidence.
@@ -281,7 +343,7 @@ fun main(){
   lease=show(listOf(analysisItem,scriptItem))
   check(heading()==listOf("模块功能 · 1","插件功能 · 1"))
   for((index,source) in listOf(analysis,scripted).withIndex()){
-   val tile=rows()[index].children.first() as LinearLayout
+   val tile=rows()[index].children.first() as FrameLayout
    val copy=(tile.children.first() as ImageView).drawable as BitmapDrawable
    check((copy as Drawable)!==source&&copy.bitmap.width==22&&copy.bitmap.height==22&&!copy.bitmap.recycled)
    check(copy.bitmap.draws==listOf(DrawRecord(Rect(0,0,22,22),source.tint,source.alpha)))
@@ -292,14 +354,14 @@ fun main(){
   check(HLog.errors.size==errorsBefore);lease.close()
   p.strings[MessageMenuAggregateSettings.KEY_FOREGROUND_COLOR]=""
   lease=show(listOf(scriptItem))
-  val untinted=((rows().single().children.first() as LinearLayout).children.first() as ImageView).drawable as BitmapDrawable
+  val untinted=((rows().single().children.first() as FrameLayout).children.first() as ImageView).drawable as BitmapDrawable
   check(untinted.tint==null&&untinted.bitmap.draws.single().tint==scripted.tint&&scripted.bounds==scriptBounds);lease.close()
   val broken=SelfDrawn(true).apply{setBounds(-3,-5,19,27);tint=0xff778899.toInt();alpha=53}
   val brokenBounds=Rect(broken.bounds)
   val brokenItem=MenuItem(0x48486005,"绘制失败仍可操作").also{it.icon=broken}
   val createdBefore=Bitmap.created.size
   lease=show(listOf(brokenItem))
-  val textOnly=rows().single().children.first() as LinearLayout
+  val textOnly=rows().single().children.first() as FrameLayout
   check(Dialog.last.showing&&textOnly.children.filterIsInstance<ImageView>().isEmpty())
   check((textOnly.children.single() as TextView).text==brokenItem.title)
   check(broken.drawCalls==1&&broken.bounds==brokenBounds&&broken.tint==0xff778899.toInt()&&broken.alpha==53)
@@ -322,6 +384,7 @@ fun main(){
    check((list().children.single() as TextView).compound==null&&scripted.drawCalls==drawsBefore&&scripted.bounds==scriptBounds);lease.close()
   }
  println("PASS production capsule dialog: two equal columns, stable origin sections, odd spacer, divider, long text, disabled state and scroll cap")
+ println("PASS compact 48dp capsules: name centred in the whole capsule, symmetric icon allowance, capsule-owned DOWN/UP on edges/icon/label, child interception negative control, disabled/cancel/outside and single dispatch")
   println("PASS original MenuItem identity, one-shot dispatch, cancel/outside/lifecycle, icon clone/tint isolation, four colors, dark/Monet and exact-host legacy path")
   println("PASS null-ConstantState module/script draw snapshots: recorded draw commands, precise source bounds/tint/alpha preservation, copy-only tint and draw-failure cleanup; no Android pixel claim")
 }

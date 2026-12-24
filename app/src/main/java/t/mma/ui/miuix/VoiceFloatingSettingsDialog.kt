@@ -171,7 +171,7 @@ object VoiceFloatingSettingsDialog {
                     Text("点击唱臂播放／暂停。图片会居中裁切为圆形，仅保存在本机。", color = summary,
                         fontSize = 11.sp, modifier = Modifier.padding(top = 7.dp, bottom = 12.dp))
                 }
-                Text("长按悬浮播放器后可自由拖动；点击空白处返回完整面板。", color = summary,
+                Text("长按悬浮播放器后可自由拖动；仅点击播放时间胶囊返回完整面板。", color = summary,
                     fontSize = 12.sp, modifier = Modifier.padding(top = 3.dp, bottom = 14.dp))
                 Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
                     .background(green.copy(alpha = if (enabled) .16f else .06f))
