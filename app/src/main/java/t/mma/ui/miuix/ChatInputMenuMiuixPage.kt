@@ -66,6 +66,11 @@ internal fun ChatInputMenuMiuixPage(
     }
     var card by remember(preferences) { mutableStateOf(ChatInputMenuSettings.itemEnabled(preferences, ChatInputMenuSettings.KEY_CARD)) }
     var voice by remember(preferences) { mutableStateOf(ChatInputMenuSettings.itemEnabled(preferences, ChatInputMenuSettings.KEY_VOICE)) }
+    val appearance = remember(preferences) { ChatInputMenuSettings.appearance(preferences) }
+    var transparency by remember(preferences) { mutableStateOf(appearance.transparency) }
+    var bubbleColor by remember(preferences) { mutableStateOf(appearance.background) }
+    var capsuleColor by remember(preferences) { mutableStateOf(appearance.capsule) }
+    var foregroundColor by remember(preferences) { mutableStateOf(appearance.foreground) }
     val scrollBehavior = MiuixScrollBehavior()
 
     PageScaffold(
@@ -81,6 +86,10 @@ internal fun ChatInputMenuMiuixPage(
                         .putBoolean(ChatInputMenuSettings.KEY_ENABLE, enabled)
                         .putBoolean(ChatInputMenuSettings.KEY_CARD, card)
                         .putBoolean(ChatInputMenuSettings.KEY_VOICE, voice)
+                        .putInt(ChatInputMenuSettings.KEY_BUBBLE_TRANSPARENCY, transparency.coerceIn(0, 100))
+                        .putString(ChatInputMenuSettings.KEY_BUBBLE_BACKGROUND, ChatInputMenuSettings.normalizeColor(bubbleColor))
+                        .putString(ChatInputMenuSettings.KEY_BUBBLE_CAPSULE, ChatInputMenuSettings.normalizeColor(capsuleColor))
+                        .putString(ChatInputMenuSettings.KEY_BUBBLE_FOREGROUND, ChatInputMenuSettings.normalizeColor(foregroundColor))
                         .apply()
                     Toast.makeText(context, "聊天输入栏菜单设置已保存", Toast.LENGTH_SHORT).show()
                 },
@@ -89,6 +98,10 @@ internal fun ChatInputMenuMiuixPage(
                     enabled = ChatInputMenuSettings.DEFAULT_ENABLE
                     card = false
                     voice = false
+                    transparency = ChatInputMenuSettings.DEFAULT_BUBBLE_TRANSPARENCY
+                    bubbleColor = ""
+                    capsuleColor = ""
+                    foregroundColor = ""
                 },
                 middleText = "取消",
                 onMiddleClick = onBack
@@ -131,6 +144,25 @@ internal fun ChatInputMenuMiuixPage(
                         title = "发送语音文件",
                         summary = "从系统文件选择器选取音频，确认或修改检测到的毫秒时长后发送"
                     ) { voice = it }
+                }
+            }
+            if (enabled) {
+                item { SmallTitle(text = "气泡外观（8.0.80/3220）") }
+                item {
+                    SettingsCard {
+                        InfoRow("透明度与调色板", "保存后下次打开菜单生效。0% 完全不透明，100% 背景透明；文字和图标保持清晰。颜色留空跟随日夜，色值中的透明通道由滑杆统一控制。")
+                        InsetDivider()
+                        Reference1970Slider("背景透明度", transparency, 0..100, "%") { transparency = it }
+                        InsetDivider()
+                        ColorPickerRow("气泡背景颜色", "点击打开调色板", bubbleColor,
+                            allowGradient = false, onReset = { bubbleColor = "" }) { bubbleColor = it }
+                        InsetDivider()
+                        ColorPickerRow("胶囊条目颜色", "点击打开调色板", capsuleColor,
+                            allowGradient = false, onReset = { capsuleColor = "" }) { capsuleColor = it }
+                        InsetDivider()
+                        ColorPickerRow("文字与图标颜色", "点击打开调色板", foregroundColor,
+                            allowGradient = false, onReset = { foregroundColor = "" }) { foregroundColor = it }
+                    }
                 }
             }
         }

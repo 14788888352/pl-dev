@@ -64,7 +64,20 @@ open class Context {
     fun openInputStream(uri: java.io.File) = uri.inputStream()
 }
 open class ContextWrapper(val baseContext: Context) : Context()
-class SharedPreferences : HashMap<String,Boolean>() { fun getBoolean(key:String, fallback:Boolean) = get(key) ?: fallback }
+class SharedPreferences : HashMap<String,Any>() {
+    var writes=0
+    fun getBoolean(key:String, fallback:Boolean) = get(key)?.let { it as Boolean } ?: fallback
+    fun getInt(key:String, fallback:Int) = get(key)?.let { it as Int } ?: fallback
+    fun getString(key:String, fallback:String?) = get(key)?.let { it as String } ?: fallback
+    fun edit() = Editor()
+    inner class Editor {
+        private val pending=linkedMapOf<String,Any>()
+        fun putBoolean(key:String,value:Boolean)=apply { pending[key]=value }
+        fun putInt(key:String,value:Int)=apply { pending[key]=value }
+        fun putString(key:String,value:String)=apply { pending[key]=value }
+        fun apply() { putAll(pending); writes++ }
+    }
+}
 ''',
     'Storage.kt': '''package t.mma.preferences
 object HchatStorage {
@@ -97,7 +110,7 @@ class Toast {
     companion object {
         const val LENGTH_SHORT=0
         var last=""
-        fun makeText(a:android.app.Activity,m:String,d:Int) = Toast().also { last=m }
+        fun makeText(a:android.content.Context,m:String,d:Int) = Toast().also { last=m }
     }
 }''',
     'HLog.java': '''package t.mma.utils;
@@ -141,6 +154,13 @@ with tempfile.TemporaryDirectory(prefix='input-menu-') as work:
     classes.mkdir()
     for name, text in {**stubs, 'Sender.java': sender}.items():
         (tmp / name).write_text(text, encoding='utf-8')
+    page = (ROOT / 'app/src/main/java/t/mma/ui/miuix/ChatInputMenuMiuixPage.kt').read_text(encoding='utf-8')
+    page = page[page.index('@Composable\ninternal fun ChatInputMenuMiuixPage('):].replace('@Composable\n', '')
+    (tmp / 'SettingsProduction.kt').write_text('''package t.mma.ui.miuix
+import android.content.Context
+import android.widget.Toast
+import t.mma.hooks.items.chatinputmenu.ChatInputMenuSettings
+''' + page, encoding='utf-8')
     subprocess.run([executable('javac'), '-encoding', 'UTF-8', '-d', str(classes),
                     *map(str, tmp.glob('*.java'))], check=True, timeout=45)
     cp = os.pathsep.join(map(str, [classes, STD]))

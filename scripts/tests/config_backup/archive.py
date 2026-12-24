@@ -821,7 +821,9 @@ fun main(args:Array<String>){
   retiredMonet.forEach { Store.preferences(enhance,it).edit().putBoolean("retired",true).commit() }
  val inputName="Hchat_chat_input_menu_config"
  Store.preferences(enhance,inputName).edit().putBoolean("enable",true).putBoolean("send_card_message",false)
-  .putBoolean("send_voice_file",true).commit()
+  .putBoolean("send_voice_file",true).putInt("bubble_transparency",37)
+  .putString("bubble_background","#123456").putString("bubble_capsule","#ABCDEF")
+  .putString("bubble_foreground","#112233").commit()
  val highlightName="Hchat_mention_highlight_config"
  Store.preferences(enhance,highlightName).edit().putString("mention_highlight_capsule_color","#80112233").commit()
  val enhanceZip=File(base,"enhance.zip");HchatConfigBackup.exportToUri(enhance,Uri(enhanceZip))
@@ -832,6 +834,8 @@ fun main(args:Array<String>){
   val mute=prefs.getJSONObject(autoMuteName)
   check(mute.length()==1 && mute.has("enable"))
   check(prefs.getJSONObject(dpiName).getJSONObject("dpi_override_value").getInt("value")==333)
+  check(prefs.getJSONObject(inputName).getJSONObject("bubble_transparency").getInt("value")==37)
+  check(prefs.getJSONObject(inputName).getJSONObject("bubble_background").getString("value")=="#123456")
  }
  HchatConfigBackup.importFromUri(enhanceOut,Uri(enhanceZip))
  check(Store.preferences(enhanceOut,autoMuteName).getBoolean("enable",false))
@@ -842,7 +846,7 @@ fun main(args:Array<String>){
   val original=Store.preferences(enhance,name).all
   check(original.isNotEmpty() && Store.preferences(enhanceOut,name).all==original)
  }
-  println("PASS runtime Monet palette, bubbles, corners, independent card and voice menu switches round trip")
+  println("PASS runtime Monet palette, bubbles, corners; input menu switches, transparency and three palette colors archive round trip")
  check(Store.preferences(enhanceOut,highlightName).getString("mention_highlight_capsule_color",null)=="#80112233")
  val oldMute=JSONObject().put("enable",JSONObject().put("type","boolean").put("value",false))
   .put("account",JSONObject().put("type","string").put("value","foreign-account"))

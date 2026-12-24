@@ -24,6 +24,8 @@ fun main() {
     val activity=Activity()
     Host.current=activity
     val prefs=HchatStorage.prefs
+    checkAppearanceSettings(prefs)
+    t.mma.ui.miuix.checkSettingsUi(activity)
     val api=Host.api
     val runtime=ChatInputMenuRuntime(activity) { label, error -> throw AssertionError(label,error) }
     Host.pkg="other"
@@ -44,15 +46,23 @@ fun main() {
         check(Buttons.press(button,if(button is Button) SEND else PLUS))
         check(Dialog.icons==listOf("发送卡片消息","发送语音文件"))
         check(Dialog.kind=="bubble" && Dialog.anchor===button)
+        check(Dialog.appearance==ChatInputMenuSettings.appearance(prefs))
         check(!Buttons.press(footer.n,SEND))
         Dialog.handle.close()
     }
     for ((name, code) in listOf("8.0.78" to 3180L, "8.0.80" to 3221L, "8.0.81" to 3220L)) {
         Host.hostName=name; Host.hostCode=code
-        check(Buttons.press(footer.n,SEND) && Dialog.kind=="legacy" && Dialog.anchor==null)
+        check(Buttons.press(footer.n,SEND) && Dialog.kind=="legacy" && Dialog.anchor==null && Dialog.appearance==null)
         Dialog.handle.close()
     }
     Host.hostName="8.0.80"; Host.hostCode=3220L
+    prefs[ChatInputMenuSettings.KEY_BUBBLE_TRANSPARENCY]=37
+    prefs[ChatInputMenuSettings.KEY_BUBBLE_BACKGROUND]="#a1b2c3"
+    check(Buttons.press(footer.B,PLUS) && Dialog.appearance!!.transparency==37)
+    check(Dialog.appearance!!.background=="#A1B2C3")
+    Dialog.handle.close()
+    prefs.remove(ChatInputMenuSettings.KEY_BUBBLE_TRANSPARENCY)
+    prefs.remove(ChatInputMenuSettings.KEY_BUBBLE_BACKGROUND)
     footer.B.isAttachedToWindow=false
     check(!Buttons.press(footer.B,PLUS))
     footer.B.isAttachedToWindow=true

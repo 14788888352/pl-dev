@@ -210,6 +210,7 @@ internal class ChatInputMenuRuntime(
                     activity = activity,
                     anchor = anchor,
                     actions = actions,
+                    appearance = ChatInputMenuSettings.appearance(preferences),
                     onCancel = { cancelRequest(request) },
                     onSelected = onSelected,
                     onDismiss = onDismiss

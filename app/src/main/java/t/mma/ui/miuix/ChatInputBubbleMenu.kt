@@ -37,6 +37,7 @@ import java.lang.ref.WeakReference
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 import t.mma.hooks.items.chatinputmenu.ChatInputAction
+import t.mma.hooks.items.chatinputmenu.ChatInputMenuSettings
 import t.mma.utils.HLog
 
 /** An in-window menu: the IME and native input remain where they were, with no second dialog/window. */
@@ -45,6 +46,7 @@ internal object ChatInputBubbleMenu {
         activity: Activity,
         anchor: View,
         actions: List<ChatInputAction>,
+        appearance: ChatInputMenuSettings.Appearance,
         onCancel: () -> Unit,
         onSelected: (Int) -> Unit,
         onDismiss: () -> Unit
@@ -52,7 +54,7 @@ internal object ChatInputBubbleMenu {
         val decor = activity.window?.decorView as? ViewGroup ?: return null
         if (activity.isFinishing || activity.isDestroyed || !anchor.isAttachedToWindow ||
             !anchor.isShown || anchor.windowToken != decor.windowToken) return null
-        return BubbleSession(activity, decor, anchor, actions, onCancel, onSelected, onDismiss).also { it.mount() }
+        return BubbleSession(activity, decor, anchor, actions, appearance, onCancel, onSelected, onDismiss).also { it.mount() }
     }
 
     private class BubbleSession(
@@ -60,6 +62,7 @@ internal object ChatInputBubbleMenu {
         private val decor: ViewGroup,
         private val anchor: View,
         actions: List<ChatInputAction>,
+        appearance: ChatInputMenuSettings.Appearance,
         private val onCancel: () -> Unit,
         private val onSelected: (Int) -> Unit,
         private val onDismiss: () -> Unit
@@ -67,7 +70,9 @@ internal object ChatInputBubbleMenu {
         private val density = activity.resources.displayMetrics.density
         private fun dp(value: Int) = (value * density).roundToInt()
         private val dark = activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-        private val inkColor = if (dark) 0xffeef5f0.toInt() else 0xff1d3025.toInt()
+        private val bubbleColors = appearance.colors(dark)
+        private val inkColor = bubbleColors.foreground
+        private val surfaceAlpha = Color.alpha(bubbleColors.background)
         private val oldFocus = WeakReference(activity.currentFocus)
         private var closed = false
         private var exiting = false
@@ -79,7 +84,8 @@ internal object ChatInputBubbleMenu {
         private var measureHeight = 0
         private var desiredHeight = 0
         private val labels = mutableListOf<TextView>()
-        private val skin = BubbleDrawable(dp(28).toFloat(), dp(11).toFloat(), dark)
+        private val skin = BubbleDrawable(dp(28).toFloat(), dp(11).toFloat(), bubbleColors.background,
+            Color.argb(surfaceAlpha * 35 / 100, 255, 255, 255))
         private val root = MenuOverlay(activity) { dismiss() }.apply {
             tag = "Hchat:ChatInputBubbleMenu"
             isClickable = true
@@ -90,12 +96,12 @@ internal object ChatInputBubbleMenu {
         }
         private val body = FrameLayout(activity).apply {
             background = skin
-            elevation = dp(14).toFloat()
+            elevation = dp(14) * surfaceAlpha / 255f
             alpha = 0f
             visibility = View.INVISIBLE
             isClickable = true
             clipChildren = false
-            setPadding(dp(12), dp(12), dp(12), dp(23))
+            setPadding(dp(12), dp(12), dp(12), dp(12))
             if (Build.VERSION.SDK_INT >= 28) {
                 outlineAmbientShadowColor = Color.argb(42, 0, 0, 0)
                 outlineSpotShadowColor = Color.argb(52, 0, 0, 0)
@@ -103,6 +109,12 @@ internal object ChatInputBubbleMenu {
             }
         }
         private val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        private val scroll = ScrollView(activity).apply {
+            isFillViewport = false
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            addView(list, FrameLayout.LayoutParams(-1, -2))
+        }
         private val layout = ViewTreeObserver.OnGlobalLayoutListener { alignSafely() }
         private val draw = ViewTreeObserver.OnPreDrawListener { alignSafely() }
         private val windowFocus = ViewTreeObserver.OnWindowFocusChangeListener { focused -> if (!focused) close() }
@@ -139,12 +151,7 @@ internal object ChatInputBubbleMenu {
                 setTextColor(inkColor)
                 setPadding(dp(12), dp(16), dp(12), dp(16))
             }, LinearLayout.LayoutParams(-1, -2))
-            body.addView(ScrollView(activity).apply {
-                isFillViewport = false
-                isVerticalScrollBarEnabled = false
-                overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
-                addView(list, FrameLayout.LayoutParams(-1, -2))
-            }, FrameLayout.LayoutParams(-1, -2))
+            body.addView(scroll, FrameLayout.LayoutParams(-1, -2))
             root.addView(body, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.LEFT))
             root.setOnClickListener { dismiss() }
         }
@@ -173,11 +180,10 @@ internal object ChatInputBubbleMenu {
         }
 
         private fun capsule(): Drawable {
-            val shape = GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                if (dark) intArrayOf(0x994b5950.toInt(), 0x7339473f)
-                else intArrayOf(0xb8ffffff.toInt(), 0x70ffffff)).apply {
+            val shape = GradientDrawable().apply {
+                setColor(bubbleColors.capsule)
                 cornerRadius = dp(32).toFloat()
-                setStroke(dp(1).coerceAtLeast(1), if (dark) 0x2effffff else 0x9effffff.toInt())
+                setStroke(dp(1).coerceAtLeast(1), Color.argb(surfaceAlpha * 22 / 100, 255, 255, 255))
             }
             val mask = GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = dp(32).toFloat() }
             return RippleDrawable(ColorStateList.valueOf(if (dark) 0x25ffffff else 0x180b492c), shape, mask)
@@ -221,19 +227,20 @@ internal object ChatInputBubbleMenu {
             } ?: 0).coerceAtMost(dp(336))
             val width = minOf(naturalWidth, (available.width - dp(24)).coerceAtLeast(1))
             if (measureWidth != width || measureHeight != available.height) {
-                body.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-                    View.MeasureSpec.makeMeasureSpec(available.height, View.MeasureSpec.AT_MOST))
-                desiredHeight = body.measuredHeight
+                // Measure content independently: changing pointer depth must never feed back into natural height.
+                scroll.measure(View.MeasureSpec.makeMeasureSpec((width - dp(24)).coerceAtLeast(1), View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec((available.height - dp(24)).coerceAtLeast(1), View.MeasureSpec.AT_MOST))
+                desiredHeight = scroll.measuredHeight + dp(24)
                 measureWidth = width
                 measureHeight = available.height
             }
             val placement = ChatInputBubbleGeometry.place(available, target, width, desiredHeight,
                 dp(12), dp(7), dp(11), dp(28)) ?: run { close(); return true }
-            if (placement.height < dp(83)) { close(); return true } // Keep at least one usable touch row.
-            val top = dp(12) + if (placement.above) 0 else dp(11)
-            val bottom = dp(12) + if (placement.above) dp(11) else 0
-            if (body.paddingTop != top) body.setPadding(dp(12), top, dp(12), bottom)
-            if (skin.place(placement.above, placement.tipX)) body.invalidateOutline()
+            if (placement.height - placement.tailHeight < dp(78)) { close(); return true }
+            val top = dp(12) + if (placement.above) 0 else placement.tailHeight
+            val bottom = dp(12) + if (placement.above) placement.tailHeight else 0
+            if (body.paddingTop != top || body.paddingBottom != bottom) body.setPadding(dp(12), top, dp(12), bottom)
+            if (skin.place(placement.above, placement.tipX, placement.tipY, placement.tailHeight.toFloat())) body.invalidateOutline()
             body.translationX = placement.left.toFloat()
             body.translationY = placement.top.toFloat()
             body.pivotX = placement.pivotX
@@ -248,8 +255,8 @@ internal object ChatInputBubbleMenu {
             if (!started && body.width == placement.width && body.height == placement.height) {
                 started = true
                 body.visibility = View.VISIBLE
-                body.scaleX = .12f
-                body.scaleY = .12f
+                body.scaleX = .04f
+                body.scaleY = .04f
                 body.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(230L)
                     .setInterpolator(DecelerateInterpolator(1.7f)).start()
             }
@@ -262,7 +269,7 @@ internal object ChatInputBubbleMenu {
             selected = index
             body.animate().cancel()
             if (!started) { finish(index); return }
-            body.animate().alpha(0f).scaleX(.12f).scaleY(.12f).setDuration(130L)
+            body.animate().alpha(0f).scaleX(.04f).scaleY(.04f).setDuration(130L)
                 .setInterpolator(AccelerateInterpolator()).withEndAction { finish(selected) }.start()
         }
 
@@ -324,10 +331,11 @@ internal object ChatInputBubbleMenu {
             if (keyCode == KeyEvent.KEYCODE_BACK) dispatchKeyEvent(event) else super.onKeyPreIme(keyCode, event)
     }
 
-    private class BubbleDrawable(private val radius: Float, private val tail: Float, dark: Boolean) : Drawable() {
-        private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = if (dark) 0xcf27302a.toInt() else 0xa8eef6ef.toInt() }
+    private class BubbleDrawable(private val radius: Float, private val halfWidth: Float,
+                                 fillColor: Int, edgeColor: Int) : Drawable() {
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = fillColor }
         private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (dark) 0x38ffffff else 0x99ffffff.toInt()
+            color = edgeColor
             style = Paint.Style.STROKE
             strokeWidth = 1f
         }
@@ -335,30 +343,37 @@ internal object ChatInputBubbleMenu {
         private val surface = RectF()
         private var above = true
         private var tip = 0f
-        fun place(nextAbove: Boolean, nextTip: Float): Boolean {
-            if (above == nextAbove && tip == nextTip) return false
-            above = nextAbove; tip = nextTip
+        private var tipY = 0f
+        private var tailHeight = 0f
+        fun place(nextAbove: Boolean, nextTip: Float, nextTipY: Float, nextTailHeight: Float): Boolean {
+            if (above == nextAbove && tip == nextTip && tipY == nextTipY && tailHeight == nextTailHeight) return false
+            above = nextAbove; tip = nextTip; tipY = nextTipY; tailHeight = nextTailHeight
             rebuild(); invalidateSelf()
             return true
         }
         override fun onBoundsChange(bounds: Rect) = rebuild()
         private fun rebuild() {
-            surface.set(.5f, if (above) .5f else tail, bounds.width() - .5f,
-                bounds.height() - if (above) tail else .5f)
+            surface.set(.5f, if (above) .5f else tailHeight, bounds.width() - .5f,
+                bounds.height() - if (above) tailHeight else .5f)
             shape.reset()
             if (surface.width() <= 0 || surface.height() <= 0) return
             val corner = minOf(radius, surface.width() / 2, surface.height() / 2)
-            shape.addRoundRect(surface, corner, corner, Path.Direction.CW)
+            val base = ChatInputBubbleGeometry.tailBase(surface.width(), surface.height(),
+                tip - surface.left, halfWidth, corner) ?: return
+            val leftTop = if (above) corner else base.leftCorner
+            val rightTop = if (above) corner else base.rightCorner
+            val rightBottom = if (above) base.rightCorner else corner
+            val leftBottom = if (above) base.leftCorner else corner
+            shape.addRoundRect(surface, floatArrayOf(leftTop, leftTop, rightTop, rightTop,
+                rightBottom, rightBottom, leftBottom, leftBottom), Path.Direction.CW)
             val triangle = Path()
             val y = if (above) surface.bottom else surface.top
             val direction = if (above) 1f else -1f
-            val guard = minOf(corner + tail, surface.width() / 2)
-            val base = tip.coerceIn(guard, surface.width() - guard)
-            triangle.moveTo(base - tail, y - direction)
-            triangle.quadTo(base - tail * .5f, y + direction * tail * .35f,
-                tip - tail * .16f, y + direction * tail * .88f)
-            triangle.quadTo(tip, y + direction * tail, tip + tail * .16f, y + direction * tail * .88f)
-            triangle.quadTo(base + tail * .5f, y + direction * tail * .35f, base + tail, y - direction)
+            val depth = kotlin.math.abs(tipY - y)
+            triangle.moveTo(tip - base.halfWidth, y - direction)
+            triangle.quadTo(tip - base.halfWidth * .65f, y + direction * depth * .4f, tip, tipY)
+            triangle.quadTo(tip + base.halfWidth * .65f, y + direction * depth * .4f,
+                tip + base.halfWidth, y - direction)
             triangle.close()
             shape.op(triangle, Path.Op.UNION) // One translucent fill, without a darker seam at the tail.
         }

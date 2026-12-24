@@ -38,9 +38,9 @@ assert 'if (!scriptHandled && verifiedModuleFooter === footer)' in hook
 assert 'dispatchLongPressHandlers(state.target, footer, view)' in hook
 assert 'entry.handler.onLongPress(target, footer, anchor)' in hook
 for required in ('anchor::getLocationOnScreen', 'root::getLocationOnScreen', 'getWindowVisibleDisplayFrame',
-                 'WindowInsets.Type.ime()', 'body.measure(', 'ScrollView(activity)',
+                 'WindowInsets.Type.ime()', 'scroll.measure(', 'ScrollView(activity)',
                  'body.pivotX = placement.pivotX', 'body.pivotY = placement.pivotY',
-                 'skin.place(placement.above, placement.tipX)', 'Path.Op.UNION',
+                 'skin.place(placement.above, placement.tipX, placement.tipY, placement.tailHeight.toFloat())', 'Path.Op.UNION',
                  'if (Build.VERSION.SDK_INT < 33) root.requestFocus()'):
     assert required in source, required
 assert 'showSoftInput' not in source and 'hideSoftInput' not in source

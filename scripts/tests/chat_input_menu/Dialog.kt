@@ -3,6 +3,7 @@ package t.mma.ui.miuix
 import android.app.Activity
 import android.view.View
 import t.mma.hooks.items.chatinputmenu.ChatInputAction
+import t.mma.hooks.items.chatinputmenu.ChatInputMenuSettings
 
 internal fun ChatInputMenuIcon(action:ChatInputAction) { VoiceForwardMiuixDialog.icons.add(action.title) }
 
@@ -17,6 +18,7 @@ object VoiceForwardMiuixDialog {
     val icons=mutableListOf<String>()
     var kind=""
     var anchor:View?=null
+    internal var appearance:ChatInputMenuSettings.Appearance?=null
     lateinit var handle:DialogHandle
     lateinit var select:(Int)->Unit
     lateinit var confirm:(Int)->Unit
@@ -24,7 +26,7 @@ object VoiceForwardMiuixDialog {
                         choices:List<Pair<String,String>>,emptyText:String,dismissText:String,
                         leadingIcon:(Int)->Unit,onCancel:()->Unit,onSelected:(Int)->Unit,onDismiss:()->Unit):DialogHandle {
          check(title=="聊天功能" && emptyText.isNotBlank() && dismissText=="关闭")
-         kind="legacy"; anchor=null
+         kind="legacy"; anchor=null; appearance=null
         icons.clear(); choices.indices.forEach(leadingIcon); check(icons==choices.map { it.first })
         val h=DialogHandle(onDismiss,onCancel); handle=h
         select={ h.select(); onSelected(it) }
@@ -40,11 +42,12 @@ object VoiceForwardMiuixDialog {
 }
 
 internal object ChatInputBubbleMenu {
-    fun show(activity:Activity,anchor:View,actions:List<ChatInputAction>,onCancel:()->Unit,
+    fun show(activity:Activity,anchor:View,actions:List<ChatInputAction>,appearance:ChatInputMenuSettings.Appearance,onCancel:()->Unit,
              onSelected:(Int)->Unit,onDismiss:()->Unit):VoiceForwardMiuixDialog.DialogHandle? {
         if (!anchor.isAttachedToWindow) return null
         return VoiceForwardMiuixDialog.run {
             kind="bubble"; this.anchor=anchor
+            this.appearance=appearance
             icons.clear(); icons.addAll(actions.map { it.title })
             val h=VoiceForwardMiuixDialog.DialogHandle(onDismiss,onCancel); handle=h
             select={ h.select(); onSelected(it) }
