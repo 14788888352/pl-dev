@@ -117,7 +117,9 @@ object WeChatApis {
     val page = WeChatChatPageApi()
     val life = WeChatLifecycleApi()
     var current:android.app.Activity?=null
-    var pkg="com.tencent.mm"
+     var pkg="com.tencent.mm"
+     var hostName="8.0.80"
+     var hostCode=3220L
     fun currentActivity()=Current
     object Current { fun currentActivity()=current }
     fun lifecycle()=life
@@ -125,7 +127,9 @@ object WeChatApis {
     fun message()=this
     fun media()=this
     fun version()=this
-    fun packageName()=pkg
+     fun packageName()=pkg
+     fun versionName()=hostName
+     fun versionCode()=hostCode
     fun sender()=api
     fun voices()=api
 }''',

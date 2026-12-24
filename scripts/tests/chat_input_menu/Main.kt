@@ -43,12 +43,25 @@ fun main() {
     for (button in listOf(old.n,footer.n,old.z!!,footer.B)) {
         check(Buttons.press(button,if(button is Button) SEND else PLUS))
         check(Dialog.icons==listOf("发送卡片消息","发送语音文件"))
+        check(Dialog.kind=="bubble" && Dialog.anchor===button)
         check(!Buttons.press(footer.n,SEND))
         Dialog.handle.close()
     }
+    for ((name, code) in listOf("8.0.78" to 3180L, "8.0.80" to 3221L, "8.0.81" to 3220L)) {
+        Host.hostName=name; Host.hostCode=code
+        check(Buttons.press(footer.n,SEND) && Dialog.kind=="legacy" && Dialog.anchor==null)
+        Dialog.handle.close()
+    }
+    Host.hostName="8.0.80"; Host.hostCode=3220L
+    footer.B.isAttachedToWindow=false
+    check(!Buttons.press(footer.B,PLUS))
+    footer.B.isAttachedToWindow=true
+    check(Buttons.press(footer.B,PLUS) && Dialog.kind=="bubble")
+    Host.life.listener!!(WeChatLifecycleApi.Event(activity,true))
+    check(!Dialog.handle.isShowing())
     prefs[ChatInputMenuSettings.KEY_CARD]=false; prefs[ChatInputMenuSettings.KEY_VOICE]=false
     check(Buttons.press(footer.n,SEND) && Dialog.icons.isEmpty()); Dialog.handle.close()
-    println("PASS input menu: 8.0.78/80 button owner and IDs; legacy/default preferences; icons; empty and duplicate menus")
+    println("PASS input menu: exact 8.0.80/3220 bubble gate; actual send/plus anchor; other builds retain legacy; detach/destroy; preferences; empty/duplicate menus")
 
     prefs[ChatInputMenuSettings.KEY_CARD]=true
     fun card(text:String) {

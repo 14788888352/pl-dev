@@ -24,6 +24,6 @@ object ScriptSendButtonHook {
     }
     fun press(button:View,target:LongPressTarget):Boolean {
         val footer=verifiedFooterForButton(button,target) ?: return false
-        return registered[target]?.onLongPress(target,footer) == true
+        return registered[target]?.onLongPress(target,footer,button) == true
     }
 }

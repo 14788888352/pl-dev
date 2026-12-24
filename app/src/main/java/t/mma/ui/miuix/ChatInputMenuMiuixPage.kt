@@ -108,7 +108,7 @@ internal fun ChatInputMenuMiuixPage(
                     SwitchRow(
                         checked = enabled,
                         title = "聊天输入栏菜单",
-                        summary = "长按加号或发送按钮打开「聊天功能」，短按仍执行微信原操作"
+                        summary = "长按加号或发送按钮打开「聊天功能」；8.0.80 使用按钮上方气泡菜单，短按仍执行微信原操作"
                     ) { enabled = it }
                     InsetDivider()
                     InfoRow(

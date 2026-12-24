@@ -72,7 +72,7 @@ object ScriptSendButtonHook {
     }
 
     fun interface LongPressHandler {
-        fun onLongPress(target: LongPressTarget, footer: Any): Boolean
+        fun onLongPress(target: LongPressTarget, footer: Any, anchor: View): Boolean
     }
 
     class Subscription internal constructor(private val unsubscribeAction: () -> Unit) {
@@ -494,7 +494,7 @@ object ScriptSendButtonHook {
             runCatching {
                 lastChatFooter = WeakReference(footer)
                 rememberActivityFromFooter(footer)
-                dispatchLongPressHandlers(state.target, footer)
+                dispatchLongPressHandlers(state.target, footer, view)
             }.onFailure {
                 HLog.e("$TAG 长按按钮模块分发异常: ${it.message}", it)
             }.getOrDefault(false)
@@ -554,11 +554,11 @@ object ScriptSendButtonHook {
     private fun hasLongPressHandler(target: LongPressTarget): Boolean =
         longPressHandlers.any { it.target == target }
 
-    private fun dispatchLongPressHandlers(target: LongPressTarget, footer: Any): Boolean {
+    private fun dispatchLongPressHandlers(target: LongPressTarget, footer: Any, anchor: View): Boolean {
         for (entry in longPressHandlers) {
             if (entry.target != target) continue
             try {
-                if (entry.handler.onLongPress(target, footer)) return true
+                if (entry.handler.onLongPress(target, footer, anchor)) return true
             } catch (throwable: Throwable) {
                 HLog.e("$TAG 长按按钮模块回调失败: ${entry.id} ${throwable.message}", throwable)
             }

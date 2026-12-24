@@ -1,6 +1,7 @@
 package t.mma.ui.miuix
 
 import android.app.Activity
+import android.view.View
 import t.mma.hooks.items.chatinputmenu.ChatInputAction
 
 internal fun ChatInputMenuIcon(action:ChatInputAction) { VoiceForwardMiuixDialog.icons.add(action.title) }
@@ -14,13 +15,16 @@ object VoiceForwardMiuixDialog {
         fun select() { check(open); open=false; dismissed() }
     }
     val icons=mutableListOf<String>()
+    var kind=""
+    var anchor:View?=null
     lateinit var handle:DialogHandle
     lateinit var select:(Int)->Unit
     lateinit var confirm:(Int)->Unit
     fun showListChoices(activity:Activity,title:String,summary:String,position:DialogPosition,
                         choices:List<Pair<String,String>>,emptyText:String,dismissText:String,
                         leadingIcon:(Int)->Unit,onCancel:()->Unit,onSelected:(Int)->Unit,onDismiss:()->Unit):DialogHandle {
-        check(title=="聊天功能" && emptyText.isNotBlank() && dismissText=="关闭")
+         check(title=="聊天功能" && emptyText.isNotBlank() && dismissText=="关闭")
+         kind="legacy"; anchor=null
         icons.clear(); choices.indices.forEach(leadingIcon); check(icons==choices.map { it.first })
         val h=DialogHandle(onDismiss,onCancel); handle=h
         select={ h.select(); onSelected(it) }
@@ -32,5 +36,19 @@ object VoiceForwardMiuixDialog {
         val h=DialogHandle(onDismiss,onCancel); handle=h
         confirm={ h.select(); onConfirm(it) }
         return h
+    }
+}
+
+internal object ChatInputBubbleMenu {
+    fun show(activity:Activity,anchor:View,actions:List<ChatInputAction>,onCancel:()->Unit,
+             onSelected:(Int)->Unit,onDismiss:()->Unit):VoiceForwardMiuixDialog.DialogHandle? {
+        if (!anchor.isAttachedToWindow) return null
+        return VoiceForwardMiuixDialog.run {
+            kind="bubble"; this.anchor=anchor
+            icons.clear(); icons.addAll(actions.map { it.title })
+            val h=VoiceForwardMiuixDialog.DialogHandle(onDismiss,onCancel); handle=h
+            select={ h.select(); onSelected(it) }
+            h
+        }
     }
 }

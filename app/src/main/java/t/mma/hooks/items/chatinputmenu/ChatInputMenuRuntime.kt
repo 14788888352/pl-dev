@@ -23,6 +23,7 @@ import t.mma.hooks.api.ui.WeChatLifecycleApi
 import t.mma.hooks.items.conversationgroup.ConversationGroupSendPicker
 import t.mma.hooks.items.script.ScriptSendButtonHook
 import t.mma.hooks.items.voicepreview.VoicePanelAudioHeaders
+import t.mma.ui.miuix.ChatInputBubbleMenu
 import t.mma.ui.miuix.ChatInputMenuIcon
 import t.mma.ui.miuix.VoiceForwardMiuixDialog
 
@@ -103,11 +104,11 @@ internal class ChatInputMenuRuntime(
         subscriptions += ScriptSendButtonHook.registerLongPressHandler(
             "${ChatInputMenuSettings.ID}_send",
             ScriptSendButtonHook.LongPressTarget.SEND
-        ) { _, footer -> onLongPress(footer) }
+        ) { _, footer, anchor -> onLongPress(footer, anchor) }
         subscriptions += ScriptSendButtonHook.registerLongPressHandler(
             "${ChatInputMenuSettings.ID}_plus",
             ScriptSendButtonHook.LongPressTarget.PLUS
-        ) { _, footer -> onLongPress(footer) }
+        ) { _, footer, anchor -> onLongPress(footer, anchor) }
     }
 
     fun destroy() {
@@ -165,20 +166,20 @@ internal class ChatInputMenuRuntime(
         }
     }
 
-    private fun onLongPress(footer: Any): Boolean {
+    private fun onLongPress(footer: Any, anchor: View): Boolean {
         if (!enabled() || !isSupportedHost()) return false
         if (footer !is View) return false
         val activity = activityFromContext(footer.context) ?: return false
         if (!isAlive(activity)) return false
         val talker = currentTalker()
         if (talker.isBlank()) return false
-        if (Looper.myLooper() == Looper.getMainLooper()) return showMenu(activity, talker, footer)
+        if (Looper.myLooper() == Looper.getMainLooper()) return showMenu(activity, talker, footer, anchor)
         return main.post {
-            if (enabled() && isAlive(activity)) showMenu(activity, talker, footer)
+            if (enabled() && isAlive(activity)) showMenu(activity, talker, footer, anchor)
         }
     }
 
-    private fun showMenu(activity: Activity, talker: String, footer: View): Boolean {
+    private fun showMenu(activity: Activity, talker: String, footer: View, anchor: View): Boolean {
         if (!enabled() || !isAlive(activity) || !isSupportedHost() || !isCurrentTalker(talker)) return false
         if (runCatching { activeDialog?.isShowing() == true }.getOrDefault(false)) return false
         activeRequest.get()?.let(::cancelRequest)
@@ -191,30 +192,43 @@ internal class ChatInputMenuRuntime(
         val actions = ChatInputMenuSettings.actions(preferences)
         var created: VoiceForwardMiuixDialog.DialogHandle? = null
         return runCatching {
-            val handle = VoiceForwardMiuixDialog.showListChoices(
-                activity = activity,
-                title = "聊天功能",
-                summary = "",
-                position = VoiceForwardMiuixDialog.DialogPosition.CENTER,
-                choices = actions.map { it.title to "" },
-                emptyText = "没有可用的聊天输入栏功能。",
-                dismissText = "关闭",
-                leadingIcon = { index -> ChatInputMenuIcon(actions[index]) },
-                onCancel = { cancelRequest(request) },
-                onSelected = { index ->
-                    if (!isRequestActive(request)) return@showListChoices cancelRequest(request)
-                    when (actions[index]) {
-                        ChatInputAction.CARD -> sendCard(activity, request)
-                        ChatInputAction.VOICE -> pickVoiceFile(activity, request)
-                    }
-                },
-                onDismiss = {
-                    if (activeDialog === created) {
-                        activeDialog = null
-                        dialogRequest = null
-                    }
+            val onSelected: (Int) -> Unit = selected@{ index ->
+                if (!isRequestActive(request)) return@selected cancelRequest(request)
+                when (actions.getOrNull(index) ?: return@selected cancelRequest(request)) {
+                    ChatInputAction.CARD -> sendCard(activity, request)
+                    ChatInputAction.VOICE -> pickVoiceFile(activity, request)
                 }
-            )
+            }
+            val onDismiss = {
+                if (activeDialog === created) {
+                    activeDialog = null
+                    dialogRequest = null
+                }
+            }
+            val handle = if (usesAnchoredBubble()) {
+                ChatInputBubbleMenu.show(
+                    activity = activity,
+                    anchor = anchor,
+                    actions = actions,
+                    onCancel = { cancelRequest(request) },
+                    onSelected = onSelected,
+                    onDismiss = onDismiss
+                ) ?: run { cancelRequest(request); return false }
+            } else {
+                VoiceForwardMiuixDialog.showListChoices(
+                    activity = activity,
+                    title = "聊天功能",
+                    summary = "",
+                    position = VoiceForwardMiuixDialog.DialogPosition.CENTER,
+                    choices = actions.map { it.title to "" },
+                    emptyText = "没有可用的聊天输入栏功能。",
+                    dismissText = "关闭",
+                    leadingIcon = { index -> ChatInputMenuIcon(actions[index]) },
+                    onCancel = { cancelRequest(request) },
+                    onSelected = onSelected,
+                    onDismiss = onDismiss
+                )
+            }
             if (!handle.isShowing()) {
                 cancelRequest(request)
                 return false
@@ -481,6 +495,11 @@ internal class ChatInputMenuRuntime(
 
     private fun isAlive(activity: Activity): Boolean =
         !activity.isFinishing && (android.os.Build.VERSION.SDK_INT < 17 || !activity.isDestroyed)
+
+    private fun usesAnchoredBubble(): Boolean = runCatching {
+        val version = WeChatApis.version()
+        version?.versionName() == "8.0.80" && version.versionCode() == 3220L
+    }.getOrDefault(false)
 
     companion object {
         private const val HOST_PACKAGE = "com.tencent.mm"

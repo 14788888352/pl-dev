@@ -185,6 +185,9 @@ jobs:
               python3 scripts/test_group_auto_mute.py
               python3 scripts/test_dpi_override.py
               python3 scripts/test_chat_input_menu.py
+              python3 scripts/test_chat_input_bubble_geometry.py
+              python3 scripts/test_chat_input_bubble_lifecycle.py
+              python3 scripts/check_chat_input_bubble_sdk.py
               python3 scripts/test_emoji_at_profile.py
               python3 scripts/test_emoji_member_runtime.py
               python3 -B scripts/test_emoji_modern_runtime.py
