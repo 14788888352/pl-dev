@@ -84,7 +84,7 @@ internal object ChatInputBubbleMenu {
         private var measureHeight = 0
         private var desiredHeight = 0
         private val labels = mutableListOf<TextView>()
-        private val skin = BubbleDrawable(dp(28).toFloat(), dp(11).toFloat(), bubbleColors.background,
+        private val skin = BubbleDrawable(dp(28).toFloat(), dp(20).toFloat(), bubbleColors.background,
             Color.argb(surfaceAlpha * 35 / 100, 255, 255, 255))
         private val root = MenuOverlay(activity) { dismiss() }.apply {
             tag = "Hchat:ChatInputBubbleMenu"
@@ -235,7 +235,7 @@ internal object ChatInputBubbleMenu {
                 measureHeight = available.height
             }
             val placement = ChatInputBubbleGeometry.place(available, target, width, desiredHeight,
-                dp(12), dp(7), dp(11), dp(28)) ?: run { close(); return true }
+                dp(12), dp(7), dp(14)) ?: run { close(); return true }
             if (placement.height - placement.tailHeight < dp(78)) { close(); return true }
             val top = dp(12) + if (placement.above) 0 else placement.tailHeight
             val bottom = dp(12) + if (placement.above) placement.tailHeight else 0
@@ -331,7 +331,7 @@ internal object ChatInputBubbleMenu {
             if (keyCode == KeyEvent.KEYCODE_BACK) dispatchKeyEvent(event) else super.onKeyPreIme(keyCode, event)
     }
 
-    private class BubbleDrawable(private val radius: Float, private val halfWidth: Float,
+    private class BubbleDrawable(private val radius: Float, private val tailWidth: Float,
                                  fillColor: Int, edgeColor: Int) : Drawable() {
         private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = fillColor }
         private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -341,6 +341,7 @@ internal object ChatInputBubbleMenu {
         }
         private val shape = Path()
         private val surface = RectF()
+        private val arcBounds = RectF()
         private var above = true
         private var tip = 0f
         private var tipY = 0f
@@ -357,25 +358,71 @@ internal object ChatInputBubbleMenu {
                 bounds.height() - if (above) tailHeight else .5f)
             shape.reset()
             if (surface.width() <= 0 || surface.height() <= 0) return
+            val left = surface.left
+            val right = surface.right
+            val top = surface.top
+            val bottom = surface.bottom
             val corner = minOf(radius, surface.width() / 2, surface.height() / 2)
-            val base = ChatInputBubbleGeometry.tailBase(surface.width(), surface.height(),
-                tip - surface.left, halfWidth, corner) ?: return
-            val leftTop = if (above) corner else base.leftCorner
-            val rightTop = if (above) corner else base.rightCorner
-            val rightBottom = if (above) base.rightCorner else corner
-            val leftBottom = if (above) base.leftCorner else corner
-            shape.addRoundRect(surface, floatArrayOf(leftTop, leftTop, rightTop, rightTop,
-                rightBottom, rightBottom, leftBottom, leftBottom), Path.Direction.CW)
-            val triangle = Path()
-            val y = if (above) surface.bottom else surface.top
-            val direction = if (above) 1f else -1f
-            val depth = kotlin.math.abs(tipY - y)
-            triangle.moveTo(tip - base.halfWidth, y - direction)
-            triangle.quadTo(tip - base.halfWidth * .65f, y + direction * depth * .4f, tip, tipY)
-            triangle.quadTo(tip + base.halfWidth * .65f, y + direction * depth * .4f,
-                tip + base.halfWidth, y - direction)
-            triangle.close()
-            shape.op(triangle, Path.Op.UNION) // One translucent fill, without a darker seam at the tail.
+            if (corner <= 0 || !tip.isFinite() || tip <= left || tip >= right) return
+            if (!tailWidth.isFinite() || tailWidth <= 0) return
+            val endTip = if (above) tipY - .5f else top + bottom - tipY - .5f
+            val depth = endTip - bottom
+            if (!depth.isFinite() || depth <= 0) return
+            val cap = minOf(depth * .16f, tailWidth * .12f, (tip - left) * .45f, right - tip)
+            val shaftX = tip + cap
+            val shaftY = bottom + depth * .16f
+            val startX = minOf((tip - tailWidth).coerceAtLeast(left), right - corner)
+            val endX = maxOf((tip + tailWidth).coerceAtMost(right), left + corner, shaftX)
+            // Construct a bottom-facing contour, then mirror all coordinates when shown below.
+            fun y(value: Float) = if (above) value else top + bottom - value
+            fun line(x: Float, value: Float) = shape.lineTo(x, y(value))
+            fun arc(l: Float, t: Float, r: Float, b: Float, start: Float, sweep: Float) {
+                arcBounds.set(l, if (above) t else y(b), r, if (above) b else y(t))
+                shape.arcTo(arcBounds, if (above) start else -start, if (above) sweep else -sweep)
+            }
+            // The approved asymmetric tail: curved left flank, round cap, truly vertical
+            // right flank parallel to the panel's right edge, then a tangent S-curve root.
+            // Existing corner circles remain intact wherever the root does not replace them.
+            val leftOnCorner = startX < left + corner
+            val rightOnCorner = endX > right - corner
+            val leftCos = if (leftOnCorner) ((startX - left - corner) / corner).coerceIn(-1f, 0f) else 0f
+            val rightCos = if (rightOnCorner) ((endX - right + corner) / corner).coerceIn(0f, 1f) else 0f
+            val leftSin = kotlin.math.sqrt((1f - leftCos * leftCos).coerceAtLeast(0f))
+            val rightSin = kotlin.math.sqrt((1f - rightCos * rightCos).coerceAtLeast(0f))
+            val startY = bottom - corner + corner * leftSin
+            val endY = bottom - corner + corner * rightSin
+            val leftHandle = minOf((tip - startX) * .48f, (endTip - startY) * .55f)
+            val rightHandle = minOf((shaftY - endY) * .42f, maxOf(endX - shaftX, cap) * .75f)
+            shape.moveTo(startX, y(startY))
+            shape.cubicTo(startX + leftSin * leftHandle, y(startY - leftCos * leftHandle),
+                tip - cap, y(endTip), tip, y(endTip))
+            // Quarter-circle cap: horizontal tangent at the lowest point, vertical at its end.
+            val capHandle = cap * .55228475f
+            shape.cubicTo(tip + capHandle, y(endTip), shaftX, y(endTip - cap + capHandle),
+                shaftX, y(endTip - cap))
+            line(shaftX, shaftY)
+            shape.cubicTo(shaftX, y(shaftY - rightHandle), endX - rightSin * rightHandle,
+                y(endY + rightCos * rightHandle), endX, y(endY))
+            if (rightOnCorner) {
+                val angle = Math.toDegrees(kotlin.math.acos(rightCos.toDouble())).toFloat()
+                arc(right - 2 * corner, bottom - 2 * corner, right, bottom, angle, -angle)
+            } else {
+                line(right - corner, bottom)
+                arc(right - 2 * corner, bottom - 2 * corner, right, bottom, 90f, -90f)
+            }
+            line(right, top + corner)
+            arc(right - 2 * corner, top, right, top + 2 * corner, 0f, -90f)
+            line(left + corner, top)
+            arc(left, top, left + 2 * corner, top + 2 * corner, -90f, -90f)
+            line(left, bottom - corner)
+            if (leftOnCorner) {
+                val angle = Math.toDegrees(kotlin.math.acos(leftCos.toDouble())).toFloat()
+                arc(left, bottom - 2 * corner, left + 2 * corner, bottom, 180f, angle - 180f)
+            } else {
+                arc(left, bottom - 2 * corner, left + 2 * corner, bottom, 180f, -90f)
+                line(startX, startY)
+            }
+            shape.close() // One continuous contour: tangent roots, rounded tip, no seam/stacked fill.
         }
         override fun draw(canvas: Canvas) { canvas.drawPath(shape, fill); canvas.drawPath(shape, edge) }
         override fun getOutline(outline: Outline) {
