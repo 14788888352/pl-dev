@@ -35,7 +35,13 @@ enum class VoiceFloatingStyle(val key: String, val label: String, val widthDp: I
 /** The preview and mounted player use this very same drawing; only mounted Views accept input. */
 class VoiceFloatingPlayerView(context: Context, private val preview: Boolean = false) : View(context) {
     var style = VoiceFloatingStyle.STANDARD
-        set(value) { field = value; requestLayout(); invalidate() }
+        set(value) {
+            if (field != value) {
+                updateRecordRotation(SystemClock.uptimeMillis(), false)
+                field = value
+            }
+            requestLayout(); invalidate()
+        }
     var recordArtwork: Bitmap? = null
         set(value) {
             if (field === value) return
@@ -53,12 +59,16 @@ class VoiceFloatingPlayerView(context: Context, private val preview: Boolean = f
         }
     var state = VoiceFloatingPlaybackSession.Snapshot(loading = false)
         set(value) {
+            val now = SystemClock.uptimeMillis()
             if (field.playing != value.playing) {
-                armFrom = armPosition(SystemClock.uptimeMillis())
+                // Capture the exact pause angle, including time since the last drawn frame.
+                updateRecordRotation(now, false)
+                armFrom = armPosition(now)
                 armTarget = if (value.playing) 1f else 0f
-                armStarted = SystemClock.uptimeMillis()
+                armStarted = now
             }
             field = value
+            updateRecordRotation(now, recordAnimationVisible() && value.playing)
             contentDescription = "语音悬浮播放器，${if (value.playing) "正在播放" else "已暂停"}，" +
                 "${time(value.position)} / ${time(value.duration)}，" +
                 (if (style == VoiceFloatingStyle.RECORD) "点击唱臂播放或暂停，" else "") + "点击空白返回面板，长按拖动"
@@ -75,6 +85,8 @@ class VoiceFloatingPlayerView(context: Context, private val preview: Boolean = f
     private var armFrom = 0f
     private var armTarget = 0f
     private var armStarted = 0L
+    private var recordAngle = 0f
+    private var recordFrameAt: Long? = null
     private val armPath = Path().apply {
         moveTo(104f, 32f); lineTo(109f, 49f); lineTo(106f, 70f); lineTo(93f, 94f)
     }
@@ -171,14 +183,21 @@ class VoiceFloatingPlayerView(context: Context, private val preview: Boolean = f
     }
 
     private fun drawRecord(canvas: Canvas, progress: Float, sx: Float, sy: Float) {
+        val now = SystemClock.uptimeMillis()
+        val visible = recordAnimationVisible()
+        updateRecordRotation(now, visible && state.playing)
         paint.color = Color.rgb(21, 23, 28)
         canvas.drawCircle(58f, 80f, 54f, paint)
         paint.color = Color.rgb(194, 199, 207)
         canvas.drawCircle(58f, 80f, 51.5f, paint)
         paint.color = Color.rgb(42, 43, 51)
+        // Rotate only the picture surface around the spindle, never the arm or controls.
+        canvas.save()
+        canvas.rotate(recordAngle, 58f, 80f)
         paint.shader = artworkShader
         canvas.drawCircle(58f, 80f, 50f, paint)
         paint.shader = null
+        canvas.restore()
         if (artworkShader == null) {
             paint.color = 0x556F7584
             paint.style = Paint.Style.STROKE; paint.strokeWidth = .6f
@@ -197,7 +216,7 @@ class VoiceFloatingPlayerView(context: Context, private val preview: Boolean = f
         canvas.drawArc(6f, 28f, 110f, 132f, -90f, progress * 360f, false, paint)
         // A parked arm swings onto the record when playing and lifts away on pause.
         // The same arm is the control; no extra play/pause glyph covers the artwork.
-        val arm = if (preview) armTarget else armPosition(SystemClock.uptimeMillis())
+        val arm = if (preview) armTarget else armPosition(now)
         canvas.save()
         canvas.rotate(-22f * (1f - arm), 104f, 32f)
         paint.color = 0xAA101217.toInt(); paint.strokeWidth = 5f
@@ -224,8 +243,19 @@ class VoiceFloatingPlayerView(context: Context, private val preview: Boolean = f
         seekBounds.set(4f * sx, 26f * sy, 112f * sx, 134f * sy)
         drawTime(canvas, time(state.position), 68f, 116f, 10f)
         drawClose(canvas, 108f, 12f, sx, sy)
-        if (!preview && arm != armTarget && isAttachedToWindow && isShown && windowVisibility == VISIBLE)
+        if (visible && (state.playing || arm != armTarget))
             postInvalidateOnAnimation()
+    }
+
+    private fun recordAnimationVisible() = !preview && style == VoiceFloatingStyle.RECORD &&
+        isAttachedToWindow && isShown && windowVisibility == VISIBLE
+
+    private fun updateRecordRotation(now: Long, running: Boolean) {
+        recordFrameAt?.let { previous ->
+            val elapsed = (now - previous).coerceAtLeast(0L) % RECORD_REVOLUTION_MILLIS
+            recordAngle = (recordAngle + elapsed * 360f / RECORD_REVOLUTION_MILLIS) % 360f
+        }
+        recordFrameAt = now.takeIf { running }
     }
 
     private fun armPosition(now: Long): Float {
@@ -318,7 +348,23 @@ class VoiceFloatingPlayerView(context: Context, private val preview: Boolean = f
     }
 
     override fun performClick(): Boolean { super.performClick(); onOpen(); return true }
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        updateRecordRotation(SystemClock.uptimeMillis(), recordAnimationVisible() && state.playing)
+        invalidate()
+    }
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        updateRecordRotation(SystemClock.uptimeMillis(), recordAnimationVisible() && state.playing)
+        invalidate()
+    }
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        updateRecordRotation(SystemClock.uptimeMillis(), recordAnimationVisible() && state.playing)
+        invalidate()
+    }
     override fun onDetachedFromWindow() {
+        updateRecordRotation(SystemClock.uptimeMillis(), false)
         pressed = false; main.removeCallbacks(longPress)
         super.onDetachedFromWindow()
     }
@@ -334,5 +380,9 @@ class VoiceFloatingPlayerView(context: Context, private val preview: Boolean = f
         else -> super.performAccessibilityAction(action, arguments)
     }
     private fun time(ms: Int) = String.format(Locale.US, "%d:%02d", ms.coerceAtLeast(0) / 60000, ms.coerceAtLeast(0) / 1000 % 60)
-    private companion object { const val ACTION_TOGGLE = 0x48435631; const val ACTION_CLOSE = 0x48435632 }
+    private companion object {
+        const val ACTION_TOGGLE = 0x48435631
+        const val ACTION_CLOSE = 0x48435632
+        const val RECORD_REVOLUTION_MILLIS = 12_000L
+    }
 }

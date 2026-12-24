@@ -111,7 +111,7 @@ open class View(val context:android.content.Context) {
  val resources get()=context.resources
  var parent:ViewGroup?=null;var layoutParams:ViewGroup.LayoutParams?=null
   var visibility=VISIBLE;var width=0;var height=0;var measuredWidth=0;var measuredHeight=0
-  var isAttachedToWindow=true;val isShown get()=visibility==VISIBLE;var windowVisibility=VISIBLE;var invalidatedFrames=0
+   var isAttachedToWindow=true;val isShown:Boolean get()=visibility==VISIBLE&&(parent?.isShown!=false);var windowVisibility=VISIBLE;var invalidatedFrames=0
   fun postInvalidateOnAnimation(){invalidatedFrames++}
  var contentDescription:CharSequence="";var isClickable=false;var isFocusable=false;var importantForAccessibility=0
  var rootWindowInsets:WindowInsets?=WindowInsets()
@@ -123,9 +123,12 @@ open class View(val context:android.content.Context) {
  fun setMeasuredDimension(w:Int,h:Int){measuredWidth=w;measuredHeight=h}
  open fun onMeasure(w:Int,h:Int){}
  open fun onDraw(canvas:android.graphics.Canvas){}
- open fun onTouchEvent(event:MotionEvent)=false
- open fun performClick()=false
- open fun onDetachedFromWindow(){}
+  open fun onTouchEvent(event:MotionEvent)=false
+  open fun performClick()=false
+  open fun onAttachedToWindow(){}
+  open fun onVisibilityChanged(changedView:View,visibility:Int){}
+  open fun onWindowVisibilityChanged(visibility:Int){}
+  open fun onDetachedFromWindow(){}
  open fun onInitializeAccessibilityNodeInfo(info:android.view.accessibility.AccessibilityNodeInfo){}
  open fun performAccessibilityAction(action:Int,args:android.os.Bundle?)=false
  fun interface OnLayoutChangeListener{fun onLayoutChange(v:View,l:Int,t:Int,r:Int,b:Int,ol:Int,ot:Int,or:Int,ob:Int)}
@@ -172,14 +175,17 @@ class Typeface {companion object{val DEFAULT=Typeface();val DEFAULT_BOLD=Typefac
 class RectF {var left=0f;var right=0f;var top=0f;var bottom=0f;fun set(l:Float,t:Float,r:Float,b:Float){left=l;top=t;right=r;bottom=b};fun width()=right-left;fun contains(x:Float,y:Float)=x>=left&&x<=right&&y>=top&&y<=bottom}
 class Path {fun moveTo(x:Float,y:Float){};fun lineTo(x:Float,y:Float){};fun close(){}}
 class Canvas {
-  val texts=mutableListOf<String>();var arcs=0;val rotations=mutableListOf<Float>()
-  val badges=mutableListOf<List<Float>>();var closeDiscs=0;var pictures=0
-  fun save(){};fun restore(){};fun scale(x:Float,y:Float){}
-  fun rotate(degrees:Float,x:Float,y:Float){rotations+=degrees}
-  fun drawRoundRect(l:Float,t:Float,r:Float,b:Float,rx:Float,ry:Float,p:Paint){if(p.color==0x88000000.toInt())badges+=listOf(l,t,r,b,rx,ry)}
-  fun drawCircle(x:Float,y:Float,r:Float,p:Paint){if(p.color==0x88000000.toInt())closeDiscs++;if(p.shader!=null)pictures++};fun drawLine(x:Float,y:Float,x2:Float,y2:Float,p:Paint){}
- fun drawText(text:String,x:Float,y:Float,p:Paint){texts+=text};fun drawPath(path:Path,p:Paint){}
- fun drawArc(l:Float,t:Float,r:Float,b:Float,start:Float,sweep:Float,useCenter:Boolean,p:Paint){arcs++}
+   val texts=mutableListOf<String>();var arcs=0;val rotations=mutableListOf<Float>()
+   data class Turn(val degrees:Float,val x:Float,val y:Float)
+   val turns=mutableListOf<Turn>();private val stack=mutableListOf<List<Turn>>();private var active=listOf<Turn>()
+   val pictureTurns=mutableListOf<List<Turn>>();val armTurns=mutableListOf<List<Turn>>();val controlTurns=mutableListOf<List<Turn>>()
+   val badges=mutableListOf<List<Float>>();var closeDiscs=0;var pictures=0
+   fun save(){stack+=active};fun restore(){active=stack.removeAt(stack.lastIndex)};fun scale(x:Float,y:Float){}
+   fun rotate(degrees:Float,x:Float,y:Float){rotations+=degrees;val turn=Turn(degrees,x,y);turns+=turn;active=active+turn}
+   fun drawRoundRect(l:Float,t:Float,r:Float,b:Float,rx:Float,ry:Float,p:Paint){if(p.color==0x88000000.toInt())badges+=listOf(l,t,r,b,rx,ry)}
+   fun drawCircle(x:Float,y:Float,r:Float,p:Paint){if(p.color==0x88000000.toInt()){closeDiscs++;controlTurns+=active};if(p.shader!=null){pictures++;pictureTurns+=active}};fun drawLine(x:Float,y:Float,x2:Float,y2:Float,p:Paint){}
+  fun drawText(text:String,x:Float,y:Float,p:Paint){texts+=text;controlTurns+=active};fun drawPath(path:Path,p:Paint){armTurns+=active}
+  fun drawArc(l:Float,t:Float,r:Float,b:Float,start:Float,sweep:Float,useCenter:Boolean,p:Paint){arcs++;controlTurns+=active}
 }
 ''',
     'Accessibility.kt': '''package android.view.accessibility
@@ -465,24 +471,92 @@ private fun draw(view:VoiceFloatingPlayerView) {
    fun tap(x:Float,y:Float){record.onTouchEvent(MotionEvent(0,x*scale,y*scale));record.onTouchEvent(MotionEvent(1,x*scale,y*scale))}
     tap(106f,64f);tap(108f,12f);tap(58f,28f);tap(82f,80f);tap(58f,132f);tap(6f,80f);tap(30f,8f)
     check(play==1&&closeCount==1&&openCount==1&&positions==listOf(0f,.25f,.5f,.75f)) { "scale=$scale play=$play close=$closeCount open=$openCount seeks=$positions" }
-    val paused=android.graphics.Canvas();record.onDraw(paused);check(paused.rotations.single()==-22f)
-    record.state=record.state.copy(playing=true)
-    val begin=android.graphics.Canvas();record.onDraw(begin);check(begin.rotations.single()==-22f)
-    Handler.advance(160)
-    val halfway=android.graphics.Canvas();record.onDraw(halfway);check(halfway.rotations.single()==-11f)
-    record.state=record.state.copy(playing=false)
-    val reversed=android.graphics.Canvas();record.onDraw(reversed);check(reversed.rotations.single()==-11f)
-    Handler.advance(320)
-    val parked=android.graphics.Canvas();record.onDraw(parked);check(parked.rotations.single()==-22f)
-    record.state=record.state.copy(playing=true);Handler.advance(320)
-    val lowered=android.graphics.Canvas();record.onDraw(lowered);check(lowered.rotations.single()==0f)
-    val frames=record.invalidatedFrames;record.onDraw(android.graphics.Canvas());check(record.invalidatedFrames==frames)
-    record.visibility=View.INVISIBLE;record.state=record.state.copy(playing=false)
-    record.onDraw(android.graphics.Canvas());check(record.invalidatedFrames==frames)
+     fun arm(canvas:android.graphics.Canvas)=canvas.turns.single{it.x==104f&&it.y==32f}.degrees
+     val paused=android.graphics.Canvas();record.onDraw(paused);check(arm(paused)==-22f)
+     record.state=record.state.copy(playing=true)
+     val begin=android.graphics.Canvas();record.onDraw(begin);check(arm(begin)==-22f)
+     Handler.advance(160)
+     val halfway=android.graphics.Canvas();record.onDraw(halfway);check(arm(halfway)==-11f)
+     record.state=record.state.copy(playing=false)
+     val reversed=android.graphics.Canvas();record.onDraw(reversed);check(arm(reversed)==-11f)
+     Handler.advance(320)
+     val parked=android.graphics.Canvas();record.onDraw(parked);check(arm(parked)==-22f)
+     record.state=record.state.copy(playing=true);Handler.advance(320)
+     val lowered=android.graphics.Canvas();record.onDraw(lowered);check(arm(lowered)==0f)
+     record.state=record.state.copy(playing=false);Handler.advance(320)
+     val frames=record.invalidatedFrames;record.onDraw(android.graphics.Canvas());check(record.invalidatedFrames==frames)
+     record.visibility=View.INVISIBLE;record.onVisibilityChanged(record,View.INVISIBLE);record.state=record.state.copy(playing=true)
+     record.onDraw(android.graphics.Canvas());check(record.invalidatedFrames==frames)
     record.visibility=View.VISIBLE;Handler.advance(320)
     tap(117f,96f);tap(93f,96f);check(play==3)
    }
-  println("PASS actual preview/player drawing: four translucent time capsules/circular close buttons, bounded labels, shared circular artwork, record arm controls/ring seek at 0.5x/1x/2x, smooth arm park/lower/reverse, no invisible or settled animation frames")
+   println("PASS actual preview/player drawing: four translucent time capsules/circular close buttons, bounded labels, shared circular artwork, record arm controls/ring seek at 0.5x/1x/2x, smooth arm park/lower/reverse, no invisible or paused-settled animation frames")
+
+  // Actual Canvas transforms and frame scheduling, with a deterministic monotonic clock.
+  val spinning=VoiceFloatingPlayerView(c).apply {
+   style=VoiceFloatingStyle.RECORD;width=124;height=140
+   recordArtwork=android.graphics.Bitmap(512,256)
+  }
+  fun rotation():Float {
+   val canvas=android.graphics.Canvas();spinning.onDraw(canvas)
+   val picture=canvas.pictureTurns.single().single()
+   check(picture.x==58f&&picture.y==80f)
+   check(canvas.armTurns.all{it.size==1&&it.single().x==104f&&it.single().y==32f})
+   check(canvas.controlTurns.all{it.isEmpty()}) { "disc rotation leaked into arm/progress/time/close" }
+   return picture.degrees
+  }
+  fun near(actual:Float,expected:Float){check(kotlin.math.abs(actual-expected)<.02f){"rotation=$actual expected=$expected"}}
+  near(rotation(),0f);Handler.advance(1000);near(rotation(),0f)
+  check(spinning.invalidatedFrames==0)
+  spinning.state=spinning.state.copy(playing=true)
+  near(rotation(),0f);val spinningFrames=spinning.invalidatedFrames
+  Handler.advance(3000);near(rotation(),90f);check(spinning.invalidatedFrames>spinningFrames)
+  // Tick/seek/speed metadata must not restart the rotation clock or change angular speed.
+  Handler.advance(1000);spinning.state=spinning.state.copy(position=150000,speed=2f);near(rotation(),120f)
+  Handler.advance(1000);spinning.state=spinning.state.copy(playing=false);near(rotation(),150f)
+  Handler.advance(320);near(rotation(),150f);val stoppedFrames=spinning.invalidatedFrames
+  Handler.advance(180000);near(rotation(),150f);check(spinning.invalidatedFrames==stoppedFrames)
+  spinning.state=spinning.state.copy(playing=true);near(rotation(),150f)
+  Handler.advance(1000);near(rotation(),180f)
+  // Hide/show, ancestor visibility, window background and detach discard hidden elapsed time.
+  Handler.advance(1000);spinning.visibility=View.INVISIBLE;spinning.onVisibilityChanged(spinning,View.INVISIBLE)
+  val hiddenFrames=spinning.invalidatedFrames;Handler.advance(10000);near(rotation(),210f)
+  check(spinning.invalidatedFrames==hiddenFrames)
+  spinning.visibility=View.VISIBLE;spinning.onVisibilityChanged(spinning,View.VISIBLE);near(rotation(),210f)
+  Handler.advance(1000);near(rotation(),240f)
+  spinning.windowVisibility=View.INVISIBLE;spinning.onWindowVisibilityChanged(View.INVISIBLE)
+  val backgroundFrames=spinning.invalidatedFrames;Handler.advance(10000);near(rotation(),240f)
+  check(spinning.invalidatedFrames==backgroundFrames)
+  spinning.windowVisibility=View.VISIBLE;spinning.onWindowVisibilityChanged(View.VISIBLE)
+  Handler.advance(1000);near(rotation(),270f)
+  spinning.isAttachedToWindow=false;spinning.onDetachedFromWindow()
+  val detachedFrames=spinning.invalidatedFrames;Handler.advance(10000);near(rotation(),270f)
+  check(spinning.invalidatedFrames==detachedFrames)
+  spinning.isAttachedToWindow=true;spinning.onAttachedToWindow();near(rotation(),270f)
+  Handler.advance(1000);near(rotation(),300f)
+  val ancestor=android.view.ViewGroup(c);spinning.parent=ancestor
+  ancestor.visibility=View.INVISIBLE;spinning.onVisibilityChanged(ancestor,View.INVISIBLE)
+  val ancestorFrames=spinning.invalidatedFrames;Handler.advance(10000);near(rotation(),300f)
+  check(spinning.invalidatedFrames==ancestorFrames)
+  ancestor.visibility=View.VISIBLE;spinning.onVisibilityChanged(ancestor,View.VISIBLE);near(rotation(),300f)
+  spinning.parent=null
+  spinning.style=VoiceFloatingStyle.BAR
+  val barFrames=spinning.invalidatedFrames;Handler.advance(10000)
+  spinning.onDraw(android.graphics.Canvas());check(spinning.invalidatedFrames==barFrames)
+  spinning.style=VoiceFloatingStyle.RECORD;near(rotation(),300f)
+  Handler.advance(1000);near(rotation(),330f)
+  Handler.advance(120000001000L);near(rotation(),0f) // huge gaps and full turns remain finite/bounded.
+  spinning.state=spinning.state.copy(playing=false,completed=true);Handler.advance(1000)
+  near(rotation(),0f);val completeFrames=spinning.invalidatedFrames
+  Handler.advance(1000);near(rotation(),0f);check(spinning.invalidatedFrames==completeFrames)
+  val staticPreview=VoiceFloatingPlayerView(c,true).apply {
+   style=VoiceFloatingStyle.RECORD;width=124;height=140;state=state.copy(playing=true)
+   recordArtwork=android.graphics.Bitmap()
+  }
+  val firstPreview=android.graphics.Canvas();staticPreview.onDraw(firstPreview)
+  Handler.advance(1000);val laterPreview=android.graphics.Canvas();staticPreview.onDraw(laterPreview)
+  check(firstPreview.pictureTurns==laterPreview.pictureTurns&&staticPreview.invalidatedFrames==0)
+  println("PASS record rotation: clockwise 12s/revolution, pause angle exact, resume continuous, ticks/seek/speed independent, bounded long-time wrap, fixed arm/progress/time/close, hidden/ancestor/window/detach/non-record/preview frame gating")
 
  // Cover/real track selection is exclusive, metadata follows selection, stale callbacks cannot revive it.
  var trackLeases=0
