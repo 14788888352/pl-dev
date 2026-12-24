@@ -20,13 +20,40 @@ def production_factory_regression():
                ("MessageMenuAggregateSettings.kt", "MessageMenuAggregateIcon.kt", "MessageMenuAggregateTint.kt")]
     common = {
         "Storage.kt": '''package t.mma.preferences
+import android.content.SharedPreferences
 object HchatStorage {
- val prefs=Prefs();fun preferences(c:android.content.Context,n:String)=prefs
- class Prefs {var value=true;var accepted=true;var commits=0;fun edit()=Editor(this)
-  class Editor(val p:Prefs){var next=p.value;fun putBoolean(k:String,v:Boolean):Editor{check(k=="message_menu_aggregate_enable");next=v;return this}
-   fun commit():Boolean{p.commits++;if(p.accepted)p.value=next;return p.accepted}}
+ val prefs=Prefs();fun preferences(c:android.content.Context,n:String):SharedPreferences=prefs
+ class Prefs:SharedPreferences {
+  var value=true;var accepted=true;var commits=0
+  override fun getAll():MutableMap<String,*> = mutableMapOf<String,Any>()
+  override fun getString(k:String,d:String?)=d
+  override fun getStringSet(k:String,d:MutableSet<String>?)=d
+  override fun getInt(k:String,d:Int)=d
+  override fun getLong(k:String,d:Long)=d
+  override fun getFloat(k:String,d:Float)=d
+  override fun getBoolean(k:String,d:Boolean)=value
+  override fun contains(k:String)=false
+  override fun registerOnSharedPreferenceChangeListener(l:SharedPreferences.OnSharedPreferenceChangeListener?){}
+  override fun unregisterOnSharedPreferenceChangeListener(l:SharedPreferences.OnSharedPreferenceChangeListener?){}
+  override fun edit()=Editor(this)
+  class Editor(val p:Prefs):SharedPreferences.Editor {
+   var next=p.value
+   override fun putBoolean(k:String,v:Boolean):Editor{check(k=="message_menu_aggregate_enable");next=v;return this}
+   override fun putString(k:String,v:String?)=this
+   override fun putStringSet(k:String,v:MutableSet<String>?)=this
+   override fun putInt(k:String,v:Int)=this
+   override fun putLong(k:String,v:Long)=this
+   override fun putFloat(k:String,v:Float)=this
+   override fun remove(k:String)=this
+   override fun clear()=this
+   override fun apply(){commit()}
+   override fun commit():Boolean{p.commits++;if(p.accepted)p.value=next;return p.accepted}
+  }
  }
 }
+''',
+        "Log.kt": '''package t.mma.utils
+object HLog {fun e(message:String,error:Throwable?=null){}}
 ''',
         "Provider.kt": '''package t.mma.ui
 open class FeatureSettingsProvider {companion object{const val CATEGORY_ENHANCE="enhance"}}
@@ -39,6 +66,21 @@ object SingleMessageMenuAggregateApi {const val GROUP_TITLE="Hchat"}
     jvm = {
         "Context.kt": '''package android.content
 import android.content.res.TypedArray
+interface SharedPreferences {
+ fun getAll():MutableMap<String,*>
+ fun getString(k:String,d:String?):String?;fun getStringSet(k:String,d:MutableSet<String>?):MutableSet<String>?
+ fun getInt(k:String,d:Int):Int;fun getLong(k:String,d:Long):Long;fun getFloat(k:String,d:Float):Float
+ fun getBoolean(k:String,d:Boolean):Boolean;fun contains(k:String):Boolean;fun edit():Editor
+ interface OnSharedPreferenceChangeListener
+ fun registerOnSharedPreferenceChangeListener(l:OnSharedPreferenceChangeListener?)
+ fun unregisterOnSharedPreferenceChangeListener(l:OnSharedPreferenceChangeListener?)
+ interface Editor {
+  fun putBoolean(k:String,v:Boolean):Editor;fun putString(k:String,v:String?):Editor
+  fun putStringSet(k:String,v:MutableSet<String>?):Editor
+  fun putInt(k:String,v:Int):Editor;fun putLong(k:String,v:Long):Editor;fun putFloat(k:String,v:Float):Editor
+  fun remove(k:String):Editor;fun clear():Editor;fun apply();fun commit():Boolean
+ }
+}
 class Context {val packageManager=Manager();fun obtainStyledAttributes(a:IntArray)=TypedArray()}
 class Manager {var name:String?="8.0.80";var code=3220;var fails=false
  fun getPackageInfo(p:String,f:Int):Info {check(p=="com.tencent.mm");if(fails)error("missing package");return Info(name,code)}}

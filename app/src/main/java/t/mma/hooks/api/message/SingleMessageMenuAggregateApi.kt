@@ -39,6 +39,10 @@ object SingleMessageMenuAggregateApi {
     )
     private val customIcons = Collections.synchronizedMap(WeakHashMap<MenuItem, Drawable>())
 
+    /** Inputs to the aggregate dialog are already ownership-checked; never classify by title. */
+    @JvmStatic
+    fun isModuleAction(item: MenuItem): Boolean = item.itemId in STATIC_ACTION_ITEM_IDS
+
     @JvmStatic
     fun customIconFor(item: MenuItem): Drawable? = customIcons[item]
 
@@ -176,7 +180,7 @@ object SingleMessageMenuAggregateApi {
             }.onFailure { logger("恢复消息菜单失败", it) }
         }
 
-        private fun owned(item: MenuItem) = item.itemId in STATIC_ACTION_ITEM_IDS || ownsScriptItem(item)
+        private fun owned(item: MenuItem) = isModuleAction(item) || ownsScriptItem(item)
 
         fun merge(menu: Menu, row: View) {
             if (!row.isAttachedToWindow || menu.findItem(GROUP_ITEM_ID) != null) return

@@ -24,12 +24,14 @@ import android.content.SharedPreferences
 class TestPreferences:SharedPreferences {
  var enabled=false;var columns=5;var rows=3;var commits=0;var mode=0
  override fun getBoolean(k:String,d:Boolean)=enabled
+ override fun contains(key:String)=false
  override fun getInt(k:String,d:Int)=if(k=="message_menu_extension_columns")columns else rows
  override fun edit()=Editor(this)
  class Editor(val p:TestPreferences):SharedPreferences.Editor {
   var e=p.enabled;var c=p.columns;var r=p.rows
   override fun putBoolean(k:String,v:Boolean):SharedPreferences.Editor {e=v;return this}
   override fun putInt(k:String,v:Int):SharedPreferences.Editor {if(k=="message_menu_extension_columns")c=v else r=v;return this}
+  override fun remove(key:String):SharedPreferences.Editor=this
   override fun commit():Boolean {p.commits++;if(p.mode==2)error("commit exploded");if(p.mode==1)return false;p.enabled=e;p.columns=c;p.rows=r;return true}
  }
 }

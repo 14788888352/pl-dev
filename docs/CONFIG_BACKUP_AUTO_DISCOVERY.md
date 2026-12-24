@@ -13,7 +13,7 @@ HchatStorage.backupPreferenceNames 组合当前包已打开的缓存实例及 Hc
 
 微信 DPI 的开关和输入值保存在 `Hchat_dpi_override_config`，定位缓存不参与备份。艾特高亮的昵称胶囊颜色（含透明度）随 `Hchat_mention_highlight_config` 备份。
 
-`Hchat_chat_input_menu_config` 保存输入栏总开关、卡片与语音子项，以及气泡外观的 `bubble_transparency`（0–100，默认 10）、`bubble_background`、`bubble_capsule`、`bubble_foreground`。三个颜色保存规范 `#RRGGBB`，空值随日夜回退；旧配置缺少外观键时使用默认值，缺少子项时继承原总开关。外观和开关一起自动归档并执行导出／导入往返验证。`Hchat_message_menu_aggregate_config` 保存消息菜单合并开关。莫奈 1970 运行期使用新库 `Hchat_monet_engine_config`，保存主题模式、取色方式、种子、调色板、颜色规格、开启状态、三种气泡及圆角选项；旧 `Hchat_monet_engine`、`Hchat_monet_module_generator` 在导出和所有版本导入时均排除，不作为新引擎回退。微信资源绑定与运行表在缓存目录，不随配置备份。
+`Hchat_chat_input_menu_config` 保存输入栏总开关、卡片与语音子项，以及气泡外观的 `bubble_transparency`（0–100，默认 10）、`bubble_background`、`bubble_capsule`、`bubble_foreground`。三个颜色保存规范 `#RRGGBB`，空值随日夜回退；旧配置缺少外观键时使用默认值，缺少子项时继承原总开关。外观和开关一起自动归档并执行导出／导入往返验证。`Hchat_message_menu_aggregate_config` 保存消息菜单合并开关和 8.0.80/3220 双列胶囊外观的 `panel_color`、`module_capsule_color`、`plugin_capsule_color`、`foreground_color`；颜色规范为 `#RRGGBB` 或 `#AARRGGBB`，空值表示跟随莫奈/日夜主题。四组颜色和开关一起自动归档并执行导出／导入往返验证，旧版本不读取这些外观键。莫奈 1970 运行期使用新库 `Hchat_monet_engine_config`，保存主题模式、取色方式、种子、调色板、颜色规格、开启状态、三种气泡及圆角选项；旧 `Hchat_monet_engine`、`Hchat_monet_module_generator` 在导出和所有版本导入时均排除，不作为新引擎回退。微信资源绑定与运行表在缓存目录，不随配置备份。
 
 会话分析 AI 设置原先绕过统一存储，现切换到 HchatStorage，并在创建该配置库时一次性迁移旧 SharedPreferences 缺失键。导出也会检查这份旧库，不要求用户先打开 AI 设置页；已有 FastKV 值优先。迁移标记不参与备份。
 

@@ -82,8 +82,10 @@ hooks/api/model         公共数据模型
 | [`ConversationListViewBridge`](../app/src/main/java/t/mma/hooks/api/conversation/ConversationListViewBridge.kt) | 仅解析 `jo5.y0`（8.0.78/3180）及 `cp5.a1`（8.0.80/3220）声明的非静态、非抽象 `BaseAdapter.getView(int,View,ViewGroup):View`。每个方法共用一处 Hook；`subscribe` 返回退订函数，最后一个订阅释放时卸载。 |
 | [`NativeChatInputFocus`](../app/src/main/java/t/mma/hooks/api/ui/NativeChatInputFocus.kt) | `footerFor` 从锚点窗口查唯一可见 `ChatFooter`，`capture` 验证 `m`、`bkk` 和可编辑正文。`Target.request` 在引用成功或已确认选人的窗口关闭后触发，复核窗口、焦点和业务归属，保留当前选区并有限次请求 IME。不代替微信发送消息。 |
 | `SwipeQuotePreview`（内部） | 左滑引用在 8.0.78/3180 调用 `ChatFooter.V1(String,long,p95.i)` 后 `i2(true,false)`，8.0.80/3220 调用 `I1(String,long,ga5.i)` 后 `V1(true,false)`，由微信原生填充引用正文、缩略图和显示状态；校验失败/异常走 `false,true` 清理分支，不保留悬浮输入框里的旧引用。仅在对应版本和真实 `ChatFooter` 上使用。 |
-| [`SingleMessageMenuAggregateApi`](../app/src/main/java/t/mma/hooks/api/message/SingleMessageMenuAggregateApi.kt) | 从单条消息现有菜单提取符合条件的模块、脚本操作。`MessageMenuAggregateDialog` 负责展示；取消和行回收不分发，选择后复核原消息及窗口再分发一次。 |
+| [`SingleMessageMenuAggregateApi`](../app/src/main/java/t/mma/hooks/api/message/SingleMessageMenuAggregateApi.kt) | 从单条消息现有菜单提取符合条件的模块、脚本操作。精确 8.0.80/3220 的 `Hchat` 入口沿用宿主 Resources 创建的 BitmapDrawable，内部使用双列等宽胶囊，按已核实模块 ID 与脚本真实注册身份分区，并提供面板、模块胶囊、插件胶囊、文字与图标四组调色。取消和行回收不分发，关闭弹窗后复核原行、标签及窗口，再分发原始 `MenuItem` 一次；其它版本保留原单列与配置行为。详见[消息菜单聚合](MESSAGE_MENU_AGGREGATE.md)。 |
 | [`ChatBackgroundInit`](../app/src/main/java/t/mma/hooks/items/globalbackground/ChatBackgroundInit.kt) | 原有沉浸式背景和禁用压暗共用的内部初始化订阅。全局图片另按 Activity 生命周期挂载；选择全局图片不是关闭压暗的前置条件。 |
+
+菜单聚合的展示调整不改变公共 API 的外部签名，也不新增脚本接口。来源分区不按标题、图标或高位 ID 猜测；可观察 View/Canvas 夹具和真实 Android SDK 定向编译分别验证受控行为与 ABI，不代替最终 R8 APK 在微信进程中的布局、图标绘制和窗口生命周期验收。
 
 **列表顺序。** 超级对话置顶扩展 MVVM 行比较，保留原生置顶分区。对话分组只读成员及未读快照，不接管首页 SQL 或 Cursor；ListView 筛选回调先换算可见位置，美化回调再按可见相邻项绘制。同一次绑定固定订阅快照，收尾逆序执行，单个订阅异常独立记录。RecyclerView 使用单独的 MVVM 列表路径，不走 `getView` 桥。上述处理不改变 `conversations()` 的读取、排序或删除语义。
 

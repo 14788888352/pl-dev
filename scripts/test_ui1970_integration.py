@@ -135,6 +135,11 @@ def chat_input():
 
 def menu():
     assert 'showDialog = MessageMenuAggregateDialog::show' in item('messagemenuaggregate/MessageMenuAggregateFeature')
+    assert 'val capsules = MessageMenuAggregateSettings.supportsAppearance(activity)' in item('messagemenuaggregate/MessageMenuAggregateDialog')
+    assert 'actions.partition(SingleMessageMenuAggregateApi::isModuleAction)' in item('messagemenuaggregate/MessageMenuAggregateDialog')
+    assert 'items.chunked(2)' in item('messagemenuaggregate/MessageMenuAggregateDialog')
+    for key in ('PANEL', 'MODULE_CAPSULE', 'PLUGIN_CAPSULE', 'FOREGROUND'):
+        assert f'const val KEY_{key}_COLOR =' in item('messagemenuaggregate/MessageMenuAggregateSettings')
     ordered(item('messagemenuaggregate/MessageMenuAggregateDialog'), 'availableWidth * .735f',
             'coerceIn(dp(280), dp(440))', 'MonetSurfaces.current(dark)', 'HCHAT_REPEAT_MENU_ITEM_ID',
             'text = "+1', 'constantState?.newDrawable(resources)?.mutate()',

@@ -14,6 +14,11 @@ ROOT = Path(__file__).resolve().parents[1]
 BASE = ROOT / "app/src/main/java/t/mma/hooks/items/messagemenuaggregate"
 STUBS = {
     "Android.kt": '''package android.content
+interface SharedPreferences {
+ fun getString(k:String,d:String?):String?;fun getBoolean(k:String,d:Boolean):Boolean;fun contains(k:String):Boolean
+ fun edit():Editor
+ interface Editor {fun putBoolean(k:String,v:Boolean):Editor;fun putString(k:String,v:String?):Editor;fun remove(k:String):Editor;fun commit():Boolean}
+}
 class Context(val packageName:String="com.tencent.mm") {
  val packageManager=Manager();val resources=Resources()
 }
@@ -52,9 +57,12 @@ object DexInstallScheduler {class Ticket {fun schedule(f:()->Boolean){check(f())
  fun installation(id:String,name:String)=Ticket()}
 ''',
     "Storage.kt": '''package t.mma.preferences
-class Prefs {
- fun getBoolean(k:String,d:Boolean)=d;fun getString(k:String,d:String)=d
- fun edit()=Editor();class Editor{fun putBoolean(k:String,v:Boolean)=this;fun commit()=true}
+class Prefs:android.content.SharedPreferences {
+ override fun getBoolean(k:String,d:Boolean)=d;override fun getString(k:String,d:String?)=d.orEmpty();override fun contains(k:String)=false
+ override fun edit()=Editor();class Editor:android.content.SharedPreferences.Editor {
+  override fun putBoolean(k:String,v:Boolean)=this;override fun putString(k:String,v:String?)=this
+  override fun remove(k:String)=this;override fun commit()=true
+ }
 }
 object HchatStorage {fun preferences(c:android.content.Context,n:String)=Prefs()}
 ''',

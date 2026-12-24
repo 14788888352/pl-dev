@@ -1,4 +1,4 @@
-"""Compile the production popup and shell modal blocks with real Compose/Miuix/Android.
+"""Compile production aggregate settings, popup and shell blocks with Compose/Miuix/Android.
 
 Project-only UI ports are stubs; Android, Compose, Miuix and the Compose compiler
 are real, matching the existing pinned regression dependency set. No Gradle.
@@ -52,9 +52,14 @@ object SingleMessageMenuAggregateApi {const val GROUP_TITLE="Hchat"}
 import androidx.compose.runtime.Composable
 import androidx.compose.foundation.layout.PaddingValues
 @Composable fun RegisterSettingsBackHandler(onBack:(()->Unit)?){}
-@Composable fun PageScaffold(title:String,largeTitle:String,scrollBehavior:Any,bottomBar:@Composable ()->Unit,content:@Composable (PaddingValues)->Unit){}
+@Composable fun PageScaffold(title:String,largeTitle:String,scrollBehavior:Any,onBack:(()->Unit)?=null,bottomBar:@Composable ()->Unit,content:@Composable (PaddingValues)->Unit){}
 @Composable fun BottomActionBar(primaryText:String,onPrimaryClick:()->Unit,secondaryText:String?,onSecondaryClick:(()->Unit)?){}
 @Composable fun SwitchRow(checked:Boolean,title:String,summary:String,onCheckedChange:(Boolean)->Unit){}
+@Composable fun SettingsCard(content:@Composable ()->Unit){}
+@Composable fun InfoRow(label:String,value:String,onClick:(()->Unit)?=null){}
+@Composable fun InsetDivider(){}
+@Composable fun ColorPickerRow(title:String,summary:String,value:String,allowGradient:Boolean=true,onReset:(()->Unit)?=null,
+ threeColorGradient:Boolean=false,showSummary:Boolean=true,onValueChange:(String)->Unit){}
 data class PopupChoice<T>(val label:String,val value:T)
 @Composable fun PopupChoiceRow(title:String,summary:String,options:List<PopupChoice<String>>,currentValue:String,onValueChanged:(String)->Unit){}
 ''',
@@ -86,6 +91,7 @@ internal fun refreshedFeatureGroup(g:FeatureGroupEntry)=g
 ''',
     }
     files = [SRC / "t/mma/ui/miuix/MessageMenuExtensionMiuixPage.kt",
+             SRC / "t/mma/ui/miuix/MessageMenuAggregateMiuixPage.kt",
              SRC / "t/mma/hooks/items/messagemenuextension/MessageMenuExtensionSettings.kt",
              SRC / "t/mma/hooks/items/messagemenuaggregate/MessageMenuAggregateSettings.kt",
              SRC / "t/mma/ui/FeatureSettingsProvider.kt", SRC / "t/mma/ui/SimpleFeatureSettingsProvider.kt"]
@@ -97,7 +103,7 @@ internal fun refreshedFeatureGroup(g:FeatureGroupEntry)=g
                         "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-no-stdlib", "-no-reflect", "-nowarn",
                         "-jvm-target", "17", f"-Xplugin={plugin}", "-classpath", os.pathsep.join(map(str, cp)),
                         "-d", str(work / "classes"), *map(str, files), *[str(work / name) for name in stubs]], check=True, timeout=150)
-    print("PASS production extension popup + verbatim modal route: actual Compose K2, Miuix 0.8.8 and Android 36 SDK")
+    print("PASS production aggregate settings + extension popup + verbatim modal route: actual Compose K2, Miuix 0.8.8 and Android 36 SDK")
 
 
 if __name__ == "__main__":

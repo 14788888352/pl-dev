@@ -30,6 +30,10 @@ def main():
     previous = details[details.index("internal fun previousDetailPage("):details.index("internal fun filterFeatureSearchResults(")]
     stubs = {
         "Android.kt": '''package android.content
+interface SharedPreferences {
+ fun getString(k:String,d:String?):String?;fun contains(k:String):Boolean;fun edit():Editor
+ interface Editor {fun putBoolean(k:String,v:Boolean):Editor;fun putString(k:String,v:String?):Editor;fun remove(k:String):Editor;fun commit():Boolean}
+}
 class Context {val packageManager=Manager()}
 class Manager {var name="8.0.80";var code=3220;fun getPackageInfo(n:String,f:Int)=Info(name,code)}
 class Info(val versionName:String,val versionCode:Int)
@@ -40,8 +44,16 @@ fun <T> mutableStateOf(v:T)=State(v)
 ''',
         "Storage.kt": '''package t.mma.preferences
 object HchatStorage {fun preferences(c:android.content.Context,n:String)=Prefs()}
-class Prefs {fun edit()=Editor()}
-class Editor{fun putBoolean(k:String,v:Boolean)=this;fun commit()=true}
+class Prefs:android.content.SharedPreferences {
+ override fun getString(k:String,d:String?)=d;override fun contains(k:String)=false;override fun edit()=Editor()
+}
+class Editor:android.content.SharedPreferences.Editor {
+ override fun putBoolean(k:String,v:Boolean)=this;override fun putString(k:String,v:String?)=this
+ override fun remove(k:String)=this;override fun commit()=true
+}
+''',
+        "Log.kt": '''package t.mma.utils
+object HLog {fun e(message:String,error:Throwable?=null){}}
 ''',
         "Ui.kt": '''package t.mma.ui
 open class FeatureSettingsProvider(private val id:String="other") {fun featureId()=id;companion object{const val CATEGORY_ENHANCE=""}}

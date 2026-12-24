@@ -20,6 +20,14 @@ TOOLS = runpy.run_path(str(Path(__file__).with_name("test_quote_ai_runtime.py"))
 SDK = runpy.run_path(str(Path(__file__).with_name("test_quote_ai_sdk.py")))
 
 COMMON = {
+    "AggregateSettings.kt": '''package t.mma.hooks.items.messagemenuaggregate
+object MessageMenuAggregateSettings {
+ data class Appearance(val panel:String="",val moduleCapsule:String="",val pluginCapsule:String="",val foreground:String="")
+ fun supportsAppearance(c:android.content.Context)=true
+ fun preferences(c:android.content.Context)=Unit
+ fun appearance(p:Unit)=Appearance()
+}
+''',
     "Surfaces.kt": '''package t.mma.hooks.items.monetengine
 data class SurfaceColors(val page:Int,val surface:Int,val surfaceHigh:Int,val divider:Int,
                          val primary:Int,val primaryContainer:Int,val onPrimaryContainer:Int)
@@ -357,6 +365,12 @@ private fun checkAggregation() {
         SingleMessageMenuAggregateApi.customIconFor(mixed.group())===customIcon)
     mixed.show()
     check(choices.map { it.title }==listOf("复读","脚本","编辑","问豆包") && choices[2]===disabled)
+    val (moduleActions,pluginActions)=choices.partition(SingleMessageMenuAggregateApi::isModuleAction)
+    check(moduleActions.map{it.title}==listOf("复读","编辑","问豆包"))
+    check(pluginActions.single()===action && !SingleMessageMenuAggregateApi.isModuleAction(other))
+    // Identical display titles must not turn script-owned objects into built-in actions.
+    check(!SingleMessageMenuAggregateApi.isModuleAction(MenuItem(7,scriptId,0,"问豆包")))
+    check(SingleMessageMenuAggregateApi.isModuleAction(MenuItem(7,ID,0,"任意改名")))
     var consumed=0
     val handler=HookRegistry.hook(SingleMessageMenuLocator.javaClass.methods.single { it.name=="click" },object:XC_MethodHook() {
         override fun beforeHookedMethod(param:MethodHookParam) {

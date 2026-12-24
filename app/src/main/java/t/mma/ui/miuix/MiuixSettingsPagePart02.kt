@@ -2033,7 +2033,7 @@ internal fun featureSubSearchTerms(featureId: String): List<String> {
             "资源绑定", "重新分析微信资源", "气泡样式", "现代圆角气泡", "经典微信气泡", "Pro 圆角气泡",
             "输入栏、引用与支付键盘圆角"
         )
-        MessageMenuAggregateSettings.ID -> listOf("消息长按菜单聚合", "消息长按菜单项合并展示", "长按菜单合并", "菜单项合并", "操作收纳", "长按消息", "Hchat操作", "菜单对话框", "消息菜单整理")
+        MessageMenuAggregateSettings.ID -> listOf("消息长按菜单聚合", "消息长按菜单项合并展示", "长按菜单合并", "菜单项合并", "操作收纳", "长按消息", "Hchat操作", "菜单对话框", "消息菜单整理", "双列胶囊", "模块功能", "插件功能", "调色", "菜单面板颜色", "模块胶囊颜色", "插件胶囊颜色", "文字与图标颜色")
         ChatInputMenuSettings.ID -> listOf("输入栏长按菜单", "聊天输入栏菜单", "加号菜单", "发送按钮菜单", "发送卡片消息", "卡片消息", "AppMsg XML", "长按发送按钮", "长按加号", "语音时长", "发送语音文件")
         SendCardVoiceSettings.ID -> listOf("发送联系人名片", "发送卡片消息", "发送卡片", "名片消息", "本地音频", "发送名片", "发送本地语音", "语音文件", "聊天工具栏", "工具栏发送")
         "group_nickname_width" -> listOf("解除群成员昵称长度限制", "群昵称宽度", "长昵称", "昵称截断", "240dp")

@@ -824,6 +824,10 @@ fun main(args:Array<String>){
   .putBoolean("send_voice_file",true).putInt("bubble_transparency",37)
   .putString("bubble_background","#123456").putString("bubble_capsule","#ABCDEF")
   .putString("bubble_foreground","#112233").commit()
+ val aggregateName="Hchat_message_menu_aggregate_config"
+ Store.preferences(enhance,aggregateName).edit().putBoolean("message_menu_aggregate_enable",true)
+  .putString("panel_color","#80112233").putString("module_capsule_color","#AABBCC")
+  .putString("plugin_capsule_color","#DDEEFF").putString("foreground_color","").commit()
  val highlightName="Hchat_mention_highlight_config"
  Store.preferences(enhance,highlightName).edit().putString("mention_highlight_capsule_color","#80112233").commit()
  val enhanceZip=File(base,"enhance.zip");HchatConfigBackup.exportToUri(enhance,Uri(enhanceZip))
@@ -836,17 +840,19 @@ fun main(args:Array<String>){
   check(prefs.getJSONObject(dpiName).getJSONObject("dpi_override_value").getInt("value")==333)
   check(prefs.getJSONObject(inputName).getJSONObject("bubble_transparency").getInt("value")==37)
   check(prefs.getJSONObject(inputName).getJSONObject("bubble_background").getString("value")=="#123456")
+  check(prefs.getJSONObject(aggregateName).getJSONObject("panel_color").getString("value")=="#80112233")
  }
  HchatConfigBackup.importFromUri(enhanceOut,Uri(enhanceZip))
  check(Store.preferences(enhanceOut,autoMuteName).getBoolean("enable",false))
  check(Store.preferences(enhanceOut,autoMuteName).all.keys==setOf("enable"))
  check(Store.preferences(enhanceOut,dpiName).getInt("dpi_override_value",0)==333)
  check(Store.preferences(enhanceOut,dpiName).getBoolean("dpi_override_enable",false))
-  for (name in listOf(monetName,inputName)) {
+ for (name in listOf(monetName,inputName,aggregateName)) {
   val original=Store.preferences(enhance,name).all
   check(original.isNotEmpty() && Store.preferences(enhanceOut,name).all==original)
  }
-  println("PASS runtime Monet palette, bubbles, corners; input menu switches, transparency and three palette colors archive round trip")
+ println("PASS runtime Monet palette, bubbles, corners; input menu switches, transparency and three palette colors archive round trip")
+ println("PASS aggregate menu switch and four capsule palettes archive round trip, including alpha and empty auto-theme value")
  check(Store.preferences(enhanceOut,highlightName).getString("mention_highlight_capsule_color",null)=="#80112233")
  val oldMute=JSONObject().put("enable",JSONObject().put("type","boolean").put("value",false))
   .put("account",JSONObject().put("type","string").put("value","foreign-account"))
