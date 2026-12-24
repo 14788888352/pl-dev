@@ -200,7 +200,32 @@ private fun checkBackgroundAndFooter(base:File){
  }
  println("PASS global background + floating footer: 12 settings and exact image ZIP round trip; temporary files and method caches excluded")
 }
-private fun checkListAndGroups(source:Context,target:Context,archive:File){
+ private fun checkVoiceArtwork(base:File){
+  val source=Context(File(base,"voice-artwork-source"),"com.voice.artwork.source")
+  val target=Context(File(base,"voice-artwork-target"),"com.voice.artwork.target")
+  val settings=Store.preferences(source,PanelSettings.PREFS_NAME)
+  settings.edit().putString(PanelSettings.KEY_FLOATING_STYLE,"record")
+   .putString(PanelSettings.KEY_FLOATING_ARTWORK,"picture-revision").commit()
+  val bytes=java.util.Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+  File(Store.resourceDirectory(source,"voice_floating"),"record.png").writeBytes(bytes)
+  val work=File(source.cacheDir,"hchat_voice_artwork").apply{mkdirs()}
+  File(work,"record.import").writeText("uncommitted source")
+  File(work,"record.tmp").writeText("uncommitted PNG")
+  val archive=File(base,"voice-artwork.zip")
+  val result=HchatConfigBackup.exportToUri(source,Uri(archive))
+  check(result==HchatConfigBackup.Result(1,2,1))
+  ZipFile(archive).use { zip ->
+   val manifest=JSONObject(zip.getInputStream(zip.getEntry("config.json")).bufferedReader().use{it.readText()})
+   check(manifest.getJSONArray("resources").getString(0)=="resources/voice_floating/record.png")
+   check(zip.getInputStream(zip.getEntry("resources/resources/voice_floating/record.png")).use{it.readBytes()}.contentEquals(bytes))
+   check(zip.entries().asSequence().none{it.name.endsWith(".import")||it.name.endsWith(".tmp")})
+  }
+  check(HchatConfigBackup.importFromUri(target,Uri(archive))==result)
+  check(Store.preferences(target,PanelSettings.PREFS_NAME).all==settings.all)
+  check(File(Store.resourceDirectory(target,"voice_floating"),"record.png").readBytes().contentEquals(bytes))
+  println("PASS voice record artwork: production archive preserves exact PNG/style/revision and excludes picker cache staging")
+ }
+ private fun checkListAndGroups(source:Context,target:Context,archive:File){
   // Re-save a restored legacy group list using the current typed format and user options.
   GroupBarStore.prefs(source).edit().putString(GroupBarStore.GROUPS,
    JSONArray().put(JSONObject().put("id","custom_1").put("name","家人").put("enabled",true)
@@ -232,8 +257,9 @@ private fun checkListAndGroups(source:Context,target:Context,archive:File){
 }
 fun main(args:Array<String>){
  val base=File(args[0]);val a=Context(File(base,"a"));val b=Context(File(base,"b"),"com.test.b")
- checkQuoteLongPress(base)
- checkBackgroundAndFooter(base)
+  checkQuoteLongPress(base)
+  checkBackgroundAndFooter(base)
+  checkVoiceArtwork(base)
  val mentionAll=Store.preferences(a,"Hchat_mention_all_config")
  mentionAll.edit().putBoolean("enable",true).putString("command","#notify").commit()
  val p=Store.preferences(a,"Hchat_brand_new_feature")

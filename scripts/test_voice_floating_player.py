@@ -110,7 +110,9 @@ class Activity(val application:Application):android.content.Context() {
 open class View(val context:android.content.Context) {
  val resources get()=context.resources
  var parent:ViewGroup?=null;var layoutParams:ViewGroup.LayoutParams?=null
- var visibility=VISIBLE;var width=0;var height=0;var measuredWidth=0;var measuredHeight=0
+  var visibility=VISIBLE;var width=0;var height=0;var measuredWidth=0;var measuredHeight=0
+  var isAttachedToWindow=true;val isShown get()=visibility==VISIBLE;var windowVisibility=VISIBLE;var invalidatedFrames=0
+  fun postInvalidateOnAnimation(){invalidatedFrames++}
  var contentDescription:CharSequence="";var isClickable=false;var isFocusable=false;var importantForAccessibility=0
  var rootWindowInsets:WindowInsets?=WindowInsets()
  fun setLayerType(type:Int,paint:Any?){};fun requestLayout(){};fun invalidate(){};fun bringToFront(){}
@@ -156,16 +158,26 @@ class WindowInsets {
 }
 ''',
     'Graphics.kt': '''package android.graphics
-class Paint(flags:Int){var color=0;var strokeWidth=0f;var strokeCap=Cap.ROUND;var style=Style.FILL;var textSize=0f;var typeface:Typeface?=null;fun setShadowLayer(a:Float,b:Float,c:Float,d:Int){};fun clearShadowLayer(){};enum class Cap{ROUND};enum class Style{FILL,STROKE};companion object{const val ANTI_ALIAS_FLAG=1}}
+class Paint(flags:Int){var color=0;var strokeWidth=0f;var strokeCap=Cap.ROUND;var style=Style.FILL;var textSize=0f;var typeface:Typeface?=null;var shader:Shader?=null;var isFilterBitmap=false
+ fun measureText(text:String)=text.length*textSize*.6f
+ val fontMetrics get()=FontMetrics(-textSize*.8f,textSize*.2f)
+ data class FontMetrics(val ascent:Float,val descent:Float)
+ fun setShadowLayer(a:Float,b:Float,c:Float,d:Int){};fun clearShadowLayer(){};enum class Cap{ROUND};enum class Style{FILL,STROKE};companion object{const val ANTI_ALIAS_FLAG=1}}
+class Bitmap(val width:Int=100,val height:Int=100){var isRecycled=false;fun recycle(){isRecycled=true}}
+open class Shader {enum class TileMode{CLAMP}}
+class BitmapShader(val bitmap:Bitmap,x:Shader.TileMode,y:Shader.TileMode):Shader(){fun setLocalMatrix(matrix:Matrix){}}
+class Matrix {fun setScale(x:Float,y:Float){};fun postTranslate(x:Float,y:Float){}}
 object Color {const val WHITE=-1;fun rgb(r:Int,g:Int,b:Int)=(255 shl 24) or (r shl 16) or (g shl 8) or b}
 class Typeface {companion object{val DEFAULT=Typeface();val DEFAULT_BOLD=Typeface()}}
 class RectF {var left=0f;var right=0f;var top=0f;var bottom=0f;fun set(l:Float,t:Float,r:Float,b:Float){left=l;top=t;right=r;bottom=b};fun width()=right-left;fun contains(x:Float,y:Float)=x>=left&&x<=right&&y>=top&&y<=bottom}
 class Path {fun moveTo(x:Float,y:Float){};fun lineTo(x:Float,y:Float){};fun close(){}}
 class Canvas {
- val texts=mutableListOf<String>();var arcs=0
- fun save(){};fun restore(){};fun scale(x:Float,y:Float){}
- fun drawRoundRect(l:Float,t:Float,r:Float,b:Float,rx:Float,ry:Float,p:Paint){}
- fun drawCircle(x:Float,y:Float,r:Float,p:Paint){};fun drawLine(x:Float,y:Float,x2:Float,y2:Float,p:Paint){}
+  val texts=mutableListOf<String>();var arcs=0;val rotations=mutableListOf<Float>()
+  val badges=mutableListOf<List<Float>>();var closeDiscs=0;var pictures=0
+  fun save(){};fun restore(){};fun scale(x:Float,y:Float){}
+  fun rotate(degrees:Float,x:Float,y:Float){rotations+=degrees}
+  fun drawRoundRect(l:Float,t:Float,r:Float,b:Float,rx:Float,ry:Float,p:Paint){if(p.color==0x88000000.toInt())badges+=listOf(l,t,r,b,rx,ry)}
+  fun drawCircle(x:Float,y:Float,r:Float,p:Paint){if(p.color==0x88000000.toInt())closeDiscs++;if(p.shader!=null)pictures++};fun drawLine(x:Float,y:Float,x2:Float,y2:Float,p:Paint){}
  fun drawText(text:String,x:Float,y:Float,p:Paint){texts+=text};fun drawPath(path:Path,p:Paint){}
  fun drawArc(l:Float,t:Float,r:Float,b:Float,start:Float,sweep:Float,useCenter:Boolean,p:Paint){arcs++}
 }
@@ -241,11 +253,18 @@ object VoicePreviewPanelDialog {
  }
 }
 object VoiceFloatingSettingsDialog {
- var last:VoiceForwardMiuixDialog.Handle?=null;var collapse:(()->Unit)?=null;var failShow=false
- fun show(activity:android.app.Activity,changed:(Boolean)->Unit,onCollapse:()->Unit,onDismiss:()->Unit):VoiceForwardMiuixDialog.DialogHandle{
-  if(failShow)error("injected settings creation failure")
-  collapse=onCollapse;return VoiceForwardMiuixDialog.Handle(onDismiss).also{last=it}
+  var last:VoiceForwardMiuixDialog.Handle?=null;var collapse:(()->Unit)?=null;var failShow=false
+  var artworkPicking:((Boolean)->Unit)?=null
+  fun show(activity:android.app.Activity,changed:(Boolean)->Unit,onCollapse:()->Unit,onDismiss:()->Unit,onArtworkPicking:(Boolean)->Unit={}):VoiceForwardMiuixDialog.DialogHandle{
+   if(failShow)error("injected settings creation failure")
+   collapse=onCollapse;artworkPicking=onArtworkPicking;return VoiceForwardMiuixDialog.Handle(onDismiss).also{last=it}
  }
+}
+''',
+    'Artwork.kt': '''package t.mma.hooks.items.voicepreview
+object VoiceFloatingArtwork {
+ var image:android.graphics.Bitmap?=null;var loads=0
+ fun load(context:android.content.Context,callback:(android.graphics.Bitmap?)->Unit):AutoCloseable{loads++;callback(image);return AutoCloseable{}}
 }
 ''',
 }
@@ -324,7 +343,20 @@ private fun draw(view:VoiceFloatingPlayerView) {
  VoicePreviewPanelDialog.settings!!();frame(settingsOwner)
  app.pause(settingsOwner);app.resume(settingsOwner);VoiceFloatingSettingsDialog.last!!.close();frame(settingsOwner)
  check(settingsPlayback.snapshot.closed&&playback(offSettings)==null&&VoiceForwardMiuixDialog.active==0)
- offSettings.close()
+  offSettings.close()
+
+  // System image selection preserves the exact OFF settings owner, but never auto-resumes audio.
+  val pickerOwner=Activity(app);val pickerRuntime=VoiceFloatingRuntime(pickerOwner,onTakeoverChanged={})
+  val pickerSession=shown(pickerRuntime,pickerOwner,97)
+  MediaPlayer.created.last().prepared();VoicePreviewPanelDialog.settings!!();frame(pickerOwner)
+  VoiceFloatingSettingsDialog.artworkPicking!!(true);app.pause(pickerOwner)
+  check(!pickerSession.snapshot.closed&&!pickerSession.snapshot.playing&&VoiceFloatingSettingsDialog.last!!.isShowing())
+  app.resume(pickerOwner);VoiceFloatingSettingsDialog.artworkPicking!!(false)
+  check(!pickerSession.snapshot.playing)
+  VoiceFloatingSettingsDialog.last!!.close();frame(pickerOwner)
+  check(playback(pickerRuntime)===pickerSession&&VoicePreviewPanelDialog.session===pickerSession)
+  pickerRuntime.close()
+  println("PASS artwork picker: OFF owner settings survive system selection, playback pauses without auto-resume, returns to same session")
 
  // ON: close only the panel, keep the exact player and lease through same-Activity chat-list return.
  val a=Activity(app);val b=Activity(app);setFloating(true)
@@ -403,13 +435,54 @@ private fun draw(view:VoiceFloatingPlayerView) {
   preview.state=VoiceFloatingPlaybackSession.Snapshot(preparedAudio=VoicePanelAudio("","",185000),loading=false,position=45000)
   val canvas=android.graphics.Canvas();preview.onDraw(canvas)
   when(style){
-   VoiceFloatingStyle.CAPSULE -> check(canvas.texts.isEmpty()&&canvas.arcs==0)
+    VoiceFloatingStyle.CAPSULE -> check(canvas.texts==listOf("0:45")&&canvas.arcs==0)
    VoiceFloatingStyle.STANDARD -> check(canvas.texts==listOf("0:45 / 3:05")&&canvas.arcs==0)
-   VoiceFloatingStyle.RECORD -> check(canvas.texts==listOf("0:45")&&canvas.arcs==1&&style.widthDp<120)
+    VoiceFloatingStyle.RECORD -> check(canvas.texts==listOf("0:45")&&canvas.arcs==1&&style.widthDp==124)
    VoiceFloatingStyle.BAR -> check(canvas.texts==listOf("0:45","3:05")&&canvas.arcs==0)
-  }
- }
- println("PASS actual preview/player drawing: no-text capsule, time-above-progress standard, circular ring-progress record with elapsed time, two-endpoint-time bar")
+   }
+   check(canvas.closeDiscs==1&&canvas.badges.size==if(style==VoiceFloatingStyle.BAR)2 else 1)
+   for(badge in canvas.badges){check(badge[0]>=0&&badge[2]<=style.widthDp&&badge[3]<=style.heightDp);check(badge[4]==(badge[3]-badge[1])/2)}
+    if(style==VoiceFloatingStyle.RECORD){
+    preview.recordArtwork=android.graphics.Bitmap(256,512)
+    val art=android.graphics.Canvas();preview.onDraw(art);check(art.pictures==1)
+     preview.recordArtwork=null;val cleared=android.graphics.Canvas();preview.onDraw(cleared);check(cleared.pictures==0)
+    }
+    preview.state=VoiceFloatingPlaybackSession.Snapshot(preparedAudio=VoicePanelAudio("","",Int.MAX_VALUE),loading=false,position=Int.MAX_VALUE)
+    val longTime=android.graphics.Canvas();preview.onDraw(longTime)
+    for(badge in longTime.badges)check(badge[2]<=style.widthDp&&badge[3]<=style.heightDp)
+    if(style==VoiceFloatingStyle.BAR){
+     check(longTime.badges.first()[2]<=89f&&longTime.badges.last()[2]<=278f)
+    }
+   }
+  // All record controls follow the same scaled geometry as the picture, including a small host window.
+  for(scale in listOf(.5f,1f,2f)){
+   val record=VoiceFloatingPlayerView(c);record.style=VoiceFloatingStyle.RECORD
+   record.width=(124*scale).toInt();record.height=(140*scale).toInt()
+   record.state=VoiceFloatingPlaybackSession.Snapshot(preparedAudio=VoicePanelAudio("","",185000),loading=false,position=45000)
+   var play=0;var closeCount=0;var openCount=0;val positions=mutableListOf<Float>()
+   record.onToggle={play++};record.onClose={closeCount++};record.onOpen={openCount++};record.onSeek={positions+=it}
+   record.onDraw(android.graphics.Canvas())
+   fun tap(x:Float,y:Float){record.onTouchEvent(MotionEvent(0,x*scale,y*scale));record.onTouchEvent(MotionEvent(1,x*scale,y*scale))}
+    tap(106f,64f);tap(108f,12f);tap(58f,28f);tap(82f,80f);tap(58f,132f);tap(6f,80f);tap(30f,8f)
+    check(play==1&&closeCount==1&&openCount==1&&positions==listOf(0f,.25f,.5f,.75f)) { "scale=$scale play=$play close=$closeCount open=$openCount seeks=$positions" }
+    val paused=android.graphics.Canvas();record.onDraw(paused);check(paused.rotations.single()==-22f)
+    record.state=record.state.copy(playing=true)
+    val begin=android.graphics.Canvas();record.onDraw(begin);check(begin.rotations.single()==-22f)
+    Handler.advance(160)
+    val halfway=android.graphics.Canvas();record.onDraw(halfway);check(halfway.rotations.single()==-11f)
+    record.state=record.state.copy(playing=false)
+    val reversed=android.graphics.Canvas();record.onDraw(reversed);check(reversed.rotations.single()==-11f)
+    Handler.advance(320)
+    val parked=android.graphics.Canvas();record.onDraw(parked);check(parked.rotations.single()==-22f)
+    record.state=record.state.copy(playing=true);Handler.advance(320)
+    val lowered=android.graphics.Canvas();record.onDraw(lowered);check(lowered.rotations.single()==0f)
+    val frames=record.invalidatedFrames;record.onDraw(android.graphics.Canvas());check(record.invalidatedFrames==frames)
+    record.visibility=View.INVISIBLE;record.state=record.state.copy(playing=false)
+    record.onDraw(android.graphics.Canvas());check(record.invalidatedFrames==frames)
+    record.visibility=View.VISIBLE;Handler.advance(320)
+    tap(117f,96f);tap(93f,96f);check(play==3)
+   }
+  println("PASS actual preview/player drawing: four translucent time capsules/circular close buttons, bounded labels, shared circular artwork, record arm controls/ring seek at 0.5x/1x/2x, smooth arm park/lower/reverse, no invisible or settled animation frames")
 
  // Cover/real track selection is exclusive, metadata follows selection, stale callbacks cannot revive it.
  var trackLeases=0

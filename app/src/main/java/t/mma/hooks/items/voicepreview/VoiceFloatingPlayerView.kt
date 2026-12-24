@@ -2,13 +2,18 @@ package t.mma.hooks.items.voicepreview
 
 import android.content.Context
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Shader
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
@@ -20,7 +25,7 @@ import kotlin.math.abs
 enum class VoiceFloatingStyle(val key: String, val label: String, val widthDp: Int, val heightDp: Int) {
     CAPSULE("capsule", "胶囊", 208, 58),
     STANDARD("standard", "标准", 282, 82),
-    RECORD("record", "唱片", 108, 126),
+    RECORD("record", "唱片", 124, 140),
     BAR("bar", "横条", 316, 54);
     companion object {
         fun from(key: String?) = entries.firstOrNull { it.key == key } ?: STANDARD
@@ -31,11 +36,32 @@ enum class VoiceFloatingStyle(val key: String, val label: String, val widthDp: I
 class VoiceFloatingPlayerView(context: Context, private val preview: Boolean = false) : View(context) {
     var style = VoiceFloatingStyle.STANDARD
         set(value) { field = value; requestLayout(); invalidate() }
+    var recordArtwork: Bitmap? = null
+        set(value) {
+            if (field === value) return
+            field = value
+            artworkShader = value?.takeUnless { it.isRecycled }?.let { bitmap ->
+                BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
+                    val scale = 100f / minOf(bitmap.width, bitmap.height)
+                    setLocalMatrix(Matrix().apply {
+                        setScale(scale, scale)
+                        postTranslate(58f - bitmap.width * scale / 2f, 80f - bitmap.height * scale / 2f)
+                    })
+                }
+            }
+            invalidate()
+        }
     var state = VoiceFloatingPlaybackSession.Snapshot(loading = false)
         set(value) {
+            if (field.playing != value.playing) {
+                armFrom = armPosition(SystemClock.uptimeMillis())
+                armTarget = if (value.playing) 1f else 0f
+                armStarted = SystemClock.uptimeMillis()
+            }
             field = value
             contentDescription = "语音悬浮播放器，${if (value.playing) "正在播放" else "已暂停"}，" +
-                "${time(value.position)} / ${time(value.duration)}，点击返回面板，长按拖动"
+                "${time(value.position)} / ${time(value.duration)}，" +
+                (if (style == VoiceFloatingStyle.RECORD) "点击唱臂播放或暂停，" else "") + "点击空白返回面板，长按拖动"
             invalidate()
         }
     var onToggle: () -> Unit = {}
@@ -44,7 +70,14 @@ class VoiceFloatingPlayerView(context: Context, private val preview: Boolean = f
     var onSeek: (Float) -> Unit = {}
     var onDrag: (Float, Float) -> Unit = { _, _ -> }
     var onDragEnd: () -> Unit = {}
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { isFilterBitmap = true }
+    private var artworkShader: BitmapShader? = null
+    private var armFrom = 0f
+    private var armTarget = 0f
+    private var armStarted = 0L
+    private val armPath = Path().apply {
+        moveTo(104f, 32f); lineTo(109f, 49f); lineTo(106f, 70f); lineTo(93f, 94f)
+    }
     private val main = Handler(Looper.getMainLooper())
     private val playBounds = RectF()
     private val closeBounds = RectF()
@@ -89,37 +122,18 @@ class VoiceFloatingPlayerView(context: Context, private val preview: Boolean = f
         val dark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
         val surface = if (dark) Color.rgb(39, 42, 46) else Color.WHITE
         val ink = if (dark) Color.rgb(242, 244, 247) else Color.rgb(39, 44, 50)
-        val muted = if (dark) Color.rgb(169, 177, 183) else Color.rgb(116, 125, 134)
         val green = Color.rgb(7, 193, 96)
         val progress = if (state.duration > 0) state.position.toFloat().coerceIn(0f, state.duration.toFloat()) / state.duration else 0f
         paint.color = surface
         paint.setShadowLayer(3f, 0f, 1f, if (dark) 0x33000000 else 0x22000000)
-        if (style == VoiceFloatingStyle.RECORD) canvas.drawCircle(54f, 54f, 50f, paint)
+        if (style == VoiceFloatingStyle.RECORD) canvas.drawCircle(58f, 80f, 54f, paint)
         else {
             val radius = if (style == VoiceFloatingStyle.CAPSULE) 29f else 16f
             canvas.drawRoundRect(2f, 2f, w - 2f, h - 2f, radius, radius, paint)
         }
         paint.clearShadowLayer()
         if (style == VoiceFloatingStyle.RECORD) {
-            paint.color = Color.rgb(30, 33, 37)
-            canvas.drawCircle(54f, 54f, 42f, paint)
-            paint.color = Color.rgb(68, 71, 75)
-            paint.style = Paint.Style.STROKE; paint.strokeWidth = 1f
-            listOf(25f, 31f, 37f).forEach { canvas.drawCircle(54f, 54f, it, paint) }
-            paint.color = if (dark) 0xFF50565B.toInt() else 0xFFDDE4E0.toInt()
-            paint.strokeWidth = 3f
-            canvas.drawCircle(54f, 54f, 46f, paint)
-            paint.color = green; paint.strokeCap = Paint.Cap.ROUND
-            canvas.drawArc(8f, 8f, 100f, 100f, -90f, progress * 360f, false, paint)
-            paint.style = Paint.Style.FILL
-            paint.color = green
-            canvas.drawCircle(54f, 54f, 20f, paint)
-            drawPlayback(canvas, 54f, 54f, 9f, Color.WHITE)
-            playBounds.set(32f * sx, 32f * sy, 76f * sx, 76f * sy)
-            seekBounds.set(7f * sx, 7f * sy, 101f * sx, 101f * sy)
-            paint.color = ink; paint.textSize = 12f
-            canvas.drawText(time(state.position), 39f, 120f, paint)
-            drawClose(canvas, 96f, 12f, muted, sx, sy)
+            drawRecord(canvas, progress, sx, sy)
             canvas.restore()
             return
         }
@@ -131,19 +145,20 @@ class VoiceFloatingPlayerView(context: Context, private val preview: Boolean = f
         playBounds.set((playX - 24) * sx, (playY - 24) * sy, (playX + 24) * sx, (playY + 24) * sy)
         val closeX = w - 19f
         val closeY = if (style == VoiceFloatingStyle.STANDARD) 19f else h / 2f
-        drawClose(canvas, closeX, closeY, muted, sx, sy)
+        drawClose(canvas, closeX, closeY, sx, sy)
         val start = if (style == VoiceFloatingStyle.BAR) 94f else 59f
         val end = when (style) { VoiceFloatingStyle.STANDARD -> w - 18f; VoiceFloatingStyle.BAR -> w - 83f; else -> w - 39f }
-        val lineY = if (style == VoiceFloatingStyle.STANDARD) 51f else h / 2f
+        val lineY = when (style) { VoiceFloatingStyle.STANDARD -> 51f; VoiceFloatingStyle.CAPSULE -> 40f; else -> h / 2f }
         paint.color = ink; paint.textSize = 12f
         if (style == VoiceFloatingStyle.STANDARD) {
             val label = if (state.loading) "正在载入…" else if (state.failure.isNotEmpty()) "播放失败" else
                 "${time(state.position)} / ${time(state.duration)}"
-            canvas.drawText(label, start, 32f, paint)
+            drawTime(canvas, label, start, 14f, 11f, w - start - 43f)
         } else if (style == VoiceFloatingStyle.BAR) {
-            paint.textSize = 10f
-            canvas.drawText(time(state.position), 56f, 31f, paint)
-            canvas.drawText(time(state.duration), w - 75f, 31f, paint)
+            drawTime(canvas, time(state.position), 53f, 18f, 10f, 36f)
+            drawTime(canvas, time(state.duration), w - 78f, 18f, 10f, 40f)
+        } else {
+            drawTime(canvas, time(state.position), start, 8f, 10f)
         }
         paint.color = if (dark) 0xFF50565B.toInt() else 0xFFE0E6E3.toInt()
         paint.strokeWidth = 3f
@@ -155,8 +170,88 @@ class VoiceFloatingPlayerView(context: Context, private val preview: Boolean = f
         canvas.restore()
     }
 
-    private fun drawClose(canvas: Canvas, x: Float, y: Float, color: Int, sx: Float, sy: Float) {
-        paint.color = color; paint.strokeWidth = 1.8f; paint.strokeCap = Paint.Cap.ROUND
+    private fun drawRecord(canvas: Canvas, progress: Float, sx: Float, sy: Float) {
+        paint.color = Color.rgb(21, 23, 28)
+        canvas.drawCircle(58f, 80f, 54f, paint)
+        paint.color = Color.rgb(194, 199, 207)
+        canvas.drawCircle(58f, 80f, 51.5f, paint)
+        paint.color = Color.rgb(42, 43, 51)
+        paint.shader = artworkShader
+        canvas.drawCircle(58f, 80f, 50f, paint)
+        paint.shader = null
+        if (artworkShader == null) {
+            paint.color = 0x556F7584
+            paint.style = Paint.Style.STROKE; paint.strokeWidth = .6f
+            listOf(24f, 31f, 38f, 45f).forEach { canvas.drawCircle(58f, 80f, it, paint) }
+            paint.style = Paint.Style.FILL
+        }
+        // A translucent centre label and spindle leave the user's picture visible.
+        paint.color = 0xCCE3DDE2.toInt()
+        canvas.drawCircle(58f, 80f, 17f, paint)
+        paint.color = 0x88998C9F.toInt()
+        canvas.drawCircle(58f, 80f, 6f, paint)
+        paint.style = Paint.Style.STROKE; paint.strokeWidth = 1f
+        paint.color = 0xAFFFFFFF.toInt()
+        canvas.drawCircle(58f, 80f, 15f, paint)
+        paint.color = 0xBB07C160.toInt(); paint.strokeWidth = 2f; paint.strokeCap = Paint.Cap.ROUND
+        canvas.drawArc(6f, 28f, 110f, 132f, -90f, progress * 360f, false, paint)
+        // A parked arm swings onto the record when playing and lifts away on pause.
+        // The same arm is the control; no extra play/pause glyph covers the artwork.
+        val arm = if (preview) armTarget else armPosition(SystemClock.uptimeMillis())
+        canvas.save()
+        canvas.rotate(-22f * (1f - arm), 104f, 32f)
+        paint.color = 0xAA101217.toInt(); paint.strokeWidth = 5f
+        paint.setShadowLayer(1.2f + (1f - arm) * 1.5f, 1f, 1f + (1f - arm) * 2f, 0x88000000.toInt())
+        canvas.drawPath(armPath, paint)
+        paint.clearShadowLayer()
+        paint.color = Color.rgb(205, 211, 220); paint.strokeWidth = 2.6f
+        canvas.drawPath(armPath, paint)
+        paint.color = Color.WHITE; paint.strokeWidth = .7f
+        canvas.drawPath(armPath, paint)
+        paint.style = Paint.Style.FILL
+        paint.color = Color.rgb(209, 213, 221)
+        canvas.drawRoundRect(89f, 88f, 97f, 99f, 2f, 2f, paint)
+        paint.color = Color.rgb(63, 66, 73)
+        canvas.drawRoundRect(89.5f, 95f, 96.5f, 100f, 1f, 1f, paint)
+        canvas.restore()
+        paint.color = Color.rgb(43, 46, 54)
+        canvas.drawCircle(104f, 32f, 6f, paint)
+        paint.color = Color.rgb(212, 217, 224)
+        canvas.drawCircle(104f, 32f, 3.8f, paint)
+        paint.color = Color.rgb(97, 104, 114)
+        canvas.drawCircle(104f, 32f, 1.3f, paint)
+        playBounds.set(86f * sx, 25f * sy, 124f * sx, 104f * sy)
+        seekBounds.set(4f * sx, 26f * sy, 112f * sx, 134f * sy)
+        drawTime(canvas, time(state.position), 68f, 116f, 10f)
+        drawClose(canvas, 108f, 12f, sx, sy)
+        if (!preview && arm != armTarget && isAttachedToWindow && isShown && windowVisibility == VISIBLE)
+            postInvalidateOnAnimation()
+    }
+
+    private fun armPosition(now: Long): Float {
+        val fraction = ((now - armStarted).toFloat() / 320f).coerceIn(0f, 1f)
+        val eased = fraction * fraction * (3f - 2f * fraction)
+        return armFrom + (armTarget - armFrom) * eased
+    }
+
+    private fun drawTime(canvas: Canvas, label: String, left: Float, top: Float, size: Float,
+                         maxWidth: Float = style.widthDp - left - 6f) {
+        paint.style = Paint.Style.FILL; paint.textSize = size
+        val textWidth = paint.measureText(label)
+        if (textWidth > maxWidth - 12f) paint.textSize = size * (maxWidth - 12f) / textWidth
+        val height = size + 8f
+        val width = paint.measureText(label) + 12f
+        paint.color = 0x88000000.toInt()
+        canvas.drawRoundRect(left, top, left + width, top + height, height / 2f, height / 2f, paint)
+        paint.color = Color.WHITE
+        val metrics = paint.fontMetrics
+        canvas.drawText(label, left + 6f, top + height / 2f - (metrics.ascent + metrics.descent) / 2f, paint)
+    }
+
+    private fun drawClose(canvas: Canvas, x: Float, y: Float, sx: Float, sy: Float) {
+        paint.style = Paint.Style.FILL; paint.color = 0x88000000.toInt()
+        canvas.drawCircle(x, y, 11f, paint)
+        paint.color = Color.WHITE; paint.strokeWidth = 1.8f; paint.strokeCap = Paint.Cap.ROUND
         canvas.drawLine(x - 4, y - 4, x + 4, y + 4, paint)
         canvas.drawLine(x + 4, y - 4, x - 4, y + 4, paint)
         closeBounds.set((x - 15) * sx, (y - 16) * sy, (x + 15) * sx, (y + 16) * sy)
@@ -203,8 +298,8 @@ class VoiceFloatingPlayerView(context: Context, private val preview: Boolean = f
                     playBounds.contains(event.x, event.y) -> onToggle()
                     seekBounds.contains(event.x, event.y) && state.duration > 0 -> {
                         val fraction = if (style == VoiceFloatingStyle.RECORD) {
-                            val angle = kotlin.math.atan2((event.y / height * style.heightDp - 54f).toDouble(),
-                                (event.x / width * style.widthDp - 54f).toDouble())
+                            val angle = kotlin.math.atan2((event.y / height * style.heightDp - 80f).toDouble(),
+                                (event.x / width * style.widthDp - 58f).toDouble())
                             (((angle / (2 * Math.PI) + 1.25) % 1.0)).toFloat()
                         } else ((event.x - seekBounds.left) / seekBounds.width()).coerceIn(0f, 1f)
                         onSeek(fraction)

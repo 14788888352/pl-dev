@@ -12,4 +12,5 @@ object VoicePreviewSettings {
     const val DEFAULT_FLOATING_STYLE = "standard"
     const val KEY_FLOATING_POSITION_X = "voice_floating_position_x"
     const val KEY_FLOATING_POSITION_Y = "voice_floating_position_y"
+    const val KEY_FLOATING_ARTWORK = "voice_floating_artwork_revision"
 }

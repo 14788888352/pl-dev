@@ -30,7 +30,8 @@ MAIN = ROOT / "app/src/main/java/t/mma"
 TARGETS = [MAIN / "ui/miuix" / name for name in (
     "VoicePreviewPanelDialog.kt", "VoicePanelFiles.kt", "VoiceFloatingSettingsDialog.kt")]
 TARGETS += [MAIN / "hooks/items/voicepreview" / name for name in (
-    "VoiceFloatingPlaybackSession.kt", "VoiceFloatingRuntime.kt", "VoiceFloatingGeometry.kt", "VoiceFloatingPlayerView.kt")]
+    "VoiceFloatingPlaybackSession.kt", "VoiceFloatingRuntime.kt", "VoiceFloatingGeometry.kt", "VoiceFloatingPlayerView.kt",
+    "VoiceFloatingArtwork.kt", "VoiceFloatingArtworkPicker.kt")]
 SETTINGS_PAGE = MAIN / "ui/miuix/MiuixSettingsPagePart09.kt"
 PRODUCTION_INPUTS = [*TARGETS, SETTINGS_PAGE,
     MAIN / "ui/miuix/MiuixSettingsPagePart02.kt",
@@ -81,6 +82,7 @@ import android.content.SharedPreferences
 import java.io.File
 object HchatStorage {
     fun preferences(context: Context, name: String): SharedPreferences = TODO()
+    fun resourceDirectory(context: Context, feature: String): File = TODO()
 }
 ''',
     "ProjectFloatingApis.kt": '''package t.mma.hooks.api.core

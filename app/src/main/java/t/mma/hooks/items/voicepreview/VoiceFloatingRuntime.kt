@@ -41,6 +41,8 @@ internal class VoiceFloatingRuntime(
     private var panel: VoiceForwardMiuixDialog.DialogHandle? = null
     private var settings: VoiceForwardMiuixDialog.DialogHandle? = null
     private var view: VoiceFloatingPlayerView? = null
+    private var artworkLoad: AutoCloseable? = null
+    private var pickingArtwork = false
     private var decor: ViewGroup? = null
     private var layout: View.OnLayoutChangeListener? = null
     private var forward: ((Activity, VoicePanelAudio) -> Unit)? = null
@@ -70,6 +72,12 @@ internal class VoiceFloatingRuntime(
             val wasResumed = resumed.get() === activity
             if (wasResumed) resumed.clear()
             if (owner.get() === activity || decor?.context === activity) {
+                // The system image picker temporarily covers the same settings owner.
+                // Keep that layer so its request/result survives even with floating playback OFF.
+                if (settings != null && pickingArtwork) {
+                    session?.ownerPaused(floatingEnabled())
+                    return
+                }
                 presentation++ // A queued panel/settings frame belongs to the old resumed Activity only.
                 pendingPanel = false; pendingSettings = false
                 val keep = floatingEnabled()
@@ -91,6 +99,7 @@ internal class VoiceFloatingRuntime(
     }
     private val preferenceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == VoicePreviewSettings.KEY_FLOATING_ENABLE || key == VoicePreviewSettings.KEY_FLOATING_STYLE ||
+            key == VoicePreviewSettings.KEY_FLOATING_ARTWORK ||
             key == VoicePreviewSettings.KEY_FLOATING_POSITION_X || key == VoicePreviewSettings.KEY_FLOATING_POSITION_Y || key == null) {
             onMain {
                 if (!closed && !updating) {
@@ -102,6 +111,8 @@ internal class VoiceFloatingRuntime(
                         if (!hasPresentation()) retire()
                     } else if (!hasPresentation()) currentActivity()?.let(::attach)
                     view?.style = style()
+                    if (key == VoicePreviewSettings.KEY_FLOATING_ARTWORK || key == VoicePreviewSettings.KEY_FLOATING_STYLE || key == null)
+                        view?.let(::loadArtwork)
                     applyPosition()
                 }
             }
@@ -253,7 +264,7 @@ internal class VoiceFloatingRuntime(
                             }
                         }
                     }
-                })
+                }, onArtworkPicking = { pickingArtwork = it })
                 settings = handle.takeIf { it.isShowing() }
                 if (settings == null && session === playback) retire()
             } catch (error: Throwable) {
@@ -304,6 +315,7 @@ internal class VoiceFloatingRuntime(
             (initialBounds.bottom - initialBounds.top).coerceAtLeast(1))
         val params = FrameLayout.LayoutParams(width, height, Gravity.TOP or Gravity.START)
         decor = root; view = playerView
+        loadArtwork(playerView)
         // Never display at 0,0 while the new decor is still being measured.
         if (root.width > 0 && root.height > 0) {
             val position = VoiceFloatingGeometry.position(bounds(root), width, height, xFraction, yFraction)
@@ -362,7 +374,17 @@ internal class VoiceFloatingRuntime(
     private fun style() = VoiceFloatingStyle.from(prefs.getString(VoicePreviewSettings.KEY_FLOATING_STYLE, VoicePreviewSettings.DEFAULT_FLOATING_STYLE))
     private fun currentActivity() = resumed.get()?.takeIf(::eligible)
     private fun eligible(activity: Activity) = !activity.isFinishing && !activity.isDestroyed && activity.packageName == packageName
+    private fun loadArtwork(target: VoiceFloatingPlayerView) {
+        artworkLoad?.close(); artworkLoad = null
+        target.recordArtwork = null
+        if (target.style == VoiceFloatingStyle.RECORD) {
+            artworkLoad = VoiceFloatingArtwork.load(target.context) { bitmap ->
+                if (view === target && !closed) target.recordArtwork = bitmap
+            }
+        }
+    }
     private fun detach() {
+        artworkLoad?.close(); artworkLoad = null
         val root = decor
         layout?.let { root?.removeOnLayoutChangeListener(it) }
         layout = null; decor = null
@@ -374,6 +396,7 @@ internal class VoiceFloatingRuntime(
         pendingPanel = false; pendingSettings = false
         val oldPanel = panel; panel = null
         val oldSettings = settings; settings = null
+        pickingArtwork = false
         runCatching { oldPanel?.close() }.onFailure { HLog.e("[Hchat:VoiceFloating] 关闭语音面板失败", it) }
         runCatching { oldSettings?.close() }.onFailure { HLog.e("[Hchat:VoiceFloating] 关闭悬浮设置失败", it) }
         detach()

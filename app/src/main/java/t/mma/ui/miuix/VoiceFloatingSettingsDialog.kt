@@ -2,6 +2,8 @@ package t.mma.ui.miuix
 
 import android.app.Activity
 import android.content.SharedPreferences
+import android.graphics.Bitmap
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,6 +30,8 @@ import androidx.navigationevent.compose.rememberNavigationEventState
 import t.mma.hooks.items.voicepreview.VoiceFloatingPlaybackSession
 import t.mma.hooks.items.voicepreview.VoiceFloatingPlayerView
 import t.mma.hooks.items.voicepreview.VoiceFloatingStyle
+import t.mma.hooks.items.voicepreview.VoiceFloatingArtwork
+import t.mma.hooks.items.voicepreview.VoiceFloatingArtworkPicker
 import t.mma.hooks.items.voicepreview.VoicePreviewSettings
 import t.mma.preferences.HchatStorage
 import top.yukonga.miuix.kmp.basic.Switch
@@ -37,26 +41,42 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 /** Uses the same embedded Miuix host as the player; it does not create an Activity or system window. */
 object VoiceFloatingSettingsDialog {
     fun show(activity: Activity, onTakeoverChanged: (Boolean) -> Unit, onCollapse: () -> Unit,
-             onDismiss: () -> Unit): VoiceForwardMiuixDialog.DialogHandle =
+             onDismiss: () -> Unit, onArtworkPicking: (Boolean) -> Unit = {}): VoiceForwardMiuixDialog.DialogHandle =
         VoiceForwardMiuixDialog.show(activity, onDismiss) { close ->
             NavigationBackHandler(rememberNavigationEventState(currentInfo = NavigationEventInfo.None),
                 isBackEnabled = true, onBackCompleted = close)
-            Settings(activity, onTakeoverChanged, { onCollapse(); close() }, close)
+            Settings(activity, onTakeoverChanged, { onCollapse(); close() }, close, onArtworkPicking)
         }
 
     @Composable
     private fun Settings(activity: Activity, onTakeoverChanged: (Boolean) -> Unit,
-                         collapse: () -> Unit, close: () -> Unit) {
+                         collapse: () -> Unit, close: () -> Unit, onArtworkPicking: (Boolean) -> Unit) {
         val prefs = remember(activity) { HchatStorage.preferences(activity, VoicePreviewSettings.PREFS_NAME) }
         var enabled by remember { mutableStateOf(false) }
         var takeover by remember { mutableStateOf(false) }
         var style by remember { mutableStateOf(VoiceFloatingStyle.STANDARD) }
+        var artworkRevision by remember { mutableStateOf("") }
+        var artwork by remember { mutableStateOf<Bitmap?>(null) }
+        var hasArtwork by remember { mutableStateOf(false) }
+        var busy by remember { mutableStateOf(false) }
+        val picker = remember { arrayOfNulls<AutoCloseable>(1) }
+        val alive = remember { java.util.concurrent.atomic.AtomicBoolean(true) }
+        DisposableEffect(activity) {
+            alive.set(true)
+            onDispose { alive.set(false); picker[0]?.close(); onArtworkPicking(false) }
+        }
+        DisposableEffect(activity, artworkRevision) {
+            hasArtwork = VoiceFloatingArtwork.hasImage(activity)
+            val loading = VoiceFloatingArtwork.load(activity) { artwork = it }
+            onDispose { loading.close() }
+        }
         DisposableEffect(prefs) {
             var observing = true
             fun sync() {
                 enabled = prefs.getBoolean(VoicePreviewSettings.KEY_FLOATING_ENABLE, VoicePreviewSettings.DEFAULT_FLOATING_ENABLE)
                 takeover = prefs.getBoolean(VoicePreviewSettings.KEY_TAKEOVER_ENABLE, VoicePreviewSettings.DEFAULT_TAKEOVER_ENABLE)
                 style = VoiceFloatingStyle.from(prefs.getString(VoicePreviewSettings.KEY_FLOATING_STYLE, VoicePreviewSettings.DEFAULT_FLOATING_STYLE))
+                artworkRevision = prefs.getString(VoicePreviewSettings.KEY_FLOATING_ARTWORK, "").orEmpty()
             }
             val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
                 activity.runOnUiThread { if (observing) sync() }
@@ -103,10 +123,12 @@ object VoiceFloatingSettingsDialog {
                                     AndroidView(factory = { context -> VoiceFloatingPlayerView(context, preview = true) },
                                         update = { preview ->
                                             preview.style = option
+                                            preview.recordArtwork = artwork
                                             preview.state = VoiceFloatingPlaybackSession.Snapshot(
                                                 preparedAudio = VoicePanelAudio("", "", 185_000, "", 0, 0),
                                                 loading = false, ready = true, playing = true, position = 45_000)
-                                        }, modifier = Modifier.fillMaxWidth().aspectRatio(option.widthDp.toFloat() / option.heightDp))
+                                        }, modifier = Modifier.aspectRatio(option.widthDp.toFloat() / option.heightDp,
+                                            matchHeightConstraintsFirst = true))
                                 }
                                 Text(option.label, color = if (selected) green else ink, fontSize = 14.sp,
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
@@ -114,6 +136,40 @@ object VoiceFloatingSettingsDialog {
                             }
                         }
                     }
+                }
+                if (style == VoiceFloatingStyle.RECORD) {
+                    Text("唱片图片", color = summary, fontSize = 13.sp,
+                        modifier = Modifier.padding(top = 6.dp, bottom = 8.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(if (busy) "正在处理…" else if (hasArtwork) "更换图片" else "上传图片",
+                            color = green, fontSize = 14.sp,
+                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(tile)
+                                .clickable(enabled = !busy, role = Role.Button) {
+                                    busy = true
+                                    onArtworkPicking(true)
+                                    picker[0] = VoiceFloatingArtworkPicker.launch(activity) { success ->
+                                        onArtworkPicking(false)
+                                        if (alive.get()) {
+                                            busy = false
+                                            if (success == false) Toast.makeText(activity,
+                                                "图片导入失败，请选择 16MB 以内的有效图片", Toast.LENGTH_LONG).show()
+                                        }
+                                    }
+                                }.padding(13.dp))
+                        Text("恢复默认", color = summary, fontSize = 14.sp,
+                            modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(tile)
+                                .clickable(enabled = !busy && hasArtwork, role = Role.Button) {
+                                    busy = true
+                                    VoiceFloatingArtwork.clear(activity) { success ->
+                                        if (alive.get()) {
+                                            busy = false
+                                            if (!success) Toast.makeText(activity, "恢复默认失败", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                }.padding(13.dp))
+                    }
+                    Text("点击唱臂播放／暂停。图片会居中裁切为圆形，仅保存在本机。", color = summary,
+                        fontSize = 11.sp, modifier = Modifier.padding(top = 7.dp, bottom = 12.dp))
                 }
                 Text("长按悬浮播放器后可自由拖动；点击空白处返回完整面板。", color = summary,
                     fontSize = 12.sp, modifier = Modifier.padding(top = 3.dp, bottom = 14.dp))
