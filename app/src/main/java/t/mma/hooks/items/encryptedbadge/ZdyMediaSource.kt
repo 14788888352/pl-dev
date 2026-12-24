@@ -140,6 +140,10 @@ internal class ZdyMediaSource(private val feature: FeatureContext) {
     }
 
     private fun attachmentPath(message: Message, metadata: ZdyMessageProtocol.Attachment): String? {
+        val version = WeChatApis.version()
+        if (version?.versionName() == "8.0.80" && version.versionCode() == 3220L) {
+            return attachmentPath80(message, metadata)
+        }
         val loader = feature.hostClassLoader()
         // These are the account-aware storage accessors used by the supplied 1.0.46 plugin.
         val services = KavaReflector.loadClass("ph5.n0", loader) ?: return null
@@ -150,6 +154,29 @@ internal class ZdyMediaSource(private val feature: FeatureContext) {
         if (ownsAttachment(selected, message)) return path(selected!!)
         if (metadata.attachId.isBlank()) return null
         val byAttachId = KavaReflector.invokeMethod(storage, "u1", metadata.attachId)
+        return if (ownsAttachment(byAttachId, message)) path(byAttachId!!) else null
+    }
+
+    /** 8.0.80/3220 reuses old class names for unrelated roles; never fall back by class presence. */
+    private fun attachmentPath80(message: Message, metadata: ZdyMessageProtocol.Attachment): String? {
+        val loader = feature.hostClassLoader()
+        val services = KavaReflector.loadClass("fi5.n0", loader) ?: return null
+        val apiType = KavaReflector.loadClass("cu.q0", loader) ?: return null
+        val service = KavaReflector.invoke(
+            KavaReflector.findMethodRecursive(services, "c", Class::class.java), null, apiType
+        ) ?: return null
+        val storage = KavaReflector.invoke(
+            KavaReflector.findMethodRecursive(service.javaClass, "Ej"), service
+        ) ?: return null
+        val selected = KavaReflector.invoke(
+            KavaReflector.findMethodRecursive(storage.javaClass, "M1", java.lang.Long.TYPE, String::class.java),
+            storage, message.id, message.talker
+        )
+        if (ownsAttachment(selected, message)) return path(selected!!)
+        if (metadata.attachId.isBlank()) return null
+        val byAttachId = KavaReflector.invoke(
+            KavaReflector.findMethodRecursive(storage.javaClass, "K1", String::class.java), storage, metadata.attachId
+        )
         return if (ownsAttachment(byAttachId, message)) path(byAttachId!!) else null
     }
 

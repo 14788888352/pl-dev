@@ -19,6 +19,7 @@ import t.mma.hooks.core.FeatureContext
 import t.mma.hooks.core.HookRegistry
 import t.mma.preferences.HchatStorage
 import java.io.File
+import java.nio.ByteBuffer
 import java.util.Base64
 import java.util.Random
 import java.util.concurrent.CountDownLatch
@@ -55,6 +56,14 @@ private fun escapedCipher(size: Int = 30_000): String {
     return Base64.getEncoder().encodeToString(bytes).replace("+", "%2B").replace("=", "%3D")
 }
 private fun file(name: String, bytes: ByteArray) = File(directory, name).also { it.writeBytes(bytes) }
+private fun cover(payload: ByteArray = compact()): ByteArray =
+    byteArrayOf(0xff.toByte(), 0xd8.toByte(), 0xff.toByte(), 0xd9.toByte()) +
+        "WMKCOVER1\u0000".toByteArray(Charsets.US_ASCII) + payload +
+        ByteBuffer.allocate(8).putLong(payload.size.toLong()).array() + "HCHATCOVER2".toByteArray(Charsets.US_ASCII)
+private fun attachmentXml(size: Int, name: String = "20261222_120000.jpg", metadata: String = "") =
+    "<msg><appmsg><title>$name</title><type>6</type><appattach><totallen>$size</totallen>" +
+        "<attachid>selected-file</attachid></appattach>$metadata</appmsg></msg>"
+private fun modernHost() { WeChatApis.hostVersion.name = "8.0.80"; WeChatApis.hostVersion.code = 3220L }
 private fun image(id: Long = 1) = NativeRecord(id, "room@chatroom", 3, "<img/>", "image-token-$id")
 private fun text(id: Long = 1, body: String = encryptedText()) = NativeRecord(id, "room@chatroom", 1, body)
 private fun copy(record: NativeRecord) = NativeRecord(record.field_msgId, record.field_talker, record.field_type,
@@ -96,7 +105,9 @@ private class Environment : AutoCloseable {
     init {
         Looper.getMainLooper()
         SystemClock.now = 10_000
-        WeChatApis.reset(); HchatStorage.reset(); ph5.n0.service.storage.rows.clear()
+        WeChatApis.reset(); HchatStorage.reset()
+        WeChatApis.hostVersion.name = "8.0.78"; WeChatApis.hostVersion.code = 3180L
+        ph5.n0.service.storage.reset(); fi5.n0.service.storage.reset()
         HchatStorage.preferences.values[EncryptedMessageBadgeSettings.KEY_ENABLE] = true
         root.addView(body); root.tag = holder
         renderer = EncryptedMessageBadgeRenderer(FeatureContext(context))
@@ -234,6 +245,99 @@ fun main(args: Array<String>) {
             env.periodic(); equal(env.visibleLocks(), 1, "completed attachment is discovered by retry")
             attachment.writeBytes(byteArrayOf())
             env.periodic(); equal(env.visibleLocks(), 1, "zero-length transient preserves known attachment lock")
+        }
+    }
+    test("8.0.80 disguised attachment uses modern storage with legacy classes still present", filter) {
+        for (outgoing in listOf(false, true)) for (password in listOf(false, true)) Environment().use { env ->
+            modernHost()
+            val bytes = cover(compact().also { it[7] = if (password) 1 else 0 })
+            val attachment = file("disguised-$outgoing-$password.jpg", bytes)
+            val ordinary = file("same-title-ordinary.jpg", ByteArray(bytes.size).also { plain.readBytes().copyInto(it) })
+            val record = NativeRecord(101, "room@chatroom", 49, attachmentXml(bytes.size), field_isSend = if (outgoing) 1 else 0)
+            expect(ZdyMessageProtocol.attachment(record.field_content).token == null, "disguised file has no exact token")
+            fi5.n0.service.storage.rows[101] = ph5.AttachmentRow(101, record.field_talker, attachment.path)
+            env.bind(record); env.settle()
+            equal(env.inspection().current, Decision.ENCRYPTED, "modern read reaches valid cover envelope")
+            equal(env.visibleLocks(), 1, "disguised attachment gets a visible lock in both directions and password modes")
+            equal(fi5.n0.service.storage.localReads, 1, "M1 reads the bound message")
+            equal(fi5.n0.service.storage.wrongOverloads, 0, "lookup uses exact signatures")
+            equal(ph5.n0.service.storage.localReads, 0, "reused legacy classes cannot steal modern lookups")
+            expect(attachment.readBytes().contentEquals(bytes), "badge leaves original envelope byte-for-byte unchanged")
+            val plainRecord = NativeRecord(108, record.field_talker, 49, attachmentXml(ordinary.length().toInt()))
+            fi5.n0.service.storage.rows[108] = ph5.AttachmentRow(108, plainRecord.field_talker, ordinary.path)
+            equal(env.inspect(plainRecord).current, Decision.PLAIN, "ordinary JPG with identical display name stays plain")
+        }
+    }
+    test("8.0.80 missing and partial cover retries after download without legacy fallback", filter) {
+        Environment().use { env ->
+            modernHost()
+            val bytes = cover(); val attachment = file("downloaded-cover.jpg", bytes.copyOf(80))
+            val record = NativeRecord(102, "room@chatroom", 49, attachmentXml(bytes.size))
+            ph5.n0.service.storage.rows[102] = ph5.AttachmentRow(102, record.field_talker, encrypted.path)
+            env.bind(record); env.settle()
+            equal(env.inspection().current, Decision.UNKNOWN, "absent modern row stays unknown")
+            equal(env.visibleLocks(), 0, "missing local bytes never invent a lock")
+            fi5.n0.service.storage.rows[102] = ph5.AttachmentRow(102, record.field_talker, attachment.path)
+            env.periodic(); equal(env.inspection().current, Decision.UNKNOWN, "partial cover stays unknown")
+            attachment.writeBytes(bytes)
+            env.periodic(); equal(env.visibleLocks(), 1, "native download completion gets a lock without a new bind")
+            attachment.writeBytes(ByteArray(bytes.size).also { plain.readBytes().copyInto(it) })
+            env.periodic(); equal(env.inspection().current, Decision.PLAIN, "same-size ordinary JPG remains ordinary")
+            equal(env.visibleLocks(), 0, "ordinary JPG is unmarked")
+            equal(ph5.n0.service.storage.localReads, 0, "modern failures never fall through to legacy")
+        }
+    }
+    test("8.0.80 attachment ID fallback still requires the selected message and account", filter) {
+        Environment().use { env ->
+            modernHost()
+            val bytes = cover(); val attachment = file("fallback-cover.jpg", bytes)
+            val record = NativeRecord(103, "room@chatroom", 49, attachmentXml(bytes.size))
+            val storage = fi5.n0.service.storage
+            storage.rows[103] = ph5.AttachmentRow(999, record.field_talker, attachment.path)
+            storage.mediaIds["selected-file"] = ph5.AttachmentRow(103, "other-room", attachment.path)
+            equal(env.inspect(record).current, Decision.UNKNOWN, "wrong message and talker rows are rejected")
+            storage.mediaIds["selected-file"] = ph5.AttachmentRow(999, record.field_talker, attachment.path)
+            equal(env.inspect(record).current, Decision.UNKNOWN, "attachment ID never overrides message identity")
+            storage.mediaIds["selected-file"] = ph5.AttachmentRow(103, record.field_talker, attachment.path)
+            equal(env.inspect(record).current, Decision.ENCRYPTED, "K1 may recover a same-message attachment")
+            equal(storage.mediaReads, 3, "all fallbacks use K1")
+            val reads = storage.localReads
+            val snapshot = message(record)
+            WeChatApis.current.id = "account-B"
+            val decision = env.worker.submit<ZdyMediaSource.Inspection> { ZdyMediaSource(FeatureContext(env.context)).inspect(snapshot) }.get(8, TimeUnit.SECONDS)
+            equal(decision.current, Decision.UNKNOWN, "old account snapshot is rejected")
+            equal(storage.localReads, reads, "account mismatch performs no storage read")
+        }
+    }
+    test("modern attachment profile is isolated by exact version and build", filter) {
+        for ((name, code) in listOf("8.0.78" to 3180L, "8.0.80" to 3221L, "8.0.81" to 3220L)) Environment().use { env ->
+            WeChatApis.hostVersion.name = name; WeChatApis.hostVersion.code = code
+            val bytes = cover(); val attachment = file("legacy-$name-$code.jpg", bytes)
+            val record = NativeRecord(104, "room@chatroom", 49, attachmentXml(bytes.size))
+            ph5.n0.service.storage.rows[104] = ph5.AttachmentRow(104, record.field_talker, attachment.path)
+            equal(env.inspect(record).current, Decision.ENCRYPTED, "existing legacy path retained for $name/$code")
+            equal(ph5.n0.service.storage.localReads, 1, "existing lookup retained")
+            equal(fi5.n0.service.storage.localReads, 0, "new profile is not enabled for an unverified build")
+        }
+    }
+    test("8.0.80 text exact attachment and voice keep their independent lock paths", filter) {
+        Environment().use { env ->
+            modernHost()
+            env.bind(text(105)); env.settle(); equal(env.visibleLocks(), 1, "text still shows its lock")
+            for (password in listOf(false, true)) {
+                val meta = ByteArray(65).also { Random(44).nextBytes(it); it[0] = if (password) 1 else 0 }
+                val token = ".hce1_" + Base64.getUrlEncoder().withoutPadding().encodeToString(meta)
+                env.bind(NativeRecord(106, "room@chatroom", 49, attachmentXml(219, metadata = "<messageext>$token</messageext>")))
+                env.settle(); equal(env.visibleLocks(), 1, "exact attachment metadata still shows lock password=$password")
+            }
+            val payload = compact()
+            val voice = file("unchanged.voice", byteArrayOf(2) + "#!SILK_V3".toByteArray() + ByteArray(30) +
+                byteArrayOf(0xff.toByte(), 0xff.toByte()) + payload + ByteBuffer.allocate(8).putLong(payload.size.toLong()).array() +
+                "HCHATVOICE1".toByteArray())
+            WeChatApis.media.voice.paths["voice-token"] = voice.path
+            env.bind(NativeRecord(107, "room@chatroom", 34, "voice", "voice-token")); env.settle()
+            equal(env.visibleLocks(), 1, "voice still shows its lock")
+            equal(fi5.n0.service.storage.localReads, 0, "the other three methods do not depend on attachment storage")
         }
     }
     test("detach attach rejects prior-window completion without clearing newer pending", filter) {

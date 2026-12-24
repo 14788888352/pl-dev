@@ -1,4 +1,4 @@
-"""Compile and execute the real encrypted-badge renderer/media/protocol without Gradle.
+"""Compile and execute encrypted-badge runtime and protocol regressions without Gradle.
 
 The only substitutes are Android drawing/window scheduling, Xposed/DexKit entry
 points and account-aware host APIs. Java reflection, the renderer's actual bounded
@@ -214,6 +214,7 @@ object KavaReflector {
  fun declaredFields(type:Class<*>)=type.declaredFields
  fun declaredMethods(type:Class<*>)=type.declaredMethods
  fun isStatic(field:Field)=Modifier.isStatic(field.modifiers)
+ fun findMethodRecursive(type:Class<*>,name:String,vararg parameters:Class<*>):Method? { var t:Class<*>?=type;while(t!=null){t.declaredMethods.firstOrNull{it.name==name&&it.parameterTypes.contentEquals(parameters)}?.let{return it};t=t.superclass};return null }
  fun findFieldRecursive(type:Class<*>,name:String):Field? { var t:Class<*>?=type;while(t!=null){t.declaredFields.firstOrNull{it.name==name}?.let{return it};t=t.superclass};return null }
  fun readField(source:Any?,name:String):Any?=source?.let{readField(findFieldRecursive(it.javaClass,name),it)}
  fun readField(field:Field?,source:Any?):Any?=try{field?.apply{isAccessible=true}?.get(source)}catch(_:Exception){null}
@@ -263,6 +264,7 @@ class Database {
  fun nativeMessageById(id:Long):Any?{IoGuard.touch();return natives[id]}
 }
 class Account { @Volatile var id="account-A";fun selfWxId()=id }
+class Version { var name="8.0.78";var code=3180L;fun versionName()=name;fun versionCode()=code }
 class Messages { val source=Store();fun store()=source }
 class Images {
  val paths=ConcurrentHashMap<Long,String>()
@@ -278,6 +280,7 @@ class Videos { val paths=ConcurrentHashMap<String,String>();fun resolvePathToken
 class Media { val image=Images();val voice=Voices();val video=Videos();fun images()=image;fun voices()=voice;fun videos()=video }
 object WeChatApis {
  val current=Account();val messages=Messages();val database=Database();val media=Media()
+ val hostVersion=Version();@JvmStatic fun version()=hostVersion
  @JvmStatic fun account()=current;@JvmStatic fun message()=messages;@JvmStatic fun database()=database;@JvmStatic fun media()=media
  fun reset(){current.id="account-A";messages.source.byId.clear();messages.source.byServer.clear();messages.source.fail=false;database.natives.clear();media.image.paths.clear();media.image.beforeResolve=null;media.voice.paths.clear();media.video.paths.clear();IoGuard.reset()}
 }
@@ -289,12 +292,38 @@ interface q0
 import t.mma.hooks.api.core.IoGuard
 class AttachmentRow(@JvmField val field_msgInfoId:Long,@JvmField val field_msgInfoTalker:String,@JvmField val field_fileFullPath:String)
 class AttachmentStorage {
- val rows=java.util.concurrent.ConcurrentHashMap<Long,AttachmentRow>()
- fun x1(id:Long,talker:String):Any?{IoGuard.touch();return rows[id]}
- fun u1(id:String):Any?{IoGuard.touch();return null}
+  val rows=java.util.concurrent.ConcurrentHashMap<Long,AttachmentRow>()
+  val mediaIds=java.util.concurrent.ConcurrentHashMap<String,AttachmentRow>()
+  var localReads=0;var mediaReads=0
+  fun reset(){rows.clear();mediaIds.clear();localReads=0;mediaReads=0}
+  fun x1(id:Long,talker:String):Any?{IoGuard.touch();localReads++;return rows[id]}
+  fun u1(id:String):Any?{IoGuard.touch();mediaReads++;return mediaIds[id]}
 }
 class AttachmentService { val storage=AttachmentStorage();fun bj()=storage }
 class n0 { companion object { val service=AttachmentService();@JvmStatic fun c(type:Class<*>)=service } }
+''',
+"AttachmentType80.kt": r'''package cu
+interface q0
+''',
+"Attachments80.kt": r'''package fi5
+import t.mma.hooks.api.core.IoGuard
+import ph5.AttachmentRow
+class AttachmentStorage {
+ val rows=java.util.concurrent.ConcurrentHashMap<Long,AttachmentRow>()
+ val mediaIds=java.util.concurrent.ConcurrentHashMap<String,AttachmentRow>()
+ var localReads=0;var mediaReads=0;var wrongOverloads=0
+ fun reset(){rows.clear();mediaIds.clear();localReads=0;mediaReads=0;wrongOverloads=0}
+ fun M1(id:Long,talker:String):Any?{IoGuard.touch();localReads++;return rows[id]}
+ fun M1(id:String,talker:String):Any?{wrongOverloads++;error("unrelated M1 overload")}
+ fun K1(id:String):Any?{IoGuard.touch();mediaReads++;return mediaIds[id]}
+ fun K1(id:Long):Any?{wrongOverloads++;error("unrelated K1 overload")}
+}
+class AttachmentService { val storage=AttachmentStorage();fun Ej()=storage }
+class n0 { companion object {
+ val service=AttachmentService()
+ @JvmStatic fun c(type:Class<*>):AttachmentService? { IoGuard.touch();check(type==cu.q0::class.java);return service }
+ @JvmStatic fun c(type:String):AttachmentService? { error("unrelated service overload") }
+} }
 ''',
 }
 
@@ -343,7 +372,8 @@ def main() -> None:
             path.write_text(text, encoding="utf-8")
             fixtures.append(path)
         print("Compile real ZdyMessageProtocol.java with javac; no Gradle/download", flush=True)
-        subprocess.run([javac, "--release", "8", "-encoding", "UTF-8", "-d", str(classes), str(SOURCE / "ZdyMessageProtocol.java")], check=True)
+        subprocess.run([javac, "--release", "8", "-encoding", "UTF-8", "-d", str(classes), str(SOURCE / "ZdyMessageProtocol.java"), str(ROOT / "scripts/EncryptedMessageProtocolTest.java")], check=True)
+        subprocess.run([java, "-cp", str(classes), "EncryptedMessageProtocolTest"], check=True)
         compile_args = ["-no-stdlib", "-no-reflect", "-nowarn", "-jvm-target", "17", "-classpath", os.pathsep.join([str(classes), *map(str, dependencies)]), "-d", str(classes), *map(str, [p for p in production if p.suffix == ".kt"] + fixtures + [FIXTURE / "RuntimeRegression.kt"])]
         argfile = temp / "compiler.args"
         response_file(argfile, compile_args)
