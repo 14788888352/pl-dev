@@ -784,7 +784,7 @@
   "inputs": {
     "beanShellSourceCount": 146,
     "beanShellTreeSha256LfNormalized": "8144bb1fca49f7b4043d18f0f64b270154666bb51776c6016567c82b87b419a1",
-    "generatorSha256LfNormalized": "cd2f1db93db1ef51bf24f6052bf81c946d544c5a4e82210864f4d327d23d43a1",
+    "generatorSha256LfNormalized": "aea6a487fa35a5702b4601fc6eedfdb1ace79be9c19489c5e77dbcafd50681b1",
     "harnessSha256LfNormalized": "82d94ae5725dea7121c257441c50578f7224b15151a0a70ca72a7bbbf0b75051",
     "referenceAssets": [
       {
@@ -822,7 +822,7 @@
     "sourceSha256": "01150b74dcf397118057ec68fbe8ab5330b42caaae424787245cda55d1c40ba9",
     "sourceUtf8Bytes": 398727
   },
-  "program": "program.java.gz",
+  "program": "program.java.gzip",
   "programFormat": "gzip-utf8-beanshell-source",
   "safety": {
     "networkUsed": false,

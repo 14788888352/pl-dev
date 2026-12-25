@@ -29,6 +29,9 @@ from test_script_media_subscription import find_tools, run
 ROOT = Path(__file__).resolve().parents[1]
 REFERENCE = Path("app/src/main/assets/tiantian_music")
 OUTPUT = Path("app/src/main/assets/tiantian_music_program")
+# Android's asset merger transparently inflates .gz assets and removes that suffix.  Keep gzip
+# bytes under .gzip so Android packages the exact stream and exact asset name.
+PROGRAM_ASSET_NAME = "program.java.gzip"
 ADAPTER = Path("app/src/main/java/t/mma/hooks/items/chatinputmenu/TiantianMusicSourceAdapter.kt")
 HARNESS = Path("scripts/tests/tiantian_music_program")
 ENTRY_ROOTS = frozenset({
@@ -244,7 +247,13 @@ def gzip_bytes(data: bytes) -> bytes:
     return output.getvalue()
 
 
+def validate_program_asset_name(name: str) -> None:
+    if Path(name).name != name or not name.endswith(".gzip") or name.endswith(".gz"):
+        raise ValueError("Music program asset must use .gzip; Android's asset merger rewrites .gz assets")
+
+
 def generate(args: argparse.Namespace, temporary: Path) -> tuple[bytes, bytes]:
+    validate_program_asset_name(PROGRAM_ASSET_NAME)
     inputs = source_inputs(args.source_root)
     java, javac, jars = find_tools(args)
     bsh = compile_beanshell(args, temporary, javac)
@@ -285,7 +294,7 @@ def generate(args: argparse.Namespace, temporary: Path) -> tuple[bytes, bytes]:
         raise ValueError("Original source slices did not preserve exact declaration/token semantics")
     compressed = gzip_bytes(program)
     manifest = {
-        "format": 1, "programFormat": "gzip-utf8-beanshell-source", "program": "program.java.gz",
+        "format": 1, "programFormat": "gzip-utf8-beanshell-source", "program": PROGRAM_ASSET_NAME,
         "inputs": inputs,
         "output": {"compressedBytes": len(compressed), "compressedSha256": sha256(compressed),
             "sourceUtf8Bytes": len(program), "sourceSha256": sha256(program), "sourceCharacters": len(program.decode("utf-8")),
@@ -302,9 +311,12 @@ def generate(args: argparse.Namespace, temporary: Path) -> tuple[bytes, bytes]:
 def validate_existing(root: Path) -> None:
     output = root / OUTPUT
     manifest = json.loads((output / "program-manifest.json").read_text(encoding="utf-8"))
+    validate_program_asset_name(manifest["program"])
+    if manifest["program"] != PROGRAM_ASSET_NAME:
+        raise ValueError("Music program asset name differs from the generator")
     if manifest["inputs"] != source_inputs(root):
         raise ValueError("Music program inputs changed; rebuild the program assets")
-    compressed = (output / "program.java.gz").read_bytes()
+    compressed = (output / PROGRAM_ASSET_NAME).read_bytes()
     program = gzip.decompress(compressed)
     record = manifest["output"]
     if len(compressed) != record["compressedBytes"] or sha256(compressed) != record["compressedSha256"]:
@@ -333,6 +345,9 @@ def main() -> int:
     parser.add_argument("--verify-inputs", action="store_true", help="fast input/content hash and gzip integrity check, no compiler")
     args = parser.parse_args()
     args.source_root = args.source_root.resolve()
+    validate_program_asset_name(PROGRAM_ASSET_NAME)
+    if (args.source_root / OUTPUT / "program.java.gz").exists():
+        raise ValueError("Legacy .gz music asset remains; rename it to .gzip before building")
     verify_source_tree_order(args.source_root)
     if args.verify_inputs:
         validate_existing(args.source_root)
@@ -343,13 +358,13 @@ def main() -> int:
         program, manifest = generate(args, Path(directory))
     output = args.source_root / OUTPUT
     if args.check:
-        for name, expected in (("program.java.gz", program), ("program-manifest.json", manifest)):
+        for name, expected in ((PROGRAM_ASSET_NAME, program), ("program-manifest.json", manifest)):
             if (output / name).read_bytes() != expected:
                 raise ValueError(f"Generated {name} differs; regenerate and review the music program")
         print("PASS real compatibility/source-adapter/lexical-closure exact reproducibility")
     else:
         output.mkdir(parents=True, exist_ok=True)
-        (output / "program.java.gz").write_bytes(program)
+        (output / PROGRAM_ASSET_NAME).write_bytes(program)
         (output / "program-manifest.json").write_bytes(manifest)
         print("WROTE music program source gzip and provenance/closure manifest")
     validate_existing(args.source_root)

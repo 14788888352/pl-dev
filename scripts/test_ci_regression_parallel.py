@@ -4,15 +4,18 @@ from __future__ import annotations
 
 import ast
 import gzip
+import hashlib
 from itertools import product
 import io
+import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
-from zipfile import ZipFile
+import warnings
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from ci.jvm_runtime import java_executable
 
@@ -32,6 +35,35 @@ def load_script() -> dict[str, object]:
     namespace: dict[str, object] = {"__name__": "release_candidate_test", "__file__": str(SCRIPT)}
     exec(compile(module, str(SCRIPT), "exec"), namespace)
     return namespace
+
+
+def music_apk_entries(source: bytes | None = None) -> list[tuple[str, bytes]]:
+    # This is inert source text, never evaluated by a music/runtime interpreter.
+    source = source if source is not None else '// ZIP fixture 中文 😀\nString fixture = "ready";\n'.encode("utf-8")
+    compressed = gzip.compress(source, mtime=0)
+    manifest = {
+        "format": 1, "program": "program.java.gzip", "programFormat": "gzip-utf8-beanshell-source",
+        "output": {"compressedBytes": len(compressed), "compressedSha256": hashlib.sha256(compressed).hexdigest(),
+                   "sourceUtf8Bytes": len(source), "sourceSha256": hashlib.sha256(source).hexdigest(),
+                   "sourceCharacters": len(source.decode("utf-8", errors="replace"))},
+    }
+    prefix = "assets/tiantian_music_program/"
+    return [("AndroidManifest.xml", b"minimal APK fixture"),
+            (prefix + "program.java.gzip", compressed),
+            (prefix + "program-manifest.json", json.dumps(manifest, ensure_ascii=False).encode("utf-8"))]
+
+
+def write_music_apk(path: Path, entries: list[tuple[str, bytes]], **kwargs) -> None:
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)  # Deliberate duplicate-ZIP negative fixtures.
+        with ZipFile(path, "w", **kwargs) as archive:
+            for name, data in entries:
+                entry = ZipInfo(name)
+                # Preserve deliberately invalid Windows separators/NULs instead
+                # of letting ZipInfo normalize them before the gate sees bytes.
+                entry.filename = entry.orig_filename = name
+                entry.compress_type = archive.compression
+                archive.writestr(entry, data)
 
 
 def candidate_tests() -> None:
@@ -56,13 +88,20 @@ def candidate_tests() -> None:
 
     with tempfile.TemporaryDirectory() as temporary:
         directory = Path(temporary)
-        (directory / "Hchat-release-signed.apk").write_bytes(b"signed apk")
+        write_music_apk(directory / "Hchat-release-signed.apk", music_apk_entries())
         mapping = directory / ("Hchat-release-mapping-" + "a" * 40 + ".txt.gz")
         mapping.write_bytes(gzip.compress(b"mapping bytes"))
         success = api["stage"](directory, {"GITHUB_SHA": "a" * 40, "HCAT_VERSION_NAME": "6.3.5",
                                            "HCAT_VERSION_CODE": "603", "HCAT_CHANGE_LOG": "- update"})
         assert success["sha"] == "a" * 40
         assert api["verify"](directory, "a" * 40)["version_name"] == "6.3.5"
+        environment = directory / "github-env"
+        api["export_environment"](success, environment)
+        exported = environment.read_text(encoding="utf-8")
+        for value in ("HCAT_VERSION_NAME=6.3.5\n", "HCAT_VERSION_CODE=603\n", "HCAT_RELEASE_TAG=v6.3.5\n",
+                      "HCAT_RELEASE_TITLE=6.3.5\n", "HCAT_APK_NAME=Hchat-release-signed.apk\n"):
+            assert value in exported, value
+        assert "\n- update\n" in exported and exported.count("HCAT_CHANGE_LOG<<") == 1
 
         try:
             api["verify"](directory, "b" * 40)
@@ -87,6 +126,157 @@ def candidate_tests() -> None:
             pass
         else:
             raise AssertionError("Corrupt gzip mapping accepted")
+
+
+def music_candidate_tests() -> None:
+    api = load_script()
+    prefix = "assets/tiantian_music_program/"
+    program = prefix + "program.java.gzip"
+    manifest_name = prefix + "program-manifest.json"
+    original = music_apk_entries()
+    compressed = dict(original)[program]
+    source = gzip.decompress(compressed)
+    environ = {"GITHUB_SHA": "a" * 40, "HCAT_VERSION_NAME": "6.3.5",
+               "HCAT_VERSION_CODE": "603", "HCAT_CHANGE_LOG": "- update"}
+
+    def update_manifest(entries, change):
+        manifest = json.loads(dict(entries)[manifest_name])
+        change(manifest)
+        encoded = json.dumps(manifest, ensure_ascii=False).encode("utf-8")
+        return [(name, encoded if name == manifest_name else data) for name, data in entries]
+
+    def replace_program(data):
+        entries = [(name, data if name == program else payload) for name, payload in original]
+        return update_manifest(entries, lambda manifest: manifest["output"].update(
+            compressedBytes=len(data), compressedSha256=hashlib.sha256(data).hexdigest()))
+
+    cases = [
+        ("missing program", [(name, data) for name, data in original if name != program], "Missing exact"),
+        ("AGP asset merger stripped and inflated asset", [(prefix + "program.java" if name == program else name,
+                                               source if name == program else data) for name, data in original], "path"),
+        ("legacy .gz asset", [(prefix + "program.java.gz" if name == program else name, data)
+                              for name, data in original], "path"),
+        ("extra bare-source fallback", original + [(prefix + "program.java", source)], "path"),
+        ("extra directory asset", original + [(prefix + "unexpected.txt", b"extra")], "path"),
+        ("duplicate program", original + [(program, compressed)], "Duplicate"),
+        ("duplicate manifest", original + [(manifest_name, dict(original)[manifest_name])], "Duplicate"),
+        ("duplicate unrelated asset", original + [("classes.dex", b"first"), ("classes.dex", b"second")], "Duplicate"),
+        ("case-folded program alias", original + [(program.upper(), compressed)], "path"),
+        ("case-folded directory alias", original + [("ASSETS/elsewhere.txt", b"alias")], "path"),
+        ("file/directory prefix collision", original + [("collision", b"file"), ("collision/nested", b"child")], "path"),
+        ("repeated trailing separator", original + [("unrelated//", b"")], "path"),
+        ("non-normalized Unicode path", original + [("assets/cafe\u0301.txt", b"alias")], "path"),
+        ("missing manifest", [(name, data) for name, data in original if name != manifest_name], "Missing exact"),
+        ("program path is a directory", [(name + "/" if name == program else name, data)
+                                         for name, data in original], "path"),
+        ("non-ZIP APK", None, "ZIP integrity"),
+        ("raw source at gzip path", replace_program(source), "gzip"),
+        ("invalid gzip", replace_program(b"corrupt gzip"), "gzip"),
+        ("truncated gzip trailer", replace_program(compressed[:-4]), "gzip"),
+        ("gzip trailing junk", replace_program(compressed + b"junk"), "gzip"),
+        ("gzip trailing zero padding", replace_program(compressed + b"\x00"), "gzip"),
+        ("concatenated gzip members", replace_program(compressed + gzip.compress(b"more", mtime=0)), "gzip"),
+        ("invalid UTF-8", music_apk_entries(b"// fixture\n\xff\xfe"), "UTF-8"),
+        ("invalid JSON manifest", [(name, b"{" if name == manifest_name else data) for name, data in original], ""),
+        ("non-object manifest", [(name, b"[]" if name == manifest_name else data) for name, data in original], "format"),
+        ("non-UTF8 manifest", [(name, b"\xff" if name == manifest_name else data) for name, data in original], ""),
+        ("duplicate JSON keys", [(name, data[:-1] + b', "format": 1}' if name == manifest_name else data)
+                                 for name, data in original], "Duplicate"),
+    ]
+    damaged = bytearray(compressed)
+    damaged[-8] ^= 1
+    cases.append(("gzip CRC mismatch", replace_program(bytes(damaged)), "gzip"))
+    for path in ("/" + program, "./" + program, prefix + "../program.java.gzip", prefix + "./program.java.gzip",
+                 prefix + "/program.java.gzip", program.replace("/", "\\"), program + ".", program + " ",
+                 "C:/" + program, program + "\x00alias", prefix + "nested/program.java.gzip"):
+        cases.append(("ambiguous/renamed path " + repr(path),
+                      [(path if name == program else name, data) for name, data in original], "path"))
+    for field, value in (("program", "program.java"), ("program", "program.java.gz"),
+                         ("program", "./program.java.gzip"), ("program", program), ("program", "../program.java.gzip"),
+                         ("format", 2), ("format", True), ("programFormat", "serialized-ast"), ("output", [])):
+        cases.append(("manifest " + field + "=" + repr(value),
+                      update_manifest(original, lambda manifest, key=field, changed=value: manifest.update({key: changed})),
+                      "manifest"))
+    for field in ("compressedBytes", "compressedSha256", "sourceUtf8Bytes", "sourceSha256", "sourceCharacters"):
+        value = json.loads(dict(original)[manifest_name])["output"][field]
+        changed = "0" * 64 if isinstance(value, str) else value + 1
+        cases.append(("mismatched " + field, update_manifest(original, lambda manifest, key=field, data=changed:
+                      manifest["output"].update({key: data})), field))
+        cases.append(("missing " + field, update_manifest(original, lambda manifest, key=field:
+                      manifest["output"].pop(key)), field))
+    for field in ("compressedBytes", "sourceUtf8Bytes", "sourceCharacters"):
+        for value in (True, 0, -1, "10", 1.0):
+            cases.append(("invalid " + field + "=" + repr(value),
+                          update_manifest(original, lambda manifest, key=field, data=value:
+                                          manifest["output"].update({key: data})), field))
+    for field in ("compressedSha256", "sourceSha256"):
+        for value in ("g" * 64, "A" * 64, "0" * 63, 123):
+            cases.append(("invalid " + field + "=" + repr(value),
+                          update_manifest(original, lambda manifest, key=field, data=value:
+                                          manifest["output"].update({key: data})), field))
+
+    with tempfile.TemporaryDirectory() as temporary:
+        directory = Path(temporary)
+        apk = directory / "Hchat-release-signed.apk"
+        (directory / ("Hchat-release-mapping-" + "a" * 40 + ".txt.gz")).write_bytes(gzip.compress(b"mapping bytes"))
+        for entries, options in ((original, {}), (original, {"compression": ZIP_DEFLATED}),
+                                 ([("assets/", b""), (prefix, b"")] + original, {}),
+                                 (music_apk_entries(b"// large inert fixture\n" * 100000), {})):
+            write_music_apk(apk, entries, **options)
+            assert api["stage"](directory, environ)["sha"] == "a" * 40
+            assert api["verify"](directory, "a" * 40)["version_name"] == "6.3.5"
+
+        def rejected(label, expected):
+            # Rebind the outer release digest deliberately: APK asset verification
+            # must fail independently in stage AND the release job's verify mode.
+            metadata = {"sha": "a" * 40, "version_name": "6.3.5", "version_code": "603", "change_log": "- update",
+                        "files": {name: api["file_digest"](directory / name) for name in api["expected_names"]("a" * 40)}}
+            (directory / "release-candidate.json").write_text(json.dumps(metadata), encoding="utf-8")
+            for mode, call in (("verify", lambda: api["verify"](directory, "a" * 40)),
+                               ("stage", lambda: api["stage"](directory, environ))):
+                try:
+                    call()
+                except ValueError as error:
+                    assert expected.lower() in str(error).lower(), (label, mode, str(error))
+                else:
+                    raise AssertionError(f"Invalid music APK accepted by {mode}: {label}")
+
+        for label, entries, expected in cases:
+            if entries is None:
+                apk.write_bytes(b"not an APK ZIP")
+            else:
+                write_music_apk(apk, entries)
+            rejected(label, expected)
+
+        for path in (program, manifest_name, "classes.dex"):
+            entries = original + ([(path, b"unrelated DEX CRC fixture")] if path == "classes.dex" else [])
+            write_music_apk(apk, entries)
+            with ZipFile(apk) as archive:
+                entry = archive.getinfo(path)
+            damaged = bytearray(apk.read_bytes())
+            offset = entry.header_offset
+            offset += 30 + int.from_bytes(damaged[offset + 26:offset + 28], "little") + int.from_bytes(
+                damaged[offset + 28:offset + 30], "little")
+            damaged[offset] ^= 1  # Retain central/local CRCs; only payload is damaged.
+            apk.write_bytes(damaged)
+            rejected("ZIP CRC " + path, "CRC")
+
+        write_music_apk(apk, original)
+        with ZipFile(apk) as archive:
+            offset = archive.getinfo(program).header_offset + 30
+        damaged = bytearray(apk.read_bytes())
+        damaged[offset] ^= 1
+        apk.write_bytes(damaged)
+        rejected("local/central ZIP name mismatch", "ZIP")
+
+        link = ZipInfo("assets/music-link")
+        link.create_system = 3
+        link.external_attr = 0o120777 << 16
+        write_music_apk(apk, original)
+        with ZipFile(apk, "a") as archive:
+            archive.writestr(link, b"tiantian_music_program/program.java.gzip")
+        rejected("ZIP symlink", "Non-regular")
+    print(f"PASS music candidate gate: four valid ZIPs; {len(cases) + 5} corrupt/path/manifest cases rejected by BOTH stage and verify")
 
 
 def release_gate_tests(release: str) -> None:
@@ -380,6 +570,7 @@ def main() -> None:
 
     release_gate_tests(release)
     candidate_tests()
+    music_candidate_tests()
     dependency_cache_tests()
     java_runtime_tests()
     # Execute the structural command-coverage test against the current staged workflow.

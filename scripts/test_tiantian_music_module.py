@@ -598,7 +598,7 @@ fun main(args:Array<String>) {
     val prepared = TiantianMusicSourceAdapter.prepare(patched)
     check(prepared.length > 500_000) { "full payload unexpectedly pruned: ${prepared.length}" }
     val fullNodes=parse(prepared)
-    val program=GZIPInputStream(File(assets.parentFile,"tiantian_music_program/program.java.gz").inputStream()).bufferedReader(Charsets.UTF_8).use {it.readText()}
+    val program=GZIPInputStream(File(assets.parentFile,"tiantian_music_program/program.java.gzip").inputStream()).bufferedReader(Charsets.UTF_8).use {it.readText()}
     val programNodes=parse(program)
     check(program.length in 100_000 until prepared.length && programNodes < fullNodes) {"fast program is not a smaller music closure"}
     listOf("_0x84b0", "_0x892b", "GL_EXECUTOR", "GL_SEARCH_EXECUTOR", "卡片标题", "智能找副歌", "发送卡片").forEach {check(program.contains(it)) {"missing program music feature: $it"}}
@@ -822,7 +822,7 @@ fun main(args:Array<String>) {
     Context.packageLookupDenied = false
     Looper.getMainLooper()
     check(checkNotNull(TiantianMusicModuleSession::class.java.classLoader).getResourceAsStream(
-        "assets/tiantian_music_program/program.java.gz") == null) { "fallback fixture leaked complete module loader assets" }
+        "assets/tiantian_music_program/program.java.gzip") == null) { "fallback fixture leaked complete module loader assets" }
     val networkAttempts = java.util.concurrent.atomic.AtomicInteger()
     java.net.URL.setURLStreamHandlerFactory { protocol ->
         if(protocol == "http" || protocol == "https") object: java.net.URLStreamHandler() {
@@ -848,7 +848,7 @@ fun main(args:Array<String>) {
     }
     val session = prepare()
     check(Context.packageRequests == 1 && Context.moduleAssetRequests == 2 && Context.hostAssetRequests == 0)
-    check(android.content.res.AssetManager.openedPaths.toSet()==setOf("tiantian_music/sound-clip-helper.dex","tiantian_music_program/program.java.gz"))
+    check(android.content.res.AssetManager.openedPaths.toSet()==setOf("tiantian_music/sound-clip-helper.dex","tiantian_music_program/program.java.gzip"))
     fixture.JvmOpens.openDynamicProxyModules(); session.close(); Handler.drain()
     check(runCatching {ScriptPluginRuntime.sessions.last().eval("1;")}.isFailure)
     check(HLog.errors.isEmpty()) {HLog.errors.joinToString("\n")}
@@ -866,9 +866,16 @@ fun main(args:Array<String>) {
     val missingProgram=failed("读取内置资源")
     check(missingProgram.cause is java.io.FileNotFoundException && missingProgram.cause!!.suppressed.isNotEmpty())
     val programDirectory=File(stagedRoot,"tiantian_music_program").apply {mkdirs()}
-    val programFile=File(programDirectory,"program.java.gz")
-    val originalProgram=File(assets.parentFile,"tiantian_music_program/program.java.gz")
+    val programFile=File(programDirectory,"program.java.gzip")
+    val originalProgram=File(assets.parentFile,"tiantian_music_program/program.java.gzip")
     val source=GZIPInputStream(originalProgram.inputStream()).bufferedReader(Charsets.UTF_8).use {it.readText()}
+    // An Android asset merger's legacy .gz expansion must never be accepted
+    // as a differently named plaintext fallback to module code.
+    val strippedProgram=File(programDirectory,"program.java").apply {writeText(source)}
+    val beforeStripped=ScriptPluginRuntime.sessions.size
+    val strippedFailure=failed("读取内置资源")
+    check(strippedFailure.cause is java.io.FileNotFoundException && ScriptPluginRuntime.sessions.size==beforeStripped)
+    check(strippedProgram.delete())
     fun writeProgram(value:String) {GZIPOutputStream(programFile.outputStream()).bufferedWriter(Charsets.UTF_8).use {it.write(value)}}
     val beforeGzip=ScriptPluginRuntime.sessions.size
     programFile.writeText("fixture is not gzip")
@@ -1027,7 +1034,7 @@ def main() -> int:
     if not args.source_only:
         if "GM_S_basePatch" in session_source or "TiantianMusicSourceAdapter.prepare(" in session_source:
             raise ValueError("Production prepare must load the generated program without repeating compatibility/source rewriting")
-        if "GZIPInputStream" not in session_source or "program.java.gz" not in session_source:
+        if "GZIPInputStream" not in session_source or "program.java.gzip\"" not in session_source:
             raise ValueError("Production prepare must load the packaged gzip music program")
         print("PASS production fast-path guard: zero runtime compatibility patch/source-adapter rewrites", flush=True)
         run([sys.executable, "-B", args.source_root / "scripts/build_tiantian_music_program.py",

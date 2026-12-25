@@ -9,7 +9,9 @@ handwritten Kotlin substitutes.  javap checks the bound session's script ABI.
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -178,6 +180,67 @@ def mask_java(source: str) -> str:
     return tokens.sub(lambda match: re.sub(r"[^\n]", " ", match.group()), source)
 
 
+def check_asset_packaging(root: Path, android: Path, temporary: Path) -> None:
+    """Check the exact runtime assets through the real SDK packaging tools."""
+    name = "program.java.gzip"
+    relative = "tiantian_music_program/" + name
+    source_assets = root / "app/src/main/assets"
+    program = (source_assets / relative).read_bytes()
+    manifest = (source_assets / "tiantian_music_program/program-manifest.json").read_bytes()
+    metadata = json.loads(manifest.decode("utf-8"))
+    if metadata.get("program") != name or not program.startswith(b"\x1f\x8b"):
+        raise ValueError("Packaged program must use the non-special .gzip name and gzip bytes")
+    source = gzip.decompress(program)
+    if metadata["output"]["sourceSha256"] != hashlib.sha256(source).hexdigest():
+        raise ValueError("Music program source differs from manifest before asset packaging")
+    expected = {
+        "assets/" + relative: program,
+        "assets/tiantian_music_program/program-manifest.json": manifest,
+        "assets/tiantian_music/sound-clip-helper.dex":
+            (source_assets / "tiantian_music/sound-clip-helper.dex").read_bytes(),
+    }
+    probe = temporary / "asset-packaging"
+    probe.mkdir()
+    for path, value in expected.items():
+        destination = probe / path
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(value)
+    xml = probe / "AndroidManifest.xml"
+    xml.write_text('<manifest xmlns:android="http://schemas.android.com/apk/res/android" '
+                   'package="t.mma.assetprobe" />\n', encoding="utf-8")
+    sdk = android.parents[2]
+    suffix = ".exe" if os.name == "nt" else ""
+    tested = []
+    for tool in ("aapt", "aapt2"):
+        candidates = sorted((sdk / "build-tools").glob("*/" + tool + suffix))
+        executable = candidates[-1] if candidates else shutil.which(tool)
+        if not executable:
+            continue
+        output = probe / (tool + ".ap_")
+        if tool == "aapt":
+            command = [executable, "package", "-f", "-M", xml, "-A", probe / "assets",
+                       "-I", android, "-F", output]
+        else:
+            command = [executable, "link", "--manifest", xml, "-A", probe / "assets",
+                       "-I", android, "-o", output]
+        run(command, "package exact gzip runtime assets with real " + tool)
+        with zipfile.ZipFile(output) as archive:
+            if archive.testzip() is not None:
+                raise ValueError("SDK-packaged runtime assets failed ZIP CRC")
+            for path, value in expected.items():
+                if archive.namelist().count(path) != 1 or archive.read(path) != value:
+                    raise ValueError("SDK packaging changed runtime asset name or bytes: " + path)
+            if "assets/tiantian_music_program/program.java" in archive.namelist():
+                raise ValueError("SDK packaging expanded gzip into a stripped program.java asset")
+            if gzip.decompress(archive.read("assets/" + relative)) != source:
+                raise ValueError("SDK-packaged gzip source differs after decompression")
+        tested.append(tool)
+    if not tested:
+        raise ValueError("Install SDK build-tools with aapt/aapt2 for the real asset packaging check")
+    print("PASS exact runtime gzip path/bytes, ZIP CRC and source hash after SDK asset packaging: "
+          + ", ".join(tested), flush=True)
+
+
 def extract_headers(source: str, name: str, *, static: bool = False) -> list[str]:
     prefix = "public static" if static else "public"
     pattern = re.compile(rf"(?m)^[ \t]*{prefix}\s+[\w.$<>\[\]]+\s+{re.escape(name)}\s*\([^)]*\)\s*(?=\{{)")
@@ -286,7 +349,7 @@ def main() -> int:
     session_source = sources[args.source_root / ADAPTERS[0]]
     if "GM_S_basePatch" in session_source or "TiantianMusicSourceAdapter.prepare(" in session_source:
         raise ValueError("Production music prepare must not repeat compatibility/source rewriting")
-    if "GZIPInputStream" not in session_source or "program.java.gz" not in session_source:
+    if "GZIPInputStream" not in session_source or "program.java.gzip\"" not in session_source:
         raise ValueError("Production music prepare must decode the packaged gzip source program")
     before = {path: digest(path) for path in sources}
     print(f"source-root: {args.source_root}", flush=True)
@@ -301,6 +364,7 @@ def main() -> int:
         args.temp_root.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="tiantian-sdk-", dir=args.temp_root) as directory:
         temporary = Path(directory)
+        check_asset_packaging(args.source_root, android, temporary)
         generated = temporary / "boundaries"
         host_classes = temporary / "host-classes"
         adapter_classes = temporary / "adapter-classes"

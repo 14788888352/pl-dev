@@ -277,7 +277,9 @@ internal class TiantianMusicModuleSession private constructor(
     companion object {
         private const val TAG = "[Hchat:TiantianMusic]"
         private const val ASSET_ROOT = "tiantian_music"
-        private const val PROGRAM_PATH = "tiantian_music_program/program.java.gz"
+        // Android's asset merging can expand *.gz and strip the suffix. Keep
+        // the gzip bytes under a non-special extension, with one exact path.
+        private const val PROGRAM_PATH = "tiantian_music_program/program.java.gzip"
         private const val PREFS_NAME = "Hchat_tiantian_music_config"
         private val ASSET_PATHS = listOf("$ASSET_ROOT/sound-clip-helper.dex", PROGRAM_PATH)
 

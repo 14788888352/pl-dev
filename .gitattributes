@@ -3,5 +3,5 @@
 /app/src/main/assets/tiantian_music/sound_tools_compat.java -text -whitespace
 /app/src/main/assets/tiantian_music/sound-clip-helper.dex -text
 /app/src/main/assets/tiantian_music/source-manifest.json text eol=lf
-/app/src/main/assets/tiantian_music_program/program.java.gz -text
+/app/src/main/assets/tiantian_music_program/program.java.gzip -text
 /app/src/main/assets/tiantian_music_program/program-manifest.json text eol=lf
