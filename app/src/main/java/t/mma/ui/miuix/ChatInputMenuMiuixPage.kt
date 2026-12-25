@@ -22,6 +22,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.dp
 import t.mma.hooks.items.chatinputmenu.ChatInputAction
 import t.mma.hooks.items.chatinputmenu.ChatInputMenuSettings
+import t.mma.preferences.HchatStorage
 import t.mma.ui.FeatureSettingsProvider
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.SmallTitle
@@ -64,6 +65,7 @@ internal fun ChatInputMenuMiuixPage(
     onBack: () -> Unit
 ) {
     val preferences = remember { ChatInputMenuSettings.preferences(context) }
+    val musicPreferences = remember { HchatStorage.preferences(context, "Hchat_tiantian_music_config") }
     var enabled by remember {
         mutableStateOf(
             preferences.getBoolean(
@@ -75,6 +77,9 @@ internal fun ChatInputMenuMiuixPage(
     var card by remember(preferences) { mutableStateOf(ChatInputMenuSettings.itemEnabled(preferences, ChatInputMenuSettings.KEY_CARD)) }
     var voice by remember(preferences) { mutableStateOf(ChatInputMenuSettings.itemEnabled(preferences, ChatInputMenuSettings.KEY_VOICE)) }
     var music by remember(preferences) { mutableStateOf(runCatching { preferences.getBoolean(ChatInputMenuSettings.KEY_MUSIC, false) }.getOrDefault(false)) }
+    var musicApiKey by remember(musicPreferences) {
+        mutableStateOf(runCatching { musicPreferences.getString("tiantian_legacy_api_key_music", "") }.getOrNull().orEmpty())
+    }
     val appearance = remember(preferences) { ChatInputMenuSettings.appearance(preferences) }
     var transparency by remember(preferences) { mutableStateOf(appearance.transparency) }
     var bubbleColor by remember(preferences) { mutableStateOf(appearance.background) }
@@ -101,6 +106,9 @@ internal fun ChatInputMenuMiuixPage(
                         .putString(ChatInputMenuSettings.KEY_BUBBLE_CAPSULE, ChatInputMenuSettings.normalizeColor(capsuleColor))
                         .putString(ChatInputMenuSettings.KEY_BUBBLE_FOREGROUND, ChatInputMenuSettings.normalizeColor(foregroundColor))
                         .apply()
+                    musicPreferences.edit()
+                        .putString("tiantian_legacy_api_key_music", musicApiKey.trim())
+                        .apply()
                     Toast.makeText(context, "聊天输入栏菜单设置已保存", Toast.LENGTH_SHORT).show()
                 },
                 secondaryText = "重置",
@@ -109,6 +117,7 @@ internal fun ChatInputMenuMiuixPage(
                     card = false
                     voice = false
                     music = false
+                    musicApiKey = ""
                     transparency = ChatInputMenuSettings.DEFAULT_BUBBLE_TRANSPARENCY
                     bubbleColor = ""
                     capsuleColor = ""
@@ -159,8 +168,16 @@ internal fun ChatInputMenuMiuixPage(
                     SwitchRow(
                         checked = music,
                         title = "天天动听",
-                        summary = "仅微信 8.0.80/3220；处理本地音频并发送语音或音乐卡片"
+                        summary = "仅微信 8.0.80/3220；打开原音乐工厂完整面板，保留音源搜索、选段、试听、语音包和卡片功能"
                     ) { music = it }
+                    if (music) {
+                        InsetDivider()
+                        InputRow(
+                            title = "原插件音乐接口 Key",
+                            summary = "默认留空；使用原面板相关音源时填写自己的接口 Key，保存后下次打开面板生效",
+                            value = musicApiKey
+                        ) { musicApiKey = it }
+                    }
                 }
             }
             if (enabled) {

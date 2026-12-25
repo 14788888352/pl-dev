@@ -77,9 +77,15 @@ APK 字段/方法依据见 `scripts/tests/mention_capsule/evidence` 中的证据
 
 ### 天天动听（8.0.80/3220）
 
-“天天动听”是菜单内置的本地音频编辑器，仅在精确微信 `8.0.80 / versionCode 3220` 显示；其它版本的菜单条目和旧居中弹窗保持不变。通过系统文件选择器导入用户本地或明确提供的音频，限制为已识别格式、64 MiB 以内、最长 1 小时；可手动选取不超过 60 秒片段、试听、按能量/纹理启发式定位副歌，选择“不额外增强”或“动态增强”，并发送 24 kHz 单声道 Silk 语音或完整本地音频文件。解码 PCM 可能在取消后才返回，回调会在返回点丢弃结果并清理缓存。
+“天天动听”仅在精确微信 `8.0.80 / versionCode 3220` 的输入栏菜单显示，独立子开关默认关闭；其它版本的原菜单条目和居中弹窗保持不变。现在打开的是用户提供 ZIP 中的**完整“音乐工厂”面板**，不是此前另写的简化本地音频表单。模块内置原 `sound_payload.java`、原兼容补丁 `sound_tools_compat.java` 和 `sound-clip-helper.dex`，经模块专用 BeanShell 会话加载，只替换宿主桥接、资源／配置路径和生命周期绑定；不加载 ZIP 的外部插件入口、历史配置、日志或个人数据，不依赖聊天分组、群管目录或群管运行时。
 
-音乐卡片要求用户明确填写 HTTPS 分享页地址、HTTPS 音频播放地址、标题和歌手/描述；不会为本地文件伪造 URL，也不搜索、抓取、解析 VIP/受保护音源或调用抖音/第三方音乐 API。编辑器关闭、Activity 暂停/销毁、会话切换或功能停用时释放 `MediaPlayer`、试听文件租约和导入缓存；配置只备份开关，音频缓存不备份。
+面板保留原有歌曲名搜索、分享链接／音频直链解析、搜索候选选择、标题和歌手编辑、进度和整首试听、起止选段试听、智能找副歌、Hi-Fi 原音／动态增强、自定义语音包、语音显示时长，以及发送语音、发送卡片和原自定义卡片页面。整首试听和选段试听使用不同控件，副歌结果有独立页面；原兼容补丁的裁剪、转码与卡片行为继续由原面板实现。网络搜索、QQ／QQ+ 等音源与抖音链接解析的原调用链已保留并接入，但本轮没有联网调用音源、下载媒体或验收服务可用性，不能据此声称所有外部接口可用或已真机收发成功。
+
+点击菜单后先显示可取消加载层，在后台执行 `TiantianMusicModuleSession.prepare(...)`；准备完成后先完整移除加载层，再由所属 Activity 的 `decor.postOnAnimation` 下一帧在主线程 `show()`。每个菜单请求用 `AtomicReference` 持有自己的模块会话；取消加载、切换聊天、真实 Fragment 退出、页面销毁或功能停用都会关闭会话，准备任务迟到返回也立即关闭而不弹窗。主面板关闭本身不立即销毁仍有子窗口或后台副歌任务的会话，待全部子窗和任务结束后回收，保留原副歌后台完成后返回结果页的行为。每项业务通过 `isAllowed` 重新核验当前请求、Activity 和 talker，晚到发送在网络末端由本地请求身份闸门再次校验，不在网络准入锁内查询宿主。只有原面板发起系统文件／目录选择期间的同 Activity 暂停被保留，返回时 `resume()` 会清理选择暂停标志，即使 SAF 取消且未回调文件也不残留豁免；原普通“发送语音文件”的结果等待和恢复分发继续保留。
+
+菜单开关仍在 `Hchat_chat_input_menu_config`；原面板设置使用独立的 `Hchat_tiantian_music_config`。ZIP 原源码中 **9 处旧接口 Key 字面值**已改成读取 `tiantian_legacy_api_key_music`，默认值为空，不随内置源码分发原 Key。设置页打开“天天动听”子开关后显示“原插件音乐接口 Key”，用户填写自己的 Key，与本页其它设置统一保存；重置仅修改草稿，保存后才清空。面板用户配置和 `resources/tiantian_music` 下的自定义语音包、封面等受管理资源进入统一配置备份：语音默认在 `resources/tiantian_music/音频`，自定义封面在 `resources/tiantian_music/声音管理自定义`。解包脚本、下载、解码、试听和编码等运行缓存位于 `cache/hchat_tiantian_music`，不进入备份，外部 SAF 授权目录中的音频也不被自动归档。资源和归档范围见[配置备份](CONFIG_BACKUP_AUTO_DISCOVERY.md)。
+
+入口回归 `python -B scripts/test_chat_input_menu.py --temp-root ../.toolchain/test-tmp` 直接执行生产 Runtime 和设置页，用模块 Session 边界夹具验证后台 prepare／主线程下一帧 show、先关闭加载层、取消与迟到结果、会话准入与本地发送闸门隔离、SAF 取消恢复、真实退出、Activity／功能销毁和 prepare／show 异常清理；保留原卡片校验、草稿身份、语音文件头／时长／转码与发送取消回归。`test_tiantian_music_module.py` 原样编译两个生产适配器，用真实 BeanShell 执行完整 compat→prepare→payload，并构建原主面板和语音设置子窗口；验证子窗存活、副歌／SAF 完成时序、独立配置、关闭后的晚到结果门禁，以及两个 executor 和原脚本 OkHttp 的清理。`check_tiantian_music_module_sdk.py` 使用真实 Android SDK、OkHttp 和生产 Java 发送声明编译完整适配器，检查脚本公共方法名与 R8 keep。这些离线检查不代替最终 R8 APK 的真实窗口渲染、音频编解码、在线音源和设备收发验收；本地不执行 Gradle，APK 由正式 GitHub Actions 构建发布。
 
 ### 输入控件静态核对
 

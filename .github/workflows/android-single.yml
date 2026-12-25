@@ -72,6 +72,7 @@ jobs:
               python3 scripts/test_voice_panel_player.py
               python3 scripts/test_voice_panel_encrypted.py
               python3 scripts/test_voice_api_owner.py
+              python3 scripts/test_voice_display_duration.py
               python3 scripts/test_voice_message_path.py
               python3 scripts/test_voice_floating_player.py
               python3 scripts/test_voice_floating_artwork.py
@@ -189,6 +190,9 @@ jobs:
               python3 scripts/test_chat_input_menu.py
               python3 scripts/test_tiantian_music_audio.py
               python3 scripts/test_tiantian_music_picker.py
+              python3 scripts/test_tiantian_music_assets.py
+              python3 scripts/test_tiantian_music_module.py
+              python3 scripts/check_tiantian_music_module_sdk.py
               python3 scripts/test_chat_input_bubble_geometry.py
               python3 scripts/test_chat_input_bubble_lifecycle.py
               python3 scripts/check_chat_input_bubble_sdk.py
@@ -201,6 +205,7 @@ jobs:
           - suite: media
             command: |
               python3 scripts/test_script_media_subscription.py
+              python3 scripts/test_module_script_session.py
               python3 scripts/test_auto_cache_lifecycle.py
               python3 scripts/test_keyword_notification_avatar_cache.py
               python3 scripts/test_memory_pressure_callbacks.py

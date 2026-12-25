@@ -1,0 +1,103 @@
+{
+  "schemaVersion": 1,
+  "source": {
+    "kind": "user-provided-zip",
+    "directory": "music-factory-reference/音乐工厂",
+    "originalZip": {
+      "name": "音乐工厂(1).zip",
+      "bytes": 518306,
+      "sha256": "49e72670c1251baa93e2717340a9cc4141ca7758b2c6c1d01af689a2172f93b1"
+    }
+  },
+  "selection": {
+    "files": [
+      "sound_payload.java",
+      "sound_tools_compat.java",
+      "sound-clip-helper.dex"
+    ],
+    "excluded": [
+      "main.java",
+      "config.prop",
+      "info.prop",
+      "README.md",
+      "log.txt",
+      "msgstat_config.txt",
+      "data/音乐工厂/jt_config"
+    ],
+    "reason": "module loads the original payload and compatibility source from assets; no entrypoint or user data is shipped"
+  },
+  "credentialSanitization": {
+    "count": 9,
+    "configKey": "tiantian_legacy_api_key_music",
+    "defaultValue": "",
+    "locations": [
+      {
+        "line": 18167,
+        "usage": "QQ+ detail lookup from song results"
+      },
+      {
+        "line": 18174,
+        "usage": "fallback source detail lookup from song results"
+      },
+      {
+        "line": 18291,
+        "usage": "QQ+ detail lookup from card/song result"
+      },
+      {
+        "line": 18298,
+        "usage": "fallback source detail lookup from card/song result"
+      },
+      {
+        "line": 18563,
+        "usage": "song list search API key local"
+      },
+      {
+        "line": 18627,
+        "usage": "song URL lookup API key local"
+      },
+      {
+        "line": 22775,
+        "usage": "Kugou fallback URL query parameter"
+      },
+      {
+        "line": 23076,
+        "usage": "group song-order fallback source lookup"
+      },
+      {
+        "line": 34886,
+        "usage": "music factory QQ+ candidate fallback lookup"
+      }
+    ],
+    "policy": "original credential is omitted; all listed call sites read empty-by-default module config"
+  },
+  "files": [
+    {
+      "name": "sound_payload.java",
+      "originalBytes": 2228045,
+      "originalSha256": "2ec1be85b1958b9218303b7bac078631e89a266d9d0fce0aa5901563087cd3a5",
+      "distributedBytes": 2228317,
+      "distributedSha256": "2425f1ab6791c319915f9cf18b4aeb2a0e974ff55ad1efe50c53bedca0b18b84"
+    },
+    {
+      "name": "sound_tools_compat.java",
+      "originalBytes": 38642,
+      "originalSha256": "72b2982bfa7d11e85a00532e470a2fc59e48d83530d2f1f132e2da8c9ffd814c",
+      "distributedBytes": 38642,
+      "distributedSha256": "72b2982bfa7d11e85a00532e470a2fc59e48d83530d2f1f132e2da8c9ffd814c"
+    },
+    {
+      "name": "sound-clip-helper.dex",
+      "originalBytes": 11056,
+      "originalSha256": "bc22bf883a62e53c2735651a14cb763fbccb56697175566b7da1babc2b4cf6ea",
+      "distributedBytes": 11056,
+      "distributedSha256": "bc22bf883a62e53c2735651a14cb763fbccb56697175566b7da1babc2b4cf6ea"
+    }
+  ],
+  "notes": [
+    "The compatibility source is copied byte-for-byte.",
+    "The payload has only the nine credential literal replacements described above; its other text/bytes are preserved.",
+    "The module loader must remove only code-token @Override annotations in memory before BeanShell evaluation; string/character literals and comments stay unchanged. Raw source bytes remain preserved here.",
+    "No user config, logs, plugin entrypoint, or runtime personal data is present in this directory.",
+    "No remote media/API request was performed."
+  ]
+}

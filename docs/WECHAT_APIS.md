@@ -693,6 +693,8 @@ WeChatApis.runtime().tasks().runThrottled("send:" + talker, 3000, () -> {
 
 输入栏选择语音文件时，调用方先把临时授权的内容复制到缓存，校验文件头和有效负载，再用 `WeChatApis.media().voices().detectDurationMillis(path)` 预填毫秒时长。确认后调用 `sendPickedVoice(talker, source, format, durationMillis, guard)`：时长须大于零，SILK、AMR、AMR-WB 直接准备，其他支持的格式先转码。调用方负责清理所选缓存文件，API 负责清理转码临时文件。`SendGuard` 只读本地请求状态，不在网络准入锁内查询会话或访问界面。
 
+原音乐工厂内置面板使用新增重载 `sendPickedVoice(talker, source, format, actualDurationMillis, displayDurationMillis, guard)`：两个时长都须为正数，完整文件及真实时长决定上传和长语音／CDN 分支，显示时长单独传入 `finishRecord` 并限制为最多 `60000ms`。该显式路径不读取或修改全局伪造时长配置；旧重载及其它语音发送继续沿用原全局行为。两条路径复用文件准备、主线程队列、阶段性 `SendGuard` 和转换临时文件清理。
+
 ```java
 boolean ok = WeChatApis.interaction().media().images().send(talker, imagePath);
 boolean appImageOk = WeChatApis.interaction().media().images().send(talker, imagePath, appId);

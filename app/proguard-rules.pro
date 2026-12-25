@@ -16,6 +16,8 @@
 -keep class t.mma.hooks.items.script.ScriptMessageBean { *; }
 -keep class t.mma.hooks.items.script.ScriptQuoteMsgBean { *; }
 -keep class t.mma.hooks.items.script.ScriptPluginRuntime$SendResult { *; }
+# The supplied BeanShell music panel calls these names through its bound adapter.
+-keep class t.mma.hooks.items.chatinputmenu.TiantianMusicModuleSession { *; }
 -keep class t.mma.hooks.items.protobuf.ProtobufPacketRuntime$Packet { *; }
 -keep class t.mma.hooks.api.model.ContactLabelBean { *; }
 -keep class t.mma.hooks.api.model.WeChatContact { *; }

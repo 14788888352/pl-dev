@@ -11,6 +11,7 @@ import android.os.SystemClock
 import android.system.Os
 import android.widget.Toast
 import bsh.Interpreter
+import bsh.Primitive
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
@@ -41,6 +42,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.Properties
+import java.util.UUID
 import java.util.WeakHashMap
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CopyOnWriteArrayList
@@ -199,6 +201,89 @@ object ScriptPluginRuntime {
         val displayName: String? = null,
         val processScope: Set<String> = setOf(PROCESS_MAIN)
     )
+
+    /** Module-owned interpreter; never joins the user-plugin lifecycle or callback registry. */
+    internal class ModuleScriptSession internal constructor(
+        private val interpreter: Interpreter,
+        private val currentBridge: ScriptPluginBridge,
+        private val waBridge: ScriptWaBridge,
+        private val ownerId: String
+    ) : AutoCloseable {
+        private var closed = false
+
+        private fun <T> access(block: () -> T): T = withInterpreterLock(interpreter) {
+            check(!closed) { "模块脚本会话已关闭" }
+            block()
+        }
+
+        fun eval(source: String): Any? = access { Primitive.unwrap(interpreter.eval(source)) }
+
+        fun invoke(name: String, vararg args: Any?): Any? = access {
+            require(name.matches(Regex("[A-Za-z_$][A-Za-z0-9_$]*"))) { "模块脚本方法名无效" }
+            val target = interpreter.nameSpace.getThis(interpreter)
+            Primitive.unwrap(target.invokeMethod(name, args.map { it ?: Primitive.NULL }.toTypedArray()))
+        }
+
+        fun bind(name: String, value: Any?) { access { interpreter.set(name, value) } }
+
+        fun read(name: String): Any? = access { Primitive.unwrap(interpreter.get(name)) }
+
+        // The owner explicitly invokes its payload cleanup first, on the payload's UI thread.
+        // Closing this shell must never call arbitrary lifecycle methods or touch other plugins.
+        override fun close() {
+            val release = withInterpreterLock(interpreter) {
+                if (closed) false else { closed = true; true }
+            }
+            if (!release) return
+            // Bridge cleanup can dispatch to main; never retain the interpreter lock while waiting.
+            runCatching { waBridge.dispose() }.onFailure {
+                HLog.e("$TAG 释放模块脚本异步资源失败: $ownerId", it)
+            }
+            runCatching { currentBridge.unhookPlugin(ownerId) }.onFailure {
+                HLog.e("$TAG 释放模块脚本桥资源失败: $ownerId", it)
+            }
+        }
+    }
+
+    /** Reuse every WA/audio alias without loading, enabling, or observing a user plugin. */
+    internal fun openModuleSession(
+        context: Context,
+        classLoader: ClassLoader,
+        pluginDir: File,
+        cacheDir: File
+    ): ModuleScriptSession {
+        val hostContext = context.applicationContext ?: context
+        val directory = pluginDir.canonicalFile
+        val cache = cacheDir.canonicalFile
+        require(directory.isDirectory || directory.mkdirs()) { "无法创建模块脚本目录" }
+        require(cache.isDirectory || cache.mkdirs()) { "无法创建模块脚本缓存目录" }
+        val ownerId = "__hchat_module_${UUID.randomUUID()}"
+        val currentBridge = ScriptPluginBridge(hostContext, classLoader, directory.parentFile ?: directory)
+        val waBridge = ScriptWaBridge(currentBridge)
+        val plugin = ScriptPlugin(ownerId, directory.name, directory, File(directory, MAIN_FILE),
+            "Hchat", BuildConfig.VERSION_NAME, "")
+        waBridge.bindPluginLog(plugin.name, directory)
+        return try {
+            val interpreter = newInterpreter(currentBridge, plugin, waBridge, cache)
+            val moduleLoader = ScriptPluginRuntime::class.java.classLoader ?: classLoader
+            val moduleAndHostLoader = object : ClassLoader(moduleLoader) {
+                override fun findClass(name: String): Class<*> = classLoader.loadClass(name)
+                override fun findResource(name: String): java.net.URL? = classLoader.getResource(name)
+            }
+            withInterpreterLock(interpreter) {
+                interpreter.setClassLoader(moduleAndHostLoader)
+                // reset recreates BeanShell's generated-class parent from the new external loader.
+                // Only this fresh module session is reset, before any payload is evaluated.
+                interpreter.classManager.reset()
+                interpreter.addClassLoader(moduleLoader)
+            }
+            ModuleScriptSession(interpreter, currentBridge, waBridge, ownerId)
+        } catch (error: Throwable) {
+            runCatching { waBridge.dispose() }.onFailure { error.addSuppressed(it) }
+            runCatching { currentBridge.unhookPlugin(ownerId) }.onFailure { error.addSuppressed(it) }
+            throw error
+        }
+    }
 
     private data class LoadedPlugin(
         val plugin: ScriptPlugin,
@@ -665,7 +750,8 @@ object ScriptPluginRuntime {
     ): ClassLoader {
         val sourceFile = resolvePluginFile(pluginDir, path)
         require(sourceFile.isFile) { "Dex文件不存在: ${sourceFile.absolutePath}" }
-        val context = appContext ?: error("宿主Context不可用")
+        val context = withInterpreterLock(interpreter) { interpreter.get("hostContext") as? Context }
+            ?: error("宿主Context不可用")
         val dexRoot = processScopedCacheRoot(context, "hchat_plugin_dex")
         val pluginDexDir = File(dexRoot, safeFileName(pluginId)).apply { mkdirs() }
         val optimizedDir = File(pluginDexDir, "opt").apply { mkdirs() }
@@ -1786,10 +1872,10 @@ object ScriptPluginRuntime {
     private fun newInterpreter(
         currentBridge: ScriptPluginBridge,
         plugin: ScriptPlugin,
-        waBridge: ScriptWaBridge
+        waBridge: ScriptWaBridge,
+        cacheDir: File = File(currentBridge.scriptDir.parentFile ?: currentBridge.scriptDir, "Cache")
     ): Interpreter {
         val pluginDir = plugin.dir
-        val cacheDir = File(currentBridge.scriptDir.parentFile ?: currentBridge.scriptDir, "Cache")
         val audioBridge = ScriptAudioBridge(currentBridge)
         val version = runCatching { WeChatApis.version()?.current() }.getOrNull()
             ?: runCatching {

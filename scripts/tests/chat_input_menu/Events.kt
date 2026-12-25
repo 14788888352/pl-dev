@@ -16,7 +16,8 @@ class WeChatChatPageApi {
     }
     fun interface Subscription { fun unsubscribe() }
     var name="alice"
+    var reads=0
     var listener:((Event)->Unit)?=null
-    fun currentTalker()=name
+    fun currentTalker():String { reads++; return name }
     fun subscribe(block:(Event)->Unit):Subscription { listener=block; return Subscription { listener=null } }
 }

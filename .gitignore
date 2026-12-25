@@ -24,6 +24,7 @@ dist/
 *.ap_
 *.class
 *.dex
+!app/src/main/assets/tiantian_music/sound-clip-helper.dex
 *.pyc
 __pycache__/
 tmp_bsh_repro.*

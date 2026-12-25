@@ -20,15 +20,12 @@ import t.mma.hooks.api.core.WeChatApis
 import t.mma.hooks.api.ui.WeChatChatPageApi
 import t.mma.hooks.api.ui.WeChatLifecycleApi
 import t.mma.hooks.items.sendcardvoice.SendCardVoiceFilePicker
-import t.mma.hooks.items.tiantianmusic.TiantianMusicAudioProcessor
-import t.mma.hooks.items.tiantianmusic.TiantianMusicFilePicker
 import t.mma.hooks.items.tiantianmusic.TiantianMusicFiles
 import t.mma.hooks.items.script.ScriptSendButtonHook
 import t.mma.hooks.items.voicepreview.VoicePanelAudioHeaders
 import t.mma.ui.miuix.ChatInputBubbleMenu
 import t.mma.ui.miuix.ChatInputMenuIcon
 import t.mma.ui.miuix.VoiceForwardMiuixDialog
-import t.mma.ui.miuix.TiantianMusicDialog
 
 internal class ChatInputMenuRuntime(
     context: Context,
@@ -60,19 +57,13 @@ internal class ChatInputMenuRuntime(
         val awaitingVoiceResult = AtomicBoolean(false)
         val staged = AtomicReference<File?>()
         val files = TiantianMusicFiles()
-        val musicBusy = AtomicBoolean(false)
-        val musicTicket = AtomicReference<TiantianMusicFilePicker.Ticket?>()
-        val musicCallback = AtomicReference<((TiantianMusicAudioProcessor.Track?) -> Unit)?>()
-        val pendingMusic = AtomicReference<TiantianMusicFilePicker.Result.Selected?>()
+        val musicSession = AtomicReference<TiantianMusicModuleSession?>()
 
         fun discard() {
             pendingVoice.getAndSet(null)?.let { runCatching { it.delete() } }
             awaitingVoiceResult.set(false)
             staged.getAndSet(null)?.let(files::retire)
-            musicCallback.set(null)
-            musicTicket.getAndSet(null)?.cancel()
-            pendingMusic.getAndSet(null)?.let { File(it.path).delete() }
-            musicBusy.set(false)
+            musicSession.getAndSet(null)?.close()
             files.close()
         }
     }
@@ -93,7 +84,7 @@ internal class ChatInputMenuRuntime(
             } else if (event.isResume()) {
                 activeRequest.get()?.let { request ->
                     if (request.activity.get() === event.activity) {
-                        main.post { dispatchPendingVoice(request); dispatchPendingMusic(request) }
+                        main.post { resumeRequest(request) }
                     }
                 }
             }
@@ -104,7 +95,7 @@ internal class ChatInputMenuRuntime(
                     if (event.talker.trim() != request.talker) {
                         cancelRequest(request)
                     } else {
-                        main.post { dispatchPendingVoice(request); dispatchPendingMusic(request) }
+                        main.post { resumeRequest(request) }
                     }
                 }
             } else if (event.isExit()) {
@@ -432,198 +423,102 @@ internal class ChatInputMenuRuntime(
         WeChatApis.media()?.voices()?.isAvailable() == true
     }.getOrDefault(false)
 
+    private fun resumeRequest(request: MenuRequest) {
+        if (!isRequestOwned(request)) return cancelRequest(request)
+        runCatching { request.musicSession.get()?.resume() }.onFailure {
+            logger("恢复天天动听文件选择状态失败", it)
+            cancelRequest(request)
+        }
+        // Ordinary voice results still wait for the host's Activity/talker APIs.
+        dispatchPendingVoice(request)
+    }
+
     private fun openTiantianMusic(activity: Activity, request: MenuRequest) {
-        if (!isTiantianMusicBuild()) return cancelRequest(request)
+        if (!isTiantianMusicBuild() || !isRequestActive(request)) return cancelRequest(request)
+        val loadingFinished = AtomicBoolean(false)
+        var loading: VoiceForwardMiuixDialog.DialogHandle? = null
         runCatching {
-            val handle = TiantianMusicDialog.show(
+            loading = VoiceForwardMiuixDialog.showLoading(
                 activity = activity,
-                talker = request.talker,
-                isAllowed = { isRequestActive(request) },
-                onPickAudio = { callback ->
-                    if (!isRequestActive(request) || !request.musicBusy.compareAndSet(false, true)) {
-                        callback(null)
-                    } else {
-                        request.musicCallback.set(callback)
-                        request.awaitingVoiceResult.set(true)
-                        val ticket = TiantianMusicFilePicker.launch(activity) picker@{ result ->
-                            val selected = result as? TiantianMusicFilePicker.Result.Selected
-                            if (selected == null) {
-                                request.awaitingVoiceResult.set(false)
-                                request.musicBusy.set(false)
-                                request.musicCallback.getAndSet(null)?.let { callback ->
-                                    runCatching { callback(null) }
-                                        .onFailure { logger("导入本地音频取消回调异常", it) }
-                                }
-                                return@picker
-                            }
-                            if (!isRequestOwned(request)) {
-                                File(selected.path).delete()
-                                return@picker
-                            }
-                            request.pendingMusic.getAndSet(selected)?.let { File(it.path).delete() }
-                            if (!isRequestOwned(request)) { request.pendingMusic.getAndSet(null)?.let { File(it.path).delete() }; return@picker }
-                            main.post { dispatchPendingMusic(request) }
-                        }
-                        request.musicTicket.set(ticket)
-                        if (!isRequestOwned(request)) request.musicTicket.getAndSet(null)?.cancel()
-                    }
-                },
-                onFindChorus = { track, callback ->
-                    musicTask(request, track, "分析副歌", null, callback) {
-                        TiantianMusicAudioProcessor.suggestChorus(track) { !isRequestActive(request) || Thread.currentThread().isInterrupted }
-                    }
-                },
-                onPreview = { track, start, end, dynamic, callback ->
-                    musicTask(request, track, "生成试听", null, callback) {
-                        val output = File(appContext.cacheDir, "hchat_tiantian_${System.nanoTime()}.wav")
-                        val owned = request.files.own(output)
-                        if (!owned || !request.files.acquire(output)) {
-                            if (owned) request.files.retire(output)
-                            null
-                        } else try {
-                            if (TiantianMusicAudioProcessor.createPreview(track, start, end, dynamic, output) {
-                                    !isRequestActive(request) || Thread.currentThread().isInterrupted
-                                } > 0) output else { request.files.retire(output); null }
-                        } finally { request.files.release(output) }
-                    }
-                },
-                onReleaseFile = { request.files.retire(it) },
-                onSendVoice = { track, startMs, endMs, dynamic, callback ->
-                    musicTask(request, track, "生成并发送天天动听语音", false, callback) {
-                            val output = File(appContext.cacheDir, "hchat_tiantian_${System.nanoTime()}.silk")
-                            try {
-                                val duration = TiantianMusicAudioProcessor.createVoice(
-                                    track, startMs, endMs, dynamic, output
-                                ) { !isRequestActive(request) || Thread.currentThread().isInterrupted }
-                                duration > 0 && isRequestActive(request) &&
-                                    (WeChatApis.media()?.voices()?.sendPickedVoice(
-                                        request.talker, output, "SILK", duration
-                                    ) { isRequestCurrent(request) } == true)
-                            } finally { output.delete() }
-                    }
-                },
-                onSendAudioFile = { track, title, callback ->
-                    musicTask(request, track, "发送本地音频文件", false, callback) {
-                                isRequestActive(request) &&
-                                    (WeChatApis.media()?.files()?.send(
-                                        request.talker, track.file.absolutePath, title, ""
-                                    ) { isRequestCurrent(request) } == true)
-                    }
-                },
-                onSendMusicLink = { webpageUrl, musicDataUrl, title, artist, callback ->
-                    musicTask(request, null, "发送音乐卡片", false, callback) {
-                                isRequestActive(request) && TiantianMusicLinks.valid(webpageUrl) &&
-                                    TiantianMusicLinks.valid(musicDataUrl) && title.isNotBlank() &&
-                                    (WeChatApis.media()?.files()?.shareMusic(
-                                        request.talker, title, artist, webpageUrl, musicDataUrl, ByteArray(0), APP_ID
-                                    ) { isRequestCurrent(request) } == true)
-                    }
-                },
+                title = "天天动听",
+                message = "正在准备音乐工厂面板...",
                 onDismiss = {
-                    if (dialogRequest === request) {
+                    if (dialogRequest === request && activeDialog === loading) {
                         activeDialog = null
                         dialogRequest = null
                     }
-                    cancelRequest(request)
+                    if (!loadingFinished.get()) cancelRequest(request)
                 }
             )
-            if (!handle.isShowing() || !isRequestActive(request)) {
-                handle.close()
-                return
+            val loadingHandle = loading ?: return cancelRequest(request)
+            if (!loadingHandle.isShowing() || !isRequestActive(request)) {
+                loadingHandle.close()
+                return cancelRequest(request)
             }
-            activeDialog = handle
+            activeDialog = loadingHandle
             dialogRequest = request
+            val accepted = submitWorker("准备天天动听", request, onAborted = { cancelRequest(request) }) {
+                val session = TiantianMusicModuleSession.prepare(
+                    context = appContext,
+                    activity = activity,
+                    classLoader = activity.classLoader,
+                    talker = request.talker,
+                    isAllowed = { isRequestActive(request) },
+                    onPickerState = { request.awaitingVoiceResult.set(it && isRequestCurrent(request)) },
+                    onDismiss = { cancelRequest(request) },
+                    isCurrent = { isRequestCurrent(request) }
+                )
+                // Cancellation may have discarded this request while prepare was
+                // running. Publish first, then recheck so neither race leaks it.
+                if (!request.musicSession.compareAndSet(null, session)) {
+                    session.close()
+                    return@submitWorker
+                }
+                if (!isRequestActive(request)) return@submitWorker discardMusicSession(request, session)
+                if (!main.post {
+                    if (!isRequestActive(request)) return@post discardMusicSession(request, session)
+                    runCatching {
+                        loadingFinished.set(true)
+                        if (dialogRequest === request && activeDialog === loadingHandle) {
+                            activeDialog = null
+                            dialogRequest = null
+                        }
+                        loadingHandle.close()
+                        val decor = activity.window?.decorView ?: return@post discardMusicSession(request, session)
+                        // Remove the entire loading overlay before the original
+                        // panel creates its next UI layer on a fresh frame.
+                        decor.postOnAnimation {
+                            if (!isRequestActive(request)) return@postOnAnimation discardMusicSession(request, session)
+                            runCatching {
+                                session.show()
+                                if (!session.isShowing() || !isRequestActive(request)) {
+                                    discardMusicSession(request, session)
+                                } else {
+                                    activeDialog = session
+                                    dialogRequest = request
+                                }
+                            }.onFailure {
+                                logger("显示天天动听原面板失败", it)
+                                finish(activity, request, "天天动听暂时无法打开")
+                            }
+                        }
+                    }.onFailure {
+                        logger("切换天天动听加载层失败", it)
+                        finish(activity, request, "天天动听暂时无法打开")
+                    }
+                }) discardMusicSession(request, session)
+            }
+            if (!accepted) finish(activity, request, "输入栏菜单正在处理其他任务")
         }.onFailure {
             logger("打开天天动听失败", it)
             finish(activity, request, "天天动听暂时无法打开")
         }
     }
 
-    private fun dispatchPendingMusic(request: MenuRequest) {
-        if (!isRequestOwned(request)) {
-            request.pendingMusic.getAndSet(null)?.let { File(it.path).delete() }
-            request.musicCallback.getAndSet(null)?.let { callback ->
-                runCatching { callback(null) }
-                    .onFailure { logger("导入本地音频失效回调异常", it) }
-            }
-            request.musicBusy.set(false)
-            return
-        }
-        val activity = request.activity.get() ?: run {
-            request.pendingMusic.getAndSet(null)?.let { File(it.path).delete() }
-            request.musicCallback.getAndSet(null)?.let { callback ->
-                runCatching { callback(null) }
-                    .onFailure { logger("导入本地音频页面失效回调异常", it) }
-            }
-            request.musicBusy.set(false)
-            return
-        }
-        if (WeChatApis.currentActivity()?.currentActivity() !== activity || !isRequestActive(request)) return
-        val selected = request.pendingMusic.getAndSet(null) ?: return
-        request.awaitingVoiceResult.set(false)
-        request.musicTicket.set(null)
-        val picked = File(selected.path)
-        val callback = request.musicCallback.getAndSet(null) ?: run {
-            request.musicBusy.set(false)
-            File(selected.path).delete()
-            return
-        }
-        val owned = request.files.own(picked)
-        if (!owned || !request.files.acquire(picked)) {
-            if (owned) request.files.retire(picked)
-            request.musicBusy.set(false)
-            runCatching { callback(null) }
-                .onFailure { logger("导入本地音频失败回调异常", it) }
-            return
-        }
-        fun cleanup() { request.files.release(picked); request.files.retire(picked); request.musicBusy.set(false) }
-        if (!submitWorker("导入本地音频", request, onAborted = ::cleanup) {
-                val imported = try {
-                    TiantianMusicAudioProcessor.importAudio(appContext, picked, selected.displayName) {
-                        !isRequestActive(request) || Thread.currentThread().isInterrupted
-                    }
-                } finally { cleanup() }
-                if (imported != null && !request.files.own(imported.file)) return@submitWorker
-                if (!main.post {
-                    if (isRequestActive(request)) {
-                        runCatching { callback(imported) }
-                            .onFailure {
-                                imported?.file?.let(request.files::retire)
-                                logger("导入本地音频结果回调异常", it)
-                            }
-                    } else imported?.file?.let(request.files::retire)
-                }) {
-                    imported?.file?.let(request.files::retire)
-                }
-            }) {
-                cleanup()
-                runCatching { callback(null) }
-                    .onFailure { logger("导入本地音频失败回调异常", it) }
-            }
-    }
-
-    private fun <T> musicTask(request: MenuRequest, track: TiantianMusicAudioProcessor.Track?, label: String,
-                              failure: T, callback: (T) -> Unit, work: () -> T) {
-        if (!isRequestActive(request) || !request.musicBusy.compareAndSet(false, true)) { callback(failure); return }
-        if (track != null && !request.files.acquire(track.file)) { request.musicBusy.set(false); callback(failure); return }
-        fun release() { track?.let { request.files.release(it.file) }; request.musicBusy.set(false) }
-        if (!submitWorker(label, request, onAborted = ::release) {
-                val result = try { runCatching(work).onFailure { logger("$label 失败", it) }.getOrDefault(failure) }
-                    finally { release() }
-                if (!main.post {
-                    if (isRequestActive(request)) {
-                        runCatching { callback(result) }
-                            .onFailure {
-                                if (result is File) request.files.retire(result)
-                                logger("$label 结果回调异常", it)
-                            }
-                    } else if (result is File) request.files.retire(result)
-                } && result is File) request.files.retire(result)
-            }) {
-                release()
-                runCatching { callback(failure) }
-                    .onFailure { logger("$label 失败回调异常", it) }
-            }
+    private fun discardMusicSession(request: MenuRequest, session: TiantianMusicModuleSession) {
+        request.musicSession.compareAndSet(session, null)
+        runCatching { session.close() }.onFailure { logger("关闭天天动听会话失败", it) }
+        cancelRequest(request)
     }
 
     private fun submitWorker(
@@ -700,7 +595,6 @@ internal class ChatInputMenuRuntime(
 
     companion object {
         private const val HOST_PACKAGE = "com.tencent.mm"
-        private const val APP_ID = "wx4310bbd51be7d979"
 
         fun isSupportedHost(): Boolean = runCatching {
             // ScriptSendButtonHook verifies the actual ChatFooter controls before dispatch.

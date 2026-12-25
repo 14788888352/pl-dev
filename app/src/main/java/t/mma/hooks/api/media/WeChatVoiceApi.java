@@ -189,20 +189,23 @@ public final class WeChatVoiceApi implements AutoCloseable {
                                    WeChatNetworkDispatcher.SendGuard guard) {
         if (!canContinueSend(guard) || !canSendSilently() || TextUtils.isEmpty(talker)
                 || source == null || !source.isFile() || durationMillis <= 0) return false;
-        PreparedVoice prepared;
-        if ("SILK".equals(format)) {
-            prepared = new PreparedVoice(source, FILE_TYPE_SILK, null);
-        } else if ("AMR".equals(format) || "AMR-WB".equals(format)) {
-            prepared = new PreparedVoice(source, FILE_TYPE_UNKNOWN, null);
-        } else {
-            prepared = convertVoiceSource(source);
-        }
+        PreparedVoice prepared = preparePickedVoiceSource(source, format);
         if (prepared == null) return false;
         try {
             return canContinueSend(guard) && runOnMainThread(() -> sendPrepared(talker, prepared, durationMillis, guard));
         } finally {
             prepared.deleteTemp();
         }
+    }
+
+    private PreparedVoice preparePickedVoiceSource(File source, String format) {
+        if ("SILK".equals(format)) {
+            return new PreparedVoice(source, FILE_TYPE_SILK, null);
+        }
+        if ("AMR".equals(format) || "AMR-WB".equals(format)) {
+            return new PreparedVoice(source, FILE_TYPE_UNKNOWN, null);
+        }
+        return convertVoiceSource(source);
     }
 
     private boolean canContinueSend(WeChatNetworkDispatcher.SendGuard guard) {
@@ -259,8 +262,33 @@ public final class WeChatVoiceApi implements AutoCloseable {
         return new MassSendPayload(fileName, displayVoiceDuration(durationMillis));
     }
 
+    /**
+     * Sends one header-identified file with a per-send display duration, independent of the
+     * global fake-duration preference. The complete source and actual duration select upload.
+     */
+    public boolean sendPickedVoice(String talker, File source, String format, int actualDurationMillis,
+                                   int displayDurationMillis, WeChatNetworkDispatcher.SendGuard guard) {
+        if (!canContinueSend(guard) || !canSendSilently() || TextUtils.isEmpty(talker)
+                || source == null || !source.isFile() || actualDurationMillis <= 0
+                || displayDurationMillis <= 0) return false;
+        PreparedVoice prepared = preparePickedVoiceSource(source, format);
+        if (prepared == null) return false;
+        try {
+            return canContinueSend(guard) && runOnMainThread(() -> sendPrepared(
+                    talker, prepared, actualDurationMillis, displayDurationMillis, guard));
+        } finally {
+            prepared.deleteTemp();
+        }
+    }
+
     private boolean sendPrepared(String talker, PreparedVoice prepared, int durationMillis,
                                  WeChatNetworkDispatcher.SendGuard guard) {
+        return sendPrepared(talker, prepared, durationMillis, 0, guard);
+    }
+
+    /** A zero display override retains the existing global preference behavior. */
+    private boolean sendPrepared(String talker, PreparedVoice prepared, int durationMillis,
+                                 int displayDurationMillis, WeChatNetworkDispatcher.SendGuard guard) {
         File source = prepared.source;
         try {
             if (!canContinueSend(guard)) return false;
@@ -279,7 +307,9 @@ public final class WeChatVoiceApi implements AutoCloseable {
                 return false;
             }
             int actualDuration = actualVoiceDuration(durationMillis);
-            int displayDuration = displayVoiceDuration(actualDuration);
+            int displayDuration = displayDurationMillis > 0
+                    ? Math.min(LONG_VOICE_DURATION_MS, displayDurationMillis)
+                    : displayVoiceDuration(actualDuration);
             if (!canContinueSend(guard)) return false;
             if (!finishRecord(fileName, displayDuration, 0)) {
                 log("发送语音失败: 完成voiceinfo失败");

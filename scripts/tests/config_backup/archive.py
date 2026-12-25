@@ -233,6 +233,106 @@ private fun checkBackgroundAndFooter(base:File){
    check(Store.preferences(target,PanelSettings.PREFS_NAME).all==settings.all)
    println("PASS voice record GIF: production archive round trip retains complete two-frame bytes at legacy .png path and exact revision")
  }
+ private fun checkTiantianMusic(base:File){
+  // This fixture owns every file and preference below; never inspect user/script data.
+  val source=Context(File(base,"tiantian-source"),"com.tiantian.source")
+  val target=Context(File(base,"tiantian-target"),"com.tiantian.target")
+  val returned=Context(File(base,"tiantian-returned"),"com.tiantian.returned")
+  val name="Hchat_tiantian_music_config"
+  val prefs=Store.preferences(source,name)
+  val restored=Store.preferences(target,name)
+  val key="tiantian_legacy_api_key_music"
+  val display="geek_voice_display_duration_enabled"
+  val minimum="geek_voice_display_duration_min"
+  val maximum="geek_voice_display_duration_max"
+  val title="geek_fake_card_title"
+  val artist="geek_fake_card_artist"
+  val covers="geek_fake_card_cover_urls"
+  check(!prefs.contains(key) && prefs.getString(key,"")=="")
+  check(prefs.getBoolean(display,true) && prefs.getString(minimum,"3")=="3" && prefs.getString(maximum,"10")=="10")
+  // Synthetic PCM bytes, not a recording/song; archive must preserve every byte.
+  val pcm=ByteArray(256){index -> (index*37).toByte()}
+  val bytes=java.nio.ByteBuffer.allocate(44+pcm.size).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+   .put("RIFF".toByteArray(Charsets.US_ASCII)).putInt(36+pcm.size)
+   .put("WAVEfmt ".toByteArray(Charsets.US_ASCII)).putInt(16).putShort(1.toShort()).putShort(1.toShort())
+   .putInt(8000).putInt(8000).putShort(1.toShort()).putShort(8.toShort())
+   .put("data".toByteArray(Charsets.US_ASCII)).putInt(pcm.size).put(pcm).array()
+  val resource="resources/tiantian_music/声音管理自定义/fixture.wav"
+  val audio=File(Store.resourceDirectory(source,"tiantian_music"),"声音管理自定义/fixture.wav")
+  audio.parentFile.mkdirs();audio.writeBytes(bytes)
+  for(extension in listOf("tmp","import","part")) File(audio.parentFile,"fixture.$extension").writeText("unfinished audio")
+  val work=File(source.cacheDir,"hchat_tiantian_music").apply{mkdirs()}
+  val cacheFiles=listOf("plugin/sound_payload.java","plugin/sound_tools_compat.java","plugin/sound-clip-helper.dex",
+   "plugin/sound_payload.java.tmp","audio/download.wav","audio/preview.wav","audio/converted.silk")
+  for(relative in cacheFiles) File(work,relative).apply{parentFile.mkdirs();writeText("synthetic cache: $relative")}
+  Store.runtimePreferences(source,"Hchat_tiantian_music_test_runtime").edit().putString("task","source cache").commit()
+  val targetCache=File(target.cacheDir,"hchat_tiantian_music/audio/local.wav").apply{parentFile.mkdirs();writeText("local cache remains")}
+  val zip=File(base,"tiantian.zip")
+
+  fun checkArchive(file:File,expected:Map<String,Any?>){
+   ZipFile(file).use { archive ->
+    check(archive.entries().asSequence().map{it.name}.toSet()==setOf("config.json","resources/$resource"))
+    val manifest=JSONObject(archive.getInputStream(archive.getEntry("config.json")).bufferedReader().use{it.readText()})
+    val stores=manifest.getJSONObject("prefs")
+    check(stores.keys().asSequence().toSet()==setOf(name))
+    val entries=stores.getJSONObject(name)
+    check(entries.keys().asSequence().toSet()==expected.keys)
+    for((entry,value) in expected){
+     val encoded=entries.getJSONObject(entry)
+     when(value){
+      is String -> check(encoded.getString("type")=="string" && encoded.getString("value")==value)
+      is Boolean -> check(encoded.getString("type")=="boolean" && encoded.getBoolean("value")==value)
+      is Int -> check(encoded.getString("type")=="int" && encoded.getInt("value")==value)
+      is Long -> check(encoded.getString("type")=="long" && encoded.getLong("value")==value)
+      is Float -> check(encoded.getString("type")=="float" && encoded.getDouble("value").toFloat()==value)
+      else -> error("Unexpected fixture value")
+     }
+    }
+    val resources=manifest.getJSONArray("resources")
+    check(resources.length()==1 && resources.getString(0)==resource)
+    check(archive.getInputStream(archive.getEntry("resources/$resource")).use{it.readBytes()}.contentEquals(bytes))
+   }
+  }
+
+  // An absent credential stays absent, not materialized from the script default.
+  check(HchatConfigBackup.exportToUri(source,Uri(zip))==HchatConfigBackup.Result(1,0,1))
+  checkArchive(zip,emptyMap())
+  check(HchatConfigBackup.importFromUri(target,Uri(zip))==HchatConfigBackup.Result(1,0,1))
+  check(restored.all.isEmpty() && !restored.contains(key) && restored.getString(key,"")=="")
+  check(restored.getBoolean(display,true) && restored.getString(minimum,"3")=="3" && restored.getString(maximum,"10")=="10")
+  val restoredAudio=File(Store.resourceDirectory(target,"tiantian_music"),"声音管理自定义/fixture.wav")
+  check(restoredAudio.readBytes().contentEquals(bytes))
+  for(enabled in listOf(false,true)){
+   check(prefs.edit().putString(key,"").putBoolean(display,enabled)
+    .putString(minimum,"3").putString(maximum,"60").putString(title,"自造标题\\\"\\n雪")
+    .putString(artist,"").putString(covers,"https://fixture.invalid/cover.png")
+    .putInt("typed_int",42).putLong("typed_long",1234567890123L).putFloat("typed_float",1.25f).commit())
+   val expected=prefs.all
+   val result=HchatConfigBackup.Result(1,expected.size,1)
+   check(Store.backupPreferenceNames(source)==setOf(name))
+   check(HchatConfigBackup.exportToUri(source,Uri(zip))==result)
+   checkArchive(zip,expected)
+   check(restored.edit().putString(key,"local-value").putString("stale","remove on restore").commit())
+   restoredAudio.writeBytes(byteArrayOf(0))
+   check(HchatConfigBackup.importFromUri(target,Uri(zip))==result)
+   check(restored.all==expected && restored.contains(key) && restored.getString(key,null)=="")
+   check(restored.getBoolean(display,!enabled)==enabled)
+   check(restored.getString(minimum,"")=="3" && restored.getString(maximum,"")=="60")
+   check(restored.getInt("typed_int",0)==42 && restored.getLong("typed_long",0L)==1234567890123L && restored.getFloat("typed_float",0f)==1.25f)
+   check(restoredAudio.readBytes().contentEquals(bytes))
+   val roundTrip=File(base,"tiantian-return.zip")
+   check(HchatConfigBackup.exportToUri(target,Uri(roundTrip))==result)
+   checkArchive(roundTrip,expected)
+   check(HchatConfigBackup.importFromUri(returned,Uri(roundTrip))==result)
+   check(Store.preferences(returned,name).all==expected)
+   check(File(Store.resourceDirectory(returned,"tiantian_music"),"声音管理自定义/fixture.wav").readBytes().contentEquals(bytes))
+  }
+  check(targetCache.readText()=="local cache remains")
+  for(relative in cacheFiles) check(!File(target.cacheDir,"hchat_tiantian_music/$relative").exists())
+  for(extension in listOf("tmp","import","part")) check(!File(restoredAudio.parentFile,"fixture.$extension").exists())
+  check(!File(returned.cacheDir,"hchat_tiantian_music").exists())
+  println("PASS Tiantian music: auto-discovered config, boolean/int/long/float and numeric strings, absent/empty credential defaults, exact synthetic WAV bytes over two ZIP round trips; script/audio cache and pending resources excluded")
+ }
  private fun checkListAndGroups(source:Context,target:Context,archive:File){
   // Re-save a restored legacy group list using the current typed format and user options.
   GroupBarStore.prefs(source).edit().putString(GroupBarStore.GROUPS,
@@ -268,6 +368,7 @@ fun main(args:Array<String>){
   checkQuoteLongPress(base)
   checkBackgroundAndFooter(base)
   checkVoiceArtwork(base)
+  checkTiantianMusic(base)
  val mentionAll=Store.preferences(a,"Hchat_mention_all_config")
  mentionAll.edit().putBoolean("enable",true).putString("command","#notify").commit()
  val p=Store.preferences(a,"Hchat_brand_new_feature")

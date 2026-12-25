@@ -9,6 +9,8 @@ import com.tencent.mm.pluginsdk.ui.chat.ChatFooter
 import com.tencent.mm.pluginsdk.ui.chat.FlexEdit
 import fixture.Sender
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import t.mma.hooks.api.core.WeChatApis as Host
 import t.mma.hooks.api.ui.WeChatChatPageApi
 import t.mma.hooks.api.ui.WeChatLifecycleApi
@@ -17,9 +19,7 @@ import t.mma.hooks.items.script.ScriptSendButtonHook as Buttons
 import t.mma.hooks.items.script.ScriptSendButtonHook.LongPressTarget.*
 import t.mma.preferences.HchatStorage
 import t.mma.ui.miuix.VoiceForwardMiuixDialog as Dialog
-import t.mma.ui.miuix.TiantianMusicDialog as Music
-import t.mma.hooks.items.tiantianmusic.TiantianMusicFilePicker as MusicPicker
-import t.mma.hooks.items.tiantianmusic.TiantianMusicAudioProcessor as Audio
+import t.mma.hooks.items.chatinputmenu.TiantianMusicModuleSession as Music
 
 private const val xml="<appmsg appid=\"demo\"><title><![CDATA[A&B]]></title><type>5</type></appmsg>"
 
@@ -30,7 +30,9 @@ fun main() {
     checkAppearanceSettings(prefs)
     t.mma.ui.miuix.checkSettingsUi(activity)
     val api=Host.api
-    val runtime=ChatInputMenuRuntime(activity) { label, error -> throw AssertionError(label,error) }
+    val errors=mutableListOf<String>()
+    fun newRuntime()=ChatInputMenuRuntime(activity) { label, _ -> synchronized(errors) { errors+=label }; Unit }
+    val runtime=newRuntime()
     Host.pkg="other"
     runtime.install(); check(Buttons.registered.isEmpty())
     Host.pkg="com.tencent.mm"
@@ -147,46 +149,114 @@ fun main() {
         check(Buttons.press(footer.B,PLUS) && Dialog.icons.isEmpty()); Dialog.handle.close()
     }
     Host.hostName="8.0.80"; Host.hostCode=3220
-    fun music() { check(Buttons.press(footer.B,PLUS)); check(Dialog.icons==listOf("天天动听")); Dialog.select(0); check(Dialog.kind=="music") }
-    music()
-    var imported:Audio.Track?=null
-    Music.pick { imported=it }
-    Host.current=null
-    Host.page.listener!!(WeChatChatPageApi.Event("alice",activity.javaClass.name,false))
-    val musicPicked=File(activity.cacheDir,"picked_music.wav").apply { writeText("user audio") }
-    MusicPicker.result(MusicPicker.Result.Selected(musicPicked.absolutePath,"用户音频.wav")); Handler.next()
-    check(Audio.imports==0 && imported==null && musicPicked.exists())
-    Host.current=activity
-    Host.life.listener!!(WeChatLifecycleApi.Event(activity,false)); Handler.next(); Handler.next()
-    val track=checkNotNull(imported)
-    check(Audio.imports==1 && track.title=="用户音频.wav" && track.file.exists() && !musicPicked.exists())
-    var clip:Audio.Clip?=null
-    Music.chorus(track) {clip=it}; Handler.next(); check(clip==Audio.Clip(30000,60000))
-    var preview:File?=null
-    Music.preview(track,0,1000,true) {preview=it}; Handler.next()
-    check(preview!!.isFile); Music.release(preview!!); check(!preview!!.exists())
-    var sent=false
-    Music.voice(track,2000,4000,true) {sent=it}; Handler.next()
-    check(sent && api.voiceCalls==5 && api.millis==2000)
-    Music.audioFile(track,track.title) {sent=it}; Handler.next(); check(sent && api.fileCalls==1)
-    for (bad in listOf("file:///local.mp3","https://","https://name@host.example/a","https://host.example/a b","http://host.example/a","https://host.example:70000/a")) {
-        sent=true; Music.music(bad,bad,"标题","说明") {sent=it}; Handler.next(); check(!sent && api.musicCalls==0)
+    fun beginMusic():Dialog.DialogHandle {
+        check(Buttons.press(footer.B,PLUS) && Dialog.icons==listOf("天天动听"))
+        Dialog.select(0)
+        check(Dialog.kind=="loading" && Dialog.handle.isShowing())
+        return Dialog.handle
     }
-    Music.music("https://host.example/page","https://host.example/audio.mp3","标题","说明") {sent=it}; Handler.next(); check(sent && api.musicCalls==1)
-    api.beforeInvoke=Runnable {runtime.cancelOpenMenu()}
-    Music.music("https://host.example/page","https://host.example/audio.mp3","标题","说明") {sent=it}; Handler.next()
-    check(api.musicCalls==1 && !track.file.exists() && !Dialog.handle.isShowing())
-    api.beforeInvoke=Runnable {}
-    music(); Music.pick { imported=it }; MusicPicker.result(MusicPicker.Result.Cancelled)
-    check(imported==null && Dialog.handle.isShowing()); Dialog.handle.close()
-    music(); Music.pick { imported=it }; runtime.cancelOpenMenu()
-    val late=File(activity.cacheDir,"late.wav").apply {writeText("late result")}
-    MusicPicker.result(MusicPicker.Result.Selected(late.absolutePath)); check(!late.exists())
-    println("PASS music runtime: independent opt-in/exact gate; pending result before resume; display name; preview/chorus/voice/file/card dispatch; strict URL; cancellation guard; cache cleanup; late-result isolation")
+    fun music():Music {
+        val loading=beginMusic()
+        val session=Music.nextPrepared()
+        val frame=android.view.View.animationFrames
+        check(session.prepareThread!==Thread.currentThread() && session.showCalls==0)
+        Handler.next()
+        check(!loading.isShowing() && session.showCalls==0 && android.view.View.animationFrames==frame)
+        Handler.next()
+        check(Dialog.kind=="music" && Dialog.handle===session && session.isShowing() && session.showCalls==1)
+        check(session.frame==frame+1)
+        return session
+    }
+    fun blockPrepare():CountDownLatch {
+        val gate=CountDownLatch(1)
+        Music.prepareHook.set {
+            // Match a decoder/interpreter that returns after cancellation or shutdownNow.
+            var done=false
+            while (!done) try { check(gate.await(4,TimeUnit.SECONDS)); done=true } catch (_:InterruptedException) {}
+        }
+        return gate
+    }
+    var session=music()
+    check(session.isAllowed())
+    var reads=Host.page.reads
+    check(session.sendAllowed() && Host.page.reads==reads)
+    Host.page.name="bob"
+    check(!session.isAllowed() && Host.page.reads>reads)
+    Host.page.name="alice"
+    check(session.isAllowed())
+    session.dismiss();check(session.isClosed() && !session.sendAllowed())
+
+    var gate=blockPrepare()
+    var loading=beginMusic();session=Music.nextPrepared()
+    loading.close();check(!loading.isShowing())
+    gate.countDown();session.awaitClosed()
+    check(session.showCalls==0 && !session.sendAllowed())
+
+    gate=blockPrepare();loading=beginMusic();session=Music.nextPrepared()
+    Host.page.name="bob"
+    Host.page.listener!!(WeChatChatPageApi.Event("bob","same Activity, new chat",true))
+    check(!loading.isShowing())
+    gate.countDown();session.awaitClosed();check(session.showCalls==0)
+    Host.page.name="alice"
+
+    // A host query can observe the new talker before its ENTER event is delivered.
+    gate=blockPrepare();loading=beginMusic();session=Music.nextPrepared()
+    Host.page.name="bob";gate.countDown();session.awaitClosed();Handler.next()
+    check(!loading.isShowing() && session.showCalls==0)
+    Host.page.name="alice"
+
+    loading=beginMusic();session=Music.nextPrepared();Handler.next()
+    check(!loading.isShowing() && session.showCalls==0)
+    runtime.cancelOpenMenu();Handler.next()
+    check(session.isClosed() && session.showCalls==0)
+
+    session=music();session.beginPicker();Host.current=null
+    Host.page.listener!!(WeChatChatPageApi.Event("alice",activity.javaClass.name,false))
+    check(!session.isClosed() && session.picking)
+    Host.current=activity
+    // No picker result is delivered: onResume alone clears the cancellation pause.
+    Host.life.listener!!(WeChatLifecycleApi.Event(activity,false));Handler.next()
+    check(!session.isClosed() && !session.picking && session.resumeCalls==1 && session.isAllowed())
+    Host.page.listener!!(WeChatChatPageApi.Event("alice",activity.javaClass.name,false))
+    check(session.isClosed())
+
+    session=music();session.beginPicker()
+    Host.page.listener!!(WeChatChatPageApi.Event("alice","ChatFragment#onExit",false))
+    check(session.isClosed())
+    session=music();session.beginPicker();Host.page.name="bob"
+    Host.page.listener!!(WeChatChatPageApi.Event("bob",activity.javaClass.name,true))
+    check(session.isClosed());Host.page.name="alice"
+    session=music()
+    Host.life.listener!!(WeChatLifecycleApi.Event(Activity(),true))
+    check(!session.isClosed())
+    Host.life.listener!!(WeChatLifecycleApi.Event(activity,true))
+    check(session.isClosed())
+
+    check(errors.isEmpty()) { errors.joinToString() }
+    Music.prepareHook.set { error("fixture preparation failure") }
+    loading=beginMusic();session=Music.nextPrepared();Handler.next()
+    check(session.isClosed() && !loading.isShowing() && errors.any { "准备天天动听" in it })
+    Music.prepareHook.set { it.failShow=true }
+    loading=beginMusic();session=Music.nextPrepared();Handler.next();Handler.next()
+    check(session.isClosed() && !loading.isShowing() && errors.any { "原面板" in it })
+    println("PASS music module entry: independent exact opt-in; worker prepare -> loading removal -> next-frame UI show; request/talker admission; local-only send guard; cancel/late prepare; switch/exit/destroy; SAF cancel/resume; prepare/show failure cleanup")
 
     prefs[ChatInputMenuSettings.KEY_MUSIC]=false; prefs[ChatInputMenuSettings.KEY_VOICE]=true
     pick(silk); runtime.destroy()
     check(empty() && voice.exists() && !Dialog.handle.isShowing() && Buttons.registered.isEmpty())
     check(Host.life.listener==null && Host.page.listener==null)
     println("PASS voice: picker pause/resume, headers, audio-track gate, duration override, direct/converted send, cancellation and cleanup")
+
+    prefs[ChatInputMenuSettings.KEY_VOICE]=false;prefs[ChatInputMenuSettings.KEY_MUSIC]=true
+    val reopened=newRuntime().also { it.install() }
+    session=music();reopened.destroy()
+    check(session.isClosed() && !session.sendAllowed() && Buttons.registered.isEmpty())
+    check(Host.life.listener==null && Host.page.listener==null)
+    val loadingRuntime=newRuntime().also { it.install() }
+    gate=blockPrepare();loading=beginMusic();session=Music.nextPrepared()
+    loadingRuntime.destroy();check(!loading.isShowing())
+    gate.countDown();session.awaitClosed();Handler.drain()
+    check(session.showCalls==0 && !session.sendAllowed() && !Dialog.handle.isShowing())
+    check(Buttons.registered.isEmpty() && Host.life.listener==null && Host.page.listener==null)
+    println("PASS music feature destroy: shown module closes; in-flight prepare returning after interrupt closes without UI; all subscriptions released")
 }

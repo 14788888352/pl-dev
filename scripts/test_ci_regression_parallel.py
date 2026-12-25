@@ -214,6 +214,46 @@ def java_runtime_tests() -> None:
     print("PASS JVM resolver: JAVA/JAVA_HOME/PATH precedence, partial tool directory, Windows/Linux bundle and missing-JVM guards")
 
 
+def embedded_music_matrix_tests(regression: str) -> None:
+    required = {
+        "test_voice_display_duration.py": "voice",
+        "test_tiantian_music_assets.py": "abi",
+        "test_tiantian_music_module.py": "abi",
+        "check_tiantian_music_module_sdk.py": "abi",
+        "test_module_script_session.py": "media",
+    }
+
+    def validate(job: str) -> None:
+        commands = {}
+        for suite in re.split(r"(?m)^          - suite: ", job)[1:]:
+            name = suite.splitlines()[0].strip()
+            block = once(suite, r"^            command: \|\n((?:              .*\n|\n)*)").group(1)
+            for line in block.splitlines():
+                match = re.fullmatch(r"              python3(?: -B)? scripts/((?:test|check)_[\w]+\.py)(.*)", line)
+                if match and match[1] in required:
+                    commands.setdefault(match[1], []).append((name, match[2]))
+        for script, suite in required.items():
+            assert commands.get(script) == [(suite, "")], f"{script} must run once, in full, in {suite}"
+
+    validate(regression)
+    for script in required:
+        command = "              python3 scripts/" + script + "\n"
+        assert command in regression, script
+        mutations = [(regression.replace(command, "", 1), "missing " + script),
+                     (regression.replace(command, command + command, 1), "duplicate " + script)]
+        if script == "test_tiantian_music_module.py":
+            mutations.append((regression.replace(command, command.rstrip("\n") + " --source-only\n", 1),
+                              "source-only module smoke test"))
+        for mutated, label in mutations:
+            try:
+                validate(mutated)
+            except AssertionError:
+                pass
+            else:
+                raise AssertionError("Embedded music workflow mutation accepted: " + label)
+    print("PASS embedded music CI: five full regressions exactly once in voice/abi/media; missing, duplicate and --source-only mutations rejected")
+
+
 def main() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
     deps = workflow.split("  regression-deps:\n", 1)[1].split("\n  regression:\n", 1)[0]
@@ -241,6 +281,7 @@ def main() -> None:
     assert "matrix:" in regression and "timeout-minutes: 30" in regression
     for token in ("REGRESSION_COMMAND", "set -euo pipefail", "bash -euo pipefail -c"):
         assert token in regression, token
+    embedded_music_matrix_tests(regression)
     assert not re.search(r"(?m)^    needs:", build), "APK build must not wait for regression jobs"
     once(release, r"needs:\n      - regression\n      - build")
     once(workflow, r"^permissions:\n  contents: read$")

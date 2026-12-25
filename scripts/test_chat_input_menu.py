@@ -1,7 +1,8 @@
-"""Exercise the real input menu, button checks and guarded send entry points on the JVM.
+"""Exercise production input-menu settings, guarded sends and module-session admission.
 
 No APK, network, Gradle or device. Android UI and the host send boundary are doubles.
 """
+import argparse
 import os
 from pathlib import Path
 import shutil
@@ -13,6 +14,11 @@ FIXTURES = ROOT / 'scripts/tests/chat_input_menu'
 HOOKS = ROOT / 'app/src/main/java/t/mma/hooks'
 LIB = Path(os.environ.get('KOTLIN_LIB_DIR', ROOT.parent / '.toolchain/folded-kotlin'))
 STD = next(LIB.glob('kotlin-stdlib-[0-9]*.jar'))
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--temp-root', type=Path, help='Use an existing toolchain/workspace area for JVM temporary files')
+options = parser.parse_args()
+if options.temp_root is not None:
+    options.temp_root.mkdir(parents=True, exist_ok=True)
 
 
 def executable(name):
@@ -82,10 +88,18 @@ class SharedPreferences : HashMap<String,Any>() {
     'Storage.kt': '''package t.mma.preferences
 object HchatStorage {
     val prefs = android.content.SharedPreferences()
-    fun preferences(context:android.content.Context,name:String) = prefs
+    val musicPrefs = android.content.SharedPreferences()
+    fun preferences(context:android.content.Context,name:String) = when(name) {
+        "Hchat_chat_input_menu_config" -> prefs
+        "Hchat_tiantian_music_config" -> musicPrefs
+        else -> error("Unexpected configuration store: " + name)
+    }
 }''',
     'Activity.kt': '''package android.app
-class Activity:android.content.Context() { var isDestroyed=false; var isFinishing=false }''',
+class Activity:android.content.Context() {
+    var isDestroyed=false; var isFinishing=false
+    var window:android.view.Window?=android.view.Window(this)
+}''',
     'Media.kt': '''package android.media
 class MediaMetadataRetriever {
     fun setDataSource(path: String) {}
@@ -98,8 +112,12 @@ open class View(val context:android.content.Context, var parent:Any?=null, var i
     var isAttachedToWindow=true
     val resources get() = this
     fun getResourceEntryName(id:Int) = mapOf(1 to "bql", 2 to "bjz", 3 to "bkk", 4 to "chat_send_btn", 5 to "chat_plus_btn").getValue(id)
-    companion object { const val NO_ID = -1 }
-}''',
+    fun postOnAnimation(task:()->Unit) {
+        android.os.Handler(android.os.Looper.getMainLooper()).post { animationFrames++; task() }
+    }
+    companion object { const val NO_ID = -1; var animationFrames=0 }
+}
+class Window(context:android.content.Context) { val decorView=View(context) }''',
     'Widgets.kt': '''package android.widget
 import android.view.View
 open class TextView(parent:View,id:Int): View(parent.context,parent,id) { var text:CharSequence="" }
@@ -121,61 +139,6 @@ object SendCardVoiceFilePicker {
     lateinit var result:(Result)->Unit
     fun launch(activity:android.app.Activity,callback:(Result)->Unit) { result=callback }
     fun cancelAll() {}
-}''',
-    'Music.kt': '''package t.mma.hooks.items.tiantianmusic
-import android.content.Context
-import java.io.File
-object TiantianMusicAudioProcessor {
-    data class Track(val file:File,val title:String,val durationMs:Long,val format:String)
-    data class Clip(val startMs:Long,val endMs:Long)
-    var imports=0; var renders=0
-    fun importAudio(context:Context,source:File,displayName:String=source.name,cancelled:()->Boolean={false}):Track? {
-        imports++; if(cancelled()) return null
-        return Track(File(source.parentFile,"imported.wav").apply { writeBytes(source.readBytes()) },displayName,90000,"WAV")
-    }
-    fun suggestChorus(track:Track,cancelled:()->Boolean):Clip? = if(cancelled()) null else Clip(30000,60000)
-    fun createPreview(track:Track,startMs:Long,endMs:Long,dynamic:Boolean,output:File,cancelled:()->Boolean):Int {
-        if(cancelled()) return 0
-        renders++; output.writeText("preview"); return (endMs-startMs).toInt()
-    }
-    fun createVoice(track:Track,startMs:Long,endMs:Long,dynamic:Boolean,output:File,cancelled:()->Boolean):Int {
-        if(cancelled()) return 0
-        renders++; output.writeText("#!SILK_V3abc"); return (endMs-startMs).toInt()
-    }
-}''',
-    'MusicPicker.kt': '''package t.mma.hooks.items.tiantianmusic
-import android.app.Activity
-object TiantianMusicFilePicker {
-    sealed class Result { data class Selected(val path:String,val displayName:String=java.io.File(path).name):Result(); data object Cancelled:Result(); data class Failed(val message:String):Result() }
-    fun interface Ticket { fun cancel() }
-    lateinit var result:(Result)->Unit
-    fun launch(activity:Activity,callback:(Result)->Unit):Ticket { result=callback; return Ticket {callback(Result.Cancelled)} }
-    fun cancelAll() {}
-}''',
-    'MusicDialog.kt': '''package t.mma.ui.miuix
-import android.app.Activity
-import t.mma.hooks.items.tiantianmusic.TiantianMusicAudioProcessor
-object TiantianMusicDialog {
-    lateinit var pick:(((TiantianMusicAudioProcessor.Track?)->Unit)->Unit)
-    lateinit var voice:(TiantianMusicAudioProcessor.Track,Long,Long,Boolean,(Boolean)->Unit)->Unit
-    lateinit var audioFile:(TiantianMusicAudioProcessor.Track,String,(Boolean)->Unit)->Unit
-    lateinit var music:(String,String,String,String,(Boolean)->Unit)->Unit
-    lateinit var preview:(TiantianMusicAudioProcessor.Track,Long,Long,Boolean,(java.io.File?)->Unit)->Unit
-    lateinit var chorus:(TiantianMusicAudioProcessor.Track,(TiantianMusicAudioProcessor.Clip?)->Unit)->Unit
-    lateinit var release:(java.io.File)->Unit
-    fun show(activity:Activity,talker:String,isAllowed:()->Boolean,
-        onPickAudio:(((TiantianMusicAudioProcessor.Track?)->Unit)->Unit),
-        onFindChorus:(TiantianMusicAudioProcessor.Track,(TiantianMusicAudioProcessor.Clip?)->Unit)->Unit,
-        onPreview:(TiantianMusicAudioProcessor.Track,Long,Long,Boolean,(java.io.File?)->Unit)->Unit,
-        onReleaseFile:(java.io.File)->Unit,
-        onSendVoice:(TiantianMusicAudioProcessor.Track,Long,Long,Boolean,(Boolean)->Unit)->Unit,
-        onSendAudioFile:(TiantianMusicAudioProcessor.Track,String,(Boolean)->Unit)->Unit,
-        onSendMusicLink:(String,String,String,String,(Boolean)->Unit)->Unit,
-        onDismiss:()->Unit):VoiceForwardMiuixDialog.DialogHandle {
-        check(isAllowed()); pick=onPickAudio; voice=onSendVoice; audioFile=onSendAudioFile; music=onSendMusicLink
-        preview=onPreview; chorus=onFindChorus; release=onReleaseFile
-        return VoiceForwardMiuixDialog.DialogHandle(onDismiss, {}).also { VoiceForwardMiuixDialog.handle=it; VoiceForwardMiuixDialog.kind="music" }
-    }
 }''',
     'Host.kt': '''package t.mma.hooks.api.core
 import t.mma.hooks.api.ui.*
@@ -204,7 +167,7 @@ object WeChatApis {
 }''',
 }
 
-with tempfile.TemporaryDirectory(prefix='input-menu-') as work:
+with tempfile.TemporaryDirectory(prefix='input-menu-', dir=options.temp_root) as work:
     tmp = Path(work)
     classes = tmp / 'classes'
     classes.mkdir()
@@ -216,12 +179,13 @@ with tempfile.TemporaryDirectory(prefix='input-menu-') as work:
 import android.content.Context
 import android.widget.Toast
 import t.mma.hooks.items.chatinputmenu.ChatInputMenuSettings
+import t.mma.preferences.HchatStorage
 ''' + page, encoding='utf-8')
     subprocess.run([executable('javac'), '-encoding', 'UTF-8', '-d', str(classes),
                     *map(str, tmp.glob('*.java'))], check=True, timeout=45)
     cp = os.pathsep.join(map(str, [classes, STD]))
     kotlin = [*tmp.glob('*.kt'), *FIXTURES.glob('*.kt'), HOOKS / 'items/chatinputmenu/ChatInputMenuSettings.kt',
-              HOOKS / 'items/tiantianmusic/TiantianMusicFiles.kt', HOOKS / 'items/chatinputmenu/TiantianMusicLinks.kt',
+              HOOKS / 'items/tiantianmusic/TiantianMusicFiles.kt',
               HOOKS / 'items/chatinputmenu/ChatInputMenuRuntime.kt']
     subprocess.run([executable('java'), '-Xmx384m', '-cp', str(LIB / '*'),
                     'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-nowarn', '-no-stdlib', '-no-reflect',

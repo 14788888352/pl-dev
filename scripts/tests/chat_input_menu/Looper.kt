@@ -15,5 +15,7 @@ class Handler(looper:Looper) {
     companion object {
         private val queue=LinkedBlockingQueue<()->Unit>()
         fun next() = checkNotNull(queue.poll(4,TimeUnit.SECONDS)) { "Missing UI callback" }.invoke()
+        fun drain() { while (true) (queue.poll() ?: return).invoke() }
+        fun pending()=queue.size
     }
 }

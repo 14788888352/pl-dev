@@ -1,0 +1,5 @@
+# Preserve the user-supplied source bytes, including original line endings/spacing.
+/app/src/main/assets/tiantian_music/sound_payload.java -text -whitespace
+/app/src/main/assets/tiantian_music/sound_tools_compat.java -text -whitespace
+/app/src/main/assets/tiantian_music/sound-clip-helper.dex -text
+/app/src/main/assets/tiantian_music/source-manifest.json text eol=lf
