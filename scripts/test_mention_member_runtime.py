@@ -13,7 +13,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = {
     'Outgoing.kt': '''package t.mma.hooks.api.message
-object OutgoingAtMessageHook {data class HostProfile(val talkerName:String="N0");fun hostProfile(c:t.mma.hooks.core.FeatureContext)=HostProfile()}
+object OutgoingAtMessageHook {var versionName="8.0.80";var versionCode=3220L;data class HostProfile(val talkerName:String="N0",val versionName:String,val versionCode:Long);fun hostProfile(c:t.mma.hooks.core.FeatureContext)=HostProfile(versionName=versionName,versionCode=versionCode)}
 ''',
     'Context.kt': '''package android.content
 open class Context {open val applicationContext:Context get()=this}
@@ -225,7 +225,9 @@ fun main(){
  Store.prefs.textMode(true)
  check(!fresh.showing&&!fresh.valid()&&!fresh.send("切换后旧回调",listOf(Ui.Member("alice","Alice"))))
  check(DexInstallScheduler.tickets.last().run()==true)
- Avatar.emit(avatar,"room@chatroom","alice");check(avatar.performLongClick());val textSession=Ui.sessions.last()
+  // No native rebind or scrolling after switching: the same visible avatar works immediately.
+  check(avatar.performLongClick());val textSession=Ui.sessions.last()
+  check(textSession.initial.single().id=="bob")
  check(textSession.memoryKind=="text_hidden"&&textSession.composerTitle=="文本隐藏艾特")
  check(textSession.memoryAccount=="self"&&textSession.memoryTalker=="room@chatroom"&&textSession.valid())
  check(textSession.send("文本卡片",listOf(Ui.Member("bob","Bob"))))
@@ -244,14 +246,44 @@ fun main(){
   check(staleDraft.closed&&!staleDraft.send!!("失效"))
  check(!textStale.valid()&&!textStale.showing)
  check(DexInstallScheduler.tickets.last().run()==true)
- Avatar.emit(avatar,"room@chatroom","bob");check(avatar.performLongClick());val finalSession=Ui.sessions.last()
+  check(avatar.performLongClick());val finalSession=Ui.sessions.last()
   check(finalSession.memoryKind=="anonymous"&&finalSession.composerTitle=="匿名艾特")
   finalSession.pick!!(finalSession.initial);finalSession.close();val last=Draft.last!!
   check(last.label=="匿名艾特"&&last.send!!(""));check(sender.sent.last()==HiddenAtRuntime.Sent("room@chatroom","",listOf("bob"),false))
   owner.destroy();owner.destroy();Tasks.drain()
   check(last.closed&&!last.send!!("关闭"));println("PASS native selection: resume after dismissal only, immutable recipient IDs, cancel, no auto-send, empty text, mode change, single submit, destroy")
  check(!finalSession.showing&&!finalSession.valid()&&Avatar.subscribers.isEmpty()&&app.callbacks.isEmpty()&&Store.prefs.listeners.isEmpty())
- check(avatar.mListenerInfo.mOnLongClickListener===native&&!avatar.isLongClickable)
+  check(avatar.mListenerInfo.mOnLongClickListener===native&&!avatar.isLongClickable)
+  // Initially OFF still remembers exact row bindings, without replacing native handlers.
+  Store.prefs.enabled=false;Store.prefs.textEnabled=false
+  val off=HiddenAtComposerRuntime(FeatureContext(app),sender);off.install()
+  check(DexInstallScheduler.tickets.last().run()==true&&Avatar.subscribers.size==1)
+  Avatar.emit(avatar,"room@chatroom","alice")
+  check(avatar.mListenerInfo.mOnLongClickListener===native&&!avatar.isLongClickable)
+  val offNative=nativeCalls;check(avatar.performLongClick()&&nativeCalls==offNative+1)
+  Store.prefs.textMode(true);check(avatar.performLongClick());val reopened=Ui.sessions.last()
+  check(reopened.valid()&&reopened.memoryKind=="text_hidden"&&reopened.initial.single().id=="alice")
+  Store.prefs.textMode(false)
+  check(!reopened.valid()&&!reopened.showing&&avatar.mListenerInfo.mOnLongClickListener===native&&!avatar.isLongClickable)
+  // Recycled rows continue updating while OFF, including private-chat restoration.
+  Avatar.emit(avatar,"friend","bob");Store.prefs.toggle(true)
+  check(avatar.mListenerInfo.mOnLongClickListener===native)
+  Store.prefs.toggle(false);Avatar.emit(avatar,"room@chatroom","bob");Store.prefs.toggle(true)
+  check(avatar.performLongClick()&&Ui.sessions.last().initial.single().id=="bob")
+  val replacement=View.OnLongClickListener{true};avatar.setOnLongClickListener(replacement)
+  Store.prefs.textMode(true);check(avatar.mListenerInfo.mOnLongClickListener===replacement)
+  off.destroy();check(avatar.mListenerInfo.mOnLongClickListener===replacement)
+  // Existing 8.0.78 behavior is retained, not silently moved onto the new branch.
+  t.mma.hooks.api.message.OutgoingAtMessageHook.versionName="8.0.78"
+  t.mma.hooks.api.message.OutgoingAtMessageHook.versionCode=3180
+  Store.prefs.enabled=false;Store.prefs.textEnabled=false
+  val legacy=HiddenAtComposerRuntime(FeatureContext(app),sender);legacy.install()
+  check(Avatar.subscribers.isEmpty())
+  Store.prefs.toggle(true);check(DexInstallScheduler.tickets.last().run()==true)
+  Avatar.emit(avatar,"room@chatroom","alice");Store.prefs.textMode(true)
+  check(avatar.mListenerInfo.mOnLongClickListener===replacement)
+  check(DexInstallScheduler.tickets.last().run()==true);legacy.destroy()
+  println("PASS 8080 visible-avatar mode/OFF/ON transitions without rebind, disabled row recycling, native replacement ownership, legacy 8078 lifecycle retained")
  println("PASS complete Composer: captured memory account/room, private passthrough, no roster work on bind, selected-only send, account/group change/cancel/pause/disable stale callbacks, old-generation cleanup preserves fresh session, native listener/flag restore, idempotent cleanup")
 }
 ''',

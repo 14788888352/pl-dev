@@ -536,7 +536,7 @@ def main() -> None:
     fixtures.update({'Android.kt': ANDROID, 'Activity.kt': ACTIVITY, 'Storage.kt': STORAGE,
                      'Apis.kt': APIS, 'Dialog.kt': DIALOG, 'AvatarSelectionMain.kt': TESTS,
                      'MentionSelectionDialogs.kt': production_ui,
-                     'Outgoing.kt': 'package t.mma.hooks.api.message\nobject OutgoingAtMessageHook {data class HostProfile(val talkerName:String="N0");fun hostProfile(c:t.mma.hooks.core.FeatureContext)=HostProfile()}\n'})
+                      'Outgoing.kt': avatar.FIXTURES['Outgoing.kt']})
     fixture_paths = []
     for name, content in fixtures.items():
         path = fixtures_dir / name

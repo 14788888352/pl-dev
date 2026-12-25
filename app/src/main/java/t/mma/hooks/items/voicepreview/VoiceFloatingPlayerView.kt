@@ -7,6 +7,7 @@ import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.Movie
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
@@ -38,6 +39,7 @@ class VoiceFloatingPlayerView(context: Context, private val preview: Boolean = f
         set(value) {
             if (field != value) {
                 updateRecordRotation(SystemClock.uptimeMillis(), false)
+                updateArtworkTime(SystemClock.uptimeMillis(), false)
                 field = value
                 timeCount = 0
                 pressedTime = -1
@@ -57,6 +59,15 @@ class VoiceFloatingPlayerView(context: Context, private val preview: Boolean = f
                     })
                 }
             }
+            invalidate()
+        }
+    @Suppress("DEPRECATION")
+    internal var recordAnimation: Movie? = null
+        set(value) {
+            if (field === value) return
+            field = value
+            artworkElapsed = 0L
+            artworkFrameAt = null
             invalidate()
         }
     var state = VoiceFloatingPlaybackSession.Snapshot(loading = false)
@@ -89,6 +100,9 @@ class VoiceFloatingPlayerView(context: Context, private val preview: Boolean = f
     private var armStarted = 0L
     private var recordAngle = 0f
     private var recordFrameAt: Long? = null
+    private var artworkElapsed = 0L
+    private var artworkFrameAt: Long? = null
+    private val artworkClip = Path().apply { addCircle(58f, 80f, 50f, Path.Direction.CW) }
     private val armPath = Path().apply {
         moveTo(104f, 32f); lineTo(109f, 49f); lineTo(106f, 70f); lineTo(93f, 94f)
     }
@@ -205,8 +219,9 @@ class VoiceFloatingPlayerView(context: Context, private val preview: Boolean = f
         paint.shader = artworkShader
         canvas.drawCircle(58f, 80f, 50f, paint)
         paint.shader = null
+        drawAnimatedArtwork(canvas, now)
         canvas.restore()
-        if (artworkShader == null) {
+        if (artworkShader == null && recordAnimation == null) {
             paint.color = 0x556F7584
             paint.style = Paint.Style.STROKE; paint.strokeWidth = .6f
             listOf(24f, 31f, 38f, 45f).forEach { canvas.drawCircle(58f, 80f, it, paint) }
@@ -251,8 +266,32 @@ class VoiceFloatingPlayerView(context: Context, private val preview: Boolean = f
         seekBounds.set(4f * sx, 26f * sy, 112f * sx, 134f * sy)
         drawTime(canvas, time(state.position), 68f, 116f, 10f)
         drawClose(canvas, 108f, 12f, sx, sy)
-        if (visible && (state.playing || arm != armTarget))
+        if ((visible && (state.playing || arm != armTarget)) ||
+            (artworkAnimationVisible() && recordAnimation != null))
             postInvalidateOnAnimation()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun drawAnimatedArtwork(canvas: Canvas, now: Long) {
+        val movie = recordAnimation ?: return
+        updateArtworkTime(now, artworkAnimationVisible())
+        val duration = movie.duration().coerceAtLeast(1)
+        movie.setTime((artworkElapsed % duration).toInt())
+        val scale = 100f / minOf(movie.width(), movie.height()).coerceAtLeast(1)
+        canvas.save()
+        canvas.clipPath(artworkClip)
+        canvas.translate(58f - movie.width() * scale / 2f, 80f - movie.height() * scale / 2f)
+        canvas.scale(scale, scale)
+        movie.draw(canvas, 0f, 0f)
+        canvas.restore()
+    }
+
+    private fun artworkAnimationVisible() = style == VoiceFloatingStyle.RECORD &&
+        isAttachedToWindow && isShown && windowVisibility == VISIBLE
+
+    private fun updateArtworkTime(now: Long, running: Boolean) {
+        artworkFrameAt?.let { previous -> artworkElapsed += (now - previous).coerceAtLeast(0L) }
+        artworkFrameAt = now.takeIf { running }
     }
 
     private fun recordAnimationVisible() = !preview && style == VoiceFloatingStyle.RECORD &&
@@ -384,20 +423,24 @@ class VoiceFloatingPlayerView(context: Context, private val preview: Boolean = f
     override fun performClick(): Boolean { super.performClick(); return true }
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        updateArtworkTime(SystemClock.uptimeMillis(), artworkAnimationVisible())
         updateRecordRotation(SystemClock.uptimeMillis(), recordAnimationVisible() && state.playing)
         invalidate()
     }
     override fun onVisibilityChanged(changedView: View, visibility: Int) {
         super.onVisibilityChanged(changedView, visibility)
+        updateArtworkTime(SystemClock.uptimeMillis(), artworkAnimationVisible())
         updateRecordRotation(SystemClock.uptimeMillis(), recordAnimationVisible() && state.playing)
         invalidate()
     }
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
+        updateArtworkTime(SystemClock.uptimeMillis(), artworkAnimationVisible())
         updateRecordRotation(SystemClock.uptimeMillis(), recordAnimationVisible() && state.playing)
         invalidate()
     }
     override fun onDetachedFromWindow() {
+        updateArtworkTime(SystemClock.uptimeMillis(), false)
         updateRecordRotation(SystemClock.uptimeMillis(), false)
         pressed = false; main.removeCallbacks(longPress)
         pressedTime = -1

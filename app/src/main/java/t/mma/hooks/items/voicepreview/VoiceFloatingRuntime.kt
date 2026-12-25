@@ -139,10 +139,18 @@ internal class VoiceFloatingRuntime(
         ensureStarted()
         resumed = WeakReference(activity)
         val accountApi = WeChatApis.account()
-        val account = accountApi?.selfWxId().orEmpty()
+        var account = accountApi?.selfWxId().orEmpty()
         // selfWxId is cached. A real userinfo account transition retires this API instance;
         // do not let its stale cached A identity admit another session after switching to B.
-        if (retiredAccountApi != null && retiredAccountApi === accountApi) { retire(); release(); return false }
+        if (retiredAccountApi != null && retiredAccountApi === accountApi) {
+            // The shared API normally lives for the whole process, not one login.
+            // Reconfirm the observed identity from userinfo once per new click;
+            // never re-admit its old cached identity or permanently poison the API.
+            val refreshed = accountApi?.refreshSelfWxId().orEmpty()
+            if (refreshed.isBlank() || refreshed != accountIdentity) { retire(); release(); return false }
+            account = refreshed
+            retiredAccountApi = null
+        }
         if (retiredAccountApi !== accountApi) retiredAccountApi = null
         if (accountIdentity != account) { accountEpoch++; accountIdentity = account; onAccountRetired() }
         if (account.isBlank()) { retire(); release(); return false }
@@ -172,11 +180,14 @@ internal class VoiceFloatingRuntime(
     }
 
     private fun ensureStarted() {
-        if (started) return
-        started = true
-        application?.registerActivityLifecycleCallbacks(callbacks)
-        prefs.registerOnSharedPreferenceChangeListener(preferenceListener)
+        if (!started) {
+            started = true
+            application?.registerActivityLifecycleCallbacks(callbacks)
+            prefs.registerOnSharedPreferenceChangeListener(preferenceListener)
+        }
+        if (accountUnsubscribe != null) return
         // The shared listener already observes successful mutations; do not add another database Hook.
+        // If that API was not ready on the first click, retry on a later user click.
         val subscription = WeChatApis.databaseChanges()?.subscribe(::accountChanged)
         accountUnsubscribe = subscription?.let { { it.unsubscribe() } }
     }
@@ -195,7 +206,11 @@ internal class VoiceFloatingRuntime(
         if (!change.isDelete() && values?.containsKey("value") != true) return
         val next = values?.getAsString("value").orEmpty()
         onMain {
-            if (!closed && (change.isDelete() || next != accountIdentity)) {
+            // Empty after a retirement is a real logout, not an uninitialized identity.
+            // Falling back to the old cache here would swallow a same-account relogin.
+            val previous = if (accountIdentity.isBlank() && retiredAccountApi == null)
+                WeChatApis.account()?.selfWxId().orEmpty() else accountIdentity
+            if (!closed && (change.isDelete() || next != previous)) {
                 accountEpoch++
                 accountIdentity = if (change.isDelete()) "" else next
                 retiredAccountApi = WeChatApis.account()
@@ -377,9 +392,13 @@ internal class VoiceFloatingRuntime(
     private fun loadArtwork(target: VoiceFloatingPlayerView) {
         artworkLoad?.close(); artworkLoad = null
         target.recordArtwork = null
+        target.recordAnimation = null
         if (target.style == VoiceFloatingStyle.RECORD) {
-            artworkLoad = VoiceFloatingArtwork.load(target.context) { bitmap ->
-                if (view === target && !closed) target.recordArtwork = bitmap
+            artworkLoad = VoiceFloatingArtwork.load(target.context) { image ->
+                if (view === target && !closed) {
+                    target.recordArtwork = image?.bitmap
+                    target.recordAnimation = image?.movie
+                } else image?.recycle()
             }
         }
     }
@@ -390,6 +409,8 @@ internal class VoiceFloatingRuntime(
         layout = null; decor = null
         val old = view; view = null
         runCatching { (old?.parent as? ViewGroup)?.removeView(old) }
+        old?.recordArtwork = null
+        old?.recordAnimation = null
     }
     private fun dismissViews() {
         presentation++

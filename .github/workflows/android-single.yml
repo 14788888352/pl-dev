@@ -74,6 +74,7 @@ jobs:
               python3 scripts/test_voice_message_path.py
               python3 scripts/test_voice_floating_player.py
               python3 scripts/test_voice_floating_artwork.py
+              python3 scripts/test_wechat_account_refresh.py
           - suite: quote-ai
             command: |
               python3 scripts/test_quote_ai_reference_metadata.py

@@ -133,7 +133,10 @@ private class VoicePreviewRuntime(
         setTakeover(true)
         // Leave the original menu callback running so WeChat clears native selection/menu state.
         activity.window.decorView.postOnAnimation {
-            if (enabled() && takeoverEnabled() && alive(activity)) showPreview(activity, binding.nativeMessage)
+            if (enabled() && takeoverEnabled() && alive(activity)) {
+                if (!showPreview(activity, binding.nativeMessage) && floating != null)
+                    toast(activity, "语音面板暂未就绪，请稍后重试")
+            }
         }
     }
 
@@ -141,7 +144,9 @@ private class VoicePreviewRuntime(
         if (!enabled() || !takeoverEnabled()) return false
         if (!alive(activity)) return false
         // Once the user opts in, a voice click never silently falls back to native playback.
-        runCatching { showPreview(activity, message) }.onFailure {
+        runCatching { showPreview(activity, message) }.onSuccess { shown ->
+            if (!shown && floating != null) toast(activity, "语音面板暂未就绪，请稍后重试")
+        }.onFailure {
             logger("打开接管语音面板失败", it)
             toast(activity, "语音面板打开失败，请重试")
         }

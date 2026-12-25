@@ -100,7 +100,7 @@ public final class WeChatDatabaseListenerApi {
 }
 ''',
     "ProjectFloatingAccount.kt": '''package t.mma.hooks.api.contact
-class WeChatAccountApi { fun selfWxId(): String = TODO(); companion object { const val FIELD_WXID = 2 } }
+class WeChatAccountApi { fun selfWxId(): String = TODO(); fun refreshSelfWxId(): String = TODO(); companion object { const val FIELD_WXID = 2 } }
 ''',
     "ProjectCodec.kt": '''package t.mma.media
 open class AudioTransformBridge {
@@ -368,7 +368,7 @@ def main() -> int:
         if signature not in listener:
             raise ValueError("Floating listener boundary changed: " + signature)
     account = (MAIN / "hooks/api/contact/WeChatAccountApi.java").read_text(encoding="utf-8")
-    for signature in ("public static final int FIELD_WXID = 2;", "public String selfWxId() {"):
+    for signature in ("public static final int FIELD_WXID = 2;", "public String selfWxId() {", "public String refreshSelfWxId() {"):
         if signature not in account:
             raise ValueError("Floating account boundary changed: " + signature)
     toolchain = (args.toolchain or discover_toolchain()).resolve()

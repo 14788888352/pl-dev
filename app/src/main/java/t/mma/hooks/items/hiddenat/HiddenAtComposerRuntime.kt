@@ -26,8 +26,11 @@ import java.util.WeakHashMap
 /** Only owns group-avatar long presses while the existing hidden-mention switch is on. */
 internal class HiddenAtComposerRuntime(private val context: FeatureContext, private val sender: HiddenAtRuntime) {
     private val prefs = HiddenAtSettings.preferences(context.hostContext())
-    private val hostProfile by lazy(LazyThreadSafetyMode.NONE) {
+    private val hostProfile by lazy {
         t.mma.hooks.api.message.OutgoingAtMessageHook.hostProfile(context)
+    }
+    private val retainVisibleBindings by lazy {
+        runCatching { hostProfile.versionName == "8.0.80" && hostProfile.versionCode == 3220L }.getOrDefault(false)
     }
     private val main = Handler(Looper.getMainLooper())
     private data class Binding(var talker: String, var member: String, var epoch: Int,
@@ -51,9 +54,30 @@ internal class HiddenAtComposerRuntime(private val context: FeatureContext, priv
                 val next = HiddenAtSettings.mode(prefs)
                 if (mode != next) {
                     mode = next
-                    // A carrier switch invalidates the previous dialog, callback and avatar binding generation.
-                    stop()
-                    if (enabled) schedule()
+                    if (!retainVisibleBindings) {
+                        stop()
+                        if (enabled) schedule()
+                        return@OnSharedPreferenceChangeListener
+                    }
+                    // Keep the shared native subscription: reinstalling it only observes
+                    // future row binds and leaves already-visible avatars without an entry.
+                    val epoch = ++generation
+                    val refresh = Runnable {
+                        if (!alive || generation != epoch) return@Runnable
+                        if (dialogEpoch < epoch) closeDialog()
+                        bindings.entries.toList().forEach { (view, state) ->
+                            val current = longClick(view)
+                            if (current !== state.installed && current !== state.original) {
+                                bindings.remove(view) // Another owner replaced the listener.
+                            } else {
+                                state.epoch = epoch
+                                view.setOnLongClickListener(if (enabled) state.installed else state.original)
+                                view.isLongClickable = enabled || state.originallyLongClickable
+                            }
+                        }
+                    }
+                    if (Looper.myLooper() == Looper.getMainLooper()) refresh.run() else main.post(refresh)
+                    schedule()
                 }
             }
         }
@@ -76,17 +100,17 @@ internal class HiddenAtComposerRuntime(private val context: FeatureContext, priv
                 lifecycleRegistered = true
                 it.registerActivityLifecycleCallbacks(lifecycle)
             }
-            if (enabled) schedule()
+            if (enabled || retainVisibleBindings) schedule()
         } catch (error: Throwable) { destroy(); throw error }
     }
     @Synchronized private fun schedule() {
-        if (!alive || !enabled) return
+        if (!alive || (!enabled && !retainVisibleBindings)) return
         val epoch = generation
         val ticket = installation ?: DexInstallScheduler.installation("hidden_at_avatar", "匿名艾特头像入口")
             .also { installation = it }
         ticket.schedule {
             synchronized(this) {
-                if (!alive || !enabled || epoch != generation) true
+                if (!alive || (!retainVisibleBindings && (!enabled || epoch != generation))) true
                 else ChatAvatarBinding.subscribe(context, this, ::bind) && NativeMentionDraft.install(context)
             }
         }
@@ -103,7 +127,7 @@ internal class HiddenAtComposerRuntime(private val context: FeatureContext, priv
         }
     }
     private fun bind(binding: ChatAvatarBinding.Binding) {
-        if (!alive || !enabled || Looper.myLooper() != Looper.getMainLooper()) return
+        if (!alive || (!enabled && !retainVisibleBindings) || Looper.myLooper() != Looper.getMainLooper()) return
         // Reuse the exact native row object; never query a roster or profile during row binding.
         val talkerName = runCatching { hostProfile.talkerName }.getOrNull() ?: return
         val talker = (KavaReflector.invokeMethod(binding.message, "getTalker") as? String)
@@ -112,7 +136,8 @@ internal class HiddenAtComposerRuntime(private val context: FeatureContext, priv
         listOfNotNull(binding.avatar, binding.mask).distinct().forEach { view ->
             if (!talker.endsWith("@chatroom") || member.isBlank()) { restore(view); return@forEach }
             val old = bindings[view]
-            if (old != null && longClick(view) === old.installed) {
+            if (old != null && (longClick(view) === old.installed ||
+                    (!enabled && longClick(view) === old.original))) {
                 old.talker = talker; old.member = member; old.epoch = generation
                 return@forEach
             }
@@ -129,7 +154,7 @@ internal class HiddenAtComposerRuntime(private val context: FeatureContext, priv
                 else state.original?.onLongClick(pressed) == true
             }
             bindings[view] = Binding(talker, member, generation, original, view.isLongClickable, installed)
-            view.setOnLongClickListener(installed)
+            if (enabled) view.setOnLongClickListener(installed)
         }
     }
     private fun open(activity: Activity, pressed: View, talker: String, member: String): Boolean {

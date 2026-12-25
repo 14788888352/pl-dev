@@ -53,6 +53,13 @@ public final class WeChatAccountApi {
         return wxId;
     }
 
+    /** Reconfirm a database-observed account transition without trusting old login preferences. */
+    public String refreshSelfWxId() {
+        String wxId = getSelfProfileField(FIELD_WXID);
+        if (!TextUtils.isEmpty(wxId)) cachedWxId = wxId;
+        return wxId;
+    }
+
     public String selfName() {
         return getSelfProfileField(FIELD_NAME);
     }

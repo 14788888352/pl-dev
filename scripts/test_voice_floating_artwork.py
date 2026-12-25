@@ -1,7 +1,7 @@
 """Exercise the complete production artwork store and picker without Gradle.
 
-Android result/lifecycle and Bitmap APIs are explicit JVM doubles. ImageIO supplies
-real PNG bytes for copy/decode/failure/round-trip checks; this is not device proof.
+Android result/lifecycle and Bitmap/Movie APIs are explicit JVM doubles. ImageIO supplies
+real PNG/GIF bytes for copy/decode/failure/round-trip checks; this is not device proof.
 The SDK UI suite separately compiles both production files against Android APIs.
 """
 from pathlib import Path
@@ -88,6 +88,14 @@ object BitmapFactory {
   }
  }.getOrNull()
 }
+class Movie(val widthValue:Int,val heightValue:Int) {
+ fun width()=widthValue;fun height()=heightValue;fun setTime(time:Int)=false
+  companion object {var decodes=0;fun decodeFile(path:String):Movie?=runCatching{
+   decodes++
+  val image=ImageIO.read(File(path))?:return@runCatching null
+  Movie(image.width,image.height)
+ }.getOrNull()}
+}
 ''',
     'Storage.kt': '''package t.mma.preferences
 import java.io.File
@@ -168,8 +176,8 @@ fun main() {
  val target=File(root,"Hchat/resources/voice_floating/record.png")
  check(target.isFile&&VoiceFloatingArtwork.hasImage(app)&&app.callbacks.isEmpty())
  val original=target.readBytes();val revision=HchatStorage.prefs.getString(VoicePreviewSettings.KEY_FLOATING_ARTWORK,"")
- var loaded:Bitmap?=null;VoiceFloatingArtwork.load(app){loaded=it};flush()
- check(loaded!!.width==512&&loaded!!.height==256)
+  var loaded:VoiceFloatingArtwork.Image?=null;VoiceFloatingArtwork.load(app){loaded=it};flush()
+  check(loaded!!.bitmap!!.width==512&&loaded!!.bitmap!!.height==256&&loaded!!.movie==null)
  println("PASS real production store/picker: image-only Android intent, owner identity, duplicate delivery once, bounded 512px decode and managed PNG")
 
  pick(source=null);check(results.last()==null)
@@ -209,7 +217,63 @@ fun main() {
  }
  HchatStorage.prefs.edit().putString(VoicePreviewSettings.KEY_FLOATING_ARTWORK,revision).apply()
  loaded=null;VoiceFloatingArtwork.load(app){loaded=it};flush()
- check(loaded!!.width==512&&loaded!!.height==256&&target.readBytes().contentEquals(original))
+  check(loaded!!.bitmap!!.width==512&&loaded!!.bitmap!!.height==256&&target.readBytes().contentEquals(original))
+  // Real two-frame GIF bytes retain their animation; provider name/extension is irrelevant.
+  val gif=File(root,"animation.dat")
+  val writer=javax.imageio.ImageIO.getImageWritersByFormatName("gif").next()
+  javax.imageio.ImageIO.createImageOutputStream(gif).use{out->
+   writer.output=out;writer.prepareWriteSequence(null)
+   for(color in listOf(0xff0000,0x0000ff)) {
+    val frame=java.awt.image.BufferedImage(32,16,java.awt.image.BufferedImage.TYPE_INT_RGB)
+    frame.setRGB(0,0,color);writer.writeToSequence(javax.imageio.IIOImage(frame,null,null),writer.defaultWriteParam)
+   }
+   writer.endWriteSequence();writer.dispose()
+  }
+  pick(source=gif);flush();check(results.last()==true&&target.readBytes().contentEquals(gif.readBytes()))
+  loaded=null;VoiceFloatingArtwork.load(app){loaded=it};flush()
+  check(loaded!!.movie!!.width()==32&&loaded!!.movie!!.height()==16&&loaded!!.bitmap==null)
+  val gifOriginal=target.readBytes();val gifRevision=HchatStorage.prefs.getString(VoicePreviewSettings.KEY_FLOATING_ARTWORK,"")
+  val gifArchive=java.io.ByteArrayOutputStream()
+  java.util.zip.ZipOutputStream(gifArchive).use{zip->zip.putNextEntry(java.util.zip.ZipEntry("resources/voice_floating/record.png"));zip.write(gifOriginal);zip.closeEntry()}
+  val invalid=File(root,"invalid.gif").apply{writeBytes("GIF89a".toByteArray())}
+  pick(source=invalid);flush();check(results.last()==false&&target.readBytes().contentEquals(gifOriginal))
+   val oversized=File(root,"wide.gif").apply{val bytes=gifOriginal.copyOf();bytes[6]=1;bytes[7]=16;writeBytes(bytes)}
+   pick(source=oversized);flush();check(results.last()==false&&target.readBytes().contentEquals(gifOriginal))
+   check(HchatStorage.prefs.getString(VoicePreviewSettings.KEY_FLOATING_ARTWORK,"")==gifRevision)
+   fun gifBytes(width:Int=1,height:Int=1,frames:Int=1,frameWidth:Int=width):ByteArray {
+    val out=java.io.ByteArrayOutputStream()
+    fun word(value:Int){out.write(value and 255);out.write(value ushr 8)}
+    out.write("GIF89a".toByteArray());word(width);word(height);out.write(byteArrayOf(0,0,0))
+    repeat(frames){
+     out.write(0x2c);word(0);word(0);word(frameWidth);word(height)
+     out.write(byteArrayOf(0,2,2,0x44,1,0))
+    }
+    out.write(0x3b);return out.toByteArray()
+   }
+   val malformed=listOf(
+    "frame-limit" to gifBytes(frames=257),
+    "decoded-pixel-limit" to gifBytes(width=2048,height=2048,frames=5),
+    "outside-canvas" to gifBytes(width=32,height=16,frameWidth=33),
+    "no-frame" to gifBytes(frames=0),
+    "unknown-block" to gifBytes().apply{this[13]=0x7f},
+    "invalid-lzw" to gifBytes().apply{this[23]=1},
+    "truncated-block" to gifBytes().copyOf(26),
+    "missing-trailer" to gifOriginal.copyOf(gifOriginal.size-1))
+   for((name,bytes) in malformed){
+    val attempts=android.graphics.Movie.decodes
+    val bad=File(root,"$name.gif").apply{writeBytes(bytes)}
+    pick(source=bad);flush()
+    check(results.last()==false&&android.graphics.Movie.decodes==attempts){"$name must reject before native decode"}
+    check(target.readBytes().contentEquals(gifOriginal)&&HchatStorage.prefs.getString(VoicePreviewSettings.KEY_FLOATING_ARTWORK,"")==gifRevision)
+    check(File(app.cacheDir,"hchat_voice_artwork").listFiles().orEmpty().isEmpty())
+   }
+   println("PASS GIF scanner rejects frame/pixel expansion, out-of-canvas descriptors, empty/unknown/LZW/truncated blocks and missing trailer before native decoding")
+   VoiceFloatingArtwork.clear(app){};flush()
+  java.util.zip.ZipInputStream(gifArchive.toByteArray().inputStream()).use{zip->check(zip.nextEntry!=null);target.outputStream().use{zip.copyTo(it)}}
+  loaded=null;VoiceFloatingArtwork.load(app){loaded=it};flush();check(loaded!!.movie!=null&&target.readBytes().contentEquals(gifOriginal))
+  pick(source=image);flush();loaded=null;VoiceFloatingArtwork.load(app){loaded=it};flush()
+  check(results.last()==true&&loaded!!.bitmap!=null&&loaded!!.movie==null)
+  println("PASS byte-preserving multi-frame GIF import/load/backup, corrupt and overlarge GIF retain prior image+revision, replace GIF with PNG")
  VoiceFloatingArtwork.clear(app){};flush();loaded=null;VoiceFloatingArtwork.load(app){loaded=it};flush();check(loaded==null)
  println("PASS managed-resource PNG/preference archive round trip, restore default deletes image and missing art returns null")
 }

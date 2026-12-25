@@ -2,7 +2,6 @@ package t.mma.ui.miuix
 
 import android.app.Activity
 import android.content.SharedPreferences
-import android.graphics.Bitmap
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -56,7 +55,7 @@ object VoiceFloatingSettingsDialog {
         var takeover by remember { mutableStateOf(false) }
         var style by remember { mutableStateOf(VoiceFloatingStyle.STANDARD) }
         var artworkRevision by remember { mutableStateOf("") }
-        var artwork by remember { mutableStateOf<Bitmap?>(null) }
+        var artwork by remember { mutableStateOf<VoiceFloatingArtwork.Image?>(null) }
         var hasArtwork by remember { mutableStateOf(false) }
         var busy by remember { mutableStateOf(false) }
         val picker = remember { arrayOfNulls<AutoCloseable>(1) }
@@ -68,7 +67,7 @@ object VoiceFloatingSettingsDialog {
         DisposableEffect(activity, artworkRevision) {
             hasArtwork = VoiceFloatingArtwork.hasImage(activity)
             val loading = VoiceFloatingArtwork.load(activity) { artwork = it }
-            onDispose { loading.close() }
+            onDispose { loading.close(); artwork = null }
         }
         DisposableEffect(prefs) {
             var observing = true
@@ -121,9 +120,10 @@ object VoiceFloatingSettingsDialog {
                                 }.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                                 Box(Modifier.fillMaxWidth().height(82.dp), contentAlignment = Alignment.Center) {
                                     AndroidView(factory = { context -> VoiceFloatingPlayerView(context, preview = true) },
-                                        update = { preview ->
-                                            preview.style = option
-                                            preview.recordArtwork = artwork
+                                         update = { preview ->
+                                             preview.style = option
+                                             preview.recordArtwork = artwork?.bitmap
+                                             preview.recordAnimation = artwork?.movie
                                             preview.state = VoiceFloatingPlaybackSession.Snapshot(
                                                 preparedAudio = VoicePanelAudio("", "", 185_000, "", 0, 0),
                                                 loading = false, ready = true, playing = true, position = 45_000)
@@ -150,9 +150,9 @@ object VoiceFloatingSettingsDialog {
                                     picker[0] = VoiceFloatingArtworkPicker.launch(activity) { success ->
                                         onArtworkPicking(false)
                                         if (alive.get()) {
-                                            busy = false
-                                            if (success == false) Toast.makeText(activity,
-                                                "图片导入失败，请选择 16MB 以内的有效图片", Toast.LENGTH_LONG).show()
+                                             busy = false
+                                             if (success == false) Toast.makeText(activity,
+                                                 "图片导入失败，请检查图片格式、大小及下方 GIF 限制", Toast.LENGTH_LONG).show()
                                         }
                                     }
                                 }.padding(13.dp))
@@ -168,7 +168,7 @@ object VoiceFloatingSettingsDialog {
                                     }
                                 }.padding(13.dp))
                     }
-                    Text("点击唱臂播放／暂停。图片会居中裁切为圆形，仅保存在本机。", color = summary,
+                    Text("支持静态图片和 GIF 动图，居中裁切为圆形，仅保存在本机。图片不超过 16MB；GIF 画布不超过 2048×2048、256 帧，画布像素×帧数不超过 1677 万。点击唱臂播放／暂停。", color = summary,
                         fontSize = 11.sp, modifier = Modifier.padding(top = 7.dp, bottom = 12.dp))
                 }
                 Text("长按悬浮播放器后可自由拖动；仅点击播放时间胶囊返回完整面板。", color = summary,

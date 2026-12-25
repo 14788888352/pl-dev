@@ -221,9 +221,17 @@ private fun checkBackgroundAndFooter(base:File){
    check(zip.entries().asSequence().none{it.name.endsWith(".import")||it.name.endsWith(".tmp")})
   }
   check(HchatConfigBackup.importFromUri(target,Uri(archive))==result)
-  check(Store.preferences(target,PanelSettings.PREFS_NAME).all==settings.all)
-  check(File(Store.resourceDirectory(target,"voice_floating"),"record.png").readBytes().contentEquals(bytes))
-  println("PASS voice record artwork: production archive preserves exact PNG/style/revision and excludes picker cache staging")
+   check(Store.preferences(target,PanelSettings.PREFS_NAME).all==settings.all)
+   check(File(Store.resourceDirectory(target,"voice_floating"),"record.png").readBytes().contentEquals(bytes))
+   println("PASS voice record artwork: production archive preserves exact PNG/style/revision and excludes picker cache staging")
+   val gif=java.util.Base64.getDecoder().decode("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwALAAAAAABAAEAAAIBTAA7")
+   File(Store.resourceDirectory(source,"voice_floating"),"record.png").writeBytes(gif)
+   settings.edit().putString(PanelSettings.KEY_FLOATING_ARTWORK,"gif-revision").commit()
+   check(HchatConfigBackup.exportToUri(source,Uri(archive))==result)
+   check(HchatConfigBackup.importFromUri(target,Uri(archive))==result)
+   check(File(Store.resourceDirectory(target,"voice_floating"),"record.png").readBytes().contentEquals(gif))
+   check(Store.preferences(target,PanelSettings.PREFS_NAME).all==settings.all)
+   println("PASS voice record GIF: production archive round trip retains complete two-frame bytes at legacy .png path and exact revision")
  }
  private fun checkListAndGroups(source:Context,target:Context,archive:File){
   // Re-save a restored legacy group list using the current typed format and user options.

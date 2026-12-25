@@ -424,6 +424,8 @@ String name = WeChatApis.message().types().nameOf(type);
 
 `selfWxId()` 依次读取 `userinfo id=2`、`notify_key_pref_no_account/login_weixin_username`、旧 `login_info` 登录偏好；如果这些为空，会用 `userinfo id=42` 的微信号到 `rcontact.alias` 反查真实 `username`。读取 SharedPreferences 时，微信 `MMApplicationContext` 反射返回 `null` 也必须继续回退宿主 `Context`，不能只在抛异常时兜底。已横向确认 8.0.49、8.0.58、8.0.66、8.0.68、8.0.72、8.0.74、8.0.76 的微信原生登录偏好入口均使用 `notify_key_pref_no_account` 与 `login_weixin_username`；该路径用于数据库尚未就绪、多账号、分身和部分热更新环境下仍能识别自己。
 
+非空 `selfWxId()` 会缓存。`refreshSelfWxId()` 用于已观察到账号变化后的显式数据库复核，只读取 `userinfo id=2`，不回退登录偏好、alias 或已有缓存；成功取得非空值才更新缓存。空结果、查询失败或无数据库返回空值，不能作为账号已经就绪的确认。调用方仍须与本次观察到的账号比对；该方法不用于播放进度等常规轮询。完整 Java 源码行为由 `scripts/test_wechat_account_refresh.py` 回归。
+
 `WeChatApis.contact().contacts()`
 
 联系人、好友、群聊基础查询：

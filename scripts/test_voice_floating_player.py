@@ -173,13 +173,20 @@ class Matrix {fun setScale(x:Float,y:Float){};fun postTranslate(x:Float,y:Float)
 object Color {const val WHITE=-1;fun rgb(r:Int,g:Int,b:Int)=(255 shl 24) or (r shl 16) or (g shl 8) or b}
 class Typeface {companion object{val DEFAULT=Typeface();val DEFAULT_BOLD=Typeface()}}
 class RectF {var left=0f;var right=0f;var top=0f;var bottom=0f;fun set(l:Float,t:Float,r:Float,b:Float){left=l;top=t;right=r;bottom=b};fun width()=right-left;fun contains(x:Float,y:Float)=x>=left&&x<=right&&y>=top&&y<=bottom}
-class Path {fun moveTo(x:Float,y:Float){};fun lineTo(x:Float,y:Float){};fun close(){}}
+ class Path {enum class Direction{CW};fun addCircle(x:Float,y:Float,r:Float,d:Direction){};fun moveTo(x:Float,y:Float){};fun lineTo(x:Float,y:Float){};fun close(){}}
+ class Movie(val frameWidth:Int=100,val frameHeight:Int=100,val durationMs:Int=200) {
+  var at=0;val times=mutableListOf<Int>();fun width()=frameWidth;fun height()=frameHeight;fun duration()=durationMs
+  fun setTime(time:Int):Boolean{at=time;times+=time;return true}
+  fun draw(canvas:Canvas,x:Float,y:Float){canvas.movies++;canvas.movieTimes+=at;canvas.movieTurns+=canvas.currentTurns()}
+ }
 class Canvas {
    val texts=mutableListOf<String>();var arcs=0;val rotations=mutableListOf<Float>()
    data class Turn(val degrees:Float,val x:Float,val y:Float)
    val turns=mutableListOf<Turn>();private val stack=mutableListOf<List<Turn>>();private var active=listOf<Turn>()
    val pictureTurns=mutableListOf<List<Turn>>();val armTurns=mutableListOf<List<Turn>>();val controlTurns=mutableListOf<List<Turn>>()
-   val badges=mutableListOf<List<Float>>();var closeDiscs=0;var pictures=0
+    val badges=mutableListOf<List<Float>>();var closeDiscs=0;var pictures=0;var movies=0
+    val movieTimes=mutableListOf<Int>();val movieTurns=mutableListOf<List<Turn>>();fun currentTurns()=active
+    var clips=0;fun clipPath(path:Path):Boolean{clips++;return true};fun translate(x:Float,y:Float){}
    fun save(){stack+=active};fun restore(){active=stack.removeAt(stack.lastIndex)};fun scale(x:Float,y:Float){}
    fun rotate(degrees:Float,x:Float,y:Float){rotations+=degrees;val turn=Turn(degrees,x,y);turns+=turn;active=active+turn}
    fun drawRoundRect(l:Float,t:Float,r:Float,b:Float,rx:Float,ry:Float,p:Paint){if(p.color==0x88000000.toInt())badges+=listOf(l,t,r,b,rx,ry)}
@@ -227,7 +234,7 @@ object HchatStorage {val prefs=android.content.Prefs();fun preferences(context:a
     'ApiLog.kt': '''package t.mma.hooks.api.core
 object WeChatApis {
  val self=t.mma.hooks.api.contact.WeChatAccountApi();fun account()=self
- val changes=Changes();fun databaseChanges()=changes
+  val changes=Changes();var dbReady=true;fun databaseChanges()=changes.takeIf{dbReady}
 }
 class Changes {
  val listeners=linkedSetOf<(t.mma.hooks.api.model.DatabaseChange?)->Unit>()
@@ -237,7 +244,7 @@ class Changes {
 }
 ''',
     'Account.kt': '''package t.mma.hooks.api.contact
-class WeChatAccountApi {var id="wxid_fixture";fun selfWxId()=id;companion object{const val FIELD_WXID=2}}
+class WeChatAccountApi {var id="wxid_fixture";var databaseId="";var refreshes=0;fun selfWxId()=id;fun refreshSelfWxId():String{refreshes++;if(databaseId.isNotBlank())id=databaseId;return databaseId};companion object{const val FIELD_WXID=2}}
 ''',
     'Log.kt': '''package t.mma.utils
 object HLog {val errors=mutableListOf<Throwable>();fun e(message:String,error:Throwable){errors+=error}}
@@ -269,8 +276,9 @@ object VoiceFloatingSettingsDialog {
 ''',
     'Artwork.kt': '''package t.mma.hooks.items.voicepreview
 object VoiceFloatingArtwork {
+ class Image(val bitmap:android.graphics.Bitmap?=null,val movie:android.graphics.Movie?=null){fun recycle(){bitmap?.recycle()}}
  var image:android.graphics.Bitmap?=null;var loads=0
- fun load(context:android.content.Context,callback:(android.graphics.Bitmap?)->Unit):AutoCloseable{loads++;callback(image);return AutoCloseable{}}
+ fun load(context:android.content.Context,callback:(Image?)->Unit):AutoCloseable{loads++;callback(image?.let{Image(bitmap=it)});return AutoCloseable{}}
 }
 ''',
 }
@@ -616,7 +624,44 @@ private fun draw(view:VoiceFloatingPlayerView) {
   val firstPreview=android.graphics.Canvas();staticPreview.onDraw(firstPreview)
   Handler.advance(1000);val laterPreview=android.graphics.Canvas();staticPreview.onDraw(laterPreview)
   check(firstPreview.pictureTurns==laterPreview.pictureTurns&&staticPreview.invalidatedFrames==0)
-  println("PASS record rotation: clockwise 12s/revolution, pause angle exact, resume continuous, ticks/seek/speed independent, bounded long-time wrap, fixed arm/progress/time/close, hidden/ancestor/window/detach/non-record/preview frame gating")
+   println("PASS record rotation: clockwise 12s/revolution, pause angle exact, resume continuous, ticks/seek/speed independent, bounded long-time wrap, fixed arm/progress/time/close, hidden/ancestor/window/detach/non-record/preview frame gating")
+
+   // GIF time is independent of audio/disc rotation, but never includes hidden time.
+   for(preview in listOf(false,true)) {
+    val movie=android.graphics.Movie(160,80,1000)
+    val animated=VoiceFloatingPlayerView(c,preview).apply {
+     style=VoiceFloatingStyle.RECORD;width=124;height=140;recordAnimation=movie
+    }
+    fun gifFrame(expected:Int) {
+     val canvas=android.graphics.Canvas();animated.onDraw(canvas)
+     check(canvas.movies==1&&canvas.clips==1&&canvas.movieTimes==listOf(expected)) { "GIF time ${canvas.movieTimes} expected $expected" }
+     check(canvas.controlTurns.all{it.isEmpty()}) { "GIF transform leaked into controls" }
+     check(canvas.movieTurns.single().size==1)
+    }
+    gifFrame(0);val frames=animated.invalidatedFrames;Handler.advance(80);gifFrame(80)
+    check(animated.invalidatedFrames>frames) // Paused audio and settings preview still animate.
+    animated.visibility=View.INVISIBLE;animated.onVisibilityChanged(animated,View.INVISIBLE)
+    val hidden=animated.invalidatedFrames;Handler.advance(10017);gifFrame(80)
+    check(animated.invalidatedFrames==hidden)
+    animated.visibility=View.VISIBLE;animated.onVisibilityChanged(animated,View.VISIBLE);gifFrame(80)
+    Handler.advance(40);gifFrame(120)
+    animated.style=VoiceFloatingStyle.BAR;val bar=animated.invalidatedFrames
+    Handler.advance(10017);animated.onDraw(android.graphics.Canvas());check(animated.invalidatedFrames==bar)
+    animated.style=VoiceFloatingStyle.RECORD;gifFrame(120)
+    Handler.advance(60);gifFrame(180)
+    animated.isAttachedToWindow=false;animated.onDetachedFromWindow();val detached=animated.invalidatedFrames
+    Handler.advance(10017);gifFrame(180);check(animated.invalidatedFrames==detached)
+    animated.isAttachedToWindow=true;animated.onAttachedToWindow();gifFrame(180)
+    Handler.advance(50);gifFrame(230)
+    animated.windowVisibility=View.INVISIBLE;animated.onWindowVisibilityChanged(View.INVISIBLE)
+    val background=animated.invalidatedFrames;Handler.advance(10017);gifFrame(230)
+    check(animated.invalidatedFrames==background)
+    animated.windowVisibility=View.VISIBLE;animated.onWindowVisibilityChanged(View.VISIBLE);gifFrame(230)
+    animated.recordAnimation=null;val cleared=animated.invalidatedFrames
+    Handler.advance(100);val canvas=android.graphics.Canvas();animated.onDraw(canvas)
+    check(canvas.movies==0&&animated.invalidatedFrames==cleared)
+   }
+   println("PASS GIF live/player preview frames, independent paused-audio clock, circular clip, isolated controls, hidden/window/detached/style gating, clearing stops frame requests")
 
  // Cover/real track selection is exclusive, metadata follows selection, stale callbacks cannot revive it.
  var trackLeases=0
@@ -706,8 +751,40 @@ private fun draw(view:VoiceFloatingPlayerView) {
  userInfo("wxid_new_account");captured(VoicePanelAudio("source","source",1000));check(delivered==3&&cancelled>=1)
  var discardedOldAccount=0
  check(!bound.show(c,42,0,"",0,{error("stale account must never decode")},{discardedOldAccount++}){_,_,_->})
- check(discardedOldAccount==1&&playback(bound)==null)
- bound.close();check(t.mma.hooks.api.core.WeChatApis.changes.listeners.isEmpty())
+  check(discardedOldAccount==1&&playback(bound)==null)
+  check(t.mma.hooks.api.core.WeChatApis.self.refreshes==1)
+  // Same long-lived account API can recover only after its DB identity matches
+  // the successful userinfo mutation. A stale cache can never reopen A's session.
+  t.mma.hooks.api.core.WeChatApis.self.databaseId="wxid_fixture"
+  check(!bound.show(c,42,0,"",0,{error("mismatched DB must not decode")},{discardedOldAccount++}){_,_,_->})
+  check(discardedOldAccount==2&&playback(bound)==null)
+  t.mma.hooks.api.core.WeChatApis.self.databaseId="wxid_new_account"
+  check(bound.show(c,43,0,"",0,{VoicePanelAudio("new-account","new-account",1000)},{}){_,_,_->})
+  finishPreparation(playback(bound)!!);frame(c)
+  check(playback(bound)?.messageId==43L&&t.mma.hooks.api.core.WeChatApis.self.id=="wxid_new_account")
+  bound.close()
+  t.mma.hooks.api.core.WeChatApis.self.id="wxid_fixture";t.mma.hooks.api.core.WeChatApis.self.databaseId=""
+  // A same-account userinfo write before the first click must not poison startup.
+  val startup=VoiceFloatingRuntime(c,onTakeoverChanged={})
+  t.mma.hooks.api.core.WeChatApis.dbReady=false
+  startup.javaClass.getDeclaredMethod("ensureStarted").apply{isAccessible=true}.invoke(startup)
+  check(t.mma.hooks.api.core.WeChatApis.changes.listeners.isEmpty())
+  t.mma.hooks.api.core.WeChatApis.dbReady=true
+  startup.javaClass.getDeclaredMethod("ensureStarted").apply{isAccessible=true}.invoke(startup)
+  check(t.mma.hooks.api.core.WeChatApis.changes.listeners.size==1)
+   userInfo("wxid_fixture")
+   check(startup.show(c,44,0,"",0,{VoicePanelAudio("startup","startup",1000)},{}){_,_,_->})
+   val beforeLogout=playback(startup)!!
+   t.mma.hooks.api.core.WeChatApis.changes.dispatch(t.mma.hooks.api.model.DatabaseChange("delete","userinfo",null,null,"id=?",arrayOf("2"),1,"delete"))
+   check(beforeLogout.snapshot.closed&&playback(startup)==null)
+   check(!startup.show(c,45,0,"",0,{error("logged-out cache must never decode")},{}){_,_,_->})
+   userInfo("wxid_fixture")
+   t.mma.hooks.api.core.WeChatApis.self.databaseId="wxid_fixture"
+   check(startup.show(c,46,0,"",0,{VoicePanelAudio("relogin","relogin",1000)},{}){_,_,_->})
+   check(playback(startup)?.messageId==46L)
+   startup.close()
+   println("PASS account takeover recovers on same API with confirmed DB identity; stale/empty/mismatched identities rejected; logout/relogin same account; late database subscription retries without duplicate lifecycle/listeners; same-account first write is inert")
+  bound.close();check(t.mma.hooks.api.core.WeChatApis.changes.listeners.isEmpty())
 
  // Failed host mounting / deferred UI creation retires the session, never leaves an inaudible or uncontrollable owner.
  for(fault in listOf("addView","panel","settings")) {
