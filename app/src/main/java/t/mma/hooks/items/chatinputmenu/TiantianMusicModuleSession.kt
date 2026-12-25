@@ -11,6 +11,7 @@ import android.os.Looper
 import android.view.View
 import android.widget.Toast
 import java.io.File
+import java.util.concurrent.ExecutorService
 import java.util.Collections
 import java.util.IdentityHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -36,6 +37,9 @@ internal class TiantianMusicModuleSession private constructor(
     private val onPickerState: (Boolean) -> Unit,
     private val onDismiss: () -> Unit
 ) : VoiceForwardMiuixDialog.DialogHandle {
+    class PrepareException(val stage: String, cause: Throwable) :
+        IllegalStateException("天天动听准备失败：$stage", cause)
+
     private val lock = Any()
     private val closed = AtomicBoolean(false)
     private val notified = AtomicBoolean(false)
@@ -210,8 +214,19 @@ internal class TiantianMusicModuleSession private constructor(
     fun putFloat(key: String?, value: Float) { if (key != null && !closed.get()) preferences.edit().putFloat(key, value).apply() }
     fun putStringSet(key: String?, value: Set<String>?) { if (key != null && !closed.get()) preferences.edit().putStringSet(key, value.orEmpty()).apply() }
 
-    override fun close() {
+    override fun close() = closeAfterFailure(null)
+
+    private fun closeAfterFailure(preparationFailure: Throwable?) {
         if (!closed.compareAndSet(false, true)) return
+        fun cleanup(message: String, action: () -> Unit) {
+            try {
+                action()
+            } catch (error: Throwable) {
+                if (preparationFailure != null) {
+                    if (error !== preparationFailure) preparationFailure.addSuppressed(error)
+                } else HLog.e("$TAG $message", error)
+            }
+        }
         // Close the admission gate before dismissing a window or invoking any script callback.
         runOnMain {
             main.removeCallbacksAndMessages(null)
@@ -221,27 +236,35 @@ internal class TiantianMusicModuleSession private constructor(
                 background = false; picking = false
                 result
             }
-            windows.second.asReversed().forEach { runCatching { it.close() }.onFailure { HLog.e("$TAG 关闭歌曲选择框失败", it) } }
-            windows.first.asReversed().forEach { runCatching { it.dismiss() }.onFailure { HLog.e("$TAG 关闭原生面板失败", it) } }
+            windows.second.asReversed().forEach { cleanup("关闭歌曲选择框失败") { it.close() } }
+            windows.first.asReversed().forEach { cleanup("关闭原生面板失败") { it.dismiss() } }
             // Never call the group manager's lifecycle/backup callbacks.
             listOf("_0x848b", "_0x12a08").forEach { name ->
-                runCatching { script.invoke(name) }.onFailure { HLog.e("$TAG 原脚本清理失败：$name", it) }
+                cleanup("原脚本清理失败：$name") { script.invoke(name) }
             }
-            runCatching {
+            // Payload initialization may throw before every helper method is
+            // defined; close its owned worker pools directly as a best-effort
+            // safety net after the normal payload lifecycle callbacks.
+            listOf("GL_EXECUTOR", "GL_SEARCH_EXECUTOR").forEach { name ->
+                cleanup("关闭原脚本执行器失败：$name") {
+                    (script.read(name) as? ExecutorService)?.shutdownNow()
+                }
+            }
+            cleanup("清理原脚本网络资源失败") {
                 (script.read("_0z3e49") as? OkHttpClient)?.let { client ->
                     client.dispatcher.cancelAll()
                     client.connectionPool.evictAll()
                     client.dispatcher.executorService.shutdownNow()
                 }
-            }.onFailure { HLog.e("$TAG 清理原脚本网络资源失败", it) }
-            runCatching {
+            }
+            cleanup("清理目录授权 Hook 失败") {
                 (script.read("_0z5f08") as? Iterable<*>)?.toList()?.forEach { handle ->
                     if (handle is de.robv.android.xposed.XC_MethodHook.Unhook) handle.unhook()
                 }
                 (script.read("_0z5f08") as? MutableCollection<*>)?.clear()
-            }.onFailure { HLog.e("$TAG 清理目录授权 Hook 失败", it) }
-            runCatching { script.close() }.onFailure { HLog.e("$TAG 关闭模块脚本会话失败", it) }
-            onPickerState(false)
+            }
+            cleanup("关闭模块脚本会话失败") { script.close() }
+            cleanup("清理目录授权状态失败") { onPickerState(false) }
         }
     }
 
@@ -259,34 +282,72 @@ internal class TiantianMusicModuleSession private constructor(
         fun prepare(context: Context, activity: Activity, classLoader: ClassLoader, talker: String,
                     isAllowed: () -> Boolean, onPickerState: (Boolean) -> Unit, onDismiss: () -> Unit,
                     isCurrent: () -> Boolean = isAllowed): TiantianMusicModuleSession {
-            check(isAllowed()) { "天天动听所属聊天已变化" }
-            val moduleContext = context.createPackageContext(BuildConfig.APPLICATION_ID, Context.CONTEXT_IGNORE_SECURITY)
-            val root = File(context.cacheDir, "hchat_tiantian_music")
-            val pluginDir = File(root, "plugin").apply { check(isDirectory || mkdirs()) }
-            val cacheDir = File(root, "audio").apply { check(isDirectory || mkdirs()) }
-            copyAssets(moduleContext, pluginDir)
-            check(isAllowed()) { "天天动听所属聊天已变化" }
-            val script = ScriptPluginRuntime.openModuleSession(context, classLoader, pluginDir, cacheDir)
-            val result = TiantianMusicModuleSession(activity, talker, HchatStorage.preferences(context, PREFS_NAME),
-                HchatStorage.resourceDirectory(context, "tiantian_music"), script, isAllowed, isCurrent, onPickerState, onDismiss)
+            var stage = "检查聊天状态"
+            var script: ScriptPluginRuntime.ModuleScriptSession? = null
+            var result: TiantianMusicModuleSession? = null
             try {
+                check(isAllowed()) { "天天动听所属聊天已变化" }
+                stage = "读取内置资源"
+                val root = File(context.cacheDir, "hchat_tiantian_music")
+                val pluginDir = File(root, "plugin").apply { check(isDirectory || mkdirs()) }
+                val cacheDir = File(root, "audio").apply { check(isDirectory || mkdirs()) }
+                copyAssets(context, pluginDir)
+                stage = "检查聊天状态"
+                check(isAllowed()) { "天天动听所属聊天已变化" }
+                stage = "创建脚本会话"
+                script = ScriptPluginRuntime.openModuleSession(context, classLoader, pluginDir, cacheDir)
+                stage = "绑定模块接口"
+                result = TiantianMusicModuleSession(activity, talker, HchatStorage.preferences(context, PREFS_NAME),
+                    HchatStorage.resourceDirectory(context, "tiantian_music"), script, isAllowed, isCurrent, onPickerState, onDismiss)
                 script.bind("__hchat_module_session", result)
                 script.eval(BINDINGS)
+                stage = "加载兼容补丁"
                 script.eval(File(pluginDir, "sound_tools_compat.java").readText(Charsets.UTF_8))
+                stage = "生成兼容源码"
                 val payload = File(pluginDir, "sound_payload.java").readText(Charsets.UTF_8)
                 val patched = script.invoke("GM_S_basePatch", payload) as? String ?: error("音乐工厂兼容补丁加载失败")
-                script.eval(TiantianMusicSourceAdapter.prepare(patched))
+                val source = TiantianMusicSourceAdapter.prepare(patched)
+                stage = "初始化原插件"
+                script.eval(source)
+                stage = "检查聊天状态"
                 check(isAllowed()) { "天天动听所属聊天已变化" }
                 return result
-            } catch (error: Throwable) {
-                result.close()
+            } catch (cause: Throwable) {
+                val error = PrepareException(stage, cause)
+                try {
+                    if (result != null) result.closeAfterFailure(error) else script?.close()
+                } catch (cleanupError: Throwable) {
+                    if (cleanupError !== error) error.addSuppressed(cleanupError)
+                }
                 throw error
             }
         }
 
-        private fun copyAssets(context: Context, target: File) {
-            ASSET_NAMES.forEach { name ->
-                val bytes = context.assets.open("$ASSET_ROOT/$name").use { it.readBytes() }
+        private fun copyAssets(hostContext: Context, target: File) {
+            // The context belongs to WeChat; its AssetManager must never supply module code.
+            // Xposed can expose the module APK through this loader without a package context.
+            val loaderAssets = runCatching {
+                val loader = checkNotNull(TiantianMusicModuleSession::class.java.classLoader)
+                ASSET_NAMES.associateWith { name ->
+                    checkNotNull(loader.getResourceAsStream("assets/$ASSET_ROOT/$name")) {
+                        "缺少天天动听内置资源：$name"
+                    }.use { it.readBytes() }
+                }
+            }
+            val assets = loaderAssets.getOrElse { loaderFailure ->
+                try {
+                    val moduleContext = hostContext.createPackageContext(
+                        BuildConfig.APPLICATION_ID, Context.CONTEXT_IGNORE_SECURITY)
+                    check(moduleContext.packageName == BuildConfig.APPLICATION_ID) { "天天动听资源上下文并非模块" }
+                    ASSET_NAMES.associateWith { name ->
+                        moduleContext.assets.open("$ASSET_ROOT/$name").use { it.readBytes() }
+                    }
+                } catch (error: Throwable) {
+                    if (error !== loaderFailure) error.addSuppressed(loaderFailure)
+                    throw error
+                }
+            }
+            assets.forEach { (name, bytes) ->
                 val destination = File(target, name)
                 if (!destination.isFile || !destination.readBytes().contentEquals(bytes)) {
                     val pending = File(target, "$name.tmp")

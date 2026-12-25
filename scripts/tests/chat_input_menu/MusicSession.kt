@@ -19,6 +19,8 @@ internal class TiantianMusicModuleSession private constructor(
     private val picker:(Boolean)->Unit,
     private val dismissed:()->Unit
 ) : Dialog.DialogHandle {
+    class PrepareException(val stage: String, cause: Throwable) : IllegalStateException("天天动听准备失败：$stage", cause)
+
     private val closed=AtomicBoolean(false)
     private val closedSignal=CountDownLatch(1)
     val prepareThread=Thread.currentThread()

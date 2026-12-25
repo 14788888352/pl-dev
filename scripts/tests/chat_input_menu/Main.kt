@@ -236,6 +236,12 @@ fun main() {
     Music.prepareHook.set { error("fixture preparation failure") }
     loading=beginMusic();session=Music.nextPrepared();Handler.next()
     check(session.isClosed() && !loading.isShowing() && errors.any { "准备天天动听" in it })
+    check(Toast.last == "准备天天动听失败")
+    Music.prepareHook.set { throw Music.PrepareException("读取内置资源", java.io.FileNotFoundException("fixture private path")) }
+    loading=beginMusic();session=Music.nextPrepared();Handler.next()
+    check(session.isClosed() && !loading.isShowing())
+    check(Toast.last == "天天动听准备失败（读取内置资源 · FileNotFoundException）")
+    check(!Toast.last.contains("private path"))
     Music.prepareHook.set { it.failShow=true }
     loading=beginMusic();session=Music.nextPrepared();Handler.next();Handler.next()
     check(session.isClosed() && !loading.isShowing() && errors.any { "原面板" in it })

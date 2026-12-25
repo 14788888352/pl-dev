@@ -533,7 +533,13 @@ internal class ChatInputMenuRuntime(
                 if (!isRequestActive(request)) { onAborted(); cancelRequest(request) }
                 else runCatching { task() }.onFailure {
                     logger("$label 失败", it)
-                    request.activity.get()?.let { host -> finish(host, request, "${label}失败") } ?: cancelRequest(request)
+                    val preparation = it as? TiantianMusicModuleSession.PrepareException
+                    val message = if (preparation != null) {
+                        val kind = preparation.cause?.javaClass?.simpleName?.takeIf { name -> name.isNotBlank() }
+                            ?: "Error"
+                        "天天动听准备失败（${preparation.stage} · $kind）"
+                    } else "${label}失败"
+                    request.activity.get()?.let { host -> finish(host, request, message) } ?: cancelRequest(request)
                 }
             }, onAborted))
             true

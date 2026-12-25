@@ -62,6 +62,20 @@ def baseline_commands(reference: str) -> list[str]:
     return commands
 
 
+def generated_class_regression(text: str) -> None:
+    """The dex/ART error contract must run in full, once, in the ABI suite."""
+    found = []
+    for suite in re.split(r"(?m)^          - suite: ", regression_job(text))[1:]:
+        name = suite.splitlines()[0].strip()
+        for command in re.findall(
+            r"(?m)^              (python3(?: -B)? scripts/test_bsh_generated_class_failure\.py[^\n]*)$", suite
+        ):
+            found.append((name, command))
+    expected = [("abi", "python3 scripts/test_bsh_generated_class_failure.py")]
+    if found != expected:
+        raise AssertionError("Generated-class failure regression must run exactly once, in full, in ABI: " + repr(found))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline-ref", default=os.environ.get("HCHAT_REGRESSION_BASELINE", "HEAD^"))
@@ -81,7 +95,9 @@ def main() -> None:
             raise AssertionError("Missing regression matrix suite: " + suite)
     if current.count("python3 scripts/test_unified_release.py") != 1:
         raise AssertionError("Unified release verifier must run exactly once")
+    generated_class_regression(workflow)
     print(f"PASS {len(old)} baseline commands retained exactly once across eight regression suites")
+    print(f"PASS {len(current)} total regression commands; generated-class failure test runs once in ABI")
 
 
 if __name__ == "__main__":

@@ -193,6 +193,7 @@ jobs:
               python3 scripts/test_tiantian_music_assets.py
               python3 scripts/test_tiantian_music_module.py
               python3 scripts/check_tiantian_music_module_sdk.py
+              python3 scripts/test_bsh_generated_class_failure.py
               python3 scripts/test_chat_input_bubble_geometry.py
               python3 scripts/test_chat_input_bubble_lifecycle.py
               python3 scripts/check_chat_input_bubble_sdk.py

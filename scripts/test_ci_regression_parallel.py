@@ -220,6 +220,7 @@ def embedded_music_matrix_tests(regression: str) -> None:
         "test_tiantian_music_assets.py": "abi",
         "test_tiantian_music_module.py": "abi",
         "check_tiantian_music_module_sdk.py": "abi",
+        "test_bsh_generated_class_failure.py": "abi",
         "test_module_script_session.py": "media",
     }
 
@@ -244,6 +245,15 @@ def embedded_music_matrix_tests(regression: str) -> None:
         if script == "test_tiantian_music_module.py":
             mutations.append((regression.replace(command, command.rstrip("\n") + " --source-only\n", 1),
                               "source-only module smoke test"))
+        if script == "test_bsh_generated_class_failure.py":
+            media_marker = "          - suite: media\n            command: |\n"
+            assert regression.count(media_marker) == 1
+            mutations.extend((
+                (regression.replace(command, "", 1).replace(media_marker, media_marker + command, 1),
+                 "generated-class test outside ABI"),
+                (regression.replace(command, command.rstrip("\n") + " --source-only\n", 1),
+                 "generated-class test with partial-mode argument"),
+            ))
         for mutated, label in mutations:
             try:
                 validate(mutated)
@@ -251,7 +261,32 @@ def embedded_music_matrix_tests(regression: str) -> None:
                 pass
             else:
                 raise AssertionError("Embedded music workflow mutation accepted: " + label)
-    print("PASS embedded music CI: five full regressions exactly once in voice/abi/media; missing, duplicate and --source-only mutations rejected")
+    print("PASS embedded music CI: six full regressions exactly once in voice/abi/media; missing, duplicate, wrong-suite and partial-mode mutations rejected")
+
+
+def generated_class_command_guard_tests(workflow: str) -> None:
+    script = ROOT / "scripts/ci/parallel_regressions.py"
+    namespace = {"__name__": "parallel_regressions_test", "__file__": str(script)}
+    exec(compile(ast.parse(script.read_text(encoding="utf-8")), str(script), "exec"), namespace)
+    validate = namespace["generated_class_regression"]
+    validate(workflow)
+    command = "              python3 scripts/test_bsh_generated_class_failure.py\n"
+    media_marker = "          - suite: media\n            command: |\n"
+    assert workflow.count(command) == 1 and workflow.count(media_marker) == 1
+    mutations = (
+        (workflow.replace(command, "", 1), "missing"),
+        (workflow.replace(command, command + command, 1), "duplicate"),
+        (workflow.replace(command, "", 1).replace(media_marker, media_marker + command, 1), "wrong suite"),
+        (workflow.replace(command, command.rstrip("\n") + " --source-only\n", 1), "partial mode"),
+    )
+    for mutated, label in mutations:
+        try:
+            validate(mutated)
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError("Generated-class command guard accepted mutation: " + label)
+    print("PASS generated-class command guard rejects missing, duplicate, wrong-suite and partial-mode commands")
 
 
 def main() -> None:
@@ -282,6 +317,7 @@ def main() -> None:
     for token in ("REGRESSION_COMMAND", "set -euo pipefail", "bash -euo pipefail -c"):
         assert token in regression, token
     embedded_music_matrix_tests(regression)
+    generated_class_command_guard_tests(workflow)
     assert not re.search(r"(?m)^    needs:", build), "APK build must not wait for regression jobs"
     once(release, r"needs:\n      - regression\n      - build")
     once(workflow, r"^permissions:\n  contents: read$")

@@ -257,7 +257,14 @@ def check_script_abi(javap: Path, classpath: str, sources: dict[Path, str], root
         raise ValueError("Missing exact -keep class TiantianMusicModuleSession { *; } script ABI rule")
     print("PASS R8 source guard: exact class/member keep for BeanShell-bound session", flush=True)
     print("R8 boundary: SourceAdapter/Companion/anonymous Builder are direct JVM references; "
-          "their names are not script reflection targets. This is not an R8 APK execution test.", flush=True)
+           "their names are not script reflection targets. This is not an R8 APK execution test.", flush=True)
+    failure = run([javap, "-public", "-s", "-classpath", classpath, SESSION + "$PrepareException"],
+                  "inspect typed preparation failure JVM boundary", capture=True)
+    if "extends java.lang.IllegalStateException" not in failure or "getStage()" not in failure:
+        raise ValueError("Preparation failure must retain the typed stage accessor and Throwable cause")
+    if "(Ljava/lang/String;Ljava/lang/Throwable;)V" not in failure:
+        raise ValueError("Preparation failure constructor must accept original Throwable without conversion")
+    print("PASS preparation diagnostics ABI: typed stage getter and original Throwable constructor", flush=True)
 
 
 def main() -> int:
@@ -318,7 +325,7 @@ def main() -> int:
              "-d", adapter_classes, *sources, *kotlin_inputs],
             "compile BOTH COMPLETE production Kotlin adapters against REAL Android SDK")
         print("PASS real Android SDK adapter compilation: AlertDialog.Builder create/show override, "
-              "Handler post/SAM, attach listener, SharedPreferences, createPackageContext, actual Java sends", flush=True)
+               "Handler post/SAM, attach listener, SharedPreferences, module-loader assets, verified package context, actual Java sends", flush=True)
         check_script_abi(javap, os.pathsep.join((str(adapter_classes), classpath)), sources, args.source_root)
     for path, original in before.items():
         if digest(path) != original:

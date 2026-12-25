@@ -14,15 +14,18 @@ public class BshLoaderHelper {
 
     public static Class<?> getClassByCode(String name, byte[] code, ClassLoader parentLoader) {
         final String md5 = DataUtil.getMd5ByBytes(code);
-        if (md5 == null) return null;
+        if (md5 == null) {
+            throw new bsh.InterpreterError("generated class " + name + ": bytecode fingerprint unavailable");
+        }
         final String key = buildLoaderKey(name, md5, parentLoader);
         return clazzMap.computeIfAbsent(key, k -> {
             try {
                 ClassLoader classLoader = new BshConvertHelper().convertClassToLoader(name, code, parentLoader);
                 return classLoader.loadClass(name);
-            } catch (Exception e) {
-                System.err.println("[BeanShell] getClassByCode: " + e);
-                return null;
+            } catch (Exception | LinkageError e) {
+                // Preserve the dex/ART failure instead of turning it into a later
+                // ConcurrentHashMap null-value failure in ClassManagerImpl.
+                throw new bsh.InterpreterError("generated class " + name + ": conversion or loading failed", e);
             }
         });
     }
