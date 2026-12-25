@@ -39,6 +39,7 @@ object ScriptPluginRuntime {
     class ModuleScriptSession : AutoCloseable {
         fun invoke(name: String, vararg arguments: Any?): Any? = null
         fun eval(source: String): Any? = null
+        fun eval(source: String, continueAllowed: () -> Boolean): Any? = null
         fun bind(name: String, value: Any?) {}
         fun read(name: String): Any? = null
         override fun close() {}
@@ -282,6 +283,11 @@ def main() -> int:
     java, javac, javap, jars, android = tools(args)
     dependencies = dependency_jars(args)
     sources = {args.source_root / path: (args.source_root / path).read_text(encoding="utf-8") for path in ADAPTERS}
+    session_source = sources[args.source_root / ADAPTERS[0]]
+    if "GM_S_basePatch" in session_source or "TiantianMusicSourceAdapter.prepare(" in session_source:
+        raise ValueError("Production music prepare must not repeat compatibility/source rewriting")
+    if "GZIPInputStream" not in session_source or "program.java.gz" not in session_source:
+        raise ValueError("Production music prepare must decode the packaged gzip source program")
     before = {path: digest(path) for path in sources}
     print(f"source-root: {args.source_root}", flush=True)
     print(f"real-android-jar: {android}\nandroid-jar-sha256: {digest(android)}", flush=True)
@@ -325,7 +331,7 @@ def main() -> int:
              "-d", adapter_classes, *sources, *kotlin_inputs],
             "compile BOTH COMPLETE production Kotlin adapters against REAL Android SDK")
         print("PASS real Android SDK adapter compilation: AlertDialog.Builder create/show override, "
-               "Handler post/SAM, attach listener, SharedPreferences, module-loader assets, verified package context, actual Java sends", flush=True)
+                "Handler post/SAM, attach listener, SharedPreferences, module-loader helper+gzip program, verified package context, actual Java sends", flush=True)
         check_script_abi(javap, os.pathsep.join((str(adapter_classes), classpath)), sources, args.source_root)
     for path, original in before.items():
         if digest(path) != original:

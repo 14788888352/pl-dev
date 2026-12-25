@@ -218,10 +218,16 @@ object ScriptPluginRuntime {
 
         fun eval(source: String): Any? = access { Primitive.unwrap(interpreter.eval(source)) }
 
+        fun eval(source: String, continueEvaluation: () -> Boolean): Any? = access {
+            Primitive.unwrap(interpreter.eval(java.io.StringReader(source), interpreter.nameSpace,
+                "module preparation", java.util.function.BooleanSupplier { continueEvaluation() }))
+        }
+
         fun invoke(name: String, vararg args: Any?): Any? = access {
             require(name.matches(Regex("[A-Za-z_$][A-Za-z0-9_$]*"))) { "模块脚本方法名无效" }
             val target = interpreter.nameSpace.getThis(interpreter)
-            Primitive.unwrap(target.invokeMethod(name, args.map { it ?: Primitive.NULL }.toTypedArray()))
+            Primitive.unwrap(target.invokeMethod(name, args.map { it ?: Primitive.NULL }.toTypedArray(),
+                interpreter, null, null, false))
         }
 
         fun bind(name: String, value: Any?) { access { interpreter.set(name, value) } }
@@ -241,6 +247,17 @@ object ScriptPluginRuntime {
             }
             runCatching { currentBridge.unhookPlugin(ownerId) }.onFailure {
                 HLog.e("$TAG 释放模块脚本桥资源失败: $ownerId", it)
+            }
+            withInterpreterLock(interpreter) {
+                try {
+                    interpreter.classManager.releaseGeneratedClasses()
+                } catch (error: Throwable) {
+                    HLog.e("$TAG 释放模块脚本生成类失败: $ownerId", error)
+                } finally {
+                    // Break generated static This -> namespace -> module/UI
+                    // bindings even while an external callback still owns a class.
+                    interpreter.nameSpace.clear()
+                }
             }
         }
     }
@@ -276,6 +293,11 @@ object ScriptPluginRuntime {
                 // Only this fresh module session is reset, before any payload is evaluated.
                 interpreter.classManager.reset()
                 interpreter.addClassLoader(moduleLoader)
+                // Java inner-class construction may cache root This with a null
+                // interpreter. Bind explicitly before the first module eval so
+                // both direct calls and generated listener callbacks own it.
+                val root = interpreter.nameSpace
+                bsh.This.bind(root.getThis(interpreter), root.parent, interpreter)
             }
             ModuleScriptSession(interpreter, currentBridge, waBridge, ownerId)
         } catch (error: Throwable) {

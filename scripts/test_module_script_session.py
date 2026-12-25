@@ -198,6 +198,30 @@ object ScriptPluginRuntime {
 '''
 
 FIXTURE_MAIN = '''
+fun reflected(target: Any, name: String): Any? {
+    var type: Class<*>? = target.javaClass
+    while (type != null) {
+        try { return type.getDeclaredField(name).apply { isAccessible = true }.get(target) }
+        catch (_: NoSuchFieldException) { type = type.superclass }
+    }
+    error("missing fixture field: $name")
+}
+fun cachedGenerated(): Set<Class<*>> =
+    (bsh.loader.BshLoaderHelper::class.java.getDeclaredField("clazzMap").apply { isAccessible = true }
+        .get(null) as Map<*, *>).values.map { it as Class<*> }.toSet()
+fun memberCached(type: Class<*>): Boolean {
+    val cache = bsh.BshClassManager::class.java.getDeclaredField("memberCache").apply { isAccessible = true }.get(null)
+    return (reflected(cache, "map") as Map<*, *>).containsKey(type)
+}
+fun cancelled(failure: Throwable?): Boolean {
+    var current = failure
+    repeat(12) {
+        if (current is java.util.concurrent.CancellationException) return true
+        current = current?.cause
+    }
+    return false
+}
+
 fun main(args: Array<String>) {
     val root = File(args[0]).apply { mkdirs() }
     val application = Context(File(root, "code-cache"))
@@ -207,6 +231,14 @@ fun main(args: Array<String>) {
     fun session(name: String) = ScriptPluginRuntime.openModuleSession(context, loader,
         File(root, "plugins/$name"), File(root, "cache/$name"))
     val first = session("first")
+    // Previously a Java inner-class allocation could be the first root getThis
+    // call and cache a This with no declaring interpreter before invoke existed.
+    first.eval("java.util.AbstractMap.SimpleEntry firstInner = new java.util.AbstractMap.SimpleEntry(1, 2);")
+    val callbackHits = java.util.concurrent.atomic.AtomicInteger()
+    first.bind("callbackHits", callbackHits)
+    first.eval("void run() { callbackHits.incrementAndGet(); } Runnable rootCallback = (Runnable)this;")
+    (first.read("rootCallback") as Runnable).run()
+    check(callbackHits.get() == 1)
     val second = session("second")
     check(ScriptPluginRuntime.appContext == null)
     check(ScriptPluginRuntime.lifecycleClosed.get())
@@ -222,7 +254,9 @@ fun main(args: Array<String>) {
     check(wa !== second.read("wa"))
     check(wa.pluginDir == File(root, "plugins/first").canonicalFile)
     check(first.eval("1 + 2;") == 3)
-    first.eval("int calls = 0; void onLoad() { calls++; } void onUnload() { calls++; } int answer(int x) { return x + 1; }")
+    val lifecycleCalls = java.util.concurrent.atomic.AtomicInteger()
+    first.bind("lifecycleCalls", lifecycleCalls)
+    first.eval("int calls = 0; void onLoad() { calls++; lifecycleCalls.incrementAndGet(); } void onUnload() { calls++; lifecycleCalls.incrementAndGet(); } int answer(int x) { return x + 1; }")
     check(first.read("calls") == 0)
     check(first.invoke("answer", 41) == 42)
     val raw = "quotes \\\"; calls = 999; //\\n雪"
@@ -264,6 +298,27 @@ fun main(args: Array<String>) {
     check(ScriptPluginRuntime.loadedPlugins.size == 1)
 
     val interpreter = first.read("__hchat_interpreter") as Interpreter
+    val secondInterpreter = second.read("__hchat_interpreter") as Interpreter
+    val firstOwner = android.app.Activity()
+    val secondOwner = android.app.Activity()
+    val legacy = ScriptPluginRuntime.legacy(application, loader, root)
+    val legacyOwner = Any()
+    first.bind("ownedUi", firstOwner); second.bind("ownedUi", secondOwner); legacy.set("ownedUi", legacyOwner)
+    val ownedSource = "class OwnedGenerated { Object owner() { return ownedUi; } } OwnedGenerated generatedOwner = new OwnedGenerated();"
+    first.eval(ownedSource); second.eval(ownedSource); legacy.eval(ownedSource)
+    check(first.eval("generatedOwner.owner();") === firstOwner)
+    check(second.eval("generatedOwner.owner();") === secondOwner)
+    check(bsh.Primitive.unwrap(legacy.eval("generatedOwner.owner();")) === legacyOwner)
+    val firstGenerated = first.read("generatedOwner")!!.javaClass
+    val secondGenerated = second.read("generatedOwner")!!.javaClass
+    val legacyGenerated = legacy.get("generatedOwner").javaClass
+    check(firstGenerated !== secondGenerated && firstGenerated !== legacyGenerated)
+    val staticThis = firstGenerated.getDeclaredFields().single { it.name.startsWith("_bshStatic") }.get(null) as bsh.This
+    check(staticThis.nameSpace.parent === interpreter.nameSpace)
+    check(staticThis.nameSpace.getVariable("ownedUi") === firstOwner)
+    check(cachedGenerated().containsAll(listOf(firstGenerated, secondGenerated, legacyGenerated)))
+    check(memberCached(firstGenerated) && memberCached(secondGenerated) && memberCached(legacyGenerated))
+    val firstId = first.read("pluginId")
     val cleanupUnlocked = AtomicBoolean(false)
     bridge.cleanupProbe = {
         val callback = Thread {
@@ -276,21 +331,90 @@ fun main(args: Array<String>) {
     first.close(); first.close()
     check(bridge.unhookCount == 1 && wa.disposeCount == 1)
     check(cleanupUnlocked.get())
-    check(interpreter.get("calls") == 0) // close intentionally does not invoke lifecycle
-    check(bridge.unhooked.single() == interpreter.get("pluginId"))
+    check(lifecycleCalls.get() == 0) // close clears bindings without invoking lifecycle
+    check(bridge.unhooked.single() == firstId)
+    check(interpreter.nameSpace.variableNames.isEmpty() && interpreter.nameSpace.methodNames.isEmpty())
+    check(bsh.Primitive.unwrap(staticThis.nameSpace.parent.getVariable("ownedUi")) == null)
+    check(firstGenerated !in cachedGenerated() && !memberCached(firstGenerated))
+    check(cachedGenerated().containsAll(listOf(secondGenerated, legacyGenerated)))
+    check(memberCached(secondGenerated) && memberCached(legacyGenerated))
+    check(reflected(interpreter.classManager, "pluginLoader") == null)
+    check(reflected(interpreter.classManager, "declaringInterpreter") == null)
+    check((reflected(interpreter.classManager, "loaderMap") as Map<*, *>).isEmpty())
     listOf<() -> Any?>( { first.eval("1;") }, { first.read("bound") },
         { first.bind("late", 1) }, { first.invoke("answer", 1) }).forEach { check(runCatching(it).isFailure) }
     check(second.eval("9;") == 9)
+    check(second.eval("generatedOwner.owner();") === secondOwner)
+    check(bsh.Primitive.unwrap(legacy.eval("generatedOwner.owner();")) === legacyOwner)
     val secondBridge = second.read("bridge") as ScriptPluginBridge
     val secondWa = second.read("wa") as ScriptWaBridge
     secondBridge.failCleanup = true; secondWa.failCleanup = true
     second.close(); second.close()
     check(secondBridge.unhookCount == 1 && secondWa.disposeCount == 1)
     check(HLog.errors.size == 2)
+    check(secondGenerated !in cachedGenerated() && !memberCached(secondGenerated))
+    check(secondInterpreter.nameSpace.variableNames.isEmpty() && secondInterpreter.nameSpace.methodNames.isEmpty())
+    check(legacyGenerated in cachedGenerated() && memberCached(legacyGenerated))
+    check(bsh.Primitive.unwrap(legacy.eval("generatedOwner.owner();")) === legacyOwner)
     check(ScriptPluginRuntime.loadedPlugins.getValue("existing") === existing)
     check(ScriptPluginRuntime.legacy(application, loader, root).get("cacheDirFile") == File(root, "Cache"))
     val badDirectory = File(root, "file-directory").apply { writeText("x") }
     check(runCatching { ScriptPluginRuntime.openModuleSession(context, loader, badDirectory, File(root, "cache/invalid")) }.isFailure)
+
+    val partial = session("partial")
+    val partialInterpreter = partial.read("__hchat_interpreter") as Interpreter
+    val partialBridge = partial.read("bridge") as ScriptPluginBridge
+    val partialWa = partial.read("wa") as ScriptWaBridge
+    partial.bind("ownedUi", android.app.Activity())
+    partial.eval(ownedSource)
+    val partialGenerated = partial.read("generatedOwner")!!.javaClass
+    check(runCatching { partial.eval("class FailedOwned { static int broken = Integer.parseInt(\\\"bad\\\"); } new FailedOwned();") }.isFailure)
+    // Conversion/static-initializer failures may leave an unpulled namespace.
+    val pending = bsh.NameSpace(partialInterpreter.nameSpace, "unpulled-owned")
+    val otherPending = bsh.NameSpace(legacy.nameSpace, "unpulled-other")
+    bsh.This.contextStore["fixture-owned-pending"] = pending
+    bsh.This.contextStore["fixture-other-pending"] = otherPending
+    check(bsh.This.contextStore.values.any { it.classManager === partialInterpreter.classManager })
+    partial.close(); partial.close()
+    check(partialBridge.unhookCount == 1 && partialWa.disposeCount == 1)
+    check(partialGenerated !in cachedGenerated() && !memberCached(partialGenerated))
+    check(partialInterpreter.nameSpace.variableNames.isEmpty() && partialInterpreter.nameSpace.methodNames.isEmpty())
+    check(bsh.This.contextStore.values.none { it.classManager === partialInterpreter.classManager })
+    check(bsh.This.contextStore["fixture-other-pending"] === otherPending)
+    bsh.This.contextStore.remove("fixture-other-pending")
+    check(legacyGenerated in cachedGenerated())
+
+    val failedConversion = session("failed-conversion")
+    val failedInterpreter = failedConversion.read("__hchat_interpreter") as Interpreter
+    failedConversion.bind("ownedUi", android.app.Activity())
+    bsh.loader.BshConvertHelper.failGenerated = true
+    val conversionError = try {
+        runCatching { failedConversion.eval("class ConversionFailedOwned { Object owner() { return ownedUi; } }") }.exceptionOrNull()
+    } finally { bsh.loader.BshConvertHelper.failGenerated = false }
+    check(conversionError != null)
+    check(bsh.This.contextStore.values.any { it.classManager === failedInterpreter.classManager })
+    failedConversion.close(); failedConversion.close()
+    check(bsh.This.contextStore.values.none { it.classManager === failedInterpreter.classManager })
+    check(failedInterpreter.nameSpace.variableNames.isEmpty() && failedInterpreter.nameSpace.methodNames.isEmpty())
+    check(legacyGenerated in cachedGenerated())
+
+    val cancellable = session("cancellable")
+    val allowed = AtomicBoolean(false)
+    val effects = java.util.concurrent.atomic.AtomicInteger()
+    cancellable.bind("allowed", allowed); cancellable.bind("effects", effects)
+    val preCancelled = runCatching { cancellable.eval("effects.incrementAndGet();") { allowed.get() } }.exceptionOrNull()
+    check(cancelled(preCancelled)) { "pre-cancelled eval lost cancellation: $preCancelled" }
+    check(effects.get() == 0)
+    allowed.set(true)
+    val declarations = (1..300).joinToString(" ") { "int cancelledNode$it = $it;" }
+    val interrupted = runCatching {
+        cancellable.eval("allowed.set(false); $declarations effects.incrementAndGet();") { allowed.get() }
+    }.exceptionOrNull()
+    check(cancelled(interrupted)) { "mid-eval cancellation lost cause: $interrupted" }
+    check(effects.get() == 0 && cancellable.read("cancelledNode1") == null)
+    check(cancellable.eval("effects.incrementAndGet();") == 1)
+    check(bsh.Primitive.unwrap(legacy.eval("generatedOwner.owner();")) === legacyOwner)
+    cancellable.close(); cancellable.close()
 
     // The host loader has platform classes but no module classes; the module loader
     // has ModuleOnly and BeanShell but cannot see the host-only fixture directory.
@@ -317,6 +441,10 @@ fun main(args: Array<String>) {
     }
     println("PASS module sessions: full production aliases, isolated caches/bridges, lock serialization, argument-safe invocation")
     println("PASS lifecycle independence: disabled/uninitialized user runtime, no load/unload callbacks, idempotent owned cleanup")
+    println("PASS owned release: generated static This/root UI binding chain; exact cache eviction, member cache eviction, namespace clear, other module/user script alive")
+    println("PASS failed/partial initialization: pending class namespaces released only for owner; bridge failures and repeated close still clear owned references")
+    println("PASS bounded cancellation: pre-cancel executes nothing, top-level boundary stops later nodes, default eval and other sessions unchanged")
+    println("PASS fresh module root: first Java inner-class allocation and root proxy callback succeed before the first invoke without reflection binding")
     println("PASS loadDex: interpreter hostContext and copied bytes without global appContext")
     println("PASS dual loaders: isolated host/module classes and resources, generated inheritance/fields and generated subclass")
 }
@@ -353,7 +481,9 @@ def main() -> int:
         bsh_classes.mkdir()
         sources = sorted(p for p in (args.source_root / "app/src/main/java/bsh").rglob("*.java") if p.name != "BshConvertHelper.java")
         adapter = tmp / "BshConvertHelper.java"
-        adapter.write_text(JVM_LOADER, encoding="utf-8")
+        loader_fixture = JVM_LOADER.replace("public class BshConvertHelper {", "public class BshConvertHelper { public static boolean failGenerated;")
+        loader_fixture = loader_fixture.replace("Loader loader = new Loader(parent);", "if (failGenerated) throw new IllegalStateException(\"synthetic conversion failure\"); Loader loader = new Loader(parent);")
+        adapter.write_text(loader_fixture, encoding="utf-8")
         source_list = tmp / "bsh-sources.args"
         source_list.write_text("\n".join('"' + p.as_posix() + '"' for p in [*sources, adapter]), encoding="utf-8")
         run([javac, "-encoding", "UTF-8", "-nowarn", "-d", bsh_classes, f"@{source_list}"], "compile vendored production BeanShell")

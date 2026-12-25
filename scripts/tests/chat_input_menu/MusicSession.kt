@@ -9,6 +9,7 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.AtomicInteger
 import t.mma.ui.miuix.VoiceForwardMiuixDialog as Dialog
 
 /** Only the module boundary is doubled; the input-menu runtime remains production. */
@@ -58,6 +59,7 @@ internal class TiantianMusicModuleSession private constructor(
 
     companion object {
         private val preparing=LinkedBlockingQueue<TiantianMusicModuleSession>()
+        val prepareCalls=AtomicInteger()
         val prepareHook=AtomicReference<((TiantianMusicModuleSession)->Unit)?>()
         fun nextPrepared()=checkNotNull(preparing.poll(4,TimeUnit.SECONDS)) { "Missing background prepare" }
         fun prepare(context:Context,activity:Activity,classLoader:ClassLoader,talker:String,
@@ -66,6 +68,7 @@ internal class TiantianMusicModuleSession private constructor(
             check(Looper.myLooper()!=Looper.getMainLooper()) { "prepare must stay off the UI thread" }
             check(context===activity && classLoader===activity.classLoader && talker=="alice" && isAllowed())
             val session=TiantianMusicModuleSession(talker,isAllowed,isCurrent,onPickerState,onDismiss)
+            prepareCalls.incrementAndGet()
             val hook=prepareHook.getAndSet(null)
             preparing.offer(session)
             try { hook?.invoke(session) } catch (failure:Throwable) { session.close(); throw failure }

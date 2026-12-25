@@ -53,6 +53,7 @@ def baseline_commands(reference: str) -> list[str]:
     for line in text.splitlines():
         match = re.match(r"^\s*(python3(?:\s+-B)?|node) (scripts/[^\s]+(?:\s+--[\w-]+)*)\s*$", line)
         if match and (match.group(2).startswith("scripts/test_") or match.group(2).startswith("scripts/check_")
+                      or match.group(2).split()[0] == "scripts/build_tiantian_music_program.py"
                       or match.group(2) == "scripts/tests/config_backup/archive.py"):
             commands.append(" ".join(match.groups()))
     # The old mapping step is also a real regression test.
@@ -76,6 +77,20 @@ def generated_class_regression(text: str) -> None:
         raise AssertionError("Generated-class failure regression must run exactly once, in full, in ABI: " + repr(found))
 
 
+def music_program_regression(text: str) -> None:
+    """Rebuild and compare the complete derived music program once, in ABI."""
+    found = []
+    for suite in re.split(r"(?m)^          - suite: ", regression_job(text))[1:]:
+        name = suite.splitlines()[0].strip()
+        for command in re.findall(
+            r"(?m)^              ((?:python3(?: -B)?|node) scripts/build_tiantian_music_program\.py[^\n]*)$", suite
+        ):
+            found.append((name, command))
+    expected = [("abi", "python3 scripts/build_tiantian_music_program.py --check")]
+    if found != expected:
+        raise AssertionError("Music program verification must run exactly once with only --check, in ABI: " + repr(found))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline-ref", default=os.environ.get("HCHAT_REGRESSION_BASELINE", "HEAD^"))
@@ -96,8 +111,9 @@ def main() -> None:
     if current.count("python3 scripts/test_unified_release.py") != 1:
         raise AssertionError("Unified release verifier must run exactly once")
     generated_class_regression(workflow)
+    music_program_regression(workflow)
     print(f"PASS {len(old)} baseline commands retained exactly once across eight regression suites")
-    print(f"PASS {len(current)} total regression commands; generated-class failure test runs once in ABI")
+    print(f"PASS {len(current)} total regression commands; generated-class failure and music-program --check run once in ABI")
 
 
 if __name__ == "__main__":

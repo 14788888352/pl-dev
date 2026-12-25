@@ -703,8 +703,20 @@ public class Interpreter
             /*, CallStack callstack */ )
         throws EvalError
     {
+        return eval(in, nameSpace, sourceFileInfo, null);
+    }
+
+    /** Module-owned preparation can stop between top-level declarations.
+     * Existing eval entry points retain their original behavior. This does not
+     * interrupt a running user method or undo statements already evaluated. */
+    public Object eval(Reader in, NameSpace nameSpace, String sourceFileInfo,
+            java.util.function.BooleanSupplier continueEvaluation) throws EvalError
+    {
+        checkEvaluationActive(continueEvaluation);
         String source = readSource(in, sourceFileInfo);
+        checkEvaluationActive(continueEvaluation);
         String statements = preprocessScript(source);
+        checkEvaluationActive(continueEvaluation);
         Object retVal = null;
         Interpreter.debug("eval: nameSpace = ", nameSpace);
 
@@ -722,9 +734,11 @@ public class Interpreter
         boolean eof = false;
         while( !eof )
         {
+            checkEvaluationActive(continueEvaluation);
             try
             {
                 eof = localInterpreter.readLine();
+                checkEvaluationActive(continueEvaluation);
                 if (localInterpreter.get_jjtree().nodeArity() > 0)
                 {
                     node = localInterpreter.get_jjtree().rootNode();
@@ -791,6 +805,11 @@ public class Interpreter
             }
         }
         return Primitive.unwrap( retVal );
+    }
+
+    private static void checkEvaluationActive(java.util.function.BooleanSupplier active) {
+        if (active != null && (Thread.currentThread().isInterrupted() || !active.getAsBoolean()))
+            throw new java.util.concurrent.CancellationException("module evaluation cancelled");
     }
 
     /** Optional method to release additional resources. The interpreter

@@ -41,6 +41,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 import bsh.classpath.ClassManagerImpl;
+import bsh.loader.BshLoaderHelper;
 import bsh.loader.BshLoaderManager;
 import bsh.loader.BshPluginLoader;
 import bsh.util.ValueReferenceMap;
@@ -540,6 +541,31 @@ public class BshClassManager {
     */
     public void reset() {
         clearCaches();
+    }
+
+    /**
+     * Terminal cleanup for an explicitly owned interpreter after it stops
+     * evaluating. Unlike reset(), this never flushes another interpreter's
+     * global member cache or its generated/external loader entries.
+     */
+    public void releaseGeneratedClasses() {
+        BshPluginLoader ownedLoader = pluginLoader;
+        pluginLoader = null;
+        if (ownedLoader != null) {
+            for (Class<?> clas : BshLoaderHelper.releaseGeneratedClasses(ownedLoader)) {
+                memberCache.remove(clas);
+                Reflect.instanceCache.remove(clas);
+            }
+        }
+        // A class that failed before <clinit> has not pulled its namespace out
+        // of this global rendezvous map. Match the manager by object identity.
+        This.contextStore.entrySet().removeIf(entry -> entry.getValue().getClassManager() == this);
+        absoluteNonClasses.clear();
+        absoluteClassCache.clear();
+        associatedClasses.clear();
+        externalClassLoader = null;
+        loaderManager = new BshLoaderManager();
+        declaringInterpreter = null;
     }
 
     /**

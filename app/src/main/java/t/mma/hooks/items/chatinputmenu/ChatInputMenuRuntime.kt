@@ -42,6 +42,15 @@ internal class ChatInputMenuRuntime(
         ArrayBlockingQueue(4),
         { runnable -> Thread(runnable, "Hchat-InputMenu").apply { isDaemon = true } }
     )
+    // Never speculate during menu browsing, and never queue music work ahead of
+    // ordinary card/voice actions. At most one current request may wait here.
+    private val musicWorker = ThreadPoolExecutor(
+        1, 1, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue(1),
+        { runnable -> Thread({
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+            runnable.run()
+        }, "Hchat-InputMusic").apply { isDaemon = true } }
+    )
     private val subscriptions = mutableListOf<ScriptSendButtonHook.Subscription>()
     private val activeRequest = AtomicReference<MenuRequest?>()
     private var lifecycleSubscription: WeChatLifecycleApi.Subscription? = null
@@ -58,8 +67,10 @@ internal class ChatInputMenuRuntime(
         val staged = AtomicReference<File?>()
         val files = TiantianMusicFiles()
         val musicSession = AtomicReference<TiantianMusicModuleSession?>()
+        val musicPreparation = AtomicReference<MusicPreparation?>()
 
         fun discard() {
+            musicPreparation.getAndSet(null)?.cancel()
             pendingVoice.getAndSet(null)?.let { runCatching { it.delete() } }
             awaitingVoiceResult.set(false)
             staged.getAndSet(null)?.let(files::retire)
@@ -72,6 +83,20 @@ internal class ChatInputMenuRuntime(
         private val consumed = AtomicBoolean(false)
         override fun run() { if (consumed.compareAndSet(false, true)) task() }
         fun cancel() { if (consumed.compareAndSet(false, true)) aborted() }
+    }
+
+    private class MusicPreparation(private val removeQueued: (Work) -> Unit) {
+        val cancelled = AtomicBoolean(false)
+        val completed = AtomicBoolean(false)
+        val queued = AtomicReference<Work?>()
+        // Presentation state is accessed on main and retired with its request.
+        var loadingTask: Runnable? = null
+        var loading: VoiceForwardMiuixDialog.DialogHandle? = null
+
+        fun cancel() {
+            cancelled.set(true)
+            queued.getAndSet(null)?.let { work -> removeQueued(work); work.cancel() }
+        }
     }
 
     fun install() {
@@ -130,8 +155,12 @@ internal class ChatInputMenuRuntime(
         lifecycleSubscription = null
         runCatching { chatPageSubscription?.unsubscribe() }
         chatPageSubscription = null
-        activeRequest.getAndSet(null)?.discard()
+        activeRequest.getAndSet(null)?.let { request ->
+            retireMusicPreparation(request)
+            request.discard()
+        }
         worker.shutdownNow().forEach { (it as? Work)?.cancel() }
+        musicWorker.shutdownNow().forEach { (it as? Work)?.cancel() }
         main.removeCallbacksAndMessages(null)
         runOnMain {
             val dialog = activeDialog
@@ -164,6 +193,7 @@ internal class ChatInputMenuRuntime(
 
     private fun cancelRequest(request: MenuRequest) {
         if (!activeRequest.compareAndSet(request, null)) return
+        retireMusicPreparation(request)
         request.discard()
         runOnMain {
             if (dialogRequest === request) {
@@ -435,63 +465,80 @@ internal class ChatInputMenuRuntime(
 
     private fun openTiantianMusic(activity: Activity, request: MenuRequest) {
         if (!isTiantianMusicBuild() || !isRequestActive(request)) return cancelRequest(request)
-        val loadingFinished = AtomicBoolean(false)
-        var loading: VoiceForwardMiuixDialog.DialogHandle? = null
-        runCatching {
-            loading = VoiceForwardMiuixDialog.showLoading(
-                activity = activity,
-                title = "天天动听",
-                message = "正在准备音乐工厂面板...",
-                onDismiss = {
-                    if (dialogRequest === request && activeDialog === loading) {
-                        activeDialog = null
-                        dialogRequest = null
+        val preparation = MusicPreparation { musicWorker.remove(it) }
+        if (!request.musicPreparation.compareAndSet(null, preparation)) return
+        val delayedLoading = Runnable {
+            preparation.loadingTask = null
+            if (!isMusicPreparationActive(request, preparation)) return@Runnable cancelRequest(request)
+            if (preparation.completed.get()) return@Runnable
+            val owner = request.activity.get() ?: return@Runnable cancelRequest(request)
+            runCatching {
+                var loading: VoiceForwardMiuixDialog.DialogHandle? = null
+                loading = VoiceForwardMiuixDialog.showLoading(
+                    activity = owner, title = "天天动听", message = "正在准备音乐工厂面板...",
+                    onDismiss = {
+                        if (dialogRequest === request && activeDialog === loading) {
+                            activeDialog = null; dialogRequest = null
+                        }
+                        if (preparation.loading === loading) cancelRequest(request)
                     }
-                    if (!loadingFinished.get()) cancelRequest(request)
-                }
-            )
-            val loadingHandle = loading ?: return cancelRequest(request)
-            if (!loadingHandle.isShowing() || !isRequestActive(request)) {
-                loadingHandle.close()
-                return cancelRequest(request)
+                )
+                preparation.loading = loading
+                if (!loading.isShowing() || !isMusicPreparationActive(request, preparation)) {
+                    preparation.loading = null
+                    loading.close()
+                    cancelRequest(request)
+                } else { activeDialog = loading; dialogRequest = request }
+            }.onFailure {
+                logger("打开天天动听加载层失败", it)
+                finish(owner, request, "天天动听暂时无法打开")
             }
-            activeDialog = loadingHandle
-            dialogRequest = request
-            val accepted = submitWorker("准备天天动听", request, onAborted = { cancelRequest(request) }) {
+        }
+        preparation.loadingTask = delayedLoading
+        if (!main.postDelayed(delayedLoading, 180L)) return cancelRequest(request)
+        val work = Work({
+            preparation.queued.set(null)
+            if (!isMusicPreparationActive(request, preparation)) return@Work cancelRequest(request)
+            runCatching {
+                val owner = request.activity.get() ?: return@runCatching cancelRequest(request)
                 val session = TiantianMusicModuleSession.prepare(
                     context = appContext,
-                    activity = activity,
-                    classLoader = activity.classLoader,
+                    activity = owner,
+                    classLoader = owner.classLoader,
                     talker = request.talker,
-                    isAllowed = { isRequestActive(request) },
+                    isAllowed = { isMusicPreparationActive(request, preparation) },
                     onPickerState = { request.awaitingVoiceResult.set(it && isRequestCurrent(request)) },
                     onDismiss = { cancelRequest(request) },
-                    isCurrent = { isRequestCurrent(request) }
+                    isCurrent = { !preparation.cancelled.get() && isRequestCurrent(request) }
                 )
                 // Cancellation may have discarded this request while prepare was
                 // running. Publish first, then recheck so neither race leaks it.
                 if (!request.musicSession.compareAndSet(null, session)) {
                     session.close()
-                    return@submitWorker
+                    return@runCatching
                 }
-                if (!isRequestActive(request)) return@submitWorker discardMusicSession(request, session)
+                preparation.completed.set(true)
+                if (!isMusicPreparationActive(request, preparation)) return@runCatching discardMusicSession(request, session)
                 if (!main.post {
-                    if (!isRequestActive(request)) return@post discardMusicSession(request, session)
+                    if (!isMusicPreparationActive(request, preparation)) return@post discardMusicSession(request, session)
                     runCatching {
-                        loadingFinished.set(true)
+                        preparation.loadingTask?.let(main::removeCallbacks)
+                        preparation.loadingTask = null
+                        val loadingHandle = preparation.loading
+                        preparation.loading = null
                         if (dialogRequest === request && activeDialog === loadingHandle) {
                             activeDialog = null
                             dialogRequest = null
                         }
-                        loadingHandle.close()
-                        val decor = activity.window?.decorView ?: return@post discardMusicSession(request, session)
+                        loadingHandle?.close()
+                        val decor = owner.window?.decorView ?: return@post discardMusicSession(request, session)
                         // Remove the entire loading overlay before the original
                         // panel creates its next UI layer on a fresh frame.
                         decor.postOnAnimation {
-                            if (!isRequestActive(request)) return@postOnAnimation discardMusicSession(request, session)
+                            if (!isMusicPreparationActive(request, preparation)) return@postOnAnimation discardMusicSession(request, session)
                             runCatching {
                                 session.show()
-                                if (!session.isShowing() || !isRequestActive(request)) {
+                                if (!session.isShowing() || !isMusicPreparationActive(request, preparation)) {
                                     discardMusicSession(request, session)
                                 } else {
                                     activeDialog = session
@@ -499,20 +546,57 @@ internal class ChatInputMenuRuntime(
                                 }
                             }.onFailure {
                                 logger("显示天天动听原面板失败", it)
-                                finish(activity, request, "天天动听暂时无法打开")
+                                finish(owner, request, "天天动听暂时无法打开")
                             }
                         }
                     }.onFailure {
                         logger("切换天天动听加载层失败", it)
-                        finish(activity, request, "天天动听暂时无法打开")
+                        finish(owner, request, "天天动听暂时无法打开")
                     }
                 }) discardMusicSession(request, session)
+            }.onFailure {
+                preparation.completed.set(true)
+                if (preparation.cancelled.get() || !isRequestCurrent(request)) {
+                    cancelRequest(request)
+                    return@onFailure
+                }
+                logger("准备天天动听失败", it)
+                request.activity.get()?.let { owner -> finish(owner, request, preparationFailureMessage(it)) }
+                    ?: cancelRequest(request)
             }
-            if (!accepted) finish(activity, request, "输入栏菜单正在处理其他任务")
-        }.onFailure {
-            logger("打开天天动听失败", it)
-            finish(activity, request, "天天动听暂时无法打开")
+        }, {})
+        preparation.queued.set(work)
+        if (preparation.cancelled.get()) return work.cancel()
+        try {
+            musicWorker.execute(work)
+            if (preparation.cancelled.get()) { musicWorker.remove(work); work.cancel() }
+        } catch (failure: RejectedExecutionException) {
+            preparation.queued.compareAndSet(work, null)
+            work.cancel()
+            logger("准备天天动听队列已满", failure)
+            finish(activity, request, "输入栏菜单正在处理其他任务")
         }
+    }
+
+    private fun isMusicPreparationActive(request: MenuRequest, preparation: MusicPreparation): Boolean =
+        !preparation.cancelled.get() && request.musicPreparation.get() === preparation && isRequestActive(request)
+
+    private fun retireMusicPreparation(request: MenuRequest) {
+        val preparation = request.musicPreparation.getAndSet(null) ?: return
+        preparation.cancel()
+        runOnMain {
+            preparation.loadingTask?.let(main::removeCallbacks)
+            preparation.loadingTask = null
+            val loading = preparation.loading
+            preparation.loading = null
+            runCatching { loading?.close() }.onFailure { logger("关闭天天动听加载层失败", it) }
+        }
+    }
+
+    private fun preparationFailureMessage(failure: Throwable): String {
+        val preparation = failure as? TiantianMusicModuleSession.PrepareException ?: return "准备天天动听失败"
+        val kind = preparation.cause?.javaClass?.simpleName?.takeIf { it.isNotBlank() } ?: "Error"
+        return "天天动听准备失败（${preparation.stage} · $kind）"
     }
 
     private fun discardMusicSession(request: MenuRequest, session: TiantianMusicModuleSession) {

@@ -10,6 +10,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.View
 import android.widget.Toast
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.Collections
@@ -17,6 +18,7 @@ import java.util.IdentityHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import java.util.function.Consumer
+import java.util.zip.GZIPInputStream
 import okhttp3.OkHttpClient
 import t.mma.BuildConfig
 import t.mma.hooks.api.core.WeChatApis
@@ -275,8 +277,9 @@ internal class TiantianMusicModuleSession private constructor(
     companion object {
         private const val TAG = "[Hchat:TiantianMusic]"
         private const val ASSET_ROOT = "tiantian_music"
+        private const val PROGRAM_PATH = "tiantian_music_program/program.java.gz"
         private const val PREFS_NAME = "Hchat_tiantian_music_config"
-        private val ASSET_NAMES = listOf("sound_tools_compat.java", "sound_payload.java", "sound-clip-helper.dex")
+        private val ASSET_PATHS = listOf("$ASSET_ROOT/sound-clip-helper.dex", PROGRAM_PATH)
 
         /** Background preparation; show() is the only operation that creates the original UI. */
         fun prepare(context: Context, activity: Activity, classLoader: ClassLoader, talker: String,
@@ -291,24 +294,31 @@ internal class TiantianMusicModuleSession private constructor(
                 val root = File(context.cacheDir, "hchat_tiantian_music")
                 val pluginDir = File(root, "plugin").apply { check(isDirectory || mkdirs()) }
                 val cacheDir = File(root, "audio").apply { check(isDirectory || mkdirs()) }
-                copyAssets(context, pluginDir)
+                val assets = readAssets(context)
+                stage = "检查聊天状态"
+                check(isAllowed()) { "天天动听所属聊天已变化" }
+                installHelper(assets.getValue(ASSET_PATHS[0]), pluginDir)
+                stage = "加载音乐程序"
+                val source = GZIPInputStream(ByteArrayInputStream(assets.getValue(PROGRAM_PATH)))
+                    .bufferedReader(Charsets.UTF_8).use { it.readText() }
+                check(source.isNotBlank()) { "天天动听内置程序为空" }
                 stage = "检查聊天状态"
                 check(isAllowed()) { "天天动听所属聊天已变化" }
                 stage = "创建脚本会话"
                 script = ScriptPluginRuntime.openModuleSession(context, classLoader, pluginDir, cacheDir)
+                stage = "检查聊天状态"
+                check(isAllowed()) { "天天动听所属聊天已变化" }
                 stage = "绑定模块接口"
                 result = TiantianMusicModuleSession(activity, talker, HchatStorage.preferences(context, PREFS_NAME),
                     HchatStorage.resourceDirectory(context, "tiantian_music"), script, isAllowed, isCurrent, onPickerState, onDismiss)
                 script.bind("__hchat_module_session", result)
-                script.eval(BINDINGS)
-                stage = "加载兼容补丁"
-                script.eval(File(pluginDir, "sound_tools_compat.java").readText(Charsets.UTF_8))
-                stage = "生成兼容源码"
-                val payload = File(pluginDir, "sound_payload.java").readText(Charsets.UTF_8)
-                val patched = script.invoke("GM_S_basePatch", payload) as? String ?: error("音乐工厂兼容补丁加载失败")
-                val source = TiantianMusicSourceAdapter.prepare(patched)
+                script.eval(BINDINGS, isCurrent)
+                stage = "检查聊天状态"
+                check(isAllowed()) { "天天动听所属聊天已变化" }
                 stage = "初始化原插件"
-                script.eval(source)
+                // The original compatibility patch and host adaptation are verified
+                // offline. Do not rewrite the multi-megabyte source on the phone.
+                script.eval(source, isCurrent)
                 stage = "检查聊天状态"
                 check(isAllowed()) { "天天动听所属聊天已变化" }
                 return result
@@ -323,39 +333,40 @@ internal class TiantianMusicModuleSession private constructor(
             }
         }
 
-        private fun copyAssets(hostContext: Context, target: File) {
+        private fun readAssets(hostContext: Context): Map<String, ByteArray> {
             // The context belongs to WeChat; its AssetManager must never supply module code.
             // Xposed can expose the module APK through this loader without a package context.
             val loaderAssets = runCatching {
                 val loader = checkNotNull(TiantianMusicModuleSession::class.java.classLoader)
-                ASSET_NAMES.associateWith { name ->
-                    checkNotNull(loader.getResourceAsStream("assets/$ASSET_ROOT/$name")) {
+                ASSET_PATHS.associateWith { name ->
+                    checkNotNull(loader.getResourceAsStream("assets/$name")) {
                         "缺少天天动听内置资源：$name"
                     }.use { it.readBytes() }
                 }
             }
-            val assets = loaderAssets.getOrElse { loaderFailure ->
+            return loaderAssets.getOrElse { loaderFailure ->
                 try {
                     val moduleContext = hostContext.createPackageContext(
                         BuildConfig.APPLICATION_ID, Context.CONTEXT_IGNORE_SECURITY)
                     check(moduleContext.packageName == BuildConfig.APPLICATION_ID) { "天天动听资源上下文并非模块" }
-                    ASSET_NAMES.associateWith { name ->
-                        moduleContext.assets.open("$ASSET_ROOT/$name").use { it.readBytes() }
+                    ASSET_PATHS.associateWith { name ->
+                        moduleContext.assets.open(name).use { it.readBytes() }
                     }
                 } catch (error: Throwable) {
                     if (error !== loaderFailure) error.addSuppressed(loaderFailure)
                     throw error
                 }
             }
-            assets.forEach { (name, bytes) ->
-                val destination = File(target, name)
-                if (!destination.isFile || !destination.readBytes().contentEquals(bytes)) {
-                    val pending = File(target, "$name.tmp")
-                    pending.outputStream().use { it.write(bytes) }
-                    if (!pending.renameTo(destination)) {
-                        pending.copyTo(destination, overwrite = true)
-                        check(pending.delete()) { "移除天天动听安装暂存失败" }
-                    }
+        }
+
+        private fun installHelper(bytes: ByteArray, target: File) {
+            val destination = File(target, "sound-clip-helper.dex")
+            if (!destination.isFile || !destination.readBytes().contentEquals(bytes)) {
+                val pending = File(target, "sound-clip-helper.dex.tmp")
+                pending.outputStream().use { it.write(bytes) }
+                if (!pending.renameTo(destination)) {
+                    pending.copyTo(destination, overwrite = true)
+                    check(pending.delete()) { "移除天天动听安装暂存失败" }
                 }
             }
         }

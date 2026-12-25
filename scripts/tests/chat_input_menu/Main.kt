@@ -149,10 +149,14 @@ fun main() {
         check(Buttons.press(footer.B,PLUS) && Dialog.icons.isEmpty()); Dialog.handle.close()
     }
     Host.hostName="8.0.80"; Host.hostCode=3220
-    fun beginMusic():Dialog.DialogHandle {
+    fun beginMusic(showLoading:Boolean=false):Dialog.DialogHandle {
+        val calls=Music.prepareCalls.get()
         check(Buttons.press(footer.B,PLUS) && Dialog.icons==listOf("天天动听"))
+        check(Music.prepareCalls.get()==calls) { "Browsing must not evaluate the music program" }
         Dialog.select(0)
-        check(Dialog.kind=="loading" && Dialog.handle.isShowing())
+        check(Dialog.kind=="bubble" && !Dialog.handle.isShowing())
+        check(Handler.pendingDelayed()==1)
+        if(showLoading) { Handler.advance(180); Handler.next(); check(Dialog.kind=="loading" && Dialog.handle.isShowing()) }
         return Dialog.handle
     }
     fun music():Music {
@@ -176,7 +180,13 @@ fun main() {
         }
         return gate
     }
+    val loadingBefore=Dialog.loadingCalls
+    val idleCalls=Music.prepareCalls.get()
+    check(Buttons.press(footer.B,PLUS));Dialog.handle.close();Handler.drain()
+    check(Music.prepareCalls.get()==idleCalls && Handler.pendingDelayed()==0)
     var session=music()
+    check(Dialog.loadingCalls==loadingBefore && Handler.pendingDelayed()==0)
+    check(session.prepareThread.name=="Hchat-InputMusic" && android.os.Process.backgroundThreads>0)
     check(session.isAllowed())
     var reads=Host.page.reads
     check(session.sendAllowed() && Host.page.reads==reads)
@@ -187,12 +197,28 @@ fun main() {
     session.dismiss();check(session.isClosed() && !session.sendAllowed())
 
     var gate=blockPrepare()
-    var loading=beginMusic();session=Music.nextPrepared()
+    beginMusic();session=Music.nextPrepared()
+    val activeRequestField=runtime.javaClass.getDeclaredField("activeRequest").apply { isAccessible=true }
+    val openMusicMethod=runtime.javaClass.declaredMethods.single { it.name=="openTiantianMusic" }.apply { isAccessible=true }
+    val preparingRequest=(activeRequestField.get(runtime) as java.util.concurrent.atomic.AtomicReference<*>).get()
+    val singleCalls=Music.prepareCalls.get()
+    openMusicMethod.invoke(runtime,activity,preparingRequest)
+    check(Music.prepareCalls.get()==singleCalls && Handler.pendingDelayed()==1)
+    val beforeDelayed=Dialog.loadingCalls
+    Handler.advance(179);Handler.drain()
+    check(Dialog.loadingCalls==beforeDelayed && Handler.pendingDelayed()==1)
+    runtime.cancelOpenMenu();Handler.advance(1);Handler.drain()
+    check(Dialog.loadingCalls==beforeDelayed && Handler.pendingDelayed()==0)
+    gate.countDown();session.awaitClosed()
+    check(session.showCalls==0 && !session.sendAllowed())
+
+    gate=blockPrepare()
+    var loading=beginMusic(true);session=Music.nextPrepared()
     loading.close();check(!loading.isShowing())
     gate.countDown();session.awaitClosed()
     check(session.showCalls==0 && !session.sendAllowed())
 
-    gate=blockPrepare();loading=beginMusic();session=Music.nextPrepared()
+    gate=blockPrepare();loading=beginMusic(true);session=Music.nextPrepared()
     Host.page.name="bob"
     Host.page.listener!!(WeChatChatPageApi.Event("bob","same Activity, new chat",true))
     check(!loading.isShowing())
@@ -200,7 +226,7 @@ fun main() {
     Host.page.name="alice"
 
     // A host query can observe the new talker before its ENTER event is delivered.
-    gate=blockPrepare();loading=beginMusic();session=Music.nextPrepared()
+    gate=blockPrepare();loading=beginMusic(true);session=Music.nextPrepared()
     Host.page.name="bob";gate.countDown();session.awaitClosed();Handler.next()
     check(!loading.isShowing() && session.showCalls==0)
     Host.page.name="alice"
@@ -232,6 +258,32 @@ fun main() {
     Host.life.listener!!(WeChatLifecycleApi.Event(activity,true))
     check(session.isClosed())
 
+    gate=blockPrepare();beginMusic(true);val running=Music.nextPrepared()
+    runtime.cancelOpenMenu()
+    val beforeQueued=Music.prepareCalls.get()
+    repeat(6) {
+        beginMusic()
+        check(Music.prepareCalls.get()==beforeQueued)
+        runtime.cancelOpenMenu();Handler.drain()
+        check(Handler.pendingDelayed()==0)
+    }
+    prefs[ChatInputMenuSettings.KEY_MUSIC]=false;prefs[ChatInputMenuSettings.KEY_VOICE]=true
+    pick(silk)
+    check(Music.prepareCalls.get()==beforeQueued && Dialog.handle.isShowing())
+    runtime.cancelOpenMenu()
+    prefs[ChatInputMenuSettings.KEY_VOICE]=false;prefs[ChatInputMenuSettings.KEY_CARD]=true
+    card(xml);Handler.next()
+    check(footer.m.getText().isEmpty() && Music.prepareCalls.get()==beforeQueued)
+    prefs[ChatInputMenuSettings.KEY_CARD]=false;prefs[ChatInputMenuSettings.KEY_MUSIC]=true
+    val finalLoading=beginMusic(true)
+    check(finalLoading.isShowing() && Music.prepareCalls.get()==beforeQueued)
+    gate.countDown();running.awaitClosed()
+    session=Music.nextPrepared();Handler.next();Handler.next()
+    check(session.isShowing() && session.prepareThread===running.prepareThread && !finalLoading.isShowing())
+    session.dismiss()
+    check(Handler.pendingDelayed()==0)
+    println("PASS music scheduling: no menu pre-eval; single request preparation; background-priority independent worker; fast ready skips loading; bounded queue removes cancelled work; card/voice never queue behind music")
+
     check(errors.isEmpty()) { errors.joinToString() }
     Music.prepareHook.set { error("fixture preparation failure") }
     loading=beginMusic();session=Music.nextPrepared();Handler.next()
@@ -259,7 +311,7 @@ fun main() {
     check(session.isClosed() && !session.sendAllowed() && Buttons.registered.isEmpty())
     check(Host.life.listener==null && Host.page.listener==null)
     val loadingRuntime=newRuntime().also { it.install() }
-    gate=blockPrepare();loading=beginMusic();session=Music.nextPrepared()
+    gate=blockPrepare();loading=beginMusic(true);session=Music.nextPrepared()
     loadingRuntime.destroy();check(!loading.isShowing())
     gate.countDown();session.awaitClosed();Handler.drain()
     check(session.showCalls==0 && !session.sendAllowed() && !Dialog.handle.isShowing())

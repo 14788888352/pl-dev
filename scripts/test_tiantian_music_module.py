@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -28,9 +29,17 @@ from test_script_media_subscription import extract_functions
 ROOT = Path(__file__).resolve().parents[1]
 PRODUCTION = Path("app/src/main/java/t/mma/hooks/items/chatinputmenu")
 ASSETS = Path("app/src/main/assets/tiantian_music")
+PROGRAM_ASSETS = Path("app/src/main/assets/tiantian_music_program")
 
 
 JAVA_FIXTURES = {
+    "fixture/PrepareProbe.java": r'''package fixture;
+import java.util.concurrent.atomic.*;
+public final class PrepareProbe {
+ public static final AtomicBoolean current=new AtomicBoolean(true);
+ public static final AtomicInteger effects=new AtomicInteger();
+}
+''',
     "fixture/JvmOpens.java": r'''package fixture;
 import java.lang.instrument.Instrumentation;
 import java.util.*;
@@ -108,10 +117,12 @@ public interface DialogInterface {
 ''',
     "android/content/res/AssetManager.java": r'''package android.content.res;
 import java.io.*;
+import java.util.*;
 public class AssetManager {
+ public static final List<String> openedPaths=Collections.synchronizedList(new ArrayList<>());
  private final File root; public AssetManager(File root){ this.root=root; }
  public String[] list(String path){ return new File(root,path).list(); }
- public InputStream open(String path)throws IOException{ return new FileInputStream(new File(root,path)); }
+ public InputStream open(String path)throws IOException{ openedPaths.add(path);return new FileInputStream(new File(root,path)); }
 }
 ''',
     "android/content/res/Resources.java": r'''package android.content.res;
@@ -498,23 +509,33 @@ import java.util.WeakHashMap
 import java.util.concurrent.locks.ReentrantLock
 import t.mma.utils.HLog
 class ScriptPluginBridge { var releases=0;fun unhookPlugin(id:String){releases++} }
-class ScriptWaBridge { var releases=0; fun dispose(){releases++} }
+class ScriptWaBridge(private val shell:Interpreter) {
+    var releases=0
+    fun dispose(){
+        releases++
+        ScriptPluginRuntime.disposals += listOf("GL_EXECUTOR","GL_SEARCH_EXECUTOR","_0z3e49","__hchat_module_session")
+            .associateWith {name -> Primitive.unwrap(shell.get(name))}
+    }
+}
 internal object ScriptPluginRuntime {
     private const val TAG = "module-fixture"
     private val interpreterLocks = WeakHashMap<Interpreter, ReentrantLock>()
     val sessions = mutableListOf<ModuleScriptSession>()
     val interpreters = mutableListOf<Interpreter>()
+    val disposals = mutableListOf<Map<String,Any?>>()
     var beforeOpen: (() -> Unit)? = null
     var afterOpen: (() -> Unit)? = null
     fun openModuleSession(context:Context,classLoader:ClassLoader,pluginDir:File,cacheDir:File):ModuleScriptSession {
         beforeOpen?.invoke()
         val shell = Interpreter(); shell.setClassLoader(classLoader)
+        val interpreter = shell
+/* PRODUCTION_ROOT_INIT */
         shell.set("pluginDir", pluginDir.absolutePath); shell.set("pluginDirFile",pluginDir)
         shell.set("cacheDir",cacheDir.absolutePath); shell.set("cacheDirFile",cacheDir)
         shell.set("hostContext",context); shell.set("context",context); shell.set("classLoader",classLoader)
         shell.set("pluginVersion","fixture");shell.set("pluginName","fixture");shell.set("pluginId","fixture")
         shell.eval("import android.app.*; import android.content.*; import java.util.*; import java.util.function.Consumer; void log(Object s) {} void toast(String s) {}")
-        return ModuleScriptSession(shell, ScriptPluginBridge(),ScriptWaBridge(),"module-fixture").also {
+        return ModuleScriptSession(shell, ScriptPluginBridge(),ScriptWaBridge(shell),"module-fixture").also {
             sessions += it; interpreters += shell; afterOpen?.invoke()
         }
     }
@@ -534,17 +555,28 @@ import bsh.Interpreter
 import bsh.Parser
 import java.io.File
 import java.io.StringReader
+import java.util.concurrent.atomic.AtomicReference
 import java.util.function.Consumer
+import java.util.zip.GZIPInputStream
 import t.mma.hooks.api.core.WeChatApis
 import t.mma.hooks.items.script.ScriptPluginRuntime
 import t.mma.preferences.HchatStorage
 import t.mma.ui.miuix.VoiceForwardMiuixDialog
 import t.mma.utils.HLog
 
-private fun parse(source:String) {
+private const val REFERENCE_BINDINGS = """/* PRODUCTION_BINDINGS */"""
+
+private fun parse(source:String):Int {
     val parser = Parser(StringReader(source)); var count = 0
     while(!parser.Line()) count++
     check(count > 100)
+    return count
+}
+
+private fun prepareOnWorker(block:()->TiantianMusicModuleSession):TiantianMusicModuleSession {
+    val owner=AtomicReference<TiantianMusicModuleSession?>();val failure=AtomicReference<Throwable?>()
+    val worker=Thread { try { owner.set(block()) } catch(error:Throwable) { failure.set(error) } }
+    worker.start();worker.join();failure.get()?.let {throw it};return checkNotNull(owner.get())
 }
 
 fun main(args:Array<String>) {
@@ -565,26 +597,42 @@ fun main(args:Array<String>) {
     val patched = patcher.eval("GM_S_basePatch(__source);") as String
     val prepared = TiantianMusicSourceAdapter.prepare(patched)
     check(prepared.length > 500_000) { "full payload unexpectedly pruned: ${prepared.length}" }
-    parse(prepared)
+    val fullNodes=parse(prepared)
+    val program=GZIPInputStream(File(assets.parentFile,"tiantian_music_program/program.java.gz").inputStream()).bufferedReader(Charsets.UTF_8).use {it.readText()}
+    val programNodes=parse(program)
+    check(program.length in 100_000 until prepared.length && programNodes < fullNodes) {"fast program is not a smaller music closure"}
+    listOf("_0x84b0", "_0x892b", "GL_EXECUTOR", "GL_SEARCH_EXECUTOR", "卡片标题", "智能找副歌", "发送卡片").forEach {check(program.contains(it)) {"missing program music feature: $it"}}
     val sample = "@Override X x; String s=\"@Override\"; char c='@'; // @Override\n/* @Override */\n@OverrideMore y;"
     val stripped = TiantianMusicSourceAdapter.withoutOverrideAnnotations(sample)
     check(stripped == "         " + sample.substring(9)) { "annotation filter changed literal/comment/identifier bytes" }
     listOf("GM_S_MAIN_UI_V7", "GM_S_INDEPENDENT_PAGES_V5", "GM_S_bindMainControls(previewClip, stop, GL_START_INPUT, GL_END_INPUT);",
         "卡片标题", "智能找副歌", "发送卡片", "__hchat_module_session.primaryDismissed").forEach { check(prepared.contains(it)) {it} }
+    check(runCatching {Interpreter().eval("void broken( {")}.exceptionOrNull() is bsh.EvalError)
+    val badPatcher=Interpreter();badPatcher.eval("String GM_S_basePatch(String input) {throw new IllegalStateException(\"fixture patch\");}")
+    val patchFailure=runCatching {badPatcher.eval("GM_S_basePatch(\"offline fixture\");")}.exceptionOrNull()
+    check(patchFailure is bsh.TargetError && patchFailure.target is IllegalStateException)
     println("PASS unchanged production source adapter + real BeanShell compat patch/parser; full payload ${prepared.length} chars")
+    println("PASS offline compiler corrupt-compat and patch TargetError diagnostics; fast source ${program.length} chars/$programNodes nodes versus $fullNodes full nodes")
 
     val activity = Activity(); var allowed = true; var current = true; var dismissed = 0; val picker = mutableListOf<Boolean>()
     Context.packageLookupDenied = true
-    val session = TiantianMusicModuleSession.prepare(activity, activity, activity.classLoader,
-        "fixture@chatroom", { allowed }, { picker += it }, { dismissed++ }, { current })
+    val dialogCount=Dialog.instances.size;val viewCount=View.instances.size
+    val session = prepareOnWorker {TiantianMusicModuleSession.prepare(activity, activity, activity.classLoader,
+        "fixture@chatroom", { allowed }, { picker += it }, { dismissed++ }, { current })}
+    check(Dialog.instances.size==dialogCount && View.instances.size==viewCount) {"background preparation constructed Android UI"}
     check(Context.packageRequests == 0 && Context.hostAssetRequests == 0 && Context.moduleAssetRequests == 0) {
         "module-owned classloader resources unexpectedly required a package context or host assets"
     }
     val script = ScriptPluginRuntime.sessions.last()
     val raw = ScriptPluginRuntime.interpreters.last()
+    script.eval("new okhttp3.Request.Builder(); boolean fixture_proxy_called=false; Runnable fixture_proxy = new Runnable() {public void run() {fixture_proxy_called=true;}};")
+    val wrongShow=AtomicReference<Throwable?>();val backgroundShow=Thread {wrongShow.set(runCatching {session.show()}.exceptionOrNull())}
+    backgroundShow.start();backgroundShow.join();check(wrongShow.get() is IllegalStateException)
+    check(Dialog.instances.size==dialogCount && View.instances.size==viewCount) {"rejected background show constructed UI"}
     check(!session.isShowing())
     check(session.activity() === activity && session.talker() == "fixture@chatroom")
     check(script.invoke("getTargetTalker") == "fixture@chatroom")
+    (raw.get("fixture_proxy") as Runnable).run();check(script.read("fixture_proxy_called")==true)
     check(script.invoke("getTopActivity") === activity)
     session.putString("string","quotes\"\n雪"); check(script.invoke("getString","string","fallback") == "quotes\"\n雪")
     script.invoke("putInt","int",42); check(session.getInt("int",0) == 42)
@@ -595,7 +643,55 @@ fun main(args:Array<String>) {
     session.putStringSet("set",setOf("a","雪")); check(session.getStringSet("set",null) == setOf("a","雪"))
     check(session.getString("missing","fallback") == "fallback")
     check(session.getInt("string",7) == 7)
-    println("PASS complete patched payload eval; module-owned current talker/activity and configuration bridge")
+    val reference=ScriptPluginRuntime.openModuleSession(activity,activity.classLoader,
+        File(root,"full-reference-plugin").apply {mkdirs()},File(root,"full-reference-cache").apply {mkdirs()})
+    reference.bind("__hchat_module_session",session);reference.eval(REFERENCE_BINDINGS);reference.eval(prepared)
+    check(reference.read("GL_EXECUTOR") !== script.read("GL_EXECUTOR"))
+    check(reference.invoke("getTargetTalker")=="fixture@chatroom")
+    fixture.JvmOpens.openDynamicProxyModules();reference.invoke("_0x848b");reference.invoke("_0x12a08")
+    (reference.read("GL_EXECUTOR") as java.util.concurrent.ExecutorService).shutdownNow()
+    (reference.read("GL_SEARCH_EXECUTOR") as java.util.concurrent.ExecutorService).shutdownNow()
+    (reference.read("_0z3e49") as okhttp3.OkHttpClient).let {it.dispatcher().cancelAll();it.connectionPool().evictAll();it.dispatcher().executorService().shutdownNow()}
+    reference.close()
+    val peerActivity=Activity()
+    val peer=prepareOnWorker {TiantianMusicModuleSession.prepare(peerActivity,peerActivity,peerActivity.classLoader,
+        "peer@chatroom",{true},{},{})}
+    val peerScript=ScriptPluginRuntime.sessions.last();val peerRaw=ScriptPluginRuntime.interpreters.last()
+    script.bind("fixture_session_owned","primary")
+    check(peerScript.read("fixture_session_owned")==null && peerRaw !== raw)
+    check(peerScript.read("GL_EXECUTOR") !== script.read("GL_EXECUTOR"))
+    check(peerScript.read("GL_SEARCH_EXECUTOR") !== script.read("GL_SEARCH_EXECUTOR"))
+    check(peerScript.invoke("getTargetTalker")=="peer@chatroom" && peerScript.invoke("getTopActivity")===peerActivity)
+    val peerExecutor=peerScript.read("GL_EXECUTOR") as java.util.concurrent.ThreadPoolExecutor
+    val shutdownCache=File(peerScript.invoke("_0x7c98") as File,"geek_fixture_shutdown.silk").apply {writeText("offline cache");check(setLastModified(1L))}
+    peerExecutor.shutdownNow();peerScript.invoke("_0x7d51",false)
+    check(shutdownCache.exists() && peerExecutor.queue.isEmpty()) {"shutdown pool started cache cleanup work"}
+    check(shutdownCache.delete())
+    fixture.JvmOpens.openDynamicProxyModules();peer.close();Handler.drain()
+    check(runCatching {peerScript.invoke("_0x7d51",false)}.isFailure)
+    check(session.isAlive() && !(script.read("GL_EXECUTOR") as java.util.concurrent.ExecutorService).isShutdown)
+    val cacheExecutor=script.read("GL_EXECUTOR") as java.util.concurrent.ThreadPoolExecutor
+    val occupied=java.util.concurrent.CountDownLatch(3)
+    val workerGates=Array(3){java.util.concurrent.CountDownLatch(1)}
+    try {
+        workerGates.forEach {gate -> cacheExecutor.execute {occupied.countDown();gate.await()}}
+        check(occupied.await(10,java.util.concurrent.TimeUnit.SECONDS)) {"cache fixture could not occupy all three payload workers"}
+        val cacheFile=File(script.invoke("_0x7c98") as File,"geek_fixture_main_cache.silk").apply {writeText("offline old cache");check(setLastModified(1L))}
+        repeat(4) {script.invoke("_0x7d51",false)}
+        check(cacheFile.exists()) {"main-thread cleanup scanned/deleted the cache before its worker was released"}
+        check(cacheExecutor.queue.size==1) {"repeated cache cleanup did not coalesce to one queued worker"}
+        val completed=java.util.concurrent.CountDownLatch(1)
+        cacheExecutor.execute {completed.countDown()}
+        // Free exactly one of the three workers. FIFO cleanup and this marker
+        // must run on that one worker; the other two remain blocked by latches.
+        workerGates[0].countDown()
+        check(completed.await(10,java.util.concurrent.TimeUnit.SECONDS)) {"background cache cleanup did not complete"}
+        check(!cacheFile.exists()) {"released background cache worker retained the expired cache"}
+        check(!(script.read("GL_CACHE_CLEANUP_RUNNING") as java.util.concurrent.atomic.AtomicBoolean).get())
+    } finally {workerGates.forEach {it.countDown()}}
+    println("PASS full original prepared-source eval retained as isolated offline reference; gzip music closure eval owns the correct talker/activity/configuration")
+    println("PASS worker-only prepare creates no views/dialogs; main-only show; per-session namespace and executor isolation")
+    println("PASS main cache cleanup never scans/deletes inline, coalesces one queued pass, runs after worker release, and starts no work after pool/session shutdown")
 
     session.show()
     check(session.isShowing())
@@ -623,6 +719,9 @@ fun main(args:Array<String>) {
     current=false; check(!voiceGate() && !cardGate() && !xmlGate())
     allowed=false; check(session.activity() == null); choice.selected(0); check(selected == 1)
     allowed=true; current=true
+    val primaryExecutor=raw.get("GL_EXECUTOR") as java.util.concurrent.ExecutorService
+    val primarySearchExecutor=raw.get("GL_SEARCH_EXECUTOR") as java.util.concurrent.ExecutorService
+    val http=raw.get("_0z3e49") as okhttp3.OkHttpClient
     fixture.JvmOpens.openDynamicProxyModules() // Android has no JDK dynamic-proxy module barrier.
     session.close(); session.close(); Handler.drain()
     check(!session.isShowing() && !session.isAlive())
@@ -632,9 +731,9 @@ fun main(args:Array<String>) {
     check(!session.showChoices("late",null,listOf("a"),null,Consumer {selected=it}))
     session.putInt("int",88); check(session.getInt("int",0) == 42)
     check(runCatching {script.eval("1;")}.isFailure)
-    check((raw.get("GL_EXECUTOR") as java.util.concurrent.ExecutorService).isShutdown) {"GL_EXECUTOR leaked; errors="+HLog.errors.joinToString("\n")}
-    check((raw.get("GL_SEARCH_EXECUTOR") as java.util.concurrent.ExecutorService).isShutdown) {"GL_SEARCH_EXECUTOR leaked; errors="+HLog.errors.joinToString("\n")}
-    val http = raw.get("_0z3e49") as okhttp3.OkHttpClient
+    check(primaryExecutor.isShutdown) {"GL_EXECUTOR leaked; errors="+HLog.errors.joinToString("\n")}
+    check(primarySearchExecutor.isShutdown) {"GL_SEARCH_EXECUTOR leaked; errors="+HLog.errors.joinToString("\n")}
+    check(raw.get("__hchat_module_session")==null && raw.get("GL_EXECUTOR")==null) {"closed namespace retained module/UI bindings"}
     check(http.dispatcher().cancelled == 1 && http.connectionPool().evicted == 1 && http.dispatcher().executorService().isShutdown)
     check(deniedNetwork.get() == 0) {"payload attempted ${deniedNetwork.get()} network connections"}
     check(dismissed == 0) {"explicit close unexpectedly reentered owner dismiss"}
@@ -643,6 +742,8 @@ fun main(args:Array<String>) {
         var closed = 0; val states = mutableListOf<Boolean>()
         val owner = TiantianMusicModuleSession.prepare(activity,activity,activity.classLoader,"fixture@chatroom",{true},{states+=it},{closed++})
         val shell = ScriptPluginRuntime.interpreters.last()
+        val executor=shell.get("GL_EXECUTOR") as java.util.concurrent.ExecutorService
+        val searchExecutor=shell.get("GL_SEARCH_EXECUTOR") as java.util.concurrent.ExecutorService
         owner.show()
         if(background) owner.beginBackground() else owner.pickerState(true)
         (shell.get("GL_DIALOG") as Dialog).dismiss()
@@ -653,8 +754,8 @@ fun main(args:Array<String>) {
         Handler.advance(300); Handler.drain()
         check(!owner.isAlive() && !owner.isShowing() && closed == 1)
         Handler.advance(300); owner.close(); check(closed == 1)
-        check((shell.get("GL_EXECUTOR") as java.util.concurrent.ExecutorService).isShutdown)
-        check((shell.get("GL_SEARCH_EXECUTOR") as java.util.concurrent.ExecutorService).isShutdown)
+        check(executor.isShutdown && searchExecutor.isShutdown)
+        check(shell.get("__hchat_module_session")==null && shell.get("GL_EXECUTOR")==null)
         if(!background) check(states.contains(true) && !states.last())
         check(HLog.errors.isEmpty()) {HLog.errors.joinToString("\n")}
     }
@@ -666,17 +767,28 @@ fun main(args:Array<String>) {
     check(cancelled.stage == "检查聊天状态" && cancelled.cause is IllegalStateException)
     check(ScriptPluginRuntime.sessions.size == countBeforeCancel)
     ScriptPluginRuntime.afterOpen = { allowed = false }
+    val openedThenCancelled = runCatching { TiantianMusicModuleSession.prepare(activity,activity,activity.classLoader,
+        "fixture@chatroom", { allowed }, {}, {}) }.exceptionOrNull() as TiantianMusicModuleSession.PrepareException
+    ScriptPluginRuntime.afterOpen = null
+    check(openedThenCancelled.stage == "检查聊天状态" && openedThenCancelled.cause is IllegalStateException)
+    check(runCatching {ScriptPluginRuntime.sessions.last().eval("1;")}.isFailure)
+    check(ScriptPluginRuntime.interpreters.last().get("GL_EXECUTOR")==null)
+    allowed=true
     val failedCleanup = IllegalArgumentException("fixture cleanup failure")
     val latePrepare = runCatching { TiantianMusicModuleSession.prepare(activity,activity,activity.classLoader,
-        "fixture@chatroom", { allowed }, { throw failedCleanup }, {}) }.exceptionOrNull() as TiantianMusicModuleSession.PrepareException
-    ScriptPluginRuntime.afterOpen = null
+        "fixture@chatroom", { allowed }, { throw failedCleanup }, {}, {
+            if(ScriptPluginRuntime.interpreters.last().get("GL_SEARCH_EXECUTOR") is java.util.concurrent.ExecutorService) allowed=false
+            true
+        }) }.exceptionOrNull() as TiantianMusicModuleSession.PrepareException
     fixture.JvmOpens.openDynamicProxyModules(); Handler.drain()
     check(latePrepare.stage == "检查聊天状态" && latePrepare.cause is IllegalStateException)
     check(latePrepare.suppressed.any { it === failedCleanup }) { "cleanup replaced or hid preparation failure" }
     check(runCatching { ScriptPluginRuntime.sessions.last().eval("1;") }.isFailure)
     val lateShell = ScriptPluginRuntime.interpreters.last()
-    check((lateShell.get("GL_EXECUTOR") as java.util.concurrent.ExecutorService).isShutdown)
-    check((lateShell.get("GL_SEARCH_EXECUTOR") as java.util.concurrent.ExecutorService).isShutdown)
+    val lateReferences=ScriptPluginRuntime.disposals.last()
+    check((lateReferences["GL_EXECUTOR"] as java.util.concurrent.ExecutorService).isShutdown)
+    check((lateReferences["GL_SEARCH_EXECUTOR"] as java.util.concurrent.ExecutorService).isShutdown)
+    check(lateShell.get("__hchat_module_session")==null)
     allowed = true
     val openFailure = IllegalStateException("fixture create failure")
     ScriptPluginRuntime.beforeOpen = { throw openFailure }
@@ -686,7 +798,7 @@ fun main(args:Array<String>) {
     check(creating.stage == "创建脚本会话" && creating.cause === openFailure)
     println("PASS module classloader resources with denied package visibility; no host/package assets touched")
     println("PASS staged create/cancel/late errors retain original cause and suppressed cleanup; late shell and executors released")
-    println("PASS original main panel and voice-settings subdialog built using full payload; track never auto-shows")
+    println("PASS original main panel and voice-settings subdialog built from fast program; track never auto-shows")
     println("PASS choices/config/send gates, picker cancellation, idempotent close, executor/HTTP shutdown, and late-result rejection")
     println("PASS main dismiss retains child window; background chorus and SAF picker defer settle until completion/cancellation")
     println("PASS zero network attempts; no real playback/codec/message sending; Android/JNI/R8/device boundaries remain fixtures")
@@ -699,6 +811,8 @@ import android.os.Handler
 import android.os.Looper
 import bsh.TargetError
 import java.io.File
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
 import t.mma.hooks.items.script.ScriptPluginRuntime
 import t.mma.utils.HLog
 
@@ -708,7 +822,7 @@ fun main(args:Array<String>) {
     Context.packageLookupDenied = false
     Looper.getMainLooper()
     check(checkNotNull(TiantianMusicModuleSession::class.java.classLoader).getResourceAsStream(
-        "assets/tiantian_music/sound-clip-helper.dex") == null) { "fallback fixture leaked complete module loader assets" }
+        "assets/tiantian_music_program/program.java.gz") == null) { "fallback fixture leaked complete module loader assets" }
     val networkAttempts = java.util.concurrent.atomic.AtomicInteger()
     java.net.URL.setURLStreamHandlerFactory { protocol ->
         if(protocol == "http" || protocol == "https") object: java.net.URLStreamHandler() {
@@ -719,7 +833,7 @@ fun main(args:Array<String>) {
     }
     val activity = Activity()
     fun prepare() = TiantianMusicModuleSession.prepare(activity,activity,activity.classLoader,
-        "fixture@chatroom", { true }, {}, {})
+        "fixture@chatroom", { true }, {}, {}, {fixture.PrepareProbe.current.get()})
     fun failed(stage:String):TiantianMusicModuleSession.PrepareException {
         val caught = java.util.concurrent.atomic.AtomicReference<Throwable?>()
         val worker = Thread { caught.set(runCatching { prepare() }.exceptionOrNull()) }
@@ -733,7 +847,8 @@ fun main(args:Array<String>) {
         return error
     }
     val session = prepare()
-    check(Context.packageRequests == 1 && Context.moduleAssetRequests == 3 && Context.hostAssetRequests == 0)
+    check(Context.packageRequests == 1 && Context.moduleAssetRequests == 2 && Context.hostAssetRequests == 0)
+    check(android.content.res.AssetManager.openedPaths.toSet()==setOf("tiantian_music/sound-clip-helper.dex","tiantian_music_program/program.java.gz"))
     fixture.JvmOpens.openDynamicProxyModules(); session.close(); Handler.drain()
     check(runCatching {ScriptPluginRuntime.sessions.last().eval("1;")}.isFailure)
     check(HLog.errors.isEmpty()) {HLog.errors.joinToString("\n")}
@@ -747,35 +862,70 @@ fun main(args:Array<String>) {
     val missing = failed("读取内置资源")
     check(missing.cause is java.io.FileNotFoundException && missing.cause!!.suppressed.isNotEmpty())
     val packaged = File(stagedRoot,"tiantian_music").apply { mkdirs() }
-    assets.listFiles()!!.filter {it.isFile}.forEach {it.copyTo(File(packaged,it.name),overwrite=true)}
-    val compat = File(packaged,"sound_tools_compat.java")
-    compat.writeText("void broken( {")
-    val corrupt = failed("加载兼容补丁")
+    File(assets,"sound-clip-helper.dex").copyTo(File(packaged,"sound-clip-helper.dex"),overwrite=true)
+    val missingProgram=failed("读取内置资源")
+    check(missingProgram.cause is java.io.FileNotFoundException && missingProgram.cause!!.suppressed.isNotEmpty())
+    val programDirectory=File(stagedRoot,"tiantian_music_program").apply {mkdirs()}
+    val programFile=File(programDirectory,"program.java.gz")
+    val originalProgram=File(assets.parentFile,"tiantian_music_program/program.java.gz")
+    val source=GZIPInputStream(originalProgram.inputStream()).bufferedReader(Charsets.UTF_8).use {it.readText()}
+    fun writeProgram(value:String) {GZIPOutputStream(programFile.outputStream()).bufferedWriter(Charsets.UTF_8).use {it.write(value)}}
+    val beforeGzip=ScriptPluginRuntime.sessions.size
+    programFile.writeText("fixture is not gzip")
+    val malformed=failed("加载音乐程序")
+    check(malformed.cause is java.io.IOException && ScriptPluginRuntime.sessions.size==beforeGzip) {"corrupt program created a script session"}
+    writeProgram("void broken( {")
+    val corrupt = failed("初始化原插件")
     check(corrupt.cause is bsh.EvalError)
     check(corrupt.suppressed.isNotEmpty()) { "missing cleanup callbacks must remain secondary errors" }
     check(runCatching {ScriptPluginRuntime.sessions.last().eval("1;")}.isFailure)
-    compat.writeText("String GM_S_basePatch(String input) { throw new IllegalStateException(\"fixture patch\"); }")
-    val patch = failed("生成兼容源码")
-    check(patch.cause is TargetError && (patch.cause as TargetError).target is IllegalStateException)
+    writeProgram("throw new IllegalStateException(\"fixture init before declarations\");\n")
+    val early = failed("初始化原插件")
+    check(early.cause is TargetError && (early.cause as TargetError).target is IllegalStateException)
     check(runCatching {ScriptPluginRuntime.sessions.last().eval("1;")}.isFailure)
-    File(assets,"sound_tools_compat.java").copyTo(compat,overwrite=true)
-    File(packaged,"sound_payload.java").appendText("\nthrow new IllegalStateException(\"fixture init\");\n")
+    writeProgram("java.util.concurrent.ExecutorService GL_EXECUTOR = java.util.concurrent.Executors.newSingleThreadExecutor();\n"+
+        "java.util.concurrent.ExecutorService GL_SEARCH_EXECUTOR = java.util.concurrent.Executors.newSingleThreadExecutor();\n"+
+        "throw new IllegalStateException(\"fixture partial init\");\n")
+    val partial = failed("初始化原插件")
+    check(partial.cause is TargetError && (partial.cause as TargetError).target is IllegalStateException)
+    val partialReferences=ScriptPluginRuntime.disposals.last()
+    check((partialReferences["GL_EXECUTOR"] as java.util.concurrent.ExecutorService).isShutdown)
+    check((partialReferences["GL_SEARCH_EXECUTOR"] as java.util.concurrent.ExecutorService).isShutdown)
+    check(ScriptPluginRuntime.interpreters.last().get("__hchat_module_session")==null)
+    check(partial.suppressed.isNotEmpty()) {"missing partial lifecycle callbacks must remain secondary errors"}
+    writeProgram("fixture.PrepareProbe.effects.incrementAndGet();\n"+
+        "fixture.PrepareProbe.current.set(false);\n"+
+        "fixture.PrepareProbe.effects.addAndGet(1000);\n")
+    fixture.PrepareProbe.effects.set(0);fixture.PrepareProbe.current.set(true)
+    val cancelled=failed("初始化原插件")
+    check(generateSequence(cancelled.cause){it.cause}.any {it is java.util.concurrent.CancellationException})
+    check(fixture.PrepareProbe.effects.get()==1) {"cancelled program evaluated a later side-effect node"}
+    check(runCatching {ScriptPluginRuntime.sessions.last().eval("1;")}.isFailure)
+    fixture.PrepareProbe.current.set(true);fixture.PrepareProbe.effects.set(0)
+    writeProgram("java.lang.Thread.currentThread().interrupt();\nfixture.PrepareProbe.effects.incrementAndGet();\n")
+    val interrupted=failed("初始化原插件")
+    check(generateSequence(interrupted.cause){it.cause}.any {it is java.util.concurrent.CancellationException})
+    check(fixture.PrepareProbe.effects.get()==0) {"interrupted program evaluated a later side-effect node"}
+    writeProgram(source+"\nthrow new IllegalStateException(\"fixture init\");\n")
     val initialize = failed("初始化原插件")
     check(initialize.cause is TargetError && (initialize.cause as TargetError).target is IllegalStateException)
     fixture.JvmOpens.openDynamicProxyModules(); Handler.drain()
     val raw = ScriptPluginRuntime.interpreters.last()
-    check((raw.get("GL_EXECUTOR") as java.util.concurrent.ExecutorService).isShutdown) {
+    val initializedReferences=ScriptPluginRuntime.disposals.last()
+    check((initializedReferences["GL_EXECUTOR"] as java.util.concurrent.ExecutorService).isShutdown) {
         "partial GL_EXECUTOR cleanup failed: " + initialize.suppressed.joinToString("\n") {it.stackTraceToString()}
     }
-    check((raw.get("GL_SEARCH_EXECUTOR") as java.util.concurrent.ExecutorService).isShutdown) {
+    check((initializedReferences["GL_SEARCH_EXECUTOR"] as java.util.concurrent.ExecutorService).isShutdown) {
         "partial GL_SEARCH_EXECUTOR cleanup failed: " + initialize.suppressed.joinToString("\n") {it.stackTraceToString()}
     }
+    check(raw.get("__hchat_module_session")==null)
     check(runCatching {ScriptPluginRuntime.sessions.last().eval("1;")}.isFailure)
     check(Context.hostAssetRequests == 0)
     check(networkAttempts.get() == 0)
     check(HLog.errors.isEmpty()) {HLog.errors.joinToString("\n")}
     println("PASS verified module-context fallback, wrong-package rejection, no host AssetManager, retry without failed-context cache")
-    println("PASS missing asset/corrupt compat/patch TargetError/initialization TargetError stage+cause and partial-session cleanup")
+    println("PASS helper/program missing asset, malformed gzip before session creation, invalid source, early/partial/full initialization stage+cause and cleanup")
+    println("PASS local-request cancellation and worker interruption stop before every later top-level side effect; owned sessions still close")
 }
 ''',
 }
@@ -873,6 +1023,16 @@ def main() -> int:
     for path in production:
         if not path.is_file():
             raise ValueError(f"Missing production adapter: {path}")
+    session_source = production[0].read_text(encoding="utf-8")
+    if not args.source_only:
+        if "GM_S_basePatch" in session_source or "TiantianMusicSourceAdapter.prepare(" in session_source:
+            raise ValueError("Production prepare must load the generated program without repeating compatibility/source rewriting")
+        if "GZIPInputStream" not in session_source or "program.java.gz" not in session_source:
+            raise ValueError("Production prepare must load the packaged gzip music program")
+        print("PASS production fast-path guard: zero runtime compatibility patch/source-adapter rewrites", flush=True)
+        run([sys.executable, "-B", args.source_root / "scripts/build_tiantian_music_program.py",
+             "--source-root", args.source_root, "--verify-inputs"],
+            "verify generated program provenance, gzip/content hashes and unchanged reference assets")
     if args.temp_root:
         args.temp_root.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="hchat-tiantian-module-", dir=args.temp_root) as directory:
@@ -902,6 +1062,15 @@ def main() -> int:
                            extract_functions(runtime_source, "interpreterLock"),
                            extract_generic_function(runtime_source, "withInterpreterLock")]
                 body = body.replace("/* PRODUCTION_SESSION */", "\n\n".join(members))
+                root_init = re.search(r"val root = interpreter\.nameSpace\s*\n\s*bsh\.This\.bind\(root\.getThis\(interpreter\), root\.parent, interpreter\)", runtime_source)
+                if root_init is None:
+                    raise ValueError("Missing explicit production owned-interpreter root This initialization")
+                body = body.replace("/* PRODUCTION_ROOT_INIT */", root_init.group(0))
+            if name == "TiantianMusicModuleFixture.kt":
+                bindings = re.search(r'private\s+const\s+val\s+BINDINGS\s*=\s*"""(.*?)"""', session_source, re.DOTALL)
+                if bindings is None:
+                    raise ValueError("Missing production BINDINGS for isolated full-source reference evaluation")
+                body = body.replace("/* PRODUCTION_BINDINGS */", bindings.group(1))
             target = tmp / name
             target.write_text(body, encoding="utf-8")
             kt_sources.append(target)
@@ -921,7 +1090,10 @@ def main() -> int:
         agent_options = [] if args.source_only else [f"-javaagent:{agent}"]
         loader_resources = tmp / "module-resource-root"
         if not args.source_only:
-            shutil.copytree(args.source_root / ASSETS, loader_resources / "assets/tiantian_music")
+            helper = loader_resources / "assets/tiantian_music/sound-clip-helper.dex"
+            helper.parent.mkdir(parents=True)
+            shutil.copyfile(args.source_root / ASSETS / helper.name, helper)
+            shutil.copytree(args.source_root / PROGRAM_ASSETS, loader_resources / "assets/tiantian_music_program")
         main_classpath = os.pathsep.join([str(classes), fixture_cp, str(loader_resources)])
         run([java, "-Xmx1g", *opens, *agent_options, "-cp", main_classpath,
              "t.mma.hooks.items.chatinputmenu." + ("SourceFixtureKt" if args.source_only else "TiantianMusicModuleFixtureKt"), args.source_root / ASSETS, tmp / "session-root"],
@@ -932,7 +1104,7 @@ def main() -> int:
                 "run module-context fallback and preparation failure regressions without loader assets")
             partial_resources = tmp / "partial-resource-root/assets/tiantian_music"
             partial_resources.mkdir(parents=True)
-            (partial_resources / "sound_tools_compat.java").write_text("void incomplete_loader_resource( {", encoding="utf-8")
+            (partial_resources / "sound-clip-helper.dex").write_bytes(b"fixture incomplete loader helper; whole verified fallback must replace it")
             run([java, "-Xmx1g", *opens, *agent_options, "-cp", os.pathsep.join([str(classes), fixture_cp, str(partial_resources.parents[1])]),
                  "t.mma.hooks.items.chatinputmenu.TiantianMusicPrepareFallbackFixtureKt", args.source_root / ASSETS, tmp / "partial-fallback-root"],
                 "run all-or-nothing verified fallback with partial damaged loader resources")

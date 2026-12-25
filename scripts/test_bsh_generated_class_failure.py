@@ -25,6 +25,7 @@ public class BshConvertHelper {
     public static int loads;
     public static Throwable lastFailure;
     public static ClassLoader lastParent;
+    public static int externalConversions;
 
     public ClassLoader convertClassToLoader(String name, byte[] code, ClassLoader parent) throws IOException {
         conversions++;
@@ -58,16 +59,21 @@ public class BshConvertHelper {
         };
     }
 
-    // These signatures compile the unchanged legacy branches; this fixture never
-    // calls them, and their existing null/error semantics stay out of scope.
+    private ClassLoader external(ClassLoader parent) throws IOException {
+        externalConversions++;
+        if (mode.equals("external-failure")) throw new IOException("synthetic external conversion failure");
+        return new ClassLoader(parent) {};
+    }
+
+    // Exercise the old external-cache boundary without parsing actual dex/jars.
     public ClassLoader convertDexToLoader(String path, ClassLoader parent) throws IOException {
-        throw new AssertionError("legacy dex loader invoked");
+        return external(parent);
     }
     public ClassLoader convertJarToLoader(String path, ClassLoader parent) throws IOException {
-        throw new AssertionError("legacy jar loader invoked");
+        return external(parent);
     }
     public ClassLoader convertAarToLoader(String path, ClassLoader parent) throws IOException {
-        throw new AssertionError("legacy aar loader invoked");
+        return external(parent);
     }
 }
 """
@@ -89,6 +95,12 @@ public class GeneratedClassFailureTest {
         if (!condition) throw new AssertionError(message);
     }
     static ClassLoader parent() { return new ClassLoader(GeneratedClassFailureTest.class.getClassLoader()) {}; }
+
+    static ClassLoader external(String type, String path, ClassLoader parent) {
+        if (type.equals("dex")) return BshLoaderHelper.getLoaderByDex(path, parent);
+        if (type.equals("jar")) return BshLoaderHelper.getLoaderByJar(path, parent);
+        return BshLoaderHelper.getLoaderByAar(path, parent);
+    }
 
     static void failureAndRetry(byte[] code, String mode, Class<?> expected) throws Exception {
         ClassLoader parent = parent();
@@ -140,6 +152,56 @@ public class GeneratedClassFailureTest {
         check(second.getClassLoader().getParent() == secondParent, "second parent not passed to converter");
         check(BshConvertHelper.conversions == before + 2, "second parent reused wrong cached class");
         System.out.println("PASS successful cache and different-parent isolation");
+
+        Class<?>[] released = BshLoaderHelper.releaseGeneratedClasses(firstParent);
+        check(released.length == 1 && released[0] == first, "release missed exact owner's generated class");
+        check(BshLoaderHelper.releaseGeneratedClasses(firstParent).length == 0, "release was not idempotent");
+        check(BshLoaderHelper.getClassByCode(NAME, code, secondParent) == second, "release removed other parent's cache");
+        check(BshLoaderHelper.getClassByCode(NAME, code, firstParent) != first, "released owner reused retained class");
+        ClassLoader equalOne = new ClassLoader(firstParent) {
+            public boolean equals(Object value) { return value instanceof ClassLoader; }
+            public int hashCode() { return 7; }
+        };
+        ClassLoader equalTwo = new ClassLoader(firstParent) {
+            public boolean equals(Object value) { return value instanceof ClassLoader; }
+            public int hashCode() { return 7; }
+        };
+        Class<?> exactOne = BshLoaderHelper.getClassByCode(NAME, code, equalOne);
+        Class<?> exactTwo = BshLoaderHelper.getClassByCode(NAME, code, equalTwo);
+        check(exactOne != exactTwo, "generated cache compared parents by equality");
+        check(BshLoaderHelper.releaseGeneratedClasses(equalOne).length == 1, "exact release omitted equal parent");
+        check(BshLoaderHelper.getClassByCode(NAME, code, equalTwo) == exactTwo, "exact release evicted an equal but distinct parent");
+        check(BshLoaderHelper.releaseGeneratedClasses(parent()).length == 0, "unrelated parent released entries");
+        Class<?> bootstrap = BshLoaderHelper.getClassByCode(NAME, code, null);
+        check(BshLoaderHelper.releaseGeneratedClasses(null).length == 1, "bootstrap-parent release failed");
+        check(BshLoaderHelper.getClassByCode(NAME, code, null) != bootstrap, "bootstrap entry retained after release");
+        System.out.println("PASS generated-class exact-parent release, equality isolation, null parent and idempotence");
+
+        for (String type : new String[] { "dex", "jar", "aar" }) {
+            ClassLoader externalParent = parent();
+            ClassLoader otherParent = parent();
+            int externalBefore = BshConvertHelper.externalConversions;
+            BshConvertHelper.mode = "external-failure";
+            try (PrintStream captured = new PrintStream(stderr)) {
+                System.setErr(captured);
+                check(external(type, args[0], externalParent) == null, type + " failure no longer returns null");
+                check(external(type, args[0], externalParent) == null, type + " repeat failure changed");
+            } finally {
+                System.setErr(previous);
+            }
+            check(BshConvertHelper.externalConversions == externalBefore + 2, type + " failure unexpectedly cached");
+            BshConvertHelper.mode = "success";
+            ClassLoader loaded = external(type, args[0], externalParent);
+            check(loaded != null && loaded.getParent() == externalParent, type + " parent changed");
+            check(external(type, args[0], externalParent) == loaded, type + " success not cached");
+            check(BshConvertHelper.externalConversions == externalBefore + 3, type + " cache reconverted");
+            BshLoaderHelper.getClassByCode(NAME, code, externalParent);
+            check(BshLoaderHelper.releaseGeneratedClasses(externalParent).length == 1, type + " generated owner missing");
+            check(external(type, args[0], externalParent) == loaded, type + " cache evicted by generated cleanup");
+            check(external(type, args[0], otherParent) != loaded, type + " different-parent isolation changed");
+            check(external(type, args[0] + ".missing", externalParent) == null, type + " missing fingerprint changed");
+        }
+        System.out.println("PASS external Dex/Jar/Aar failure, retry, successful cache and parent isolation unchanged");
 
         Class<?> defaultParent = BshLoaderHelper.getClassByCode(NAME, code);
         check(defaultParent == BshLoaderHelper.getClassByCode(NAME, code), "default overload cache changed");

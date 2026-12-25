@@ -216,12 +216,13 @@ def java_runtime_tests() -> None:
 
 def embedded_music_matrix_tests(regression: str) -> None:
     required = {
-        "test_voice_display_duration.py": "voice",
-        "test_tiantian_music_assets.py": "abi",
-        "test_tiantian_music_module.py": "abi",
-        "check_tiantian_music_module_sdk.py": "abi",
-        "test_bsh_generated_class_failure.py": "abi",
-        "test_module_script_session.py": "media",
+        "test_voice_display_duration.py": ("voice", ""),
+        "test_tiantian_music_assets.py": ("abi", ""),
+        "build_tiantian_music_program.py": ("abi", " --check"),
+        "test_tiantian_music_module.py": ("abi", ""),
+        "check_tiantian_music_module_sdk.py": ("abi", ""),
+        "test_bsh_generated_class_failure.py": ("abi", ""),
+        "test_module_script_session.py": ("media", ""),
     }
 
     def validate(job: str) -> None:
@@ -230,15 +231,15 @@ def embedded_music_matrix_tests(regression: str) -> None:
             name = suite.splitlines()[0].strip()
             block = once(suite, r"^            command: \|\n((?:              .*\n|\n)*)").group(1)
             for line in block.splitlines():
-                match = re.fullmatch(r"              python3(?: -B)? scripts/((?:test|check)_[\w]+\.py)(.*)", line)
+                match = re.fullmatch(r"              python3(?: -B)? scripts/((?:test|check|build)_[\w]+\.py)(.*)", line)
                 if match and match[1] in required:
                     commands.setdefault(match[1], []).append((name, match[2]))
-        for script, suite in required.items():
-            assert commands.get(script) == [(suite, "")], f"{script} must run once, in full, in {suite}"
+        for script, (suite, arguments) in required.items():
+            assert commands.get(script) == [(suite, arguments)], f"{script} must run once with {arguments!r}, in {suite}"
 
     validate(regression)
     for script in required:
-        command = "              python3 scripts/" + script + "\n"
+        command = "              python3 scripts/" + script + required[script][1] + "\n"
         assert command in regression, script
         mutations = [(regression.replace(command, "", 1), "missing " + script),
                      (regression.replace(command, command + command, 1), "duplicate " + script)]
@@ -261,7 +262,7 @@ def embedded_music_matrix_tests(regression: str) -> None:
                 pass
             else:
                 raise AssertionError("Embedded music workflow mutation accepted: " + label)
-    print("PASS embedded music CI: six full regressions exactly once in voice/abi/media; missing, duplicate, wrong-suite and partial-mode mutations rejected")
+    print("PASS embedded music CI: seven full checks exactly once in voice/abi/media; missing, duplicate, wrong-suite and partial-mode mutations rejected")
 
 
 def generated_class_command_guard_tests(workflow: str) -> None:
@@ -287,6 +288,53 @@ def generated_class_command_guard_tests(workflow: str) -> None:
         else:
             raise AssertionError("Generated-class command guard accepted mutation: " + label)
     print("PASS generated-class command guard rejects missing, duplicate, wrong-suite and partial-mode commands")
+
+
+def music_program_command_guard_tests(workflow: str) -> None:
+    script = ROOT / "scripts/ci/parallel_regressions.py"
+    namespace = {"__name__": "parallel_regressions_test", "__file__": str(script)}
+    exec(compile(ast.parse(script.read_text(encoding="utf-8")), str(script), "exec"), namespace)
+    validate = namespace["music_program_regression"]
+    validate(workflow)
+    command = "              python3 scripts/build_tiantian_music_program.py --check\n"
+    media_marker = "          - suite: media\n            command: |\n"
+    assert workflow.count(command) == 1 and workflow.count(media_marker) == 1
+    bare = command.replace(" --check", "")
+    mutations = (
+        (workflow.replace(command, "", 1), "missing"),
+        (workflow.replace(command, command + command, 1), "duplicate"),
+        (workflow.replace(command, "", 1).replace(media_marker, media_marker + command, 1), "wrong suite"),
+        (workflow.replace(command, bare, 1), "write mode without --check"),
+        (workflow.replace(command, command.replace("--check", "--verify-inputs"), 1), "hash-only mode"),
+        (workflow.replace(command, command.rstrip("\n") + " --verify-inputs\n", 1), "extra hash-only argument"),
+        (workflow.replace(command, command.rstrip("\n") + " --source-only\n", 1), "extra partial-mode argument"),
+        (workflow.replace(command, command.rstrip("\n") + " --check\n", 1), "duplicate argument"),
+        (workflow.replace(command, command.replace("python3 ", "python3 -B "), 1), "alternate interpreter arguments"),
+        (workflow.replace(command, command.replace("python3 ", "node "), 1), "wrong interpreter"),
+    )
+    for mutated, label in mutations:
+        try:
+            validate(mutated)
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError("Music-program command guard accepted mutation: " + label)
+
+    # Once this command becomes the parent workflow, the ordinary baseline
+    # contract must retain its meaningful --check argument on later changes.
+    baseline_commands = namespace["baseline_commands"]
+    calls = []
+
+    class BaselineGit:
+        def run(self, args, **kwargs):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, stdout=workflow)
+
+    namespace["subprocess"] = BaselineGit()
+    baseline = baseline_commands("fixture-parent")
+    assert baseline.count(command.strip()) == 1, "Future baselines must retain the full music-program check"
+    assert calls == [["git", "show", "fixture-parent:.github/workflows/android-single.yml"]]
+    print("PASS music-program command guard rejects ten missing/duplicate/suite/mode/argument mutations and preserves future baselines")
 
 
 def main() -> None:
@@ -318,6 +366,7 @@ def main() -> None:
         assert token in regression, token
     embedded_music_matrix_tests(regression)
     generated_class_command_guard_tests(workflow)
+    music_program_command_guard_tests(workflow)
     assert not re.search(r"(?m)^    needs:", build), "APK build must not wait for regression jobs"
     once(release, r"needs:\n      - regression\n      - build")
     once(workflow, r"^permissions:\n  contents: read$")

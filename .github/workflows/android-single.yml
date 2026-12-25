@@ -191,6 +191,7 @@ jobs:
               python3 scripts/test_tiantian_music_audio.py
               python3 scripts/test_tiantian_music_picker.py
               python3 scripts/test_tiantian_music_assets.py
+              python3 scripts/build_tiantian_music_program.py --check
               python3 scripts/test_tiantian_music_module.py
               python3 scripts/check_tiantian_music_module_sdk.py
               python3 scripts/test_bsh_generated_class_failure.py

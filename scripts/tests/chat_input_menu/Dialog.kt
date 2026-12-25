@@ -21,6 +21,7 @@ object VoiceForwardMiuixDialog {
     }
     val icons=mutableListOf<String>()
     var kind=""
+    var loadingCalls=0
     var anchor:View?=null
     internal var appearance:ChatInputMenuSettings.Appearance?=null
     lateinit var handle:DialogHandle
@@ -46,6 +47,7 @@ object VoiceForwardMiuixDialog {
     fun showLoading(activity:Activity,onDismiss:()->Unit,title:String,message:String):DialogHandle {
         check(title=="天天动听" && "音乐工厂" in message)
         kind="loading"
+        loadingCalls++
         return TestHandle(onDismiss,{}).also { handle=it }
     }
 }

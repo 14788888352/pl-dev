@@ -1,6 +1,6 @@
 package t.mma.hooks.items.chatinputmenu
 
-/** Host bindings only: the supplied panel, controls and compatibility patch stay intact. */
+/** Host bindings and scheduling: the supplied panel and controls stay intact. */
 internal object TiantianMusicSourceAdapter {
     fun prepare(source: String): String {
         var result = source.replace("\r\n", "\n")
@@ -15,6 +15,30 @@ internal object TiantianMusicSourceAdapter {
         result = replaceMethod(result, "Activity _0x7b01()", "Activity _0x7b01() { return __hchat_module_session.activity(); }")
         result = replaceMethod(result, "String _0x86db()", "String _0x86db() { return __hchat_module_session.talker(); }")
         result = replaceMethod(result, "boolean _0x84b9()", "boolean _0x84b9() { return __hchat_module_session.isAllowed(); }")
+        // show/unload call this on main. Cache directories can contain thousands
+        // of files; never run their list/stat/delete pass on a UI frame. Reuse
+        // the payload pool, keep one pass in flight, and start no new work after
+        // that pool has been shut down by the original cleanup callback.
+        val cacheCleanup = methodRange(result, "void _0x7d51(boolean all)")
+        val cacheCleanupBody = result.substring(cacheCleanup.first, cacheCleanup.last + 1)
+            .replaceFirst("void _0x7d51(boolean all)", "void GL_cleanupCacheNow(boolean all)")
+        result = result.replaceRange(cacheCleanup, """
+            final java.util.concurrent.atomic.AtomicBoolean GL_CACHE_CLEANUP_RUNNING = new java.util.concurrent.atomic.AtomicBoolean(false);
+            void _0x7d51(final boolean all) {
+                if (Looper.myLooper() != Looper.getMainLooper()) { GL_cleanupCacheNow(all); return; }
+                if (GL_EXECUTOR.isShutdown() || !GL_CACHE_CLEANUP_RUNNING.compareAndSet(false, true)) return;
+                try {
+                    GL_EXECUTOR.execute(new Runnable() {
+                        public void run() {
+                            try {
+                                if (__hchat_module_session.isAlive()) GL_cleanupCacheNow(all);
+                            } finally { GL_CACHE_CLEANUP_RUNNING.set(false); }
+                        }
+                    });
+                } catch (Throwable error) { GL_CACHE_CLEANUP_RUNNING.set(false); }
+            }
+            $cacheCleanupBody
+        """.trimIndent())
         result = replaceMethod(result, "String getString(String key, String def)", "String getString(String key, String def) { return __hchat_module_session.getString(key, def); }")
         result = replaceMethod(result, "void putString(String key, String v)", "void putString(String key, String v) { __hchat_module_session.putString(key, v); }")
         result = replaceMethod(result, "public String _0x13220(String itemName, String defaultValue)", "public String _0x13220(String itemName, String defaultValue) { return __hchat_module_session.getString(itemName, defaultValue); }")
