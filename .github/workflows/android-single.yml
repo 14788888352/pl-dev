@@ -68,6 +68,7 @@ jobs:
               python3 scripts/test_voice_panel_geometry.py
               python3 scripts/test_voice_panel_warning.py
               python3 scripts/test_voice_panel_audio.py
+              python3 scripts/test_audio_quality_policy.py
               python3 scripts/test_voice_panel_player.py
               python3 scripts/test_voice_panel_encrypted.py
               python3 scripts/test_voice_api_owner.py
@@ -296,6 +297,14 @@ jobs:
 
       - name: 设置 NDK 环境变量
         run: echo "ANDROID_NDK_HOME=${ANDROID_SDK_ROOT}/ndk/26.3.11579264" >> "$GITHUB_ENV"
+
+      - name: 重建并校验最高质量 Silk 双 ABI 库
+        run: |
+          set -euo pipefail
+          chmod +x scripts/build_silk_native.sh
+          scripts/build_silk_native.sh
+          sha256sum app/src/main/jniLibs/arm64-v8a/libsilk_codec.so \
+            app/src/main/jniLibs/armeabi-v7a/libsilk_codec.so
 
       - name: 编译并校验 Native 崩溃捕获库
         run: |

@@ -1950,7 +1950,7 @@ log("duration = " + duration + " ms");
 
 说明：
 
-- 这些方法返回的 `int` 基本都遵循原库约定：`0` 成功，负数是错误码。
+- 这些方法返回的 `int` 基本都遵循原库约定：`0` 成功，负数是错误码。所有转 Silk 入口在公共 native 编码层使用 Silk SDK 有效上限 `100000 bps` 和最高复杂度 `2`；这是目标上限，实际平均码率仍由采样率、内容复杂度和编码器状态决定。已有 Silk 输入继续按原文件发送，不会再次压缩。
 - `mp3ToSilk` 和 `silkToMp3` 提供了 WA 同款双参数重载，默认采样率是 `24000Hz`；Silk 相关接口会把不支持的采样率自动归一到 `24000Hz`；可识别源格式会自动使用真实采样率：AAC/M4A/MP4 以 `MediaCodec` 实际输出 PCM 采样率为准，MP3/FLAC/OGG 优先读媒体元数据，WAV 读文件头；AAC/M4A/MP4 转 Silk 会把中间 PCM 重采样到目标 Silk 采样率，避免 HE-AAC/SBR 等文件因容器采样率和解码输出采样率不一致而变速变调。只有裸 PCM 输入因为没有头信息，仍必须依赖脚本传入的 `sampleRate/pcmHz/channels`。
 - `getAudioInfo` 返回 `Map`，至少包含 `sampleRate` 和 `channelCount`。
 - `getDuration` 和 `getDurationLimited` 返回毫秒。

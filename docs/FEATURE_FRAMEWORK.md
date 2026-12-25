@@ -252,8 +252,10 @@ sh ./gradlew :app:assembleRelease --no-daemon --no-watch-fs -x lintVitalAnalyzeR
 - `settings.gradle.kts` 需要保留 `mavenCentral()`、`maven { url = uri("https://api.xposed.info/") }`，并额外加入 `maven { url = uri("https://jitpack.io") }`
 - `me.yun.silk.SilkCodec`、`me.yun.silk.AacCodec` 放在 `app/src/main/java/me/yun/silk/`
 - Native 库只维护 ARM 64/32 两套：`arm64-v8a` 和 `armeabi-v7a`。`libsilk_codec.so`、`libhchat_crash.so` 必须同时放在 `app/src/main/jniLibs/arm64-v8a/` 与 `app/src/main/jniLibs/armeabi-v7a/`。
-- `libsilk_codec.so` 使用上游 1.0.6 的 16KB ELF LOAD 段对齐产物，两套 ABI 的段对齐均为 `0x4000`；16KB 兼容由链接器页大小参数保证，不再对普通音频缓冲区强制执行 16KB 堆内存对齐。
-- `libhchat_crash.so` 由 `scripts/build_crash_native.sh` 使用 Termux Clang/LLD 生成；脚本会同时生成两套 ABI、去除调试符号，并校验 ELF 架构、`libc.so` 依赖和 `JNI_OnLoad` 显式注册。日常 Gradle/GitHub 构建直接打包已提交的 `.so`，不要求额外安装 NDK。
+- `libsilk_codec.so` 使用上游 1.0.6 的 16KB ELF LOAD 段对齐产物，两套 ABI 的段对齐均为 `0x4000`；16KB 兼容由链接器页大小参数保证，不再对普通音频缓冲区强制执行 16KB 堆内存对齐。固定源码位于 `app/src/main/cpp/silk_codec/`，来源提交为 `c09fc1f534c7435c7b4c11a84a4632c6d177e1b9`，许可证随源码保存在 `app/src/main/cpp/silk_codec/LICENSE`。
+- 所有转 Silk 入口共用同一 native 编码策略：目标码率使用 Silk SDK 的有效上限 `100000 bps`，复杂度使用 SDK 支持的最高档 `2`，关闭 DTX 和带内 FEC 以保留完整文件内容；输入采样率、目标采样率、声道混合、文件头和公共 Java/Kotlin 方法签名保持不变。SDK 会按内容和采样率自适应内部带宽，因此 `100000 bps` 是目标上限，不承诺每个音源都产生同样的平均码率。
+- `scripts/build_silk_native.sh` 使用正式 CI 安装的 Android NDK 26.3，同时重建 `arm64-v8a` / `armeabi-v7a` 并校验 ELF 架构和 16KB LOAD 对齐；`.github/workflows/android-single.yml` 在 Gradle 前执行该步骤，避免源码与已提交的双 ABI 库漂移。
+- `libhchat_crash.so` 由 `scripts/build_crash_native.sh` 使用 Termux Clang/LLD 生成；脚本会同时生成两套 ABI、去除调试符号，并校验 ELF 架构、`libc.so` 依赖和 `JNI_OnLoad` 显式注册。日常本地 Gradle 直接打包已提交的 `.so`；正式 GitHub 构建会在 Gradle 前按脚本重建 Silk 和崩溃库，因此本地不要求额外安装 NDK。
 - 当前本地接管版本：`1.0.6`（上游提交 `c09fc1f534c7435c7b4c11a84a4632c6d177e1b9`）
 
 ## 微信 APK 横向验证
