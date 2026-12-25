@@ -1893,6 +1893,7 @@ object VoiceForwardMiuixDialog {
         show: Boolean,
         title: String,
         position: DialogPosition,
+        widthFraction: Float = 1f,
         onDismissRequest: () -> Unit,
         content: @Composable () -> Unit
     ) {
@@ -1934,7 +1935,7 @@ object VoiceForwardMiuixDialog {
             Column(
                 modifier = Modifier
                     .align(alignment)
-                    .widthIn(max = 420.dp)
+                    .widthIn(max = if (widthFraction < 1f) LocalConfiguration.current.screenWidthDp.dp * widthFraction.coerceIn(0.5f, 1f) else 420.dp)
                     .fillMaxWidth()
                     .heightIn(max = maxHeight)
                     .pointerInput(Unit) { detectTapGestures { } }
@@ -2025,6 +2026,28 @@ object VoiceForwardMiuixDialog {
             override fun close() = closeDialog()
             override fun isShowing(): Boolean = !closed.get()
         }
+    }
+
+    /**
+     * Shared centered panel host for small feature-owned dialogs.  The width
+     * fraction is applied to the same overlay geometry as the existing voice
+     * panels, so feature dialogs do not need to create a second window host.
+     */
+    internal fun showPanel(
+        activity: Activity,
+        title: String,
+        widthFraction: Float = 1f,
+        onDismiss: () -> Unit,
+        content: @Composable (() -> Unit) -> Unit
+    ): DialogHandle = show(activity, onDismiss) { close ->
+        PositionedWindowDialog(
+            show = true,
+            title = title,
+            position = DialogPosition.CENTER,
+            widthFraction = widthFraction,
+            onDismissRequest = close,
+            content = { content(close) }
+        )
     }
 
     private fun postAfterDialogClose(activity: Activity, action: () -> Unit) {

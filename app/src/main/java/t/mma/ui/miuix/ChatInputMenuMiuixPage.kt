@@ -45,6 +45,14 @@ internal fun ChatInputMenuIcon(action: ChatInputAction) {
                     drawLine(tint, point(x, 12 - h), point(x, 12 + h), 2.5f * unit, StrokeCap.Round)
                 }
             }
+            ChatInputAction.MUSIC -> {
+                drawOval(tint, point(3, 14), Size(7 * unit, 6 * unit))
+                drawLine(tint, point(9, 15), point(9, 4), 2 * unit, StrokeCap.Round)
+                drawLine(tint, point(9, 4), point(17, 6), 2 * unit, StrokeCap.Round)
+                drawLine(tint, point(17, 6), point(17, 14), 2 * unit, StrokeCap.Round)
+                drawOval(tint, point(11, 13), Size(7 * unit, 6 * unit))
+                drawArc(tint, -70f, 140f, false, point(18, 3), Size(5 * unit, 7 * unit), style = Stroke(2 * unit))
+            }
         }
     }
 }
@@ -66,6 +74,7 @@ internal fun ChatInputMenuMiuixPage(
     }
     var card by remember(preferences) { mutableStateOf(ChatInputMenuSettings.itemEnabled(preferences, ChatInputMenuSettings.KEY_CARD)) }
     var voice by remember(preferences) { mutableStateOf(ChatInputMenuSettings.itemEnabled(preferences, ChatInputMenuSettings.KEY_VOICE)) }
+    var music by remember(preferences) { mutableStateOf(runCatching { preferences.getBoolean(ChatInputMenuSettings.KEY_MUSIC, false) }.getOrDefault(false)) }
     val appearance = remember(preferences) { ChatInputMenuSettings.appearance(preferences) }
     var transparency by remember(preferences) { mutableStateOf(appearance.transparency) }
     var bubbleColor by remember(preferences) { mutableStateOf(appearance.background) }
@@ -86,6 +95,7 @@ internal fun ChatInputMenuMiuixPage(
                         .putBoolean(ChatInputMenuSettings.KEY_ENABLE, enabled)
                         .putBoolean(ChatInputMenuSettings.KEY_CARD, card)
                         .putBoolean(ChatInputMenuSettings.KEY_VOICE, voice)
+                        .putBoolean(ChatInputMenuSettings.KEY_MUSIC, music)
                         .putInt(ChatInputMenuSettings.KEY_BUBBLE_TRANSPARENCY, transparency.coerceIn(0, 100))
                         .putString(ChatInputMenuSettings.KEY_BUBBLE_BACKGROUND, ChatInputMenuSettings.normalizeColor(bubbleColor))
                         .putString(ChatInputMenuSettings.KEY_BUBBLE_CAPSULE, ChatInputMenuSettings.normalizeColor(capsuleColor))
@@ -98,6 +108,7 @@ internal fun ChatInputMenuMiuixPage(
                     enabled = ChatInputMenuSettings.DEFAULT_ENABLE
                     card = false
                     voice = false
+                    music = false
                     transparency = ChatInputMenuSettings.DEFAULT_BUBBLE_TRANSPARENCY
                     bubbleColor = ""
                     capsuleColor = ""
@@ -144,6 +155,12 @@ internal fun ChatInputMenuMiuixPage(
                         title = "发送语音文件",
                         summary = "从系统文件选择器选取音频，确认或修改检测到的毫秒时长后发送"
                     ) { voice = it }
+                    InsetDivider()
+                    SwitchRow(
+                        checked = music,
+                        title = "天天动听",
+                        summary = "仅微信 8.0.80/3220；处理本地音频并发送语音或音乐卡片"
+                    ) { music = it }
                 }
             }
             if (enabled) {

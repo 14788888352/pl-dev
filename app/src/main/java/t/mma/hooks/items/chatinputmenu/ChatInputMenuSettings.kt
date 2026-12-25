@@ -6,7 +6,8 @@ import t.mma.preferences.HchatStorage
 
 internal enum class ChatInputAction(val key: String, val title: String) {
     CARD(ChatInputMenuSettings.KEY_CARD, "发送卡片消息"),
-    VOICE(ChatInputMenuSettings.KEY_VOICE, "发送语音文件")
+    VOICE(ChatInputMenuSettings.KEY_VOICE, "发送语音文件"),
+    MUSIC(ChatInputMenuSettings.KEY_MUSIC, "天天动听")
 }
 
 object ChatInputMenuSettings {
@@ -16,6 +17,7 @@ object ChatInputMenuSettings {
     const val DEFAULT_ENABLE = false
     const val KEY_CARD = "send_card_message"
     const val KEY_VOICE = "send_voice_file"
+    const val KEY_MUSIC = "tiantian_music"
     const val KEY_BUBBLE_TRANSPARENCY = "bubble_transparency"
     const val KEY_BUBBLE_BACKGROUND = "bubble_background"
     const val KEY_BUBBLE_CAPSULE = "bubble_capsule"
@@ -68,8 +70,14 @@ object ChatInputMenuSettings {
     fun itemEnabled(preferences: SharedPreferences, key: String): Boolean =
         preferences.getBoolean(key, preferences.getBoolean(KEY_ENABLE, DEFAULT_ENABLE))
 
-    internal fun actions(preferences: SharedPreferences): List<ChatInputAction> =
-        ChatInputAction.entries.filter { itemEnabled(preferences, it.key) }
+    internal fun actions(preferences: SharedPreferences, includeMusic: Boolean = true): List<ChatInputAction> =
+        ChatInputAction.entries.filter { action ->
+            if (action == ChatInputAction.MUSIC) {
+                includeMusic && runCatching { preferences.getBoolean(KEY_MUSIC, false) }.getOrDefault(false)
+            } else {
+                itemEnabled(preferences, action.key)
+            }
+        }
 
     fun preferences(context: Context): SharedPreferences =
         HchatStorage.preferences(context, PREFS_NAME)

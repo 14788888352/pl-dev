@@ -176,6 +176,12 @@ public final class WeChatMediaApi implements AutoCloseable {
         return fileApi.shareMusic(talker, title, description, musicUrl, musicDataUrl, thumbData, appId);
     }
 
+    public boolean shareMusic(String talker, String title, String description,
+                              String musicUrl, String musicDataUrl, byte[] thumbData,
+                              String appId, t.mma.hooks.api.net.WeChatNetworkDispatcher.SendGuard guard) {
+        return fileApi.shareMusic(talker, title, description, musicUrl, musicDataUrl, thumbData, appId, guard);
+    }
+
     public boolean shareMusicWithMetadata(String talker,
                                           String title,
                                           String description,

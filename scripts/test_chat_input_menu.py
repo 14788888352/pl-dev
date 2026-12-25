@@ -115,12 +115,66 @@ class Toast {
 }''',
     'HLog.java': '''package t.mma.utils;
 public class HLog {public static void e(String message,Throwable failure){throw new AssertionError(message,failure);}}''',
-    'Picker.kt': '''package t.mma.hooks.items.conversationgroup
-object ConversationGroupSendPicker {
-    class PickedFile(val uri:java.io.File)
-    lateinit var result:(PickedFile?)->Unit
-    fun launch(activity:android.app.Activity,mimeType:String,chooserTitle:String,persistReadPermission:Boolean,callback:(PickedFile?)->Unit) {
-        check(mimeType=="*/*" && !persistReadPermission); result=callback
+    'Picker.kt': '''package t.mma.hooks.items.sendcardvoice
+object SendCardVoiceFilePicker {
+    sealed class Result { data class Selected(val path:String):Result(); data object Cancelled:Result(); data class Failed(val message:String):Result() }
+    lateinit var result:(Result)->Unit
+    fun launch(activity:android.app.Activity,callback:(Result)->Unit) { result=callback }
+    fun cancelAll() {}
+}''',
+    'Music.kt': '''package t.mma.hooks.items.tiantianmusic
+import android.content.Context
+import java.io.File
+object TiantianMusicAudioProcessor {
+    data class Track(val file:File,val title:String,val durationMs:Long,val format:String)
+    data class Clip(val startMs:Long,val endMs:Long)
+    var imports=0; var renders=0
+    fun importAudio(context:Context,source:File,displayName:String=source.name,cancelled:()->Boolean={false}):Track? {
+        imports++; if(cancelled()) return null
+        return Track(File(source.parentFile,"imported.wav").apply { writeBytes(source.readBytes()) },displayName,90000,"WAV")
+    }
+    fun suggestChorus(track:Track,cancelled:()->Boolean):Clip? = if(cancelled()) null else Clip(30000,60000)
+    fun createPreview(track:Track,startMs:Long,endMs:Long,dynamic:Boolean,output:File,cancelled:()->Boolean):Int {
+        if(cancelled()) return 0
+        renders++; output.writeText("preview"); return (endMs-startMs).toInt()
+    }
+    fun createVoice(track:Track,startMs:Long,endMs:Long,dynamic:Boolean,output:File,cancelled:()->Boolean):Int {
+        if(cancelled()) return 0
+        renders++; output.writeText("#!SILK_V3abc"); return (endMs-startMs).toInt()
+    }
+}''',
+    'MusicPicker.kt': '''package t.mma.hooks.items.tiantianmusic
+import android.app.Activity
+object TiantianMusicFilePicker {
+    sealed class Result { data class Selected(val path:String,val displayName:String=java.io.File(path).name):Result(); data object Cancelled:Result(); data class Failed(val message:String):Result() }
+    fun interface Ticket { fun cancel() }
+    lateinit var result:(Result)->Unit
+    fun launch(activity:Activity,callback:(Result)->Unit):Ticket { result=callback; return Ticket {callback(Result.Cancelled)} }
+    fun cancelAll() {}
+}''',
+    'MusicDialog.kt': '''package t.mma.ui.miuix
+import android.app.Activity
+import t.mma.hooks.items.tiantianmusic.TiantianMusicAudioProcessor
+object TiantianMusicDialog {
+    lateinit var pick:(((TiantianMusicAudioProcessor.Track?)->Unit)->Unit)
+    lateinit var voice:(TiantianMusicAudioProcessor.Track,Long,Long,Boolean,(Boolean)->Unit)->Unit
+    lateinit var audioFile:(TiantianMusicAudioProcessor.Track,String,(Boolean)->Unit)->Unit
+    lateinit var music:(String,String,String,String,(Boolean)->Unit)->Unit
+    lateinit var preview:(TiantianMusicAudioProcessor.Track,Long,Long,Boolean,(java.io.File?)->Unit)->Unit
+    lateinit var chorus:(TiantianMusicAudioProcessor.Track,(TiantianMusicAudioProcessor.Clip?)->Unit)->Unit
+    lateinit var release:(java.io.File)->Unit
+    fun show(activity:Activity,talker:String,isAllowed:()->Boolean,
+        onPickAudio:(((TiantianMusicAudioProcessor.Track?)->Unit)->Unit),
+        onFindChorus:(TiantianMusicAudioProcessor.Track,(TiantianMusicAudioProcessor.Clip?)->Unit)->Unit,
+        onPreview:(TiantianMusicAudioProcessor.Track,Long,Long,Boolean,(java.io.File?)->Unit)->Unit,
+        onReleaseFile:(java.io.File)->Unit,
+        onSendVoice:(TiantianMusicAudioProcessor.Track,Long,Long,Boolean,(Boolean)->Unit)->Unit,
+        onSendAudioFile:(TiantianMusicAudioProcessor.Track,String,(Boolean)->Unit)->Unit,
+        onSendMusicLink:(String,String,String,String,(Boolean)->Unit)->Unit,
+        onDismiss:()->Unit):VoiceForwardMiuixDialog.DialogHandle {
+        check(isAllowed()); pick=onPickAudio; voice=onSendVoice; audioFile=onSendAudioFile; music=onSendMusicLink
+        preview=onPreview; chorus=onFindChorus; release=onReleaseFile
+        return VoiceForwardMiuixDialog.DialogHandle(onDismiss, {}).also { VoiceForwardMiuixDialog.handle=it; VoiceForwardMiuixDialog.kind="music" }
     }
 }''',
     'Host.kt': '''package t.mma.hooks.api.core
@@ -144,7 +198,9 @@ object WeChatApis {
      fun versionName()=hostName
      fun versionCode()=hostCode
     fun sender()=api
-    fun voices()=api
+     fun voices()=api
+     fun files()=api
+     fun shareMusic(talker:String,title:String,description:String,musicUrl:String,musicDataUrl:String,thumb:ByteArray,appId:String)=true
 }''',
 }
 
@@ -165,6 +221,7 @@ import t.mma.hooks.items.chatinputmenu.ChatInputMenuSettings
                     *map(str, tmp.glob('*.java'))], check=True, timeout=45)
     cp = os.pathsep.join(map(str, [classes, STD]))
     kotlin = [*tmp.glob('*.kt'), *FIXTURES.glob('*.kt'), HOOKS / 'items/chatinputmenu/ChatInputMenuSettings.kt',
+              HOOKS / 'items/tiantianmusic/TiantianMusicFiles.kt', HOOKS / 'items/chatinputmenu/TiantianMusicLinks.kt',
               HOOKS / 'items/chatinputmenu/ChatInputMenuRuntime.kt']
     subprocess.run([executable('java'), '-Xmx384m', '-cp', str(LIB / '*'),
                     'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-nowarn', '-no-stdlib', '-no-reflect',

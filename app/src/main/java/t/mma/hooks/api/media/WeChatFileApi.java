@@ -3,6 +3,7 @@ package t.mma.hooks.api.media;
 import android.text.TextUtils;
 
 import t.mma.dexkit.DexFinder;
+import t.mma.hooks.api.net.WeChatNetworkDispatcher;
 import t.mma.utils.KavaReflector;
 
 import java.io.File;
@@ -50,6 +51,12 @@ public final class WeChatFileApi {
     }
 
     public boolean send(String talker, String filePath, String title, String description) {
+        return send(talker, filePath, title, description, null);
+    }
+
+    /** Optional local admission check, repeated immediately before the host side effect. */
+    public boolean send(String talker, String filePath, String title, String description, WeChatNetworkDispatcher.SendGuard guard) {
+        if (!WeChatNetworkDispatcher.isSendAllowed(guard)) return false;
         if (TextUtils.isEmpty(talker) || TextUtils.isEmpty(filePath)) {
             log("发送文件失败: talker/filePath为空");
             return false;
@@ -76,6 +83,7 @@ public final class WeChatFileApi {
                 return false;
             }
             String session = "Hchat_file_" + System.currentTimeMillis();
+            if (!WeChatNetworkDispatcher.isSendAllowed(guard)) return false;
             Object result = KavaReflector.invoke(method, null, mediaMessage, "wx4310bbd51be7d979",
                     "WeChat", talker, 2, session);
             if (result instanceof Number && ((Number) result).intValue() < 0) {
@@ -93,6 +101,11 @@ public final class WeChatFileApi {
     }
 
     public boolean sendMediaMessage(String talker, Object mediaMessage, String appId) {
+        return sendMediaMessage(talker, mediaMessage, appId, null);
+    }
+
+    public boolean sendMediaMessage(String talker, Object mediaMessage, String appId, WeChatNetworkDispatcher.SendGuard guard) {
+        if (!WeChatNetworkDispatcher.isSendAllowed(guard)) return false;
         if (TextUtils.isEmpty(talker) || mediaMessage == null) {
             log("发送媒体消息失败: talker/mediaMessage为空");
             return false;
@@ -110,6 +123,7 @@ public final class WeChatFileApi {
             }
             String safeAppId = TextUtils.isEmpty(appId) ? "wx4310bbd51be7d979" : appId;
             String session = "Hchat_media_" + System.currentTimeMillis();
+            if (!WeChatNetworkDispatcher.isSendAllowed(guard)) return false;
             Object result = KavaReflector.invoke(
                     method,
                     null,
@@ -197,6 +211,17 @@ public final class WeChatFileApi {
                               String appId) {
         return shareMusicWithMetadata(
                 talker, title, description, musicUrl, musicDataUrl, "", "", thumbData, appId);
+    }
+
+    public boolean shareMusic(String talker, String title, String description,
+                              String musicUrl, String musicDataUrl, byte[] thumbData,
+                              String appId, WeChatNetworkDispatcher.SendGuard guard) {
+        if (!WeChatNetworkDispatcher.isSendAllowed(guard)) return false;
+        Object message = newMediaMessageFromObject(
+                "com.tencent.mm.opensdk.modelmsg.WXMusicObject",
+                fields("musicUrl", musicUrl, "musicDataUrl", musicDataUrl),
+                fields("title", title, "description", description, "thumbData", thumbData));
+        return message != null && sendMediaMessage(talker, message, appId, guard);
     }
 
     public boolean shareMusicWithMetadata(String talker,

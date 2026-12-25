@@ -10,6 +10,7 @@ public final class Sender {
     public static int cardCalls;
     public static String cardXml;
     public int voiceCalls, conversions, millis, type;
+    public int fileCalls, musicCalls;
     public File converted;
     public Runnable beforeInvoke = () -> {};
     public static class WeChatNetworkDispatcher {
@@ -22,6 +23,17 @@ public final class Sender {
     private final Sender dexFinder = this;
     private Method sendXmlAppMsgMethod;
     public boolean isAvailable() { return !closed; }
+    public boolean send(String to, String path, int duration, WeChatNetworkDispatcher.SendGuard guard) { beforeInvoke.run(); return success; }
+    public boolean send(String to, String path, String title) { beforeInvoke.run(); return success; }
+    public boolean send(String to, String path, String title, String desc, WeChatNetworkDispatcher.SendGuard guard) {
+        beforeInvoke.run(); if(!WeChatNetworkDispatcher.isSendAllowed(guard)) return false;
+        if(!new File(path).isFile()) throw new AssertionError(path); fileCalls++; return success;
+    }
+    public boolean shareMusic(String to,String title,String desc,String url,String data,byte[] thumb,String app,
+                              WeChatNetworkDispatcher.SendGuard guard) {
+        beforeInvoke.run(); if(!WeChatNetworkDispatcher.isSendAllowed(guard)) return false;
+        musicCalls++; return success;
+    }
     private boolean canSendXml() { return true; }
     private boolean canSendSilently() { return true; }
     private String explicitAppMsgMethodName() { return "O"; }

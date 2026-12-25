@@ -452,6 +452,17 @@ internal object ChatInputBubbleMenu {
                     val x = (4 + index * 4) * unit
                     canvas.drawLine(x, (12 - h) * unit, x, (12 + h) * unit, ink)
                 }
+                ChatInputAction.MUSIC -> {
+                    // Note head + stem and a short sound wave: a semantic music action icon.
+                    canvas.drawOval(3 * unit, 14 * unit, 10 * unit, 20 * unit, ink.apply { style = Paint.Style.FILL })
+                    ink.style = Paint.Style.STROKE
+                    canvas.drawLine(9 * unit, 15 * unit, 9 * unit, 4 * unit, ink)
+                    canvas.drawLine(9 * unit, 4 * unit, 17 * unit, 6 * unit, ink)
+                    canvas.drawLine(17 * unit, 6 * unit, 17 * unit, 14 * unit, ink)
+                    canvas.drawOval(11 * unit, 13 * unit, 18 * unit, 19 * unit, ink.apply { style = Paint.Style.FILL })
+                    ink.style = Paint.Style.STROKE
+                    canvas.drawArc(18 * unit, 3 * unit, 23 * unit, 10 * unit, -70f, 140f, false, ink)
+                }
             }
         }
     }

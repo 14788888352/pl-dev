@@ -99,7 +99,9 @@ internal fun checkSettingsUi(context:Context) {
     prefs[Settings.KEY_VOICE]=true
     prefs["unrelated_setting"]="kept"
     reopen()
+    check(!SettingsUi.switches.getValue("天天动听").first)
     SettingsUi.slider!!(37)
+    SettingsUi.switches.getValue("天天动听").second(true)
     SettingsUi.colorChange.getValue("气泡背景颜色")("#80123456")
     SettingsUi.colorChange.getValue("胶囊条目颜色")("#abcdef")
     SettingsUi.colorChange.getValue("文字与图标颜色")("#ff112233")
@@ -107,6 +109,7 @@ internal fun checkSettingsUi(context:Context) {
     val saved=HashMap(prefs)
     check(prefs.writes==writes+1 && prefs[Settings.KEY_ENABLE]==true && prefs[Settings.KEY_CARD]==false)
     check(prefs[Settings.KEY_VOICE]==true && prefs["unrelated_setting"]=="kept")
+    check(prefs[Settings.KEY_MUSIC]==true)
     check(prefs[Settings.KEY_BUBBLE_TRANSPARENCY]==37 && prefs[Settings.KEY_BUBBLE_BACKGROUND]=="#123456")
     check(prefs[Settings.KEY_BUBBLE_CAPSULE]=="#ABCDEF" && prefs[Settings.KEY_BUBBLE_FOREGROUND]=="#112233")
     reopen();check(SettingsUi.sliderValue==37 && SettingsUi.colors.getValue("气泡背景颜色")=="#123456")
@@ -118,6 +121,7 @@ internal fun checkSettingsUi(context:Context) {
     SettingsUi.cancel();check(backs==3 && prefs==saved && prefs.writes==writes+1)
     reopen();SettingsUi.reset();render();SettingsUi.save()
     check(prefs[Settings.KEY_ENABLE]==false && prefs[Settings.KEY_CARD]==false && prefs[Settings.KEY_VOICE]==false)
+    check(prefs[Settings.KEY_MUSIC]==false)
     check(Settings.appearance(prefs)==Settings.Appearance() && prefs["unrelated_setting"]=="kept")
     check(prefs.writes==writes+2)
     SettingsUi.memory.clear();prefs.clear()

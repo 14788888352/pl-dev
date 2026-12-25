@@ -12,11 +12,14 @@ import java.io.File
 import t.mma.hooks.api.core.WeChatApis as Host
 import t.mma.hooks.api.ui.WeChatChatPageApi
 import t.mma.hooks.api.ui.WeChatLifecycleApi
-import t.mma.hooks.items.conversationgroup.ConversationGroupSendPicker as Picker
+import t.mma.hooks.items.sendcardvoice.SendCardVoiceFilePicker as Picker
 import t.mma.hooks.items.script.ScriptSendButtonHook as Buttons
 import t.mma.hooks.items.script.ScriptSendButtonHook.LongPressTarget.*
 import t.mma.preferences.HchatStorage
 import t.mma.ui.miuix.VoiceForwardMiuixDialog as Dialog
+import t.mma.ui.miuix.TiantianMusicDialog as Music
+import t.mma.hooks.items.tiantianmusic.TiantianMusicFilePicker as MusicPicker
+import t.mma.hooks.items.tiantianmusic.TiantianMusicAudioProcessor as Audio
 
 private const val xml="<appmsg appid=\"demo\"><title><![CDATA[A&B]]></title><type>5</type></appmsg>"
 
@@ -36,7 +39,7 @@ fun main() {
     val old=ChatFooter(activity,true)
     check(ChatInputMenuSettings.actions(prefs).isEmpty() && !Buttons.press(footer.n,SEND))
     prefs[ChatInputMenuSettings.KEY_ENABLE]=true
-    check(ChatInputMenuSettings.actions(prefs)==ChatInputAction.entries)
+    check(ChatInputMenuSettings.actions(prefs)==listOf(ChatInputAction.CARD, ChatInputAction.VOICE))
     check(!Buttons.press(Button(footer.row,1),SEND) && !Buttons.press(ImageButton(footer.row,2),PLUS))
     check(!Buttons.press(footer.n,PLUS) && !Buttons.press(old.z!!,SEND))
     footer.n.id=4; footer.B!!.id=5
@@ -110,7 +113,8 @@ fun main() {
             Host.current=null
             Host.page.listener!!(WeChatChatPageApi.Event("alice",activity.javaClass.name,false))
         }
-        Picker.result(Picker.PickedFile(voice)); Handler.next()
+        val selected=File(activity.cacheDir,"picked_voice.dat").apply { writeBytes(voice.readBytes()) }
+        Picker.result(Picker.Result.Selected(selected.absolutePath)); Handler.next()
         if (pause) {
             check(empty() && !Dialog.handle.isShowing()); Host.current=activity
             Host.life.listener!!(WeChatLifecycleApi.Event(activity,false)); Handler.next()
@@ -135,6 +139,52 @@ fun main() {
     check(!api.sendPickedVoice("alice",voice,"MP3",200) { permitted } && !api.converted.exists())
     api.convertFails=true
     check(!api.sendPickedVoice("alice",voice,"MP3",200) { true } && api.voiceCalls==4)
+    api.convertFails=false; api.beforeInvoke=Runnable {}
+    prefs[ChatInputMenuSettings.KEY_VOICE]=false
+    prefs[ChatInputMenuSettings.KEY_MUSIC]=true
+    for ((name,code) in listOf("8.0.78" to 3180L,"8.0.80" to 3221L,"8.0.81" to 3220L)) {
+        Host.hostName=name; Host.hostCode=code
+        check(Buttons.press(footer.B,PLUS) && Dialog.icons.isEmpty()); Dialog.handle.close()
+    }
+    Host.hostName="8.0.80"; Host.hostCode=3220
+    fun music() { check(Buttons.press(footer.B,PLUS)); check(Dialog.icons==listOf("天天动听")); Dialog.select(0); check(Dialog.kind=="music") }
+    music()
+    var imported:Audio.Track?=null
+    Music.pick { imported=it }
+    Host.current=null
+    Host.page.listener!!(WeChatChatPageApi.Event("alice",activity.javaClass.name,false))
+    val musicPicked=File(activity.cacheDir,"picked_music.wav").apply { writeText("user audio") }
+    MusicPicker.result(MusicPicker.Result.Selected(musicPicked.absolutePath,"用户音频.wav")); Handler.next()
+    check(Audio.imports==0 && imported==null && musicPicked.exists())
+    Host.current=activity
+    Host.life.listener!!(WeChatLifecycleApi.Event(activity,false)); Handler.next(); Handler.next()
+    val track=checkNotNull(imported)
+    check(Audio.imports==1 && track.title=="用户音频.wav" && track.file.exists() && !musicPicked.exists())
+    var clip:Audio.Clip?=null
+    Music.chorus(track) {clip=it}; Handler.next(); check(clip==Audio.Clip(30000,60000))
+    var preview:File?=null
+    Music.preview(track,0,1000,true) {preview=it}; Handler.next()
+    check(preview!!.isFile); Music.release(preview!!); check(!preview!!.exists())
+    var sent=false
+    Music.voice(track,2000,4000,true) {sent=it}; Handler.next()
+    check(sent && api.voiceCalls==5 && api.millis==2000)
+    Music.audioFile(track,track.title) {sent=it}; Handler.next(); check(sent && api.fileCalls==1)
+    for (bad in listOf("file:///local.mp3","https://","https://name@host.example/a","https://host.example/a b","http://host.example/a","https://host.example:70000/a")) {
+        sent=true; Music.music(bad,bad,"标题","说明") {sent=it}; Handler.next(); check(!sent && api.musicCalls==0)
+    }
+    Music.music("https://host.example/page","https://host.example/audio.mp3","标题","说明") {sent=it}; Handler.next(); check(sent && api.musicCalls==1)
+    api.beforeInvoke=Runnable {runtime.cancelOpenMenu()}
+    Music.music("https://host.example/page","https://host.example/audio.mp3","标题","说明") {sent=it}; Handler.next()
+    check(api.musicCalls==1 && !track.file.exists() && !Dialog.handle.isShowing())
+    api.beforeInvoke=Runnable {}
+    music(); Music.pick { imported=it }; MusicPicker.result(MusicPicker.Result.Cancelled)
+    check(imported==null && Dialog.handle.isShowing()); Dialog.handle.close()
+    music(); Music.pick { imported=it }; runtime.cancelOpenMenu()
+    val late=File(activity.cacheDir,"late.wav").apply {writeText("late result")}
+    MusicPicker.result(MusicPicker.Result.Selected(late.absolutePath)); check(!late.exists())
+    println("PASS music runtime: independent opt-in/exact gate; pending result before resume; display name; preview/chorus/voice/file/card dispatch; strict URL; cancellation guard; cache cleanup; late-result isolation")
+
+    prefs[ChatInputMenuSettings.KEY_MUSIC]=false; prefs[ChatInputMenuSettings.KEY_VOICE]=true
     pick(silk); runtime.destroy()
     check(empty() && voice.exists() && !Dialog.handle.isShowing() && Buttons.registered.isEmpty())
     check(Host.life.listener==null && Host.page.listener==null)

@@ -30,7 +30,8 @@ class ChatInputMenuFeature : BaseFeature() {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             synchronized(this) {
                 if (active) runCatching {
-                    if (key == null || key == ChatInputMenuSettings.KEY_CARD || key == ChatInputMenuSettings.KEY_VOICE) {
+                    if (key == null || key == ChatInputMenuSettings.KEY_CARD || key == ChatInputMenuSettings.KEY_VOICE ||
+                        key == ChatInputMenuSettings.KEY_MUSIC) {
                         runtime?.cancelOpenMenu()
                     }
                     if (key == null || key == ChatInputMenuSettings.KEY_ENABLE) updateRuntime(context, preferences)
