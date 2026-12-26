@@ -276,7 +276,7 @@ private fun testNativeErrors(){withNative("errors"){runtime,_,backend->
   expect(sender.sent.isEmpty()&&images.sent.isEmpty(),"native error never publishes chat failure or fabricated answer")
  }}
 private fun testNativeStageErrors(){withNative("stage-errors"){runtime,context,backend->
-  for(stage in t.mma.hooks.items.quoteai.xiaowei.XiaoweiFailureStage.entries){
+   for(stage in t.mma.hooks.items.quoteai.xiaowei.XiaoweiFailureStage.entries){
    val cause=java.io.IOException("https://private/result?secret=credential; raw-sid")
    val failure=t.mma.hooks.items.quoteai.xiaowei.XiaoweiFailure(stage,cause)
    backend.plan(NativePlan(error=java.io.IOException("wrapped",failure)))
@@ -284,8 +284,19 @@ private fun testNativeStageErrors(){withNative("stage-errors"){runtime,context,b
    expect(ui.latest().error=="小微${stage.label}失败（${stage.code}），请重试","typed stage uses only fixed local labels")
    expect(!ui.latest().error.contains("secret")&&!ui.latest().error.contains("raw-sid"),"stage never leaks host payload")
    expect(QuoteAiFiles.cacheInfo(context).activeDirectories==0,"failed text task releases idle cache after actual worker exit")
-   ui.actions.cancel();Handler.drain()
-  }
+    ui.actions.cancel();Handler.drain()
+   }
+   for(step in t.mma.hooks.items.quoteai.xiaowei.XiaoweiStoreStep.entries){
+    val original=UnsatisfiedLinkError("https://private/result?secret=credential; raw-sid")
+    val detail=t.mma.hooks.items.quoteai.xiaowei.XiaoweiStoreFailure(step,java.lang.reflect.InvocationTargetException(original))
+    val failure=t.mma.hooks.items.quoteai.xiaowei.XiaoweiFailure(t.mma.hooks.items.quoteai.xiaowei.XiaoweiFailureStage.STORE_OPEN,java.io.IOException("wrapped",detail))
+    backend.plan(NativePlan(error=java.io.IOException("outer",failure)))
+    val ui=panel(runtime,quote(title="#小微解释"));until("store diagnostic rendered"){ui.latest().phase==QuoteAiTaskPhase.FAILED};idle(runtime)
+    expect(ui.latest().error==failure.panelMessage&&ui.latest().error.contains("XW-D1-${step.code}")&&ui.latest().error.contains("原生库链接"),"exact typed diagnostic survives Runtime and task state")
+    expect(ui.latest().error.length<=120&&!ui.latest().error.contains("secret")&&!ui.latest().error.contains("raw-sid"),"diagnostic stays bounded and excludes original payload")
+    expect(detail.cause?.cause===original,"panel rendering never replaces original diagnostic cause")
+    ui.actions.cancel();Handler.drain()
+   }
   backend.plan(NativePlan(error=java.net.SocketTimeoutException("private timeout")))
   val timeout=panel(runtime,quote(title="#小微超时"));until("timeout rendered"){timeout.latest().phase==QuoteAiTaskPhase.FAILED};idle(runtime)
   expect(timeout.latest().error=="等待小微回答超时，请重试","socket timeout is distinct from cancellation")

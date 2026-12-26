@@ -29,6 +29,9 @@ object FixtureDb {
     var failConstructor = false
     var constructorFailure: Throwable? = null
     var wrapperFailure: Throwable? = null
+    var stateFailure: Throwable? = null
+    var pathFailure: Throwable? = null
+    var readOnlyCloseFailure: Throwable? = null
     var cursorFailure = ""
     var alterBlob = false
     var flipCurrent: (() -> Unit)? = null
@@ -119,6 +122,7 @@ object FixtureDb {
         readOnlyOpened = 0; readOnlyClosed = 0; readOnlyFlags = 0; failReadOnlyOpen = false
         queryError = false; nullCursor = false
         opened = true; failConstructor = false; constructorFailure = null; wrapperFailure = null
+        stateFailure = null; pathFailure = null; readOnlyCloseFailure = null
         cursorFailure = ""; alterBlob = false; flipCurrent = null; beforeQuery = null
         execute("CREATE TABLE chatbot_message(localId INTEGER PRIMARY KEY,dialogueId INTEGER,traceMsgid TEXT,userQaSeq INTEGER,direction INTEGER,type INTEGER,svrid INTEGER,cardWrapListData BLOB)")
     }

@@ -358,6 +358,25 @@ private fun backendCases() {
         verify(observed === timeout && snapshots.isEmpty(), "timeout delivered as answer")
         request.close()
     }
+    case("every precise store failure stops before Session construction or submission") {
+        for (step in XiaoweiStoreStep.entries) {
+            val original = IOException("private source path, SQL and secret")
+            val detail = XiaoweiStoreFailure(step, original)
+            Plan.onBegin = { throw detail }
+            val request = backend().createRequest()
+            val observed = expect<XiaoweiFailure>("typed pre-submit store failure") {
+                request.execute(QuoteAiInput("question"), output()) {}
+            }
+            verify(observed.stage == XiaoweiFailureStage.STORE_OPEN && observed.cause === detail,
+                "store step/original cause replaced by backend")
+            verify(observed.panelMessage.contains("XW-D1-${step.code}") && !observed.panelMessage.contains("secret"),
+                "fixed subcode missing or sensitive host data exposed")
+            verify(Plan.sessions.isEmpty() && Plan.prepared.isEmpty() && !Plan.events.contains("submit"),
+                "failed initial watermark constructed/submitted native session")
+            request.close(); eventually("failed store released") { lease() == null }
+        }
+        Plan.onBegin = null
+    }
     case("cancellation inside staged operations stays interruption rather than stage failure") {
         for (stage in listOf("begin", "read", "download")) {
             val request = backend().createRequest()

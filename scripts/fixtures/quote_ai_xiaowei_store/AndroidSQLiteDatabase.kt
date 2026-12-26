@@ -15,7 +15,10 @@ class SQLiteDatabase private constructor() : AutoCloseable {
         return FixtureDb.query(sql, args ?: emptyArray())
     }
     override fun close() {
-        if (!closed) { closed = true; FixtureDb.readOnlyClosed++ }
+        if (!closed) {
+            closed = true; FixtureDb.readOnlyClosed++
+            FixtureDb.readOnlyCloseFailure?.let { throw it }
+        }
     }
     companion object {
         const val OPEN_READONLY = 1

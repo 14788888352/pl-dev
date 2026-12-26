@@ -23,6 +23,18 @@ private fun request(id: Long = 1, dialogue: Long = 77, trace: String = "trace-a"
     db.add(id, dialogue, trace, sequence, direction = 1, type = type, server = 900 + id, blob = blob)
 }
 private fun started(): XiaoweiMessageStore = store().also { it.begin(MARKER) }
+private fun expectStep(step: XiaoweiStoreStep, action: () -> Unit): XiaoweiStoreFailure {
+    try { action(); error("Expected Store failure at $step") }
+    catch (error: IOException) {
+        val detail = generateSequence(error as Throwable?) { it.cause }
+            .filterIsInstance<XiaoweiStoreFailure>().firstOrNull()
+        expect(detail?.step == step, "exact diagnostic step $step survives the complete cause chain")
+        val panel = XiaoweiFailure(XiaoweiFailureStage.STORE_OPEN, error).panelMessage
+        expect(panel.contains("XW-D1-${step.code}") && panel.contains(step.label), "fixed detail reaches local panel")
+        expect(!panel.contains("secret") && !panel.contains("private") && !panel.contains(MARKER), "panel excludes host data")
+        return checkNotNull(detail)
+    }
+}
 
 fun main(args: Array<String>) {
     val root = File(args[0])
@@ -45,6 +57,94 @@ fun main(args: Array<String>) {
         }
     }
     try {
+        test("host isOpened zero-argument instance signature cannot resolve to its static JNI overload") {
+            val type = com.tencent.wcdb.core.Database::class.java
+            val methods = type.declaredMethods.filter { it.name == "isOpened" }
+            expect(methods.any { it.parameterCount == 1 && it.parameterTypes.single() == Long::class.javaPrimitiveType &&
+                java.lang.reflect.Modifier.isPrivate(it.modifiers) && java.lang.reflect.Modifier.isStatic(it.modifiers) &&
+                java.lang.reflect.Modifier.isNative(it.modifiers) }, "fixture retains real private static native isOpened(long)")
+            val opened = t.mma.utils.KavaReflector.findMethod(type, "isOpened")
+            expect(opened != null && opened.parameterCount == 0 && !t.mma.utils.KavaReflector.isStatic(opened),
+                "exact zero-argument instance method selected among real overloads")
+            started()
+            expect(db.nativeQueries == 2 && db.readOnlyOpened == 0, "native schema and watermark complete with the resolved instance method")
+        }
+        test("interface resolution, document path and file validation have distinct diagnostic steps") {
+            val loader = object : ClassLoader(db.javaClass.classLoader) {
+                override fun loadClass(name: String): Class<*> {
+                    if (name == "com.tencent.wcdb.core.Database") throw ClassNotFoundException("private descriptor secret")
+                    return super.loadClass(name)
+                }
+            }
+            expectStep(XiaoweiStoreStep.INTERFACE) { XiaoweiMessageStore(loader) { active } }
+            db.pathFailure = IOException("private VFS secret")
+            val pathError = expectStep(XiaoweiStoreStep.DIRECTORY) { store().begin(MARKER) }
+            expect(generateSequence(pathError as Throwable?) { it.cause }.any { it === db.pathFailure }, "VFS cause retained")
+            db.pathFailure = null
+            expect(databaseFile().delete(), "replace fixture with directory")
+            expect(databaseFile().mkdir(), "fixture directory created")
+            expectStep(XiaoweiStoreStep.FILE) { store().begin(MARKER) }
+        }
+        test("construction and connection-state diagnostics preserve native linkage failures") {
+            for (step in listOf(XiaoweiStoreStep.CORE, XiaoweiStoreStep.WRAPPER, XiaoweiStoreStep.STATE)) {
+                val original = UnsatisfiedLinkError("private JNI secret $MARKER")
+                db.constructorFailure = if (step == XiaoweiStoreStep.CORE) original else null
+                db.wrapperFailure = if (step == XiaoweiStoreStep.WRAPPER) original else null
+                db.stateFailure = if (step == XiaoweiStoreStep.STATE) original else null
+                val detail = expectStep(step) { store().begin(MARKER) }
+                expect(generateSequence(detail as Throwable?) { it.cause }.any { it === original }, "original linkage cause retained")
+                expect(XiaoweiFailure(XiaoweiFailureStage.STORE_OPEN, detail).panelMessage.contains("原生库链接"), "known type uses fixed category")
+            }
+            expect(db.readOnlyOpened == 0 && db.queries.isEmpty(), "constructor/state errors never switch connections")
+        }
+        test("native schema and baseline diagnostics remain distinct with no query-error fallback") {
+            db.queryError = true
+            expectStep(XiaoweiStoreStep.NATIVE_SCHEMA) { store().begin(MARKER) }
+            db.queryError = false
+            db.beforeQuery = { sql -> if (sql.contains("MAX(localId)")) throw IOException("private baseline secret") }
+            expectStep(XiaoweiStoreStep.NATIVE_BASELINE) { store().begin(MARKER) }
+            expect(db.readOnlyOpened == 0, "native query failures do not enter private read-only path")
+        }
+        test("read-only open schema baseline and close failures keep their precise steps") {
+            db.opened = false; db.failReadOnlyOpen = true
+            expectStep(XiaoweiStoreStep.READONLY_OPEN) { store().begin(MARKER) }
+            db.failReadOnlyOpen = false; db.queryError = true
+            expectStep(XiaoweiStoreStep.READONLY_SCHEMA) { store().begin(MARKER) }
+            db.queryError = false
+            db.beforeQuery = { sql -> if (sql.contains("MAX(localId)")) throw IOException("private read-only baseline secret") }
+            expectStep(XiaoweiStoreStep.READONLY_BASELINE) { store().begin(MARKER) }
+            db.beforeQuery = null
+            val closeError = IOException("private close secret")
+            db.readOnlyCloseFailure = closeError
+            val detail = expectStep(XiaoweiStoreStep.READONLY_CLOSE) { store().begin(MARKER) }
+            expect(detail.cause === closeError, "close failure retained without changing result into success")
+            db.queryError = true
+            val primary = expectStep(XiaoweiStoreStep.READONLY_SCHEMA) { store().begin(MARKER) }
+            expect(primary.suppressed.any { it === closeError }, "close failure cannot overwrite original query step")
+            db.readOnlyCloseFailure = null
+            expect(db.nativeQueries == 0, "private connection failure never changes native query routing")
+        }
+        test("thread interruption from native watermark is never converted into XW-D1") {
+            val interrupted = InterruptedException("synthetic native baseline interruption")
+            db.beforeQuery = { sql -> if (sql.contains("MAX(localId)")) throw interrupted }
+            val observed = try {
+                store().begin(MARKER)
+                error("expected interrupted baseline")
+            } catch (error: InterruptedException) { error }
+            expect(observed === interrupted, "begin preserves the interruption object")
+            expect(db.coreClosed == 0 && db.readOnlyOpened == 0, "interruption does not close or reroute host pool")
+
+            db.beforeQuery = null
+            val reader = started()
+            val readInterruption = java.io.InterruptedIOException("synthetic answer interruption")
+            db.beforeQuery = { sql -> if (sql.startsWith("SELECT DISTINCT dialogueId")) throw readInterruption }
+            val readObserved = try {
+                reader.read()
+                error("expected interrupted answer read")
+            } catch (error: java.io.InterruptedIOException) { error }
+            expect(readObserved === readInterruption, "read preserves the interrupted IO object")
+            db.beforeQuery = null
+        }
         test("unopened native pool reads the pre-submit watermark through a private read-only handle") {
             request(1)
             db.add(2, blob = db.text(text = "old cached answer"))

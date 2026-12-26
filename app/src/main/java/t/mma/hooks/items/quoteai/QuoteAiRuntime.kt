@@ -745,7 +745,7 @@ internal class QuoteAiRuntime(
             var cause: Throwable? = error
             repeat(12) {
                 val failure = cause as? t.mma.hooks.items.quoteai.xiaowei.XiaoweiFailure
-                if (failure != null) return "小微${failure.stage.label}失败（${failure.stage.code}），请重试"
+                if (failure != null) return failure.panelMessage
                 val next = cause?.cause
                 if (next === cause) return@repeat
                 cause = next

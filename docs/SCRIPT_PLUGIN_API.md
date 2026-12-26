@@ -150,6 +150,7 @@ process=main
 注意事项：
 
 - 只要上表已经列出，就不要再手动导入，避免 WA 旧插件迁移时因为类名或包名不同导致加载失败。
+- 进阶反射 `KavaReflector.findMethod/findDeclaredMethod/findMethodRecursive/findConstructor` 按完整参数类型签名查找，省略参数类型表示精确零参数；此前空列表可能误命中有参重载的问题已修正。按名称查找任意参数方法时，显式遍历 `KavaReflector.declaredMethods(clazz)` 并过滤名称和实际参数，而不是把空参数列表当通配。
 - Hchat 已兼容 `me.hd.wauxv.data.bean.info.FriendInfo` 和 `me.hd.wauxv.data.bean.info.GroupInfo`。旧 WA 插件如果强转这两个类型，`getFriendList()` 和 `getGroupList()` 可以直接使用。
 - Hchat 已内置 `com.alibaba.fastjson2:fastjson2`，旧插件可以继续使用 `JSON`、`JSONObject`、`JSONArray`、`JSONPath` 等 fastjson2 写法。
 - 脚本里自定义 `class Foo { ... }` 且没有显式构造函数时，Hchat 会自动补一个空构造，兼容 `new Foo()` 这类旧 WA 插件写法。

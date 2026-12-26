@@ -19,6 +19,8 @@
 
 同日针对 XW-D1 对齐参考图片水位的连接路由：先检查 `isOpened`，false 时仅对已存在文件用 Android 私有只读连接校验字段并取提交前水位，查询错误不换路、不置零；Hchat 两种输入的编号/水位隔离继续保留，构造异常保留原始 cause。真实宿主 Cursor/JNI 与最终 R8 DEX 排除了延迟列信息、反射数组及公共 Cursor 收窄的猜测，现场具体失败仍需设备日志。缓存摘要同步缩为“暂无缓存”或“用量 X · 可清理 Y”，有保护字节才提示保护，释放量改为短反馈；原有确认、后台 IO 和发送租约保持。
 
+同日晚取得 v6.5.9 实机日志后，XW-D1 直接原因定位到 `isOpened` 反射需要一参却收到零参：公共封装把 KavaRef 空 `parameters` 条件误作零参数签名，可能选到宿主私有静态 `isOpened(long)`。现在统一用 `emptyParameters()` 精确匹配无参方法/构造，Store 额外核验实例与参数数目；宿主同形状重载和旧行为负对照进入正式回归。公共调用方中，设置定位器唯一的 name-only 候选改由 DexKit 完整描述符恢复，继续支持有参方法与完整缓存签名；脚本文档明确零参数精确含义。D1 另补固定子码/本地异常类别，原始 cause 留在日志；这次证据确认反射签名缺陷，真实改图结果仍待新包复测，详见[小微后台接入](QUOTE_AI_XIAOWEI.md)。
+
 引用收到或自己发出的图片时，若消息元数据、高清父记录或完整缓存路径稍后才可用，任务会在同一等待期限内复查。自己发出的图片优先按本消息本地 ID 读取，8080按真实图片表迁移状态决定会话条件，未命中才按服务端 ID 回查；收到图、自发图、高清父图和完整普通发送图的来源与长度证据彼此隔离。仅8080/3220普通自发图以绑定行的`totalLen`校验已存在本地文件，不把上传`offset`误作本地完整性；完整消息上下文通过宿主原生消息服务解析新资源目录。只重试未受理的下载，不重复提交已受理的请求，仍严格排除缩略图并校验完整图片长度。实际入口和边界见[引用问AI](QUOTE_AI.md)。
 
 仅8080/3220自发高清父图的裸键在旧路径不可用时，按真实`f9`上下文调用`fi5.n0.c(ep3.u0.class) → mc0.b.Nj`，显式选择`jv5.e0.g / ORIGIN_IMAGE`、空前后缀和两个`false`（不建目录、不写入）；其内部`pt.w0 → cb0.b`解析新目录，不走通用M2的普通图回退。仍须绑定父行完成长度或独立XML高清长度、完整字节与解码；交付前复查消息/父行/元数据及预览别名，变化或取消则撤销快照，不降低高清标准。
@@ -1094,6 +1096,7 @@ Object request = KavaReflector.newInstanceByArgs(clazz, args);
 
 - 新业务/新功能不要直接调用 `getDeclaredFields`、`getDeclaredMethods`、`getDeclaredConstructors`、`getDeclaredField` 或 `Constructor.newInstance`，除非有明确互调原因。
 - 如果 Xposed、DexKit 或缓存需要原始 `Method` / `Field` / `Constructor`，必须通过 `KavaReflector` 获取。
+- `findDeclaredMethod/findMethod/findMethodRecursive/findConstructor` 的参数类型数组是精确签名，空数组明确表示零参数。KavaRef 1.1.0 的 `parameters(*emptyArray())` 并不限定数量，封装必须使用 `emptyParameters()`；按名称通配需显式枚举 `declaredMethods` 后过滤。公共签名回归及历史负对照见 `scripts/test_kava_reflector_signatures.py`。
 - 项目没有主动升级到兼容的 compile SDK 前，不要添加 `kavaref-android`。
 - 不要把 `kavaref-jvm` 和 `kavaref-core` 一起加进依赖；`1.1.0` 版本会出现重复的 `KavaRefProperties` 类。
 

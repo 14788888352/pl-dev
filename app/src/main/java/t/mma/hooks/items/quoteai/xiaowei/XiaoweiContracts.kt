@@ -22,7 +22,69 @@ internal enum class XiaoweiFailureStage(val code: String, val label: String) {
 }
 
 internal class XiaoweiFailure(val stage: XiaoweiFailureStage, cause: Throwable) :
-    IOException("小微${stage.label}失败（${stage.code}），请重试", cause)
+    IOException(failurePanelMessage(stage, cause), cause) {
+    val panelMessage: String = failurePanelMessage(stage, cause)
+}
+
+/** Stable local subcodes: never interpolate a host message, SQL, path or request value. */
+internal enum class XiaoweiStoreStep(val code: String, val label: String) {
+    INTERFACE("A1", "接口解析"),
+    DIRECTORY("A2", "文档目录"),
+    FILE("A3", "数据库文件"),
+    CORE("B1", "WCDB构造"),
+    WRAPPER("B2", "查询包装"),
+    STATE("B3", "连接状态"),
+    NATIVE_SCHEMA("C1", "WCDB字段"),
+    NATIVE_BASELINE("C2", "WCDB水位"),
+    READONLY_OPEN("R1", "只读打开"),
+    READONLY_SCHEMA("R2", "只读字段"),
+    READONLY_BASELINE("R3", "只读水位"),
+    READONLY_CLOSE("R4", "只读关闭")
+}
+
+internal class XiaoweiStoreFailure(val step: XiaoweiStoreStep, cause: Throwable) :
+    IOException("小微消息库步骤失败：${step.code}/${step.label}", cause)
+
+private fun failurePanelMessage(stage: XiaoweiFailureStage, error: Throwable): String {
+    if (stage == XiaoweiFailureStage.STORE_OPEN) {
+        var cause: Throwable? = error
+        repeat(12) {
+            val detail = cause as? XiaoweiStoreFailure
+            if (detail != null) {
+                return "小微${stage.label}失败（${stage.code}-${detail.step.code}：${detail.step.label}/${storeErrorKind(detail)}），请导出运行日志"
+            }
+            val next = cause?.cause
+            if (next === cause) return@repeat
+            cause = next
+        }
+    }
+    return "小微${stage.label}失败（${stage.code}），请重试"
+}
+
+private fun storeErrorKind(error: Throwable): String {
+    var root = error
+    repeat(12) {
+        val next = root.cause
+        if (next != null && next !== root) root = next
+    }
+    // Exact known framework names map to fixed labels; arbitrary class names stay private.
+    return when (root.javaClass.name) {
+        "android.database.sqlite.SQLiteCantOpenDatabaseException" -> "SQLite打开"
+        "android.database.sqlite.SQLiteDatabaseCorruptException" -> "SQLite格式"
+        "android.database.sqlite.SQLiteException" -> "SQLite查询"
+        else -> when (root) {
+            is UnsatisfiedLinkError -> "原生库链接"
+            is ClassNotFoundException, is NoClassDefFoundError -> "类加载"
+            is NoSuchMethodException, is NoSuchMethodError -> "接口签名"
+            is SecurityException, is IllegalAccessException -> "访问权限"
+            is LinkageError -> "接口链接"
+            is IOException -> "读写异常"
+            is IllegalArgumentException -> "参数校验"
+            is IllegalStateException -> "状态校验"
+            else -> "宿主异常"
+        }
+    }
+}
 
 /** Immutable per-request values; no host-wide listener or model configuration lives here. */
 internal data class XiaoweiInput(

@@ -79,6 +79,8 @@ jobs:
               python3 scripts/test_wechat_account_refresh.py
           - suite: quote-ai
             command: |
+              python3 scripts/test_kava_reflector_signatures.py
+              python3 scripts/test_settings_dex_method_signature.py
               python3 scripts/test_quote_ai_reference_metadata.py
               python3 scripts/test_quote_ai_emoji_source.py
               python3 scripts/test_quote_ai_image_records.py

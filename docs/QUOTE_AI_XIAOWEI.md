@@ -4,7 +4,7 @@
 
 目标仅为微信 **8.0.80 / versionCode 3220**。
 生产默认使用 `QuoteAiXiaoweiBackend`，参照 Nice 1.0.139 的普通 DEX 实现已编码 headless 文字提交、图片 launch/claim/revision、专属 report observer、消息落库读取、图文卡片解析和宿主图片下载。
-此前已修复 API 102 构造拦截的确定性故障：在当前 API 102 适配实现与本地宿主夹具中，`c3(d3)` 构造回调的 `thisObject` 可能为空，当前夹具已复现为空；会话现在按线程栈和精确构造参数跟踪后续 `readyForLifeCycle`，不再依赖提前读取实例。本轮继续对齐参考模块的消息水位连接分支，并保留 WCDB 构造异常原因。
+此前已修复 API 102 构造拦截的确定性故障：在当前 API 102 适配实现与本地宿主夹具中，`c3(d3)` 构造回调的 `thisObject` 可能为空，当前夹具已复现为空；会话现在按线程栈和精确构造参数跟踪后续 `readyForLifeCycle`，不再依赖提前读取实例。水位连接分支对齐后，本轮已取得 v6.5.9 真机日志，继续修复公共反射空参数错选重载的问题，并补充安全子阶段诊断。
 图文结果回填现有 Hchat 审阅面板，文字处理中展示完整快照，完成后才允许编辑与发送；没有复制 Nice 的独立 Activity。
 **这里的“已接入”指生产代码与离线回归，不表示已经在真实微信设备上完成问答、生图、改图验收。**
 旧的原生 UI 转交适配器与 Runtime 分支继续保持删除状态；半屏出现、页面关闭、RPC 回执或短暂无更新均不是回答完成。
@@ -36,13 +36,24 @@
 
 ### 2026-12-26：XW-D1 水位连接分支与诊断
 
-- XW-D1 覆盖 Store 构造及 `begin`，发生在本次 Session 提交之前；单凭面板编号不能区分目录、构造、字段或查询失败。本轮没有设备异常链，不能把以下互操作修正表述成已确定的现场根因。
+- XW-D1 覆盖 Store 构造及 `begin`，发生在本次 Session 提交之前；单凭面板编号不能区分目录、构造、字段或查询失败。以下是 v6.5.9 的互操作修正，当时没有设备异常链，不把它们表述成已确定的现场根因；后续真机日志定位见下一节。
 - 原始 Nice DEX 的 `connect(File)`（code-item `0x605a08`）只构造 core/wrapper 后返回 `isOpened`。图片的 `initialPosition(File)`（`0x605b54`）在该值为真时走 WCDB 水位查询，为假时以 Android `SQLiteDatabase.openDatabase(path,null,17,errorHandler)` 查询同一水位；没有“捕获任意 WCDB 查询异常后换连接”的分支。Nice 文字 `watch` 的 marker 为 null，不读取初始水位；Hchat 仍为两种输入保留随机编号和提交前水位，这是自身更严格的结果隔离策略。
 - 旧 Hchat 在决定 `isOpened` 分支之前先执行字段查询，并把 false 一律视作失败；现在先判路由。true 时继续验证固定字段并读取水位；false 且文件确实存在时，只为初始水位打开私有 Android 只读连接，使用 `OPEN_READONLY | NO_LOCALIZED_COLLATORS`（17）、空损坏回调、字段检查及同一 `MAX(localId)` 查询。所有 Cursor 和私有连接都通过 `use` 关闭，空损坏回调避免 Android 默认损坏处理删除宿主文件。
 - 文件不存在才保留 baseline=0 等待落库，绝不创建数据库。只读打开、字段、查询或构造异常均明确失败，不改为水位零、不重发请求；尚未成功建立 native reader 时允许等待宿主连接变为可用，已验证句柄失效或已绑定数据源消失仍失败。不会关闭可能共享的宿主 WCDB pool。
 - core 与 compat 构造改用已有 `KavaReflector.newInstanceOrThrow`，不再把原始异常吞成 null；面板仍使用固定 XW-D1 提示，原始 cause 留给既有日志。最终 v6.5.8 DEX 已证实 nullable helper 会丢失 cause，该缺陷与源码一致，未发现 R8 新增的数组展平、Cursor ABI 收窄或反射名字破坏，因此没有增加宽泛 keep。
-- 目标版 `compat.SQLiteDatabase.rawQuery`（`0x48e2c4`）会立即 prepare、取列数/列名、物化 rows 并返回 `ValueCursor`，所以“LIMIT 0 未 moveToFirst 导致无列名”不是本轮依据。`Database` 的父链 `CppObject.<clinit>`（`0x48aed4`）正常调用 `CsoLoader.f("WCDB")`，也没有证据支持“必须先启动小微才加载 WCDB”的说法。native `isOpened` 为 false 的具体原因仍需设备日志。
+- 目标版 `compat.SQLiteDatabase.rawQuery`（`0x48e2c4`）会立即 prepare、取列数/列名、物化 rows 并返回 `ValueCursor`，所以“LIMIT 0 未 moveToFirst 导致无列名”不是本轮依据。`Database` 的父链 `CppObject.<clinit>`（`0x48aed4`）正常调用 `CsoLoader.f("WCDB")`，也没有证据支持“必须先启动小微才加载 WCDB”的说法。当时尚缺现场 cause；后续日志显示失败发生在反射调用参数检查，未取得 `isOpened` 返回值，不能再把本次失败解释为返回 false。
 - 离线夹具新增 false-route、只读打开/查询/字段/空 Cursor 故障、取消释放与两级构造 cause 检查；真实 Store+Wire+Coordinator 联合执行验证只读水位排除旧 PB 请求和答案。历史源码在 false-route 夹具中失败，新代码通过，这证明分支修正与隔离行为，不证明截图必定命中该分支或真实小微网络已经接通。
+
+### 2026-12-26：v6.5.9 真机 XW-D1 的零参数重载修复
+
+- 用户确认重装并复测后仍失败；21 点前从手机导出的本次日志记录于 `20:53:47.490`。原始导出 SHA-256 为 `2b2242d8871cc573a1dcb7b08ecf3107e535257b2a7de00bd8b1e3dfcd51874b`，原始日志仅保存在仓库外，不提交账号或聊天数据。
+- 原因链为 `读取小微消息初始水位失败 → IllegalArgumentException: Wrong number of arguments; expected 1, got 0 → Method.invoke → KavaReflector.invokeOrThrow → ej.u.g:92`。对应 v6.5.9 映射 ID `2c429abc59294bfee1544fd42c69ebeec79fe5f3afc6f3670407215331c46cf6`，`ej.u.g:86–101` 还原为 Store `connect` 的 `isOpened` 调用（源行 218）。这次已取得现场 cause，不再用截图时间或旧进程推测解释失败。
+- 微信 8.0.80 原始 DEX 的 `Database` 同时声明 `private static native isOpened(long):boolean`（method 31569）和 `public isOpened():boolean`（code-item `0x48fef8`）；两者返回类型相同。旧封装对零参数调用只执行 KavaRef `parameters(*emptyArray())`；1.1.0 的该操作只是追加空条件，不限定参数数量，因此可能选到前一个一参数静态重载。仅校验 Boolean 返回值不足以区分。
+- 公共 `KavaReflector.findDeclaredMethod/findConstructor` 现在对空参数数组使用 `emptyParameters()`；非空参数保持原先精确类型条件。`findMethod` 的继承回退与 `findMethodRecursive` 随之得到真正零参数签名，不通过传假句柄或改调用参数规避问题。Store 再校验 `isOpened` 必须零参数、非静态、返回 primitive boolean，`rawQuery` 必须非静态。
+- 该公共修复纠正精确签名查找契约，而不是新增其它微信版本适配。既有调用方审查包含无参构造、getter、缓存描述符恢复和递归查找；唯一已确认的仓库内按名称取任意参数候选 `SettingsDexFinder.resolveAccountInfoReturns1` 改用 DexKit `MethodData.getMethodInstance(classLoader)` 恢复完整签名，再经 `KavaReflector.accessible` 校验 owner/name/int，保留有参候选和缓存往返。需要同名通配的代码继续显式枚举 `declaredMethods`，不依赖空参数冒充通配；脚本接口文档同步说明零参数精确含义，仓库外脚本未作全量验证。独立公共回归执行真实 KavaReflector/KavaRef，并以同形状旧 helper 作稳定负对照；Store 夹具也加入真实 `isOpened(long)` 静态 native 重载，不再只放一个无参方法。
+- 后续 D1 在面板显示固定子码与受限类型：A1 接口，A2 文档目录，A3 文件，B1 core 构造，B2 wrapper，B3 连接状态，C1/C2 WCDB 字段/水位，R1/R2/R3/R4 私有只读打开/字段/水位/关闭。所有标签和异常类别均为本地常量，不显示原始 message、类名、路径、SQL、URL、SID 或正文；原始 Throwable 仍保留在日志 cause。文件缺失和 `isOpened=false` 继续是等待/路由事实，不变成失败或假成功。
+- 回归验证精确步骤、原始 cause、查询主异常与关闭异常的 suppressed 关系、失败前零 Session/提交、面板 120 字上限与取消；不改变水位隔离、不切换查询失败路径、不关闭宿主共享 pool，也不自动重发或发送结果。通过本地回归或正式 R8 构建，均不等于本轮新包在真实设备完成问答/改图；结果恢复以新包复测为准。
+- 现场日志入口为 Hchat 底部“设置 → 诊断 → 运行日志”：先开启记录、复现、刷新，再导出。现有导出只导出运行日志正文；系统可能把扩展名保存为 `.bin`，可直接按 UTF-8 读取，不需要转换或解密。
 
 ### 请求准备与提交
 
@@ -103,7 +114,7 @@ report 未知信号、尚未映射的宿主错误以及网络失败可能表现�
 
 Nice 参考 APK 为 `com.nice.mm / 1.0.139 / 148`，APK SHA-256 为 `c72d938ec8f56f2fe8356008e00ea8d3fe330a0c0503d622a1ac88acec4dcb6f`，单 DEX SHA-256 为 `30860179e834455a1e08e299f716764e2d4a131984dcc3e4cfef21d369f8dc14`。
 参考代码关键分支另外对照原始 DEX，纠正过局部 JADX 错误重构；没有执行参考 APK。
-当前验证只静态读取普通 APK、DEX/ELF并执行本地合成夹具，没有运行小微真实网络请求或读取用户真实数据库。
+宿主静态验证读取普通 APK、DEX/ELF并执行本地合成夹具；本轮另在用户授权后通过 ADB 读取设备版本、进程与用户导出的故障日志，尚未在修复后的新包上完成小微真实网络验收，也未复制用户真实数据库。
 
 | 静态证据或当前实现 | 验证边界 |
 | --- | --- |
@@ -121,11 +132,13 @@ Nice 参考 APK 为 `com.nice.mm / 1.0.139 / 148`，APK SHA-256 为 `c72d938ec8f
 ## 回归与验收边界
 
 - `scripts/test_quote_ai_native_backend.py` 执行真实 Runtime、Trigger、TaskState 和消息模型，使用显式注入请求夹具；覆盖命令形式、引用上下文、图文审阅、人工发送、取消/异常/重生成、路由与账号代次及长按隔离。
+- `scripts/test_kava_reflector_signatures.py` 直接编译公共 KavaReflector/KavaRef 与独立签名夹具，验证空参数的精确含义、宿主同形状静态/实例重载、仅有一参数成员时不得误命中、构造/继承/递归和原始异常；同形状旧 helper 稳定负对照独立执行，不依赖 Git 历史或 JVM 重载枚举顺序，不覆盖生产代码。另在仓库外编译正式 `8a72e1d` 原 helper 作本轮历史实现复核。
+- `scripts/test_settings_dex_method_signature.py` 逐字提取设置定位器与缓存方法，验证零参/有参/重载、primitive/array、私有可访问、失效候选继续、完整描述符缓存恢复；旧 name-only 定位器配精确 helper 必须稳定失败，并对真实 DexKit 2.0.1 / Android 36 SDK 编译同一生产片段。执行时 DexKit 查询结果是明确夹具，不执行 native 查询或宿主 UI。
 - `scripts/test_quote_ai_xiaowei_handoff.py` 保留历史 CI 文件名，验证生产默认 backend/版本和描述符门的接线、显式未就绪夹具零副作用、自定义指令、普通引用、其它版本、独立长按和人工发送，并检查旧 UI 转交入口保持删除。
 - `scripts/test_quote_ai_xiaowei_wire.py`：生产 wire/card parser 的请求字段、编号、双 ID、UTF-8、损坏 PB 和资源解析。
 - `scripts/test_quote_ai_xiaowei_session.py`：生产 Session 与宿主反射/Xposed 夹具，覆盖真实 marker、专属 observer、SID、早到报告、实例过滤、presentation 及清理。
 - `scripts/test_xiaowei_backend_recovery.py`：串行执行 Session、Wire、Store、Coordinator 生产回归，Session 夹具额外把构造 callback receiver 固定为 `null`，并覆盖同线程/跨线程 foreign observer 隔离。
-- `scripts/test_quote_ai_xiaowei_store.py`：生产 Store 与真实内存 SQLite SQL/宿主签名夹具，覆盖提交前 baseline、false-route 私有只读水位与释放、构造原因链、随机编号唯一绑定、trace/sequence、真实卡片联合执行、旧缓存和冲突拒绝。Android openDatabase 边界使用明确夹具，非设备 SQLite/WCDB 联网验收。
+- `scripts/test_quote_ai_xiaowei_store.py`：生产 Store 与真实内存 SQLite SQL/宿主签名夹具，覆盖提交前 baseline、false-route 私有只读水位与释放、构造原因链、中断原样传播、随机编号唯一绑定、trace/sequence、真实卡片联合执行、旧缓存和冲突拒绝。Android openDatabase 边界使用明确夹具，非设备 SQLite/WCDB 联网验收。
 - `scripts/test_quote_ai_xiaowei_media.py`：生产下载器与宿主媒体/Android 解码夹具，覆盖结果归属、宿主回调、私有复制、格式尺寸、取消和迟到清理。
 - `scripts/test_quote_ai_xiaowei_coordinator.py`：生产 Backend/Coordinator，覆盖无副作用精确准入、report/DB 分层、早到或乱序 final、冲突、single-flight、worker/宿主释放门和私有输入副本。
 - `scripts/test_quote_ai_xiaowei_runtime.py`：生产 Runtime/State/Panel 契约，覆盖完整文字快照、终态编辑发送、实际 presentation 转发及取消代次。
@@ -134,9 +147,10 @@ Nice 参考 APK 为 `com.nice.mm / 1.0.139 / 148`，APK SHA-256 为 `c72d938ec8f
 - `scripts/test_quote_ai_xiaowei_settings.py` 执行真实设置页、事务、备份和新进程重启；覆盖默认值零写入、非法/失败草稿与生效值分离、回滚、旧回调/ABA、精确版本、原生首入零模型迁移、模型草稿保留及四请求取消。
 - `scripts/test_quote_ai_sdk.py` 使用真实 Android 36 SDK 联合编译 Feature、Runtime、模型、客户端、原媒体源、`QuoteAiXiaoweiBackend` 与 `xiaowei/*.kt` 全部生产文件，以及真实 KavaReflector/KavaRef/HookRegistry；Xposed dispatch 和宿主服务为明确签名夹具，不以空 backend 替换待编译生产类。
 - `android-single.yml` 的 `quote-ai` 分组执行上述六个新小微套件及既有回归；正式主线签名、R8、资源压缩与 ARM 64/32 构建规则保持。
+- 本次零参修复的本地预检覆盖当前 `quote-ai` 全部 35 条命令，另通过完整 Compose 页面、语音面板、DPI、负一屏 SDK 及发布门共 7 项扩展检查；1,155 份生产 Kotlin/Java 源文件在验证前后指纹一致。正式 `8a72e1d` 原 helper 在仓库外编译后稳定违反零参契约，连续 5 次零参数调用产生参数个数异常；修复版通过相同检查。该结果是离线互操作回归，不是手机小微真实业务恢复验收。
 - 所有注入式回归均不执行微信真实网络或 native 库；最终 R8 产物核验也不等于设备业务验收。
 
-本轮根因证据是同一版本的 API 102 Xposed 适配和可复现实验：`ModernXposedRuntime` 从 `chain.getThisObject()` 取得构造拦截 receiver，当前构造夹具把尚未完成构造的 receiver 复现为空；旧 Session 在 constructor before 保存 `param.thisObject`，随后以对象相等性等待 `readyForLifeCycle`，因此该实现路径无法完成专属 observer 生命周期认领。当前证据未把“receiver 必为空”提升为 API 102 官方普遍契约。Nice 参考实现没有依赖 constructor receiver，而是在 `readyForLifeCycle` 的具体对象上建立 destructor；当前修复以精确 `c3(d3)` 参数 marker + 线程局部构造栈关联同一请求，并保留外部 observer 原始路径。离线夹具把 constructor receiver 固定为 `null`，另覆盖同线程嵌套和跨线程 foreign observer，9 组 Session 全部通过。
+此前 Session 初始化修复的证据是同一版本的 API 102 Xposed 适配和可复现实验：`ModernXposedRuntime` 从 `chain.getThisObject()` 取得构造拦截 receiver，当前构造夹具把尚未完成构造的 receiver 复现为空；旧 Session 在 constructor before 保存 `param.thisObject`，随后以对象相等性等待 `readyForLifeCycle`，因此该实现路径无法完成专属 observer 生命周期认领。该证据未把“receiver 必为空”提升为 API 102 官方普遍契约。Nice 参考实现没有依赖 constructor receiver，而是在 `readyForLifeCycle` 的具体对象上建立 destructor；现有修复以精确 `c3(d3)` 参数 marker + 线程局部构造栈关联同一请求，并保留外部 observer 原始路径。离线夹具把 constructor receiver 固定为 `null`，另覆盖同线程嵌套和跨线程 foreign observer，9 组 Session 全部通过。本次 v6.5.9 现场 D1 的直接原因则是上节独立记录的反射参数错配，二者不混用。
 
 设备验收应覆盖：账号具备/缺少小微资格，单聊和群聊的引用文字、原图、表情，识图返回文字、生成/编辑图片，编号和 trace 落库，type3 与最终 svrid 的时序，取消、超时、页面隐藏、账号切换和迟到回调，以及其它小微会话继续正常展示。
 只有在实际结果可见并人工点击发送后检查原会话送达；本地编译、夹具、正式签名 APK 或 Release 发布本身均不能替代这项验收。

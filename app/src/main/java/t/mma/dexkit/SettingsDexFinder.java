@@ -565,10 +565,19 @@ public class SettingsDexFinder {
             fm.matcher(mm);
             List<MethodData> results = activeBridge().findMethod(fm);
             for (MethodData md : results) {
-                methodAccountInfoReturns1 = KavaReflector.findMethod(
-                        KavaReflector.loadClass(md.getClassName(), classLoader), md.getName());
-                logDetail("AccountInfo.returns1: " + md.getName());
-                break;
+                try {
+                    // This locator accepts parameters; retain DexKit's full signature.
+                    Method method = KavaReflector.accessible(md.getMethodInstance(classLoader));
+                    if (method == null || method.getDeclaringClass() != settingGroupAccountInfoClass
+                            || !method.getName().equals(md.getName()) || method.getReturnType() != int.class) {
+                        continue;
+                    }
+                    methodAccountInfoReturns1 = method;
+                    logDetail("AccountInfo.returns1: " + method.getName());
+                    break;
+                } catch (Exception | LinkageError ignored) {
+                    // A stale candidate must not hide a later resolvable descriptor.
+                }
             }
         } catch (Throwable e) {
             HLog.e(TAG + " AccountInfo.returns1 失败: " + e.getMessage(), e);

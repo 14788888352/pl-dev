@@ -18,21 +18,31 @@ internal class XiaoweiMessageStore(
 ) : AutoCloseable {
     private data class Identity(val dialogue: Long, val trace: String, val sequence: Long)
 
-    private val coreClass = hostClass("com.tencent.wcdb.core.Database")
-    private val wrapperClass = hostClass("com.tencent.wcdb.compat.SQLiteDatabase")
-    private val coreConstructor = KavaReflector.findConstructor(coreClass, String::class.java)
-        ?: throw IOException("小微 WCDB Database(String) 接口缺失")
-    private val wrapperConstructor = KavaReflector.findConstructor(wrapperClass, coreClass)
-        ?: throw IOException("小微 WCDB compat 构造接口缺失")
-    private val rawQuery = KavaReflector.findMethod(wrapperClass, "rawQuery", String::class.java, Array<Any>::class.java)
-        ?.takeIf { it.returnType == Cursor::class.java }
-        ?: throw IOException("小微 WCDB rawQuery 接口变化")
-    private val isOpened = KavaReflector.findMethod(coreClass, "isOpened")
-        ?.takeIf { it.returnType == Boolean::class.javaPrimitiveType }
-        ?: throw IOException("小微 WCDB isOpened 接口变化")
-    private val documentPath = KavaReflector.findMethod(hostClass("com.tencent.mm.vfs.t7"), "b", String::class.java)
-        ?.takeIf { KavaReflector.isStatic(it) && it.returnType == String::class.java }
-        ?: throw IOException("小微文档目录接口变化")
+    private val coreClass = storeStep(XiaoweiStoreStep.INTERFACE) { hostClass("com.tencent.wcdb.core.Database") }
+    private val wrapperClass = storeStep(XiaoweiStoreStep.INTERFACE) { hostClass("com.tencent.wcdb.compat.SQLiteDatabase") }
+    private val coreConstructor = storeStep(XiaoweiStoreStep.INTERFACE) {
+        KavaReflector.findConstructor(coreClass, String::class.java)
+            ?: throw IOException("小微 WCDB Database(String) 接口缺失")
+    }
+    private val wrapperConstructor = storeStep(XiaoweiStoreStep.INTERFACE) {
+        KavaReflector.findConstructor(wrapperClass, coreClass)
+            ?: throw IOException("小微 WCDB compat 构造接口缺失")
+    }
+    private val rawQuery = storeStep(XiaoweiStoreStep.INTERFACE) {
+        KavaReflector.findMethod(wrapperClass, "rawQuery", String::class.java, Array<Any>::class.java)
+            ?.takeIf { it.returnType == Cursor::class.java && !KavaReflector.isStatic(it) }
+            ?: throw IOException("小微 WCDB rawQuery 接口变化")
+    }
+    private val isOpened = storeStep(XiaoweiStoreStep.INTERFACE) {
+        KavaReflector.findMethod(coreClass, "isOpened")
+            ?.takeIf { it.parameterCount == 0 && !KavaReflector.isStatic(it) && it.returnType == Boolean::class.javaPrimitiveType }
+            ?: throw IOException("小微 WCDB isOpened 接口变化")
+    }
+    private val documentPath = storeStep(XiaoweiStoreStep.INTERFACE) {
+        KavaReflector.findMethod(hostClass("com.tencent.mm.vfs.t7"), "b", String::class.java)
+            ?.takeIf { KavaReflector.isStatic(it) && it.returnType == String::class.java }
+            ?: throw IOException("小微文档目录接口变化")
+    }
 
     private var closed = false
     private var started = false
@@ -60,7 +70,9 @@ internal class XiaoweiMessageStore(
         try {
             database = resolveDatabase()
             if (connect()) {
-                baseline = select(BASELINE_SQL, action = ::position)
+                baseline = storeStep(XiaoweiStoreStep.NATIVE_BASELINE) {
+                    select(BASELINE_SQL, action = ::position)
+                }
             } else if (database?.exists() == true) {
                 // Nice picture initialPosition uses a private Android read-only
                 // connection when the existing path's isOpened route is false.
@@ -69,6 +81,12 @@ internal class XiaoweiMessageStore(
             }
             requireActive()
             started = true
+        } catch (error: InterruptedException) {
+            releaseReader()
+            throw error
+        } catch (error: java.io.InterruptedIOException) {
+            releaseReader()
+            throw error
         } catch (error: Exception) {
             releaseReader()
             throw failure("读取小微消息初始水位失败", error)
@@ -136,7 +154,12 @@ internal class XiaoweiMessageStore(
             }
             if (image != null) lastImage = image
             return XiaoweiStoreUpdate(bound.dialogue, bound.trace, lastText, lastTextServerId, lastImage, newText)
+        } catch (error: InterruptedException) {
+            throw error
+        } catch (error: java.io.InterruptedIOException) {
+            throw error
         } catch (error: Exception) {
+            interruptionCause(error)?.let { throw it }
             if (closed || !current()) return null
             throw failure("读取小微回答失败", error)
         }
@@ -188,7 +211,7 @@ internal class XiaoweiMessageStore(
         return value
     }
 
-    private fun resolveDatabase(): File {
+    private fun resolveDatabase(): File = storeStep(XiaoweiStoreStep.DIRECTORY) {
         val path = KavaReflector.invokeOrThrow(documentPath, null, "chatbot") as? String
             ?: throw IOException("小微文档目录缺失")
         if (path.isBlank() || path.length > 4096 || path.indexOf('\u0000') >= 0) {
@@ -196,31 +219,43 @@ internal class XiaoweiMessageStore(
         }
         val root = File(path)
         if (!root.isAbsolute) throw IOException("小微文档目录不是绝对路径")
-        return File(File(root, "ChatBot"), "chatbot_message.sqlite3").canonicalFile
+        File(File(root, "ChatBot"), "chatbot_message.sqlite3").canonicalFile
     }
 
     private fun connect(): Boolean {
         requireActive()
         val file = database ?: throw IOException("小微消息数据库目录尚未初始化")
-        if (!file.exists()) {
+        val exists = storeStep(XiaoweiStoreStep.FILE) {
+            file.exists().also {
+                if (it && (!file.isFile || !file.canRead())) throw IOException("小微消息数据库不是可读普通文件")
+            }
+        }
+        if (!exists) {
             releaseReader()
             return false
         }
-        if (!file.isFile || !file.canRead()) throw IOException("小微消息数据库不是可读普通文件")
         if (reader == null) {
-            core = KavaReflector.newInstanceOrThrow(coreConstructor, file.absolutePath)
-                ?: throw IOException("普通打开小微 WCDB 失败")
-            reader = KavaReflector.newInstanceOrThrow(wrapperConstructor, core)
-                ?: throw IOException("创建小微 WCDB 查询包装失败")
+            core = storeStep(XiaoweiStoreStep.CORE) {
+                KavaReflector.newInstanceOrThrow(coreConstructor, file.absolutePath)
+                    ?: throw IOException("普通打开小微 WCDB 失败")
+            }
+            reader = storeStep(XiaoweiStoreStep.WRAPPER) {
+                KavaReflector.newInstanceOrThrow(wrapperConstructor, core)
+                    ?: throw IOException("创建小微 WCDB 查询包装失败")
+            }
         }
         // Match the reference connect(File): isOpened is the route decision, not
         // a post-query assertion. rawQuery eagerly prepares/materializes its rows.
-        if (KavaReflector.invokeOrThrow(isOpened, core) != true) {
-            if (schemaValidated) throw IOException("小微 WCDB 读取句柄已失效")
+        val opened = storeStep(XiaoweiStoreStep.STATE) {
+            (KavaReflector.invokeOrThrow(isOpened, core) == true).also {
+                if (!it && schemaValidated) throw IOException("小微 WCDB 读取句柄已失效")
+            }
+        }
+        if (!opened) {
             return false
         }
         if (!schemaValidated) {
-            select(SCHEMA_SQL, action = ::validateSchema)
+            storeStep(XiaoweiStoreStep.NATIVE_SCHEMA) { select(SCHEMA_SQL, action = ::validateSchema) }
             schemaValidated = true
         }
         return true
@@ -230,15 +265,24 @@ internal class XiaoweiMessageStore(
         requireActive()
         // This is our connection only. A no-op error handler prevents Android's
         // default corruption callback from deleting a host-owned database file.
-        return SQLiteDatabase.openDatabase(file.absolutePath, null,
-            SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
-            DatabaseErrorHandler { _ -> }).use { connection ->
-            requireActive()
-            val schema: Cursor? = connection.rawQuery(SCHEMA_SQL, null)
-            (schema ?: throw IOException("小微只读字段查询没有返回 Cursor")).use(::validateSchema)
-            requireActive()
-            val cursor: Cursor? = connection.rawQuery(BASELINE_SQL, null)
-            (cursor ?: throw IOException("小微只读水位查询没有返回 Cursor")).use(::position)
+        val connection = storeStep(XiaoweiStoreStep.READONLY_OPEN) {
+            SQLiteDatabase.openDatabase(file.absolutePath, null,
+                SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
+                DatabaseErrorHandler { _ -> })
+        }
+        return storeStep(XiaoweiStoreStep.READONLY_CLOSE) {
+            connection.use {
+                storeStep(XiaoweiStoreStep.READONLY_SCHEMA) {
+                    requireActive()
+                    val schema: Cursor? = it.rawQuery(SCHEMA_SQL, null)
+                    (schema ?: throw IOException("小微只读字段查询没有返回 Cursor")).use(::validateSchema)
+                }
+                storeStep(XiaoweiStoreStep.READONLY_BASELINE) {
+                    requireActive()
+                    val cursor: Cursor? = it.rawQuery(BASELINE_SQL, null)
+                    (cursor ?: throw IOException("小微只读水位查询没有返回 Cursor")).use(::position)
+                }
+            }
         }
     }
 
@@ -263,6 +307,38 @@ internal class XiaoweiMessageStore(
 
     private fun hostClass(name: String): Class<*> = KavaReflector.loadClass(name, loader)
         ?: throw IOException("小微宿主接口缺失：$name")
+
+    private inline fun <T> storeStep(step: XiaoweiStoreStep, action: () -> T): T = try {
+        action()
+    } catch (error: InterruptedException) {
+        throw error
+    } catch (error: java.io.InterruptedIOException) {
+        throw error
+    } catch (error: Exception) {
+        // Reflective host APIs wrap their target exceptions in
+        // InvocationTargetException. Preserve cancellation/interruption through
+        // that wrapper instead of reporting it as a database stage failure.
+        interruptionCause(error)?.let { throw it }
+        if (error is XiaoweiStoreFailure) throw error
+        throw XiaoweiStoreFailure(step, error)
+    } catch (error: LinkageError) {
+        // Retain class/JNI initialization errors at the exact boundary as well.
+        throw XiaoweiStoreFailure(step, error)
+    }
+
+    private fun interruptionCause(error: Throwable): Exception? {
+        var cause: Throwable? = error
+        repeat(8) {
+            when (val current = cause) {
+                is InterruptedException -> return current
+                is java.io.InterruptedIOException -> return current
+            }
+            val next = cause?.cause
+            if (next === cause) return null
+            cause = next
+        }
+        return null
+    }
 
     private fun requireActive() {
         if (closed || !current()) throw IOException("小微消息任务已失效")

@@ -50,7 +50,9 @@ object KavaReflector {
         if (clazz == null) return null
         return runCatching {
             clazz.resolve().optional(silent = true).firstConstructorOrNull {
-                parameters(*parameterTypes)
+                // KavaRef parameters(empty) leaves the signature unconstrained.
+                // This wrapper promises the exact Java reflection signature.
+                if (parameterTypes.isEmpty()) emptyParameters() else parameters(*parameterTypes)
             }?.self?.accessible()
         }.getOrNull()
     }
@@ -71,7 +73,7 @@ object KavaReflector {
         return runCatching {
             clazz.resolve().optional(silent = true).firstMethodOrNull {
                 this.name = name
-                parameters(*parameterTypes)
+                if (parameterTypes.isEmpty()) emptyParameters() else parameters(*parameterTypes)
             }?.self?.accessible()
         }.getOrNull()
     }
