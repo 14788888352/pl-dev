@@ -6,6 +6,7 @@ import storefixture.FixtureDb
 
 class Database(val path: String) {
     init {
+        FixtureDb.constructorFailure?.let { throw it }
         if (FixtureDb.failConstructor) throw IOException("synthetic ordinary open failure")
         check(File(path).absolutePath == File(FixtureDb.root, "ChatBot/chatbot_message.sqlite3").canonicalPath)
         FixtureDb.coreCreated++

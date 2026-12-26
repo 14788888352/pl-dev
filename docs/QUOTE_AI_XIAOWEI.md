@@ -4,7 +4,7 @@
 
 目标仅为微信 **8.0.80 / versionCode 3220**。
 生产默认使用 `QuoteAiXiaoweiBackend`，参照 Nice 1.0.139 的普通 DEX 实现已编码 headless 文字提交、图片 launch/claim/revision、专属 report observer、消息落库读取、图文卡片解析和宿主图片下载。
-本轮修复了 API 102 构造拦截的确定性故障：在当前 API 102 适配实现与本地宿主夹具中，`c3(d3)` 构造回调的 `thisObject` 可能为空，当前夹具已复现为空；会话现在按线程栈和精确构造参数跟踪后续 `readyForLifeCycle`，不再依赖提前读取实例。
+此前已修复 API 102 构造拦截的确定性故障：在当前 API 102 适配实现与本地宿主夹具中，`c3(d3)` 构造回调的 `thisObject` 可能为空，当前夹具已复现为空；会话现在按线程栈和精确构造参数跟踪后续 `readyForLifeCycle`，不再依赖提前读取实例。本轮继续对齐参考模块的消息水位连接分支，并保留 WCDB 构造异常原因。
 图文结果回填现有 Hchat 审阅面板，文字处理中展示完整快照，完成后才允许编辑与发送；没有复制 Nice 的独立 Activity。
 **这里的“已接入”指生产代码与离线回归，不表示已经在真实微信设备上完成问答、生图、改图验收。**
 旧的原生 UI 转交适配器与 Runtime 分支继续保持删除状态；半屏出现、页面关闭、RPC 回执或短暂无更新均不是回答完成。
@@ -33,6 +33,16 @@
 - 截图的旧通用错误覆盖多个真实失败分支，单凭截图无法指定唯一现场根因。本轮确认并修复的是可复现的初始化顺序缺口，离线测试不代替真实微信服务验收。
 
 ## 后台调用与结果归属
+
+### 2026-12-26：XW-D1 水位连接分支与诊断
+
+- XW-D1 覆盖 Store 构造及 `begin`，发生在本次 Session 提交之前；单凭面板编号不能区分目录、构造、字段或查询失败。本轮没有设备异常链，不能把以下互操作修正表述成已确定的现场根因。
+- 原始 Nice DEX 的 `connect(File)`（code-item `0x605a08`）只构造 core/wrapper 后返回 `isOpened`。图片的 `initialPosition(File)`（`0x605b54`）在该值为真时走 WCDB 水位查询，为假时以 Android `SQLiteDatabase.openDatabase(path,null,17,errorHandler)` 查询同一水位；没有“捕获任意 WCDB 查询异常后换连接”的分支。Nice 文字 `watch` 的 marker 为 null，不读取初始水位；Hchat 仍为两种输入保留随机编号和提交前水位，这是自身更严格的结果隔离策略。
+- 旧 Hchat 在决定 `isOpened` 分支之前先执行字段查询，并把 false 一律视作失败；现在先判路由。true 时继续验证固定字段并读取水位；false 且文件确实存在时，只为初始水位打开私有 Android 只读连接，使用 `OPEN_READONLY | NO_LOCALIZED_COLLATORS`（17）、空损坏回调、字段检查及同一 `MAX(localId)` 查询。所有 Cursor 和私有连接都通过 `use` 关闭，空损坏回调避免 Android 默认损坏处理删除宿主文件。
+- 文件不存在才保留 baseline=0 等待落库，绝不创建数据库。只读打开、字段、查询或构造异常均明确失败，不改为水位零、不重发请求；尚未成功建立 native reader 时允许等待宿主连接变为可用，已验证句柄失效或已绑定数据源消失仍失败。不会关闭可能共享的宿主 WCDB pool。
+- core 与 compat 构造改用已有 `KavaReflector.newInstanceOrThrow`，不再把原始异常吞成 null；面板仍使用固定 XW-D1 提示，原始 cause 留给既有日志。最终 v6.5.8 DEX 已证实 nullable helper 会丢失 cause，该缺陷与源码一致，未发现 R8 新增的数组展平、Cursor ABI 收窄或反射名字破坏，因此没有增加宽泛 keep。
+- 目标版 `compat.SQLiteDatabase.rawQuery`（`0x48e2c4`）会立即 prepare、取列数/列名、物化 rows 并返回 `ValueCursor`，所以“LIMIT 0 未 moveToFirst 导致无列名”不是本轮依据。`Database` 的父链 `CppObject.<clinit>`（`0x48aed4`）正常调用 `CsoLoader.f("WCDB")`，也没有证据支持“必须先启动小微才加载 WCDB”的说法。native `isOpened` 为 false 的具体原因仍需设备日志。
+- 离线夹具新增 false-route、只读打开/查询/字段/空 Cursor 故障、取消释放与两级构造 cause 检查；真实 Store+Wire+Coordinator 联合执行验证只读水位排除旧 PB 请求和答案。历史源码在 false-route 夹具中失败，新代码通过，这证明分支修正与隔离行为，不证明截图必定命中该分支或真实小微网络已经接通。
 
 ### 请求准备与提交
 
@@ -115,7 +125,7 @@ Nice 参考 APK 为 `com.nice.mm / 1.0.139 / 148`，APK SHA-256 为 `c72d938ec8f
 - `scripts/test_quote_ai_xiaowei_wire.py`：生产 wire/card parser 的请求字段、编号、双 ID、UTF-8、损坏 PB 和资源解析。
 - `scripts/test_quote_ai_xiaowei_session.py`：生产 Session 与宿主反射/Xposed 夹具，覆盖真实 marker、专属 observer、SID、早到报告、实例过滤、presentation 及清理。
 - `scripts/test_xiaowei_backend_recovery.py`：串行执行 Session、Wire、Store、Coordinator 生产回归，Session 夹具额外把构造 callback receiver 固定为 `null`，并覆盖同线程/跨线程 foreign observer 隔离。
-- `scripts/test_quote_ai_xiaowei_store.py`：生产 Store 与 SQL/数据库夹具，覆盖提交前 baseline、随机编号唯一绑定、trace/sequence、卡片身份、旧缓存和冲突拒绝。
+- `scripts/test_quote_ai_xiaowei_store.py`：生产 Store 与真实内存 SQLite SQL/宿主签名夹具，覆盖提交前 baseline、false-route 私有只读水位与释放、构造原因链、随机编号唯一绑定、trace/sequence、真实卡片联合执行、旧缓存和冲突拒绝。Android openDatabase 边界使用明确夹具，非设备 SQLite/WCDB 联网验收。
 - `scripts/test_quote_ai_xiaowei_media.py`：生产下载器与宿主媒体/Android 解码夹具，覆盖结果归属、宿主回调、私有复制、格式尺寸、取消和迟到清理。
 - `scripts/test_quote_ai_xiaowei_coordinator.py`：生产 Backend/Coordinator，覆盖无副作用精确准入、report/DB 分层、早到或乱序 final、冲突、single-flight、worker/宿主释放门和私有输入副本。
 - `scripts/test_quote_ai_xiaowei_runtime.py`：生产 Runtime/State/Panel 契约，覆盖完整文字快照、终态编辑发送、实际 presentation 转发及取消代次。

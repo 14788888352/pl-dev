@@ -18,13 +18,21 @@ object FixtureDb {
     var cursorClosed = 0
     var coreCreated = 0
     var coreClosed = 0
+    var nativeQueries = 0
+    var readOnlyOpened = 0
+    var readOnlyClosed = 0
+    var readOnlyFlags = 0
+    var failReadOnlyOpen = false
     var queryError = false
     var nullCursor = false
     var opened = true
     var failConstructor = false
+    var constructorFailure: Throwable? = null
+    var wrapperFailure: Throwable? = null
     var cursorFailure = ""
     var alterBlob = false
     var flipCurrent: (() -> Unit)? = null
+    var beforeQuery: ((String) -> Unit)? = null
 
     fun start(python: String, bridge: String) {
         process = ProcessBuilder(python, "-B", bridge).redirectError(ProcessBuilder.Redirect.INHERIT).start()
@@ -68,6 +76,7 @@ object FixtureDb {
     fun query(sql: String, args: Array<out Any?>): Cursor? {
         queries += sql to args.toList()
         check(sql.startsWith("SELECT ")) { "Store must only SELECT" }
+        beforeQuery?.invoke(sql)
         if (queryError) throw IOException("synthetic ordinary query failure")
         if (nullCursor) return null
         val (columns, rows) = request("Q", sql, args)
@@ -106,8 +115,11 @@ object FixtureDb {
         check(output.readLine() == "OK\t0\t0")
         root = path
         queries.clear(); cursorOpened = 0; cursorClosed = 0
-        coreCreated = 0; coreClosed = 0; queryError = false; nullCursor = false
-        opened = true; failConstructor = false; cursorFailure = ""; alterBlob = false; flipCurrent = null
+        coreCreated = 0; coreClosed = 0; nativeQueries = 0
+        readOnlyOpened = 0; readOnlyClosed = 0; readOnlyFlags = 0; failReadOnlyOpen = false
+        queryError = false; nullCursor = false
+        opened = true; failConstructor = false; constructorFailure = null; wrapperFailure = null
+        cursorFailure = ""; alterBlob = false; flipCurrent = null; beforeQuery = null
         execute("CREATE TABLE chatbot_message(localId INTEGER PRIMARY KEY,dialogueId INTEGER,traceMsgid TEXT,userQaSeq INTEGER,direction INTEGER,type INTEGER,svrid INTEGER,cardWrapListData BLOB)")
     }
 

@@ -28,15 +28,21 @@ fun main(args: Array<String>) {
         File(db.root, "ChatBot/chatbot_message.sqlite3").apply { parentFile.mkdirs(); writeText("synthetic WCDB presence fixture") }
         var active = true
         val marker = "[请求编号 6b6291c5-ae55-40f7-83b5-5adfa209e580]"
+        val input = XiaoweiInput("explain", "quoted", null, marker)
+        val request = XiaoweiWire.textRequest("hchat-fixture", "reuse-fixture", input)
+        db.add(1, direction = 1, type = 1, blob = request)
+        db.add(2, server = 500, blob = textCard(77, 500, "旧缓存答案"))
+        db.opened = false
         XiaoweiMessageStore(db.javaClass.classLoader) { active }.use { store ->
             store.begin(marker)
+            check(db.nativeQueries == 0 && db.readOnlyOpened == 1 && db.readOnlyClosed == 1 && db.readOnlyFlags == 17)
             check(store.read() == null)
-            val input = XiaoweiInput("explain", "quoted", null, marker)
-            val request = XiaoweiWire.textRequest("hchat-fixture", "reuse-fixture", input)
-            db.add(1, direction = 1, type = 1, blob = request)
-            db.add(2, server = 501, blob = textCard(78, 501, "wrong query"))
+            db.opened = true
+            check(store.read() == null) // The read-only watermark excludes the real old PB request and result.
+            db.add(3, direction = 1, type = 1, blob = request)
+            db.add(4, server = 501, blob = textCard(78, 501, "wrong query"))
             check(store.read() == null)
-            db.add(3, server = 502, blob = textCard(77, 502, "完整答案一"))
+            db.add(5, server = 502, blob = textCard(77, 502, "完整答案一"))
             val old = checkNotNull(store.read())
             check(old.text == "完整答案一" && old.textServerId == 502L && old.newText)
             check(!store.read()!!.newText)
@@ -45,7 +51,7 @@ fun main(args: Array<String>) {
                 coordinator.update(old)
                 check(coordinator.snapshot().let { it.text == "完整答案一" && it.newText && !it.textEnded })
                 // The same actual SQLite row/SVRID changes its complete body to empty.
-                db.execute("UPDATE chatbot_message SET cardWrapListData=? WHERE localId=?", textCard(77, 502, ""), 3)
+                db.execute("UPDATE chatbot_message SET cardWrapListData=? WHERE localId=?", textCard(77, 502, ""), 5)
                 val cleared = checkNotNull(store.read())
                 check(cleared.text == "" && cleared.textServerId == 502L && cleared.newText)
                 coordinator.update(cleared)
@@ -57,7 +63,7 @@ fun main(args: Array<String>) {
                 coordinator.update(repeated)
                 check(coordinator.snapshot().let { it.text == "" && !it.textEnded })
                 // Pure whitespace also replaces the old full text and never completes.
-                db.execute("UPDATE chatbot_message SET cardWrapListData=? WHERE localId=?", textCard(77, 502, " \n\t"), 3)
+                db.execute("UPDATE chatbot_message SET cardWrapListData=? WHERE localId=?", textCard(77, 502, " \n\t"), 5)
                 val whitespace = checkNotNull(store.read())
                 check(whitespace.text == " \n\t" && whitespace.textServerId == 502L && whitespace.newText)
                 coordinator.update(whitespace)
@@ -65,16 +71,16 @@ fun main(args: Array<String>) {
                 coordinator.close()
             }
             check(XiaoweiWire.card(imageCard(77, 601), 77, 601)?.text == null)
-            db.add(4, server = 503, blob = textCard(77, 503, "完整答案二"))
-            db.add(5, server = 601, type = 1, blob = imageCard(77, 601))
+            db.add(6, server = 503, blob = textCard(77, 503, "完整答案二"))
+            db.add(7, server = 601, type = 1, blob = imageCard(77, 601))
             check(store.read()!!.let { it.text == "完整答案二" && it.textServerId == 503L && it.image?.serverId == 601L })
-            db.add(6, server = 602, type = 1, blob = imageCard(77, 602))
+            db.add(8, server = 602, type = 1, blob = imageCard(77, 602))
             try { store.read(); error("expected a second-image ambiguity") } catch (expected: IOException) { }
             active = false
             check(store.read() == null)
         }
-        check(db.cursorOpened == db.cursorClosed && db.coreClosed == 0)
-        println("PASS production Store+Wire+Coordinator integration: real SQLite old-to-empty same-SVRID then final never restores old text; whitespace clear, image-only null, marker, double identity, full snapshots and cursor lifecycle")
+        check(db.cursorOpened == db.cursorClosed && db.coreClosed == 0 && db.readOnlyOpened == db.readOnlyClosed)
+        println("PASS production Store+Wire+Coordinator integration: unopened native pool/read-only baseline excludes old real PB; real SQLite old-to-empty same-SVRID then final never restores old text; whitespace clear, image-only null, marker, double identity, full snapshots and cursor lifecycle")
     } finally {
         db.stop()
     }

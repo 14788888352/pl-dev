@@ -1,6 +1,8 @@
 package t.mma.hooks.items.quoteai.xiaowei
 
 import android.database.Cursor
+import android.database.DatabaseErrorHandler
+import android.database.sqlite.SQLiteDatabase
 import t.mma.utils.KavaReflector
 import java.io.File
 import java.io.IOException
@@ -39,6 +41,7 @@ internal class XiaoweiMessageStore(
     private var database: File? = null
     private var core: Any? = null
     private var reader: Any? = null
+    private var schemaValidated = false
     private var identity: Identity? = null
     private var answerTrace: String? = null
     private var lastText: String? = null
@@ -57,12 +60,12 @@ internal class XiaoweiMessageStore(
         try {
             database = resolveDatabase()
             if (connect()) {
-                baseline = select(BASELINE_SQL) { cursor ->
-                    if (!cursor.moveToFirst() || cursor.isNull(0)) throw IOException("小微消息水位缺失")
-                    val value = cursor.getLong(0)
-                    if (value < 0 || cursor.moveToNext()) throw IOException("小微消息水位无效")
-                    value
-                }
+                baseline = select(BASELINE_SQL, action = ::position)
+            } else if (database?.exists() == true) {
+                // Nice picture initialPosition uses a private Android read-only
+                // connection when the existing path's isOpened route is false.
+                // Keep Hchat's pre-submit watermark for both input modes.
+                baseline = readOnlyPosition(checkNotNull(database))
             }
             requireActive()
             started = true
@@ -80,7 +83,7 @@ internal class XiaoweiMessageStore(
         try {
             if (resolveDatabase() != database) throw IOException("小微消息目录已变化")
             if (!connect()) {
-                if (identity != null) throw IOException("小微消息数据库在绑定后消失")
+                if (identity != null) throw IOException("小微消息数据库在绑定后不可用")
                 return null
             }
             val bound = bind() ?: return null
@@ -204,21 +207,50 @@ internal class XiaoweiMessageStore(
             return false
         }
         if (!file.isFile || !file.canRead()) throw IOException("小微消息数据库不是可读普通文件")
-        if (reader != null) {
-            if (KavaReflector.invokeOrThrow(isOpened, core) != true) throw IOException("小微 WCDB 读取句柄已失效")
-            return true
+        if (reader == null) {
+            core = KavaReflector.newInstanceOrThrow(coreConstructor, file.absolutePath)
+                ?: throw IOException("普通打开小微 WCDB 失败")
+            reader = KavaReflector.newInstanceOrThrow(wrapperConstructor, core)
+                ?: throw IOException("创建小微 WCDB 查询包装失败")
         }
-        core = KavaReflector.newInstance(coreConstructor, file.absolutePath)
-            ?: throw IOException("普通打开小微 WCDB 失败")
-        reader = KavaReflector.newInstance(wrapperConstructor, core)
-            ?: throw IOException("创建小微 WCDB 查询包装失败")
-        // A SELECT with explicit known columns validates the fixed-version schema and
-        // opens the lazy WCDB reader. No configuration, write, migration or key API.
-        select(SCHEMA_SQL) { cursor ->
-            if (cursor.columnCount != 8) throw IOException("小微消息表字段不匹配")
+        // Match the reference connect(File): isOpened is the route decision, not
+        // a post-query assertion. rawQuery eagerly prepares/materializes its rows.
+        if (KavaReflector.invokeOrThrow(isOpened, core) != true) {
+            if (schemaValidated) throw IOException("小微 WCDB 读取句柄已失效")
+            return false
         }
-        if (KavaReflector.invokeOrThrow(isOpened, core) != true) throw IOException("普通打开小微 WCDB 未成功")
+        if (!schemaValidated) {
+            select(SCHEMA_SQL, action = ::validateSchema)
+            schemaValidated = true
+        }
         return true
+    }
+
+    private fun readOnlyPosition(file: File): Long {
+        requireActive()
+        // This is our connection only. A no-op error handler prevents Android's
+        // default corruption callback from deleting a host-owned database file.
+        return SQLiteDatabase.openDatabase(file.absolutePath, null,
+            SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
+            DatabaseErrorHandler { _ -> }).use { connection ->
+            requireActive()
+            val schema: Cursor? = connection.rawQuery(SCHEMA_SQL, null)
+            (schema ?: throw IOException("小微只读字段查询没有返回 Cursor")).use(::validateSchema)
+            requireActive()
+            val cursor: Cursor? = connection.rawQuery(BASELINE_SQL, null)
+            (cursor ?: throw IOException("小微只读水位查询没有返回 Cursor")).use(::position)
+        }
+    }
+
+    private fun validateSchema(cursor: Cursor) {
+        if (cursor.columnCount != 8) throw IOException("小微消息表字段不匹配")
+    }
+
+    private fun position(cursor: Cursor): Long {
+        if (!cursor.moveToFirst() || cursor.isNull(0)) throw IOException("小微消息水位缺失")
+        val value = cursor.getLong(0)
+        if (value < 0 || cursor.moveToNext()) throw IOException("小微消息水位无效")
+        return value
     }
 
     private inline fun <T> select(sql: String, vararg args: Any?, action: (Cursor) -> T): T {
@@ -247,6 +279,7 @@ internal class XiaoweiMessageStore(
         // closing the database itself could disrupt the host despite our own wrappers.
         reader = null
         core = null
+        schemaValidated = false
     }
 
     @Synchronized

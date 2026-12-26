@@ -393,18 +393,13 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
         cacheBusy = true
         scope.launch {
             try {
-                cacheMessage = withContext(Dispatchers.IO) {
-                    if (clear) {
-                        val result = QuoteAiFiles.clearCache(context)
-                        val info = QuoteAiFiles.cacheInfo(context)
-                        "已清理 ${quoteAiCacheSize(result.deletedBytes)}（${result.deletedFiles} 个文件）；" +
-                            quoteAiCacheSummary(info) +
-                            if (result.failedFiles > 0 || result.skippedFiles > 0) {
-                                "；清理失败 ${result.failedFiles} 项，跳过 ${result.skippedFiles} 项，可重试"
-                            } else ""
-                    } else {
-                        quoteAiCacheSummary(QuoteAiFiles.cacheInfo(context))
-                    }
+                val (info, result) = withContext(Dispatchers.IO) {
+                    val result = if (clear) QuoteAiFiles.clearCache(context) else null
+                    QuoteAiFiles.cacheInfo(context) to result
+                }
+                cacheMessage = quoteAiCacheSummary(info)
+                if (result != null) {
+                    Toast.makeText(context, quoteAiCacheClearFeedback(result, info), Toast.LENGTH_SHORT).show()
                 }
             } catch (error: CancellationException) {
                 throw error
@@ -691,14 +686,14 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
                     item { SmallTitle(text = "本地缓存") }
                     item {
                         SettingsCard {
-                            QuoteAiNote("仅管理引用问 AI 的本地图片缓存；手动清理立即删除安全闲置文件，无需等待 24 小时。正在处理、待确认预览和已交给微信发送未满 24 小时的图片保留；后台自动清理仍按 24 小时过期策略。相册、微信媒体和模型方案保持。")
+                            QuoteAiNote("仅清理引用问 AI 的闲置图片，保留处理中、待确认及发送保护图片。")
                             ActionRow("清理本地缓存", if (cacheBusy) "正在处理缓存…" else cacheMessage) {
                                 if (!cacheBusy) clearCacheConfirm = true
                             }
                             InsetDivider()
-                            ActionRow("刷新缓存用量", "后台读取当前引用问 AI 缓存", { refreshCache(clear = false) })
+                            ActionRow("刷新缓存用量", "重新统计用量", { refreshCache(clear = false) })
                             if (clearCacheConfirm) {
-                                QuoteAiNote("将立即清理失败、取消及其它闲置任务的缓存；正在处理、待确认预览和微信异步发送保护期内的图片会保留。")
+                                QuoteAiNote("立即清理闲置缓存；处理中、待确认及交给微信发送未满 24 小时的图片保留，相册和设置保持。")
                                 ActionRow("确认清理缓存", "清理后显示实际释放空间") {
                                     clearCacheConfirm = false; refreshCache(clear = true)
                                 }
@@ -739,10 +734,35 @@ internal fun quoteAiCacheSize(bytes: Long): String {
     }
 }
 
-internal fun quoteAiCacheSummary(info: QuoteAiFiles.CacheInfo): String =
-    "共 ${quoteAiCacheSize(info.totalBytes)}，可清理 ${quoteAiCacheSize(info.reclaimableBytes)}，保留 ${quoteAiCacheSize(info.protectedBytes)}" +
-        "（处理中/待确认 ${info.activeDirectories} 项，发送保护 ${info.retainedDirectories} 项）" +
-        if (info.failedFiles > 0 || info.skippedFiles > 0) "；读取失败 ${info.failedFiles} 项，跳过 ${info.skippedFiles} 项" else ""
+internal fun quoteAiCacheSummary(info: QuoteAiFiles.CacheInfo): String {
+    val message = if (info.totalBytes > 0) {
+        "用量 ${quoteAiCacheSize(info.totalBytes)} · 可清理 ${quoteAiCacheSize(info.reclaimableBytes)}"
+    } else if (info.failedFiles > 0 || info.skippedFiles > 0) {
+        "用量读取异常"
+    } else {
+        "暂无缓存"
+    }
+    val protection = if (info.protectedBytes > 0) " · 含受保护图片" else ""
+    val warning = when {
+        info.failedFiles > 0 && info.skippedFiles > 0 -> " · 部分读取失败或跳过，可重试"
+        info.failedFiles > 0 -> " · 部分读取失败，可重试"
+        info.skippedFiles > 0 -> " · 部分已跳过，可重试"
+        else -> ""
+    }
+    return message + protection + warning
+}
+
+internal fun quoteAiCacheClearFeedback(result: QuoteAiFiles.CacheClearResult, info: QuoteAiFiles.CacheInfo): String {
+    val message = "已释放 ${quoteAiCacheSize(result.deletedBytes)}"
+    val warning = when {
+        result.failedFiles > 0 && result.skippedFiles > 0 -> "部分清理失败或跳过，可重试"
+        result.failedFiles > 0 -> "部分清理失败，可重试"
+        result.skippedFiles > 0 -> "部分已跳过，可重试"
+        info.failedFiles > 0 || info.skippedFiles > 0 -> "用量读取异常，可刷新"
+        else -> ""
+    }
+    return if (warning.isEmpty()) message else "$message；$warning"
+}
 
 @Composable
 private fun QuoteAiModelTitle(image: Boolean) {

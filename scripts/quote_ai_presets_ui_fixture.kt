@@ -1,6 +1,7 @@
 package t.mma.ui.miuix
 import android.content.Context
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.runtime.Memory
 import java.io.File
 import kotlinx.coroutines.*
@@ -99,6 +100,26 @@ fun main(args:Array<String>)=runBlocking {
  action(reloadTarget.name)
  withTimeout(3000){while(QuoteAiClient.calls.count{it.operation=="models" && !it.image}<=previousCalls)yield()}
  expect(QuoteAiClient.calls.count{it.operation=="models" && !it.image}>previousCalls,"same preset reload refetches models")
+ // Normal summaries carry just the useful bytes; exceptional states stay short and truthful.
+ expect(quoteAiCacheSummary(QuoteAiFiles.CacheInfo())=="暂无缓存","empty summary hides all zero-byte and zero-task counters")
+ expect(quoteAiCacheSummary(QuoteAiFiles.CacheInfo(totalBytes=4096,reclaimableBytes=4096))=="用量 4.0 KiB · 可清理 4.0 KiB","ordinary summary contains only usage and reclaimable bytes")
+ expect(quoteAiCacheSummary(QuoteAiFiles.CacheInfo(totalBytes=4096,reclaimableBytes=1024,protectedBytes=3072,activeDirectories=2,retainedDirectories=1))=="用量 4.0 KiB · 可清理 1.0 KiB · 含受保护图片","nonzero protection adds one short hint without counters")
+ expect(quoteAiCacheSummary(QuoteAiFiles.CacheInfo(activeDirectories=1,retainedDirectories=1))=="暂无缓存","empty task directories do not add zero-byte protection noise")
+ expect(quoteAiCacheSummary(QuoteAiFiles.CacheInfo(failedFiles=1))=="用量读取异常 · 部分读取失败，可重试","failed metadata is not misreported as empty")
+ expect(quoteAiCacheSummary(QuoteAiFiles.CacheInfo(skippedFiles=1))=="用量读取异常 · 部分已跳过，可重试","skipped metadata is not misreported as empty")
+ expect(quoteAiCacheSummary(QuoteAiFiles.CacheInfo(totalBytes=31,reclaimableBytes=31,failedFiles=1,skippedFiles=2))=="用量 31 B · 可清理 31 B · 部分读取失败或跳过，可重试","partial totals keep one combined warning")
+ val clearResult=QuoteAiFiles.CacheClearResult(deletedBytes=72,deletedFiles=2)
+ val emptyInfo=QuoteAiFiles.CacheInfo()
+ expect(quoteAiCacheClearFeedback(clearResult,emptyInfo)=="已释放 72 B","successful clear feedback contains only actual released bytes")
+ expect(quoteAiCacheClearFeedback(clearResult.copy(failedFiles=1),emptyInfo)=="已释放 72 B；部分清理失败，可重试","partial deletion failure preserves actual bytes")
+ expect(quoteAiCacheClearFeedback(clearResult.copy(skippedFiles=1),emptyInfo)=="已释放 72 B；部分已跳过，可重试","partial deletion skip adds no zero failure counter")
+ expect(quoteAiCacheClearFeedback(clearResult.copy(failedFiles=1,skippedFiles=1),emptyInfo)=="已释放 72 B；部分清理失败或跳过，可重试","combined deletion issue stays one short warning")
+ expect(quoteAiCacheClearFeedback(clearResult,emptyInfo.copy(failedFiles=1))=="已释放 72 B；用量读取异常，可刷新","post-clear metadata fault is distinct from deletion failure")
+ action("刷新缓存用量")
+ withTimeout(3000){while(true){yield();render();if(!Ui.summaries.getValue("清理本地缓存").contains("正在处理"))break}}
+ expect(Ui.summaries.getValue("清理本地缓存")=="暂无缓存","real empty cache row is concise")
+ expect(Ui.texts.any{it=="仅清理引用问 AI 的闲置图片，保留处理中、待确认及发送保护图片。"},"persistent cache help is one short sentence")
+ expect(Ui.texts.none{"无需等待 24 小时" in it || "后台自动清理" in it},"persistent cache card omits long policy explanation")
  // Cache page drives real cache IO, leases and byte counters rather than a fake result.
  val activeDir=QuoteAiFiles.create(context);File(activeDir,"active.png").writeBytes(ByteArray(23))
  val retained=QuoteAiFiles.create(context);File(retained,"recent.png").writeBytes(ByteArray(29));QuoteAiFiles.release(retained,retainForSend=true)
@@ -108,17 +129,19 @@ fun main(args:Array<String>)=runBlocking {
  File(expired,"expired.png").apply{writeBytes(ByteArray(41));setLastModified(oldTime)};expired.setLastModified(oldTime)
  action("刷新缓存用量")
  withTimeout(3000){while(true){yield();render();if(!Ui.summaries.getValue("清理本地缓存").contains("正在处理"))break}}
- expect(Ui.summaries.getValue("清理本地缓存").contains("可清理 72 B"),"recent cancelled and expired bytes both immediately reclaimable")
- expect(Ui.summaries.getValue("清理本地缓存").contains("处理中/待确认 1 项，发送保护 1 项"),"cache protection reasons and task counts rendered")
- expect(Ui.texts.any{"手动清理立即删除" in it && "无需等待 24 小时" in it},"manual versus automatic TTL explained")
+ expect(Ui.summaries.getValue("清理本地缓存")=="用量 124 B · 可清理 72 B · 含受保护图片","real cache usage and reclaimable bytes add only a short protection hint")
  action("清理本地缓存");expect("确认清理缓存" in Ui.actions,"clear requires page confirmation")
+ expect(Ui.texts.any{"立即清理闲置缓存" in it && "发送未满 24 小时" in it},"confirmation explains immediate cleanup and asynchronous send protection on demand")
  action("取消清理");expect(File(expired,"expired.png").exists(),"cancel leaves bytes")
  action("清理本地缓存");action("确认清理缓存")
  withTimeout(3000){while(true){yield();render();if(!Ui.summaries.getValue("清理本地缓存").contains("正在处理"))break}}
  expect(File(activeDir,"active.png").length()==23L && File(retained,"recent.png").length()==29L,"active and recent bytes protected")
  expect(!expired.exists() && !idle.exists(),"expired and recent cancelled directories really removed")
- expect(Ui.summaries.getValue("清理本地缓存").contains("已清理 72 B（2 个文件）"),"actual cleared byte/file count rendered")
- expect(Ui.summaries.getValue("清理本地缓存").contains("共 52 B，可清理 0 B，保留 52 B"),"successful clear refreshes remaining cache accounting")
+ expect(Toast.shown.last()=="已释放 72 B","clear shows short actual released-byte feedback")
+ expect(Ui.summaries.getValue("清理本地缓存")=="用量 52 B · 可清理 0 B · 含受保护图片","successful clear rereads remaining cache without accumulating result text")
+ action("刷新缓存用量")
+ withTimeout(3000){while(true){yield();render();if(!Ui.summaries.getValue("清理本地缓存").contains("正在处理"))break}}
+ expect(Ui.summaries.getValue("清理本地缓存")=="用量 52 B · 可清理 0 B · 含受保护图片","refresh retains current accounting rather than stale clear feedback")
  QuoteAiFiles.release(activeDir)
  Ui.switches.getValue("引用问 AI")(false);render()
  expect("清理本地缓存" in Ui.actions && Ui.primary==null,"disabled page retains cache tools")
@@ -129,14 +152,15 @@ fun main(args:Array<String>)=runBlocking {
  cacheRoot.writeText("wrong-type-root")
  action("刷新缓存用量")
  withTimeout(3000){while(true){yield();render();if(!Ui.summaries.getValue("清理本地缓存").contains("正在处理"))break}}
- expect(Ui.summaries.getValue("清理本地缓存").contains("读取失败 1 项"),"root IO fault truthfully rendered")
+ expect(Ui.summaries.getValue("清理本地缓存")=="用量读取异常 · 部分读取失败，可重试","root IO fault is a short truthful warning instead of empty cache")
  action("清理本地缓存");action("确认清理缓存")
  withTimeout(3000){while(true){yield();render();if(!Ui.summaries.getValue("清理本地缓存").contains("正在处理"))break}}
- expect(Ui.summaries.getValue("清理本地缓存").contains("清理失败 1 项") && Ui.summaries.getValue("清理本地缓存").contains("可重试"),"clear failure does not claim full success and offers retry")
+ expect(Toast.shown.last()=="已释放 0 B；部分清理失败，可重试","clear failure reports real released bytes and one retry hint")
+ expect(Ui.summaries.getValue("清理本地缓存")=="用量读取异常 · 部分读取失败，可重试","failed clear still refreshes the cache read state")
  expect(cacheRoot.delete(),"remove verified wrong-type fixture root")
  action("清理本地缓存");action("确认清理缓存")
  withTimeout(3000){while(true){yield();render();if(!Ui.summaries.getValue("清理本地缓存").contains("正在处理"))break}}
- expect(Ui.summaries.getValue("清理本地缓存").contains("已清理 0 B"),"cache retry recovers and reports actual zero")
+ expect(Toast.shown.last()=="已释放 0 B" && Ui.summaries.getValue("清理本地缓存")=="暂无缓存","cache retry recovers to a concise empty row and actual zero feedback")
  while(state().presets.isNotEmpty()){
   val victim=state().presets.first();Ui.icons.getValue("删除方案：${victim.name}")();render();action("确认删除整套方案")
  }

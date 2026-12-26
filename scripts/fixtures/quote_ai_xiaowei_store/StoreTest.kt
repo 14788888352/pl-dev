@@ -37,6 +37,7 @@ fun main(args: Array<String>) {
             stores.forEach { it.close(); it.close() }
             expect(db.cursorOpened == db.cursorClosed, "all request-local cursors close")
             expect(db.coreClosed == 0, "host path-wide pool is never closed")
+            expect(db.readOnlyOpened == db.readOnlyClosed, "private read-only baseline handles close")
             expect(db.queries.all { it.first.startsWith("SELECT ") }, "production queries are read-only SELECT")
             println("PASS $name")
         } catch (error: Throwable) {
@@ -44,6 +45,72 @@ fun main(args: Array<String>) {
         }
     }
     try {
+        test("unopened native pool reads the pre-submit watermark through a private read-only handle") {
+            request(1)
+            db.add(2, blob = db.text(text = "old cached answer"))
+            db.opened = false
+            val s = started()
+            expect(db.nativeQueries == 0, "unopened native pool receives no schema or baseline query")
+            expect(db.readOnlyOpened == 1 && db.readOnlyClosed == 1 && db.readOnlyFlags == 17,
+                "reference READONLY|NO_LOCALIZED_COLLATORS route is scoped and closed before submit")
+            expect(s.read() == null && db.nativeQueries == 0, "unopened pool waits for host instead of issuing a query")
+            db.opened = true
+            expect(s.read() == null, "old marker and cached answer are excluded by the read-only watermark")
+            request(3); db.add(4, server = 504, blob = db.text(server = 504, text = "new answer"))
+            expect(s.read()?.text == "new answer", "native reader resumes with post-watermark ownership once opened")
+        }
+        test("private read-only watermark failures stop submission and release their handles") {
+            db.opened = false; db.failReadOnlyOpen = true
+            expectError("read-only open fails") { store().begin(MARKER) }
+            expect(db.nativeQueries == 0 && db.readOnlyOpened == 0, "failed read-only open has no native query fallback")
+            db.failReadOnlyOpen = false; db.queryError = true
+            expectError("read-only query fails") { store().begin(MARKER) }
+            expect(db.readOnlyOpened == 1 && db.readOnlyClosed == 1, "read-only query failure closes its private handle")
+            expect(db.nativeQueries == 0, "failed query is never interpreted as a zero baseline")
+        }
+        test("read-only schema and baseline Cursor failures preserve ownership and close resources") {
+            db.opened = false; db.nullCursor = true
+            expectError("read-only schema cursor missing") { store().begin(MARKER) }
+            db.nullCursor = false
+            db.beforeQuery = { sql -> if (sql.contains("MAX(localId)")) db.nullCursor = true }
+            expectError("read-only baseline cursor missing") { store().begin(MARKER) }
+            db.beforeQuery = null; db.nullCursor = false; db.cursorFailure = "getLong"
+            expectError("read-only baseline value access failed") { store().begin(MARKER) }
+            expect(db.readOnlyOpened == 3 && db.readOnlyClosed == 3,
+                "every failed private connection is closed")
+            expect(db.nativeQueries == 0, "private query errors do not retry against the native pool")
+        }
+        test("read-only schema mismatch remains a hard pre-submit failure") {
+            db.opened = false
+            db.execute("DROP TABLE chatbot_message")
+            db.execute("CREATE TABLE chatbot_message(localId INTEGER)")
+            expectError("read-only fixed schema missing") { store().begin(MARKER) }
+            expect(db.readOnlyOpened == 1 && db.readOnlyClosed == 1 && db.nativeQueries == 0,
+                "schema mismatch closes private handle and cannot silently use baseline zero")
+        }
+        test("cancellation between read-only schema and watermark stops the request") {
+            db.opened = false
+            db.beforeQuery = { sql -> if (sql.contains("LIMIT 0")) active = false }
+            expectError("cancelled during read-only schema") { store().begin(MARKER) }
+            expect(db.queries.size == 1 && db.queries.single().first.endsWith("LIMIT 0"),
+                "cancelled request never runs the watermark query")
+            expect(db.readOnlyOpened == 1 && db.readOnlyClosed == 1,
+                "cancellation releases the private connection")
+            expect(store().read() == null, "cancelled owner never yields output")
+        }
+        test("both WCDB constructors retain the original cause instead of converting it to null") {
+            for (wrapper in listOf(false, true)) {
+                val original = IOException(if (wrapper) "fixture wrapper cause" else "fixture core cause")
+                db.constructorFailure = if (wrapper) null else original
+                db.wrapperFailure = if (wrapper) original else null
+                try { store().begin(MARKER); error("expected constructor error") }
+                catch (error: IOException) {
+                    expect(generateSequence(error as Throwable?) { it.cause }.any { it === original },
+                        "original constructor cause remains available to XW-D1 logs")
+                }
+            }
+            expect(db.readOnlyOpened == 0, "constructor failures never switch to another reader")
+        }
         test("begin validates a single-use request and marker") {
             val s = store()
             expectError("read before begin") { s.read() }
@@ -266,6 +333,7 @@ fun main(args: Array<String>) {
             db.failConstructor = false; db.queryError = true
             expectError("ordinary schema query failure") { store().begin(MARKER) }
             db.queryError = false
+            expect(db.readOnlyOpened == 0, "native query failures never trigger the read-only route")
             val s = started(); db.opened = false
             expectError("lost reader") { s.read() }
         }
