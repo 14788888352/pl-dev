@@ -208,10 +208,15 @@ def main() -> None:
     sources["FastKV.kt"] = (fixtures / "FastKvHost.kt").read_text(encoding="utf-8")
     sources["QuoteFiles.kt"] = '''package t.mma.hooks.items.quoteai
 object QuoteAiFiles {
- data class Info(val totalBytes:Long=0,val reclaimableBytes:Long=0,val protectedBytes:Long=0,
-  val failedFiles:Int=0,val skippedFiles:Int=0,val deletedBytes:Long=0,val remainingBytes:Long=0)
- fun cacheInfo(context:android.content.Context)=Info()
- fun clearCache(context:android.content.Context)=Info()
+ data class CacheInfo(
+  val totalBytes:Long=0,val reclaimableBytes:Long=0,val protectedBytes:Long=0,
+  val activeDirectories:Int=0,val retainedDirectories:Int=0,
+  val failedFiles:Int=0,val skippedFiles:Int=0)
+ data class CacheClearResult(
+  val deletedBytes:Long=0,val remainingBytes:Long=0,val protectedBytes:Long=0,
+  val deletedFiles:Int=0,val failedFiles:Int=0,val skippedFiles:Int=0)
+ fun cacheInfo(context:android.content.Context):CacheInfo=CacheInfo()
+ fun clearCache(context:android.content.Context):CacheClearResult=CacheClearResult()
 }
 '''
     sources["Main.kt"] = MAIN

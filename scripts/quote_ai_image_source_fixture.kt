@@ -921,7 +921,10 @@ fun main(args: Array<String>) {
             api.nativeInfo = ImageDownloadInfo(17, 0, original.size.toLong(), original.size.toLong(), 0, 0)
         } }
         val output = directory()
-        bytes(prepare(msg(send = 0), output))
+        // A successful wait includes host file publication plus real ImageIO decode.
+        // Leave headroom for Windows disk/scheduling jitter; deadline cases below
+        // still use their explicit short budgets and production remains 45 seconds.
+        bytes(prepare(msg(send = 0), output, timeoutMillis = 5_000))
         eq(api.nativeModes.toList(), listOf(true), "original request attempted without inventing a normal request")
         eq(api.nativeAcceptedRequests.size, 0, "parent zero admits no native scene or side effects")
         eq(api.requests.size, 1, "real original CDN keeps one shared wait active")
