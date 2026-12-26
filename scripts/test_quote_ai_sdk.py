@@ -256,7 +256,7 @@ internal class QuoteAiMenu(context:FeatureContext,enabled:()->Boolean,onAsk:(Act
 }
 internal class QuoteAiTaskPanel {
  enum class Mode { CHAT, EDIT, GENERATE }
-  interface Actions {fun cancel();fun send(text:String,imageIndex:Int);fun generate(prompt:String);fun presentationChanged(visible:Boolean){}}
+  interface Actions {fun cancel();fun send(text:String,imageIndex:Int);fun generate(prompt:String);fun adoptCurrentText(revision:Long,text:String){};fun presentationChanged(visible:Boolean){}}
  fun render(snapshot:QuoteAiTaskSnapshot){}
  fun close(){}
  companion object {

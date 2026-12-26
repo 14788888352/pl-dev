@@ -216,6 +216,10 @@ internal class QuoteAiPanelState(initial: QuoteAiTaskSnapshot) {
         snapshot.phase == QuoteAiTaskPhase.READY &&
         if (snapshot.imageTask) !previewCleared && selectedImage != null && imageExists else draft.isNotBlank()
 
+    fun canAdoptCurrentText(): Boolean = !closed && !sendRequested && !generationRequested &&
+        snapshot.nativeTextReview && snapshot.phase == QuoteAiTaskPhase.WORKING && !snapshot.imageTask &&
+        snapshot.resultImages.isEmpty() && snapshot.resultText.isNotBlank()
+
     fun beginSend(imageExists: Boolean): Boolean {
         if (!canSend(imageExists)) return false
         sendRequested = true

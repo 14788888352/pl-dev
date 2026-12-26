@@ -109,8 +109,9 @@ private class TestSession {
     var cleaned = 0
     val reports = ArrayList<XiaoweiReport>()
     val errors = ArrayList<Throwable>()
+    val coordinator = XiaoweiRequestCoordinator()
     val session = XiaoweiHostSession(Context(), javaClass.classLoader, { current }, object : XiaoweiHostSession.Listener {
-        override fun report(report: XiaoweiReport) { reports.add(report) }
+        override fun report(report: XiaoweiReport) { reports.add(report); coordinator.report(report) }
         override fun error(error: Throwable) { errors.add(error) }
         override fun cleaned() { cleaned++ }
     })
@@ -251,6 +252,53 @@ private fun strictIdentityReports() {
     foreign.finish()
 }
 
+private fun textCompletionSignals() {
+    fun bind(test: TestSession) {
+        test.coordinator.update(XiaoweiStoreUpdate(77, "trace", "readable full snapshot", 55, null, true))
+        check(test.coordinator.snapshot().let { it.newText && !it.textEnded }) {
+            "readable, marker-bound text without a report is not host-final"
+        }
+    }
+    Host.reset(); Host.emitEarly = false
+    val pending = TestSession(); bind(pending); pending.start(); Handler.drain()
+    Host.emit(1, "sid", 7, 0, "trace"); Handler.drain()
+    Host.emit(2, "sid", 7, 55, "trace"); Handler.drain()
+    Host.emit(3, "sid", 7, 0, "trace"); Host.emit(3, "sid", 7, -1, "trace"); Handler.drain()
+    check(pending.reports == listOf(XiaoweiReport(7, 0, "trace")))
+    check(!pending.coordinator.snapshot().textEnded) { "query-ready, first token or invalid answer is not final" }
+    Host.emit(3, "foreign-sid", 7, 55, "trace"); Handler.drain()
+    check(!pending.coordinator.snapshot().textEnded)
+    // The full merged report retains the owned type1 trace when type3 omits it.
+    val callback = Thread { Host.emit(3, "sid", 7, 55, "") }; callback.start(); callback.join()
+    Host.emit(1, "sid", 7, 0, "trace"); Handler.drain()
+    check(pending.coordinator.snapshot().let { it.newText && it.textEnded && it.text == "readable full snapshot" })
+    check(!pending.coordinator.snapshot().newText) { "unchanged final transition delivered exactly once" }
+    pending.finish()
+
+    Host.reset(); Host.emitEarly = false
+    val untraced = TestSession(); bind(untraced); untraced.start(); Handler.drain()
+    Host.emit(3, "sid", 7, 55, ""); Handler.drain()
+    check(untraced.reports.isEmpty() && !untraced.coordinator.snapshot().textEnded)
+    Host.emit(1, "sid", 7, 0, "trace"); Handler.drain()
+    check(untraced.coordinator.snapshot().textEnded) { "later trace reconciles a valid early answer" }
+    untraced.finish()
+
+    Host.reset(); Host.emitEarly = false; Host.sidReady = false
+    val early = TestSession(); bind(early); early.start(); Handler.drain()
+    Host.emit(1, "sid", 7, 0, "trace"); Host.emit(3, "sid", 7, 55, ""); Handler.drain()
+    check(early.reports.isEmpty() && !early.coordinator.snapshot().textEnded)
+    Host.sidReady = true; Handler.advance(1000)
+    check(early.coordinator.snapshot().textEnded) { "early completion waits for dual SID ownership and scheduled identity retry" }
+    early.finish()
+
+    Host.reset(); Host.emitEarly = false
+    val picture = TestSession(); bind(picture); picture.start(true); Handler.drain()
+    check(picture.reports.isEmpty() && !picture.coordinator.snapshot().textEnded) {
+        "picture launch plus readable text must not invent a headless final"
+    }
+    picture.finish()
+}
+
 private fun foreignObserverConstruction() {
     Host.reset(); Host.constructForeign = true
     val test = TestSession(); test.start(); Handler.drain()
@@ -341,7 +389,8 @@ private fun lazyServiceRegistration() {
 fun main() {
     val tests = listOf(::textIdentity, ::cancellationRaces, ::installationFailures,
         ::reportFailure, ::pictureFlow, ::strictIdentityReports, ::foreignObserverConstruction,
-        ::concurrentForeignObserverConstruction, ::uncertainCleanup, ::lazyServiceRegistration)
+        ::concurrentForeignObserverConstruction, ::uncertainCleanup, ::lazyServiceRegistration,
+        ::textCompletionSignals)
     for (test in tests) { test(); println("PASS ${test.name}") }
     println("PASS ${tests.size} production-session groups; fake JNI/Handler/Xposed ABI only")
 }

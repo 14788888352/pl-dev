@@ -5,7 +5,7 @@
 目标仅为微信 **8.0.80 / versionCode 3220**。
 生产默认使用 `QuoteAiXiaoweiBackend`，参照 Nice 1.0.139 的普通 DEX 实现已编码 headless 文字提交、图片 launch/claim/revision、专属 report observer、消息落库读取、图文卡片解析和宿主图片下载。
 此前已修复 API 102 构造拦截的确定性故障：在当前 API 102 适配实现与本地宿主夹具中，`c3(d3)` 构造回调的 `thisObject` 可能为空，当前夹具已复现为空；会话现在按线程栈和精确构造参数跟踪后续 `readyForLifeCycle`，不再依赖提前读取实例。水位连接分支对齐后，本轮已取得 v6.5.9 真机日志，继续修复公共反射空参数错选重载的问题，并补充安全子阶段诊断。
-图文结果回填现有 Hchat 审阅面板，文字处理中展示完整快照，完成后才允许编辑与发送；没有复制 Nice 的独立 Activity。
+图文结果回填现有 Hchat 审阅面板，文字处理中展示完整快照；宿主确认完成后允许编辑与发送。8.0.80/3220 的原生图片识图如果只产生文字快照但没有 headless final 报告，面板提供明确的“停止等待，采用当前文字”人工收尾，不把这项选择冒充宿主 final；之后仍需用户单独点击发送。
 用户在 v6.6.0 发布后的反馈中确认“小微可以接通”，截图显示已收到回答及改图资源链接；这确认了该现场链路已推进到返回结果，不等于图片预览、保存、重绘和人工发送已验收。
 旧的原生 UI 转交适配器与 Runtime 分支继续保持删除状态；半屏出现、页面关闭、RPC 回执或短暂无更新均不是回答完成。
 其它宿主构建忽略小微模式，原有模型引用入口与长按入口保持。
@@ -29,6 +29,15 @@
 - 图与文卡片可能用不同的服务端 ID 重复描述同一张图。每张卡片先独立核对双 ID，只有来源为 Markdown/结构卡片互补、绑定相同、完整 URL 逐字一致、类型与非空凭据无冲突时才允许复用一个完整描述；不从两张卡片拼接 `fileId` 和密钥。不同资源、同类来源的不同结果以及冲突凭据仍拒绝。
 - 图片就绪仍沿用既有 type1 规则：匹配资源并完成下载校验，不等同确认宿主文字轮次 final。下载期间不继续轮询消息库，因此文字说明可能是首次资源出现时的快照，不能据此宣称整轮后续资源已全部审查；纯文字的原有 `report3.answerId==textSVRID` 规则保持不变。
 - 回归使用脱敏合成 URL，覆盖完整/分片 Markdown、纯图、空文字、代码块、来源与凭据冲突、真实 SQLite 跨卡片/跨轮询、下载失败和共享面板状态；不访问用户截图内的实际资源。新版图片预览、保存、重新描述与人工发送仍需安装后设备复测。
+
+### 2026-12-27：文字快照的人工收尾与宿主完成信号
+
+- 用户现场截图中已有可读的小微全文，但面板仍显示生成中且只有取消。实际状态链是：消息库快照可先到达；自动 READY 仍要求 `report type3.answerId == 当前正文 svrid` 且 trace 一致；面板只在 READY 才显示文字发送按钮。这不是将任意正文或静默时长推断为 final 的理由。
+- 对同版微信 ARM64 native 的只读证据已闭合 headless report 的关键字段：type1 为 query-ready，type2 为 first-token，type3 的通知点处于 answer-complete 分支（仅特定 headless message enum 15）；type3 的 answer ID 来自 `AiAnswerExtraInfo.ai_answer_msgid`，同一值以 svrid 名义写入消息卡片扩展并作为 report answer ID；type3 另带累计正文长度与时间戳。type3 的 trace 是该 SID report state 保留的 query-ready trace，类型/顺序与账号、SID、round 绑定继续作为门槛。固定版本、文件摘要、原生 caller 与字段指令证据索引见[文字完成信号只读证据](QUOTE_AI_XIAOWEI_TEXT_COMPLETION_20261227.md)。
+- 这条 native final 语义只证明 headless report 的 `answerId` 是答案服务器 ID，不证明图片 launch 已建立同一个 headless round/report 所有权。图片路径会返回文字时，不能放宽成“有文字就是完成”；同版卡片存储适配还会把流式输入的 seq 规范化成 `-2`，不能用落库 seq 当 final。
+- 当非空文字快照已显示、当前仍处于原生任务 WORKING、没有已下载结果图时，用户可主动点“停止等待，采用当前文字”。仅目标版本小微任务显示该按钮，动作核对当前 revision 和按钮所见正文，提升 revision 后冻结原文字为 READY，使其可编辑；它会停止等待后续文字或图片，不代表宿主已发送最终完成，也不发聊天消息。旧 report、文字回调、返回值、失败和超时都由 revision 门拒绝，worker/native 清理与缓存释放仍等真实退出/cleanup；用户之后单独点击原“发送”按钮。
+- 空白正文、正文已更新但 UI 仍显示旧正文或旧 revision、普通模型任务、下载阶段、已下载结果图、失败/取消/发送中/已发送与关闭面板均不能采用。自动完成规则保持严格，原文字保持只读直到自动 final 或用户明确采用。
+- 增补 Session→Coordinator 联合夹具覆盖无 report、仅 query-ready/first-token、无效答案 ID、SID/trace 未完成、迟到且正文不变的真实 final 与图片 launch 无 headless final 的情况；Runtime 和面板继续验证 stale revision 与用户单独发送。离线静态/JVM/SDK 测试不等于当前设备上的微信真机复验。
 
 ### 2026-12-26：冷启动注册顺序与失败阶段
 
@@ -85,14 +94,14 @@
 - 文字 wrap type30 的 tag16/tag2 内容按顺序组成**全量快照**，重复读取去重并替换面板内容，不累加多份完整正文。生成期间保持只读，成功进入 READY 后才恢复人工编辑与发送。
 - 图片 wrap type1 解析 URL、fileId、key、fileType；匹配后调用宿主 `chatbot.l0.a(...,uy.b)` 下载，完成后复制进本任务目录并校验文件大小及解码得到的格式/尺寸。当前这里使用 `inJustDecodeBounds` 探测，不宣称逐像素完整解码或真实服务下载终态已经验收。结果路径属于本轮输出目录；原宿主下载文件保留原有所有权。
 
-### 完成规则与尚未独立证实的语义
+### 自动完成规则、已证语义与边界
 
 协调器先要求 DB 绑定 trace 与本请求 report trace 一致，再按参考实现的 `report3.answerId == 当前文字行 svrid` 规则完成文字。
 早到 type3 可以等同一文字记录到达再完成；不以正文稳定几秒、TTS 结束、UI 状态、轮询次数或时间相近充当 final。
 图片匹配、下载和校验通过后直接就绪，不等待文字 final。
 
-**宿主 native 生产端把 type3.arg3 定义为“已完成答案 SVRID”的赋值语义仍未独立证实。**
-本次实现明确采用 Nice 的参考规则，离线报告/数据库夹具只验证代码按规则工作，不能宣称这个静态语义缺口已解决。
+同版 native 的独立静态证据已将 type3 的 `answer_complete` 分支、回答 server ID 来源与 Java arg3 参数位置闭合。它可能携带 0 answer，且局部没有业务成功码检查；现有 Host 继续忽略非正答案 ID，不把单个 type3 当作整轮图文成功。
+该证据不保证图片 launch 已登记 headless round/context，也不保证本机服务必定产生该报告。无报告时只允许用户明确采用当前已绑定文字，不新增正文非空、静默计时、超时或持久化 `seq=-2` 自动门；详见[证据与反证](QUOTE_AI_XIAOWEI_TEXT_COMPLETION_20261227.md)。
 `report.arg2 == DB dialogueId` 的旧静态缺口也未被声称闭合；当前通过随机编号与 baseline 独立绑定 DB dialogue，保持 report query 与 DB dialogue 分层。
 report 未知信号、尚未映射的宿主错误以及网络失败可能表现为明确错误或有界超时，仍需设备测试确认真实时序。
 
@@ -101,7 +110,7 @@ report 未知信号、尚未映射的宿主错误以及网络失败可能表现�
 - `QuoteAiNativeBackend` 是请求级接口，`executeWithUpdates` 传递完整文字快照，`presentation` 接收现有审阅面板的真实可见状态；`Unavailable` 继续作为明确失败的测试后端保留，而非生产默认值。
 - 自动任务固定账号、会话和路由代次。A→B→A 切换推进代次，旧进度、结果与发送动作不会因切回恢复。
 - 长按任务不参与小微路由代次；关闭长按子开关仍按原菜单代次撤销长按草稿与任务。
-- 取消先通知当前请求，再中断 worker；取消异常被记录且不阻断面板、Future 或其它任务清理。请求 `close()` 在 worker 真正退出的 `finally` 执行，缓存租约保持到实际退出。
+- 取消或显式采用先终止本次请求句柄，再中断捕获的旧 Future；取消异常被记录且不阻断 `close()`、Future 或其它任务清理。请求句柄的取消与 worker `finally` 共享一次性释放门，`close()` 可先发起异步宿主清理，但后端 owner/私有输入仍等待 worker 真正退出和宿主清理确认；任务目录也不以 `Future.cancel` 返回冒充真实退出。
 - Session 只退订、取消和销毁本请求认领的 observer/round/instance，不清空宿主全局监听器。清理回调、worker 退出和输入副本释放共同构成后端 owner 的释放门；未确认清理完成时保留隔离状态。
 - 图片输入不预设图片结果：识图可以返回文字，只有实际结果包含图片才升级为图片审阅面板。`editImage` 在小微初始引用中仅描述附件来源，不证明输出必然是图片。
 - 任务完成只进入 READY；只有用户点击现有“发送”才调用聊天发送器，文字可人工修改、图片必须选择已有结果文件。取消、账号变化、模式变化、旧 revision 和运行时关闭均使迟到结果失效。
@@ -130,7 +139,9 @@ Nice 参考 APK 为 `com.nice.mm / 1.0.139 / 148`，APK SHA-256 为 `c72d938ec8f
 | Nice 使用 `j3.h` 文字、`l2.k` 及 claim/revision 图片接口 | 请求接口存在与回执成功不等于真实答案完成 |
 | 专属 `ia3.y5` / `c3(d3)` report，文字 round/instance 双 SID | 会话身份一致不自动证明 report query、DB dialogue、answer 属于同一标识域 |
 | 当前 Store 随机编号 + baseline 绑定 DB dialogue，trace 与卡片双 ID 校验 | 夹具通过不等于真实服务必定保留编号、即时落库或返回相同卡片结构 |
-| 参考规则以 report3.answerId 等于文字 svrid 判完成 | 宿主 type3.arg3 业务语义仍缺独立生产端证明 |
+| native type3 answer-complete 分支及 arg3 回答服务器 ID 来源已闭合 | 不保证图片 launch 具备 headless round/context，不把非正答案 ID 或单个报告当整轮图文成功 |
+| 持久化流卡片的 tag5(seq) 会被无条件规范化成 -2 | 非 final 首次插入/节流更新也如此，不能作自动 final |
+| 用户明确停止等待并采用当前文字后提升 revision、进入 READY | 这是用户选择，不是宿主 final；仍需单独编辑确认并发送 |
 | 本实例 half-screen 拦截和 Hchat 审阅可见回执 | 不是全局阻止原生页面，也不表示其它 UI 来源全部静默 |
 | 宿主下载完成后的私有结果复制与图片校验 | 上传回执、下载进度或缩略图不能作为生成结果 |
 | 历史 FFI 消息查询与 sync JBV/KBV 路径存在 | 本实现不按 ELF 地址、猜测函数指针或未闭合的 JavaImpl caller 绑定取答案 |
@@ -161,5 +172,5 @@ Nice 参考 APK 为 `com.nice.mm / 1.0.139 / 148`，APK SHA-256 为 `c72d938ec8f
 
 此前 Session 初始化修复的证据是同一版本的 API 102 Xposed 适配和可复现实验：`ModernXposedRuntime` 从 `chain.getThisObject()` 取得构造拦截 receiver，当前构造夹具把尚未完成构造的 receiver 复现为空；旧 Session 在 constructor before 保存 `param.thisObject`，随后以对象相等性等待 `readyForLifeCycle`，因此该实现路径无法完成专属 observer 生命周期认领。该证据未把“receiver 必为空”提升为 API 102 官方普遍契约。Nice 参考实现没有依赖 constructor receiver，而是在 `readyForLifeCycle` 的具体对象上建立 destructor；现有修复以精确 `c3(d3)` 参数 marker + 线程局部构造栈关联同一请求，并保留外部 observer 原始路径。离线夹具把 constructor receiver 固定为 `null`，另覆盖同线程嵌套和跨线程 foreign observer，9 组 Session 全部通过。本次 v6.5.9 现场 D1 的直接原因则是上节独立记录的反射参数错配，二者不混用。
 
-设备验收应覆盖：账号具备/缺少小微资格，单聊和群聊的引用文字、原图、表情，识图返回文字、生成/编辑图片，编号和 trace 落库，type3 与最终 svrid 的时序，取消、超时、页面隐藏、账号切换和迟到回调，以及其它小微会话继续正常展示。
+设备验收应覆盖：账号具备/缺少小微资格，单聊和群聊的引用文字、原图、表情，识图返回文字、生成/编辑图片，编号和 trace 落库，自动 type3 与最终 svrid 的时序，识图文字无 final 后的显式采用与单独发送，取消、超时、页面隐藏、账号切换和迟到回调，以及其它小微会话继续正常展示。
 只有在实际结果可见并人工点击发送后检查原会话送达；本地编译、夹具、正式签名 APK 或 Release 发布本身均不能替代这项验收。

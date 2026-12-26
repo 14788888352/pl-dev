@@ -162,7 +162,7 @@ internal class QuoteAiRuntime(
             id = UUID.randomUUID().toString(), description = command.question,
             // Native owns its response modality; an attached photo can produce text.
             imageTask = !task.native && (command.generateImage || command.editImage && task.sourceType in setOf(3, 47)),
-            generationMode = command.generateImage
+            generationMode = command.generateImage, nativeTextReview = task.native
         ))
         val session = Session(task, WeakReference(activity), state)
         sessions[state.snapshot().id] = session
@@ -170,6 +170,7 @@ internal class QuoteAiRuntime(
             override fun cancel() { cancel(session) }
             override fun send(text: String, imageIndex: Int) { send(session, text, imageIndex) }
             override fun generate(prompt: String) { generate(session, prompt) }
+            override fun adoptCurrentText(revision: Long, text: String) { adoptCurrentText(session, revision, text) }
             override fun presentationChanged(visible: Boolean) { presentationChanged(session, visible) }
         })
         if (session.panel == null) {
@@ -315,6 +316,29 @@ internal class QuoteAiRuntime(
         }
         render(session)
         if (session.state.accepts(revision)) request(session, initial = false)
+    }
+
+    /** Freeze only the text the user actually saw; stopping the wait does not assert host final. */
+    private fun adoptCurrentText(session: Session, revision: Long, text: String) {
+        if (!session.task.native || !validOrCancel(session, revision)) return
+        val retired = synchronized(session) {
+            if (!valid(session, revision) || session.nativeRequest == null ||
+                !session.state.adoptCurrentText(revision, text)) {
+                render(session)
+                return
+            }
+            val request = session.nativeRequest
+            val future = session.future
+            session.nativeRequest = null
+            session.future = null
+            retainCurrentAndSourceDirectoriesLocked(session)
+            request to future
+        }
+        // Cancel only the captured old work. Its finally still owns native cleanup and
+        // its real worker exit still owns cache release; neither lease is released here.
+        cancelNativeRequest(retired.first)
+        retired.second?.cancel(true)
+        render(session)
     }
 
     private fun send(session: Session, text: String, imageIndex: Int) {

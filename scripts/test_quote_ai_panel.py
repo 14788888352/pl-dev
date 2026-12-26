@@ -332,6 +332,104 @@ def progress_harness() -> str:
     return PROGRESS_MAIN.replace(" /*PRODUCTION_PROGRESS_METHODS*/", methods).replace(" /*PRODUCTION_PHASE_TEXT*/", phase)
 
 
+TEXT_REVIEW_MAIN = r'''package t.mma.hooks.items.quoteai
+import java.io.File
+private object View {const val VISIBLE=0;const val GONE=8}
+private class ButtonDouble {
+ var visibility=View.GONE
+ private var listener:(()->Unit)?=null
+ fun setOnClickListener(value:(()->Unit)?){listener=value}
+ fun click(){listener?.invoke()}
+ val hasListener get()=listener!=null
+}
+private class ErrorDouble {var text="";var visibility=View.GONE}
+private class ActionsDouble {
+ val adoptions=mutableListOf<Pair<Long,String>>()
+ var error:Exception?=null
+ fun adoptCurrentText(revision:Long,text:String){error?.let{throw it};adoptions+=revision to text}
+}
+private class TextReviewHarness(initial:QuoteAiTaskSnapshot) {
+ val state=QuoteAiPanelState(initial)
+ val actions=ActionsDouble()
+ private val review=state
+ private val adoptTextButton=ButtonDouble()
+ private val errorText=ErrorDouble()
+ private var disposed=false
+ val reports=mutableListOf<String>()
+ private fun report(label:String,error:Exception){reports+=label}
+ init {
+ /*PRODUCTION_ADOPT_LISTENER*/
+ }
+ fun bind(){
+ /*PRODUCTION_ADOPT_VISIBILITY*/
+ }
+ fun dispose(){disposed=true;state.dismissShouldCancel()
+ /*PRODUCTION_ADOPT_DISPOSE*/
+ }
+ fun click(){adoptTextButton.click()}
+ val visible get()=adoptTextButton.visibility==View.VISIBLE
+ val listenerInstalled get()=adoptTextButton.hasListener
+ val error get()=errorText.text
+}
+fun main(args:Array<String>){
+ var checks=0
+ fun expect(value:Boolean,label:String){check(value){label};checks++}
+ val original=File(args[0],"source");val image=File(args[0],"result")
+ val base=QuoteAiTaskSnapshot("review",revision=4,description="question",resultText=" 当前正文\n第二段 ",
+  phase=QuoteAiTaskPhase.WORKING,nativeTextReview=true,originalImage=original)
+ expect(!base.copy(nativeTextReview=false).nativeTextReview,"ordinary callers retain disabled capability")
+ for(capability in listOf(false,true))for(phase in QuoteAiTaskPhase.entries)for(text in listOf(""," \t\n",base.resultText))
+  for(imageTask in listOf(false,true))for(hasImage in listOf(false,true)){
+   val snapshot=base.copy(nativeTextReview=capability,phase=phase,resultText=text,imageTask=imageTask,
+    resultImages=if(hasImage)listOf(image)else emptyList())
+   val ui=TextReviewHarness(snapshot)
+   val expected=capability&&phase==QuoteAiTaskPhase.WORKING&&text.isNotBlank()&&!imageTask&&!hasImage
+   val label="$capability/$phase/${text.length}/$imageTask/$hasImage"
+   expect(ui.state.canAdoptCurrentText()==expected,"policy matrix $label")
+   ui.bind();expect(ui.visible==expected,"production visibility binding $label")
+   ui.state.edit("locally forged draft")
+   ui.click()
+   expect(ui.actions.adoptions==if(expected)listOf(snapshot.revision to snapshot.resultText)else emptyList(),
+    "production click uses exact visible snapshot rather than edited draft: $label")
+   if(expected)expect(ui.state.busy&&!ui.state.canSend(false),"adoption click alone never invents READY/send admission")
+   ui.dispose();expect(!ui.listenerInstalled&&!ui.state.canAdoptCurrentText(),"dispose unbinds adoption listener and closes policy")
+   val before=ui.actions.adoptions.toList();ui.click();expect(ui.actions.adoptions==before,"disposed click is inert")
+  }
+ val adopted=QuoteAiTaskState(base)
+ val panel=TextReviewHarness(base);panel.bind();expect(panel.visible,"native WORKING body offers adoption")
+ expect(adopted.adoptCurrentText(4,base.resultText)&&panel.state.accept(adopted.snapshot()),"new adoption revision reaches the panel")
+ panel.bind();panel.click()
+ expect(!panel.visible&&!panel.state.busy&&panel.state.canSend(false)&&panel.state.draft==base.resultText&&panel.actions.adoptions.isEmpty(),
+  "adopted READY stops busy state and enables only normal editing/send")
+ expect(!panel.state.accept(base)&&panel.state.snapshot==adopted.snapshot(),"late old revision cannot restore adoption button")
+ panel.state.edit("人工编辑");expect(panel.state.beginSend(false)&&!panel.state.canAdoptCurrentText(),"manual send remains separate and one-shot")
+ val requested=TextReviewHarness(base.copy(phase=QuoteAiTaskPhase.READY))
+ expect(requested.state.beginSend(false)&&requested.state.accept(base),"send-requested race setup")
+ requested.bind();requested.click();expect(!requested.visible&&requested.actions.adoptions.isEmpty(),"pending send hides and blocks adoption even with a WORKING snapshot")
+ val generation=TextReviewHarness(base.copy(phase=QuoteAiTaskPhase.READY,imageTask=true,resultImages=listOf(image)))
+ expect(generation.state.expandPrompt()&&generation.state.beginGeneration("重绘")&&generation.state.accept(base),"generation-requested race setup")
+ generation.bind();generation.click();expect(!generation.visible&&generation.actions.adoptions.isEmpty(),"pending generation blocks adoption even before revision render")
+ val error=TextReviewHarness(base);error.actions.error=IllegalStateException("adoption action failed");error.click()
+ expect(error.error=="采用未完成，请重试"&&error.reports==listOf("采用当前文字")&&error.state.canAdoptCurrentText(),"action failure is shown locally and remains retryable")
+ error.actions.error=null;error.click();expect(error.actions.adoptions==listOf(4L to base.resultText),"failed action may be retried explicitly")
+ println("PASS extracted production native text-review binding: $checks assertions; capability/phase/blank/image matrix; exact visible snapshot; no optimistic READY; adopted idle/edit/send; pending-send/generation; dispose listener; action failure/retry")
+ println("Boundary: click/visibility/disposal statements execute verbatim using deterministic controls; real Android UI is separately SDK-compiled, with no device/JNI/network/Gradle run")
+}
+'''
+
+
+def text_review_harness() -> str:
+    panel = (BASE / "QuoteAiTaskPanel.kt").read_text(encoding="utf-8")
+    listener = panel[panel.index("        adoptTextButton.setOnClickListener {"):panel.index("        content.addView(saveButton")]
+    visibility = next(line for line in panel.splitlines() if "adoptTextButton.visibility =" in line)
+    disposal = next(line for line in panel.splitlines() if "adoptTextButton.setOnClickListener(null)" in line)
+    assert "actions.adoptCurrentText(visible.revision, visible.resultText)" in listener
+    assert "!disposed && state.canAdoptCurrentText()" in listener
+    return (TEXT_REVIEW_MAIN.replace(" /*PRODUCTION_ADOPT_LISTENER*/", listener)
+            .replace(" /*PRODUCTION_ADOPT_VISIBILITY*/", visibility)
+            .replace(" /*PRODUCTION_ADOPT_DISPOSE*/", disposal))
+
+
 DECODER_STUBS = {
     "Bitmap.kt": r'''package android.graphics
 class Bitmap(val tag:String) {
@@ -516,6 +614,11 @@ def source_contracts() -> None:
     assert "imageHint.text = sourceImageHint(task, state.selectedImage != null, state.promptExpanded, state.busy)" in panel
     assert "task.originalImage != null && task.sourceInfo.isNotBlank()" in panel
     assert '"原图预览 · 等待新图"' not in panel
+    assert 'pill("停止等待，采用当前文字"' in panel
+    assert 'contentDescription = "停止等待后续文字或图片，采用当前文字供编辑发送"' in panel
+    assert "private val adoptTextButton by resultOnly" in panel
+    assert "fun adoptCurrentText(revision: Long, text: String) {}" in panel
+    assert disposal.index("disposed = true") < disposal.index("adoptTextButton.setOnClickListener(null)")
     assert "inJustDecodeBounds = true" in decoder and "slot.ticket != ticket" in decoder
     assert "worker.shutdownNow()" in decoder and "main.removeCallbacksAndMessages(null)" in decoder
 
@@ -540,6 +643,10 @@ def run_regression() -> None:
                                   {"Result.kt": RESULT, "Main.kt": progress_harness()})
         subprocess.run([java, "-Dfile.encoding=UTF-8", "-cp", os.pathsep.join(map(str, [progress, std])),
                         "t.mma.hooks.items.quoteai.MainKt", str(temp / "progress-data")], check=True, timeout=25)
+        review = compile_kotlin(java, lib, std, temp / "text-review", [state, policy],
+                                {"Result.kt": RESULT, "Main.kt": text_review_harness()})
+        subprocess.run([java, "-Dfile.encoding=UTF-8", "-cp", os.pathsep.join(map(str, [review, std])),
+                        "t.mma.hooks.items.quoteai.MainKt", str(temp / "text-review-data")], check=True, timeout=25)
         decoder = compile_kotlin(java, lib, std, temp / "decode", [state, policy, BASE / "QuoteAiPanelBitmaps.kt"],
                                  DECODER_STUBS | {"Result.kt": RESULT, "Log.kt": LOG, "Main.kt": DECODER_MAIN})
         subprocess.run([java, "-cp", os.pathsep.join(map(str, [decoder, std])), "t.mma.hooks.items.quoteai.MainKt",
@@ -552,7 +659,7 @@ def run_regression() -> None:
         subprocess.run([java, "-Dfile.encoding=UTF-8", "-cp", os.pathsep.join(map(str, [sdk, std, android])),
                         "t.mma.hooks.items.quoteai.QualityMainKt", str(temp / "quality-data")], check=True, timeout=25)
     print("PASS panel real-Android SDK typecheck: TaskPanel/CompareView/Bitmaps/production policy + TaskState; circular ProgressBar/status row, Dialog, Canvas clipping, touch/accessibility, ValueAnimator, window, Activity lifecycle and EditText APIs")
-    print("Boundary: executable production policy/decoder/progress-binding tests use deterministic doubles; SDK UI signatures are real; native ProgressBar animation/attachment/window frames are not executed; no Gradle, APK, R8, software screenshot or device run")
+    print("Boundary: executable production policy/decoder/progress/text-review bindings use deterministic doubles; SDK UI signatures are real; native ProgressBar animation/attachment/window frames are not executed; no Gradle, APK, R8, software screenshot or device run")
 
 
 def main() -> None:

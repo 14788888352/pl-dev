@@ -19,8 +19,9 @@ private class NativePlan(
  val entered=CountDownLatch(1);val release=CountDownLatch(if(gated)1 else 0);val returned=CountDownLatch(1)
  val cancellations=java.util.concurrent.atomic.AtomicInteger();val closes=java.util.concurrent.atomic.AtomicInteger()
  val interruptions=java.util.concurrent.atomic.AtomicInteger()
- @Volatile var progress:((String)->Unit)?=null
- @Volatile var text:((String,Boolean)->Unit)?=null
+  @Volatile var progress:((String)->Unit)?=null
+  @Volatile var text:((String,Boolean)->Unit)?=null
+  @Volatile var cancelHook:(()->Unit)?=null
  @Volatile var input:QuoteAiInput?=null;@Volatile var directory:File?=null
  @Volatile var createThread="";@Volatile var executeThread=""
  fun emit(text:String){progress?.invoke(text)}
@@ -46,7 +47,7 @@ private class NativeBackend : QuoteAiNativeBackend {
    override fun executeWithUpdates(input:QuoteAiInput,directory:File,onProgress:(String)->Unit,onText:(String,Boolean)->Unit):QuoteAiResult {
     p.text=onText;return execute(input,directory,onProgress)
    }
-    override fun cancel(){p.cancellations.incrementAndGet();p.cancelError?.let{throw it}}
+    override fun cancel(){p.cancellations.incrementAndGet();p.cancelHook?.invoke();p.cancelError?.let{throw it}}
    override fun close(){p.closes.incrementAndGet()}
   }
   requests+=p;p.await(p.createRelease);return request

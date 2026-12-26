@@ -18,7 +18,8 @@ internal data class QuoteAiTaskSnapshot(
     val resultText: String = "",
     val error: String = "",
     val generationMode: Boolean = false,
-    val sourceInfo: String = ""
+    val sourceInfo: String = "",
+    val nativeTextReview: Boolean = false
 )
 
 /** Single authority for revision changes, completion and one-shot send admission. */
@@ -60,9 +61,24 @@ internal class QuoteAiTaskState(initial: QuoteAiTaskSnapshot) {
     @Synchronized
     fun textSnapshot(revision: Long, text: String, ended: Boolean): Boolean {
         if (!accepts(revision) || snapshot.phase in setOf(QuoteAiTaskPhase.READY, QuoteAiTaskPhase.SENDING, QuoteAiTaskPhase.FAILED)) return false
-        val progress = if (ended) "小微回答已生成，正在整理" else "小微正在生成"
+        val progress = when {
+            ended -> "小微回答已生成，正在整理"
+            text.isNotBlank() -> "已收到小微文字，等待完成确认"
+            else -> "小微正在生成"
+        }
         if (snapshot.phase == QuoteAiTaskPhase.WORKING && snapshot.resultText == text && snapshot.progressText == progress) return false
         snapshot = snapshot.copy(phase = QuoteAiTaskPhase.WORKING, progressText = progress, resultText = text, error = "")
+        return true
+    }
+
+    /** Explicit user choice, never a host-final signal; revoke every pending callback first. */
+    @Synchronized
+    fun adoptCurrentText(expectedRevision: Long, visibleText: String): Boolean {
+        if (snapshot.revision != expectedRevision || !snapshot.nativeTextReview ||
+            snapshot.phase != QuoteAiTaskPhase.WORKING || snapshot.imageTask || snapshot.resultImages.isNotEmpty() ||
+            snapshot.resultText.isBlank() || snapshot.resultText != visibleText) return false
+        snapshot = snapshot.copy(revision = snapshot.revision + 1, phase = QuoteAiTaskPhase.READY,
+            progressText = "已采用当前文字，可编辑后发送", error = "")
         return true
     }
 

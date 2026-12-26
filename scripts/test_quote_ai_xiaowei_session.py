@@ -1,7 +1,7 @@
 """Compile/run the production XiaoweiHostSession against a deterministic JVM host ABI.
 
-Only the session and contracts are production code. Host JNI, Xposed, Android's
-Handler and protobuf codec are controllable doubles. No Gradle or live service.
+Session, contracts and the result coordinator are production code. Host JNI,
+Xposed, Android's Handler and protobuf codec are controllable doubles. No live service.
 """
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ def main() -> None:
     report.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix='run-', dir=report))
     sources = []
-    for name in ('XiaoweiHostSession.kt', 'XiaoweiContracts.kt'):
+    for name in ('XiaoweiHostSession.kt', 'XiaoweiContracts.kt', 'XiaoweiRequestCoordinator.kt'):
         target = work / 'production' / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(BASE / name, target)

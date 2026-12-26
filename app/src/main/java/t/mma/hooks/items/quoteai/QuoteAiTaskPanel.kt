@@ -45,6 +45,7 @@ internal class QuoteAiTaskPanel private constructor(
         fun cancel()
         fun send(text: String, imageIndex: Int)
         fun generate(prompt: String)
+        fun adoptCurrentText(revision: Long, text: String) {}
         fun presentationChanged(visible: Boolean) {}
     }
 
@@ -87,6 +88,11 @@ internal class QuoteAiTaskPanel private constructor(
     }
     private val errorText by resultOnly { label("", 14f) }
     private val resultEditor by resultOnly { editor("AI 结果，可编辑后发送", 4) }
+    private val adoptTextButton by resultOnly {
+        pill("停止等待，采用当前文字", neutralColor).apply {
+            contentDescription = "停止等待后续文字或图片，采用当前文字供编辑发送"
+        }
+    }
     private val promptBox by resultOnly { LinearLayout(activity) }
     private val promptInput = editor("描述想生成的新图", 2)
     private val generateToggle by resultOnly { pill("描述生新图", 0xc7bc3949.toInt()).apply { setTextColor(Color.WHITE) } }
@@ -224,6 +230,17 @@ internal class QuoteAiTaskPanel private constructor(
             updateSendButton()
         })
         content.addView(resultEditor, row(top = 16))
+        content.addView(adoptTextButton, row(top = 10))
+        adoptTextButton.setOnClickListener {
+            if (!disposed && state.canAdoptCurrentText()) {
+                val visible = state.snapshot
+                try { actions.adoptCurrentText(visible.revision, visible.resultText) } catch (error: Exception) {
+                    report("采用当前文字", error)
+                    errorText.text = "采用未完成，请重试"
+                    errorText.visibility = View.VISIBLE
+                }
+            }
+        }
         content.addView(saveButton, row(top = 18))
         saveButton.setOnClickListener {
             val selected = state.selectedImage
@@ -422,6 +439,7 @@ internal class QuoteAiTaskPanel private constructor(
             writingEditor = false
         }
         resultEditor.isEnabled = task.phase == QuoteAiTaskPhase.READY && !isSending
+        adoptTextButton.visibility = if (state.canAdoptCurrentText()) View.VISIBLE else View.GONE
         cancelButton.text = if (isSending) "取消剩余" else "取消"
         updateSendButton()
         updateSaveButton()
@@ -495,6 +513,7 @@ internal class QuoteAiTaskPanel private constructor(
         updatePresentation(forceHidden = true)
         promptHandle?.take()
         sendButton.setOnClickListener(null)
+        if (review != null) adoptTextButton.setOnClickListener(null)
         if (review != null) updateBusyIndicator()
         val cancel = review?.state?.dismissShouldCancel() == true
         if (scroll.viewTreeObserver.isAlive) scroll.viewTreeObserver.removeOnGlobalLayoutListener(geometryListener)

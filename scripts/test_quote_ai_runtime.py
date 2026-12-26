@@ -265,7 +265,7 @@ internal class QuoteAiTaskPanel private constructor(val activity:Activity,initia
   fun submit(text:String,mode:Mode){close();callback(text,mode)}
   override fun close(){closed=true}
  }
-  interface Actions {fun cancel();fun send(text:String,imageIndex:Int);fun generate(prompt:String);fun presentationChanged(visible:Boolean){}}
+  interface Actions {fun cancel();fun send(text:String,imageIndex:Int);fun generate(prompt:String);fun presentationChanged(visible:Boolean){};fun adoptCurrentText(revision:Long,text:String){}}
  val snapshots=java.util.concurrent.CopyOnWriteArrayList<QuoteAiTaskSnapshot>().also{it+=initial}
   @Volatile var closed=false
   var closeCalls=0
