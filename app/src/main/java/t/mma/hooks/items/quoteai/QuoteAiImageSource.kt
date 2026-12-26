@@ -82,6 +82,7 @@ internal object QuoteAiImageSource {
         var boundAccount = expectedAccount.ifBlank { message.selfWxId }
         var latestImage = primary
         var lastMessageRefresh: Long? = null
+        var forcedMessageRefreshMatched = false
         var info: WeChatImageApi.ImageDownloadInfo? = null
         var records: WeChatImageApi.ImageSourceInfo? = null
         val downloads = ArrayList<Download>()
@@ -153,13 +154,13 @@ internal object QuoteAiImageSource {
         }
         val quoted = parsed(trustedQuote)
         var metadata = listOfNotNull(primary, quoted).distinct()
-        fun refresh() {
+        fun refresh(forceMessage: Boolean = false) {
             checkActive()
             // A message/ImgInfo row can be published before its CDN XML. Re-read only
             // the selected message, at most once per polling interval, never the current chat.
             val now = System.nanoTime()
             if ((message.msgId > 0 || message.msgSvrId > 0) &&
-                (lastMessageRefresh?.let { now - it >= MESSAGE_REFRESH_NANOS } != false)) {
+                (forceMessage || lastMessageRefresh?.let { now - it >= MESSAGE_REFRESH_NANOS } != false)) {
                 lastMessageRefresh = now
                 val store = try { WeChatApis.message().store() } catch (error: Exception) {
                     if (error is InterruptedIOException) throw error
@@ -192,6 +193,7 @@ internal object QuoteAiImageSource {
                 }
                 checkActive()
                 val selected = latest?.takeIf { sameSelectedMessage(it, byLocalId = matchedByLocalId) }
+                if (forceMessage) forcedMessageRefreshMatched = selected != null
                 if (selected != null) {
                     if (boundAccount.isBlank()) boundAccount = selected.selfWxId
                     currentMessage = selected
@@ -323,9 +325,24 @@ internal object QuoteAiImageSource {
                 // ImgInfo2 bigImgPath may be a bare image2 key, not a path or thumbnail token.
                 if (storagePath) api.resolveImageStoragePath(path).takeIf { it.isNotBlank() }?.let(target::add)
             }
+            var nativeRead = false
+            var nativeMessage: Any? = null
+            fun selectedNativeMessage(): Any? {
+                if (!nativeRead) {
+                    nativeRead = true
+                    checkActive()
+                    val database = WeChatApis.database()
+                    nativeMessage = if (allow8080OutgoingStoredPath) {
+                        database?.nativeMessageById(currentMessage.talker, currentMessage.msgId)
+                    } else database?.nativeMessageById(currentMessage.msgId)
+                    checkActive()
+                }
+                return nativeMessage
+            }
             knownOriginalPaths.clear()
             knownThumbPaths.clear()
-            records?.originalPath?.takeUnless(::preview)?.let { addReadable(it, knownOriginalPaths) }
+            val parentPath = records?.originalPath?.takeUnless(::preview).orEmpty()
+            addReadable(parentPath, knownOriginalPaths)
             addReadable(records?.thumbPath.orEmpty(), knownThumbPaths)
             if (allow8080OutgoingStoredPath && outgoing && !sharedNormalPath) {
                 addReadable(records?.secondaryPath.orEmpty(), knownThumbPaths)
@@ -348,6 +365,48 @@ internal object QuoteAiImageSource {
                     copy(path, length, true, cache = true)?.let { return it }
                 }
             }
+            // A bare parent key cannot address 8.0.80's new resource directory. Only after
+            // existing parent paths fail validation, retain its identity while explicitly
+            // selecting ORIGIN_IMAGE (M2 can fall back to normal). Never invent a length.
+            if (allow8080OutgoingStoredPath && outgoing && parentPath.isNotBlank() && hdLengths.isNotEmpty()) {
+                val originalInfo = info
+                val originalRecords = records
+                val owner = currentMessage
+                val path = selectedNativeMessage()?.let { api.resolveOriginalImageStoragePath(it, parentPath) }.orEmpty()
+                checkActive()
+                if (path.isNotBlank() && !preview(path)) for (length in hdLengths) {
+                    if (length in thumbLengths) continue
+                    copy(path, length, true, cache = true)?.let { ready ->
+                        var accepted = false
+                        try {
+                            // Resolving/materializing/decoding can cross an ImgInfo replacement.
+                            // Re-read both public snapshots before handing off a new-directory file.
+                            refresh(forceMessage = true)
+                            val stableInfo = originalInfo != null && info?.imageId == originalInfo.imageId &&
+                                info?.originalId == originalInfo.originalId && info?.normalLength == originalInfo.normalLength &&
+                                info?.originalLength == originalInfo.originalLength &&
+                                info?.originalRecordAvailable == originalInfo.originalRecordAvailable
+                            val stableRecords = originalRecords != null && records?.originalPath == originalRecords.originalPath &&
+                                records?.normalPath == originalRecords.normalPath && records?.secondaryPath == originalRecords.secondaryPath &&
+                                records?.thumbPath == originalRecords.thumbPath && records?.originalMetadata == originalRecords.originalMetadata &&
+                                records?.normalMetadata == originalRecords.normalMetadata
+                            val stableOwner = currentMessage.msgId == owner.msgId && currentMessage.msgSvrId == owner.msgSvrId &&
+                                currentMessage.talker == owner.talker && currentMessage.selfWxId == owner.selfWxId &&
+                                currentMessage.type == owner.type && currentMessage.isSend == owner.isSend &&
+                                currentMessage.createTime == owner.createTime && currentMessage.imagePath == owner.imagePath &&
+                                forcedMessageRefreshMatched &&
+                                currentMessage.bodyContent() == owner.bodyContent()
+                            val stillCertified = info?.completeLength(true) == length || metadata.any { it.bigLength.toLong() == length }
+                            if (stableInfo && stableRecords && stableOwner && stillCertified) {
+                                accepted = true
+                                return ready
+                            }
+                            checkedCache.clear()
+                            return null
+                        } finally { if (!accepted) ready.file.delete() }
+                    }
+                }
+            }
             // 8.0.80's M2 may fall back from a missing original to this message's normal
             // image. Parent completion/length certifies only knownOriginalPaths above,
             // never a generic native or message path, even if encoded lengths coincide.
@@ -368,10 +427,7 @@ internal object QuoteAiImageSource {
                 // getBigPicPath may legitimately return the sent normal image. It is a path
                 // candidate only; independent exact HD or normal-row length is required below.
                 checkActive()
-                val database = WeChatApis.database()
-                val native = if (allow8080OutgoingStoredPath) {
-                    database?.nativeMessageById(currentMessage.talker, currentMessage.msgId)
-                } else database?.nativeMessageById(currentMessage.msgId)
+                val native = selectedNativeMessage()
                 checkActive()
                 val best = native?.let(api::resolveBestAvailablePath).orEmpty()
                 if (best.isNotBlank() && !preview(best)) {

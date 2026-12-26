@@ -33,6 +33,7 @@ import t.mma.hooks.api.model.WeChatMessage;
 public final class ImageApiJavaCalls {
  public static String readablePath(WeChatImageApi images,String path){return images.resolveReadableImagePath(path);}
  public static String storagePath(WeChatImageApi images,String path){return images.resolveImageStoragePath(path);}
+ public static String originalStoragePath(WeChatImageApi images,Object nativeMessage,String parentPath){return images.resolveOriginalImageStoragePath(nativeMessage,parentPath);}
  public static boolean downloadNormal(WeChatImageApi images,WeChatMessage message){return images.downloadNormalForMessage(message);}
  public static WeChatImageApi.ImageSourceInfo sourceInfo(WeChatImageApi images,WeChatMessage message){return images.imageSourceInfoForMessage(message);}
  public static String[] sourceFields(WeChatImageApi.ImageSourceInfo source){
@@ -118,6 +119,7 @@ public final class WeChatImageApi {
  public String resolveBestAvailablePath(Object nativeMessage){return null;}
  public String resolveReadableImagePath(String path){return null;}
  public String resolveImageStoragePath(String path){return null;}
+ public String resolveOriginalImageStoragePath(Object nativeMessage,String parentPath){return null;}
  public String resolvePathToken(String token){return null;}
  public String resolveOriginalPathToken(String token){return null;}
  public String resolveImagePathToken(String token,boolean original){return null;}
@@ -209,6 +211,7 @@ import t.mma.hooks.api.model.WeChatMessage
 internal object ImageApiKotlinCalls {
  fun readablePath(images:WeChatImageApi,path:String):String=images.resolveReadableImagePath(path)
  fun storagePath(images:WeChatImageApi,path:String):String=images.resolveImageStoragePath(path)
+ fun originalStoragePath(images:WeChatImageApi,nativeMessage:Any,parentPath:String):String=images.resolveOriginalImageStoragePath(nativeMessage,parentPath)
  fun downloadNormal(images:WeChatImageApi,message:WeChatMessage):Boolean=images.downloadNormalForMessage(message)
  fun sourceInfo(images:WeChatImageApi,message:WeChatMessage):WeChatImageApi.ImageSourceInfo=images.imageSourceInfoForMessage(message)
  fun sourceFields(source:WeChatImageApi.ImageSourceInfo):Array<String> = arrayOf(
@@ -305,6 +308,7 @@ def check_public_signatures() -> int:
             "public String resolveBestAvailablePath(Object nativeMessage)", "public String resolvePathToken(String token)",
             "public String resolveReadableImagePath(String path)",
             "public String resolveImageStoragePath(String path)",
+            "public String resolveOriginalImageStoragePath(Object nativeMessage, String parentPath)",
             "public String resolveOriginalPathToken(String token)",
             "public String resolveImagePathToken(String token, boolean original)",
             "public boolean downloadCdn(String md5, String cdnUrl, String aesKey, String savePath, int fileType, int totalLen, DownloadCallback callback)"],
@@ -451,7 +455,7 @@ def main() -> None:
         print(f"PASS quote-AI SDK typecheck: real android-36, Feature/Runtime/TaskState/Trigger/ImageSource/EmojiSource/Client/Models/NativeBackend/XiaoweiBackend; {signatures} public signature checks, {len(classes)} production class outputs")
         print(f"PASS all {len(xiaowei_sources)} Xiaowei production Kotlin files: {len(xiaowei_classes)} class outputs; real KavaReflector/KavaRef/HookRegistry compiled")
         print(f"PASS {len(sources)} production source files compiled; {len(classes) + len(xiaowei_classes) + 2} named primary production class outputs verified against AndroidVersion.ApiLevel=36")
-        print("PASS image API Java/Kotlin call fixtures: resolveReadableImagePath(String):String, resolveImageStoragePath(String):String, downloadNormalForMessage(WeChatMessage):boolean, imageSourceInfoForMessage(WeChatMessage):ImageSourceInfo + 6 public final String fields; K2 + javac --release 17")
+        print("PASS image API Java/Kotlin call fixtures: resolveReadableImagePath(String):String, resolveImageStoragePath(String):String, resolveOriginalImageStoragePath(Object,String):String, downloadNormalForMessage(WeChatMessage):boolean, imageSourceInfoForMessage(WeChatMessage):ImageSourceInfo + 6 public final String fields; K2 + javac --release 17")
         print("Boundary: WeChat APIs/Panel/Xposed dispatch use explicit signature fixtures; Android36, Client OkHttp/okio, KavaReflector/KavaRef and HookRegistry are real; real Panel/CompareView has a separate suite; no native/service/Android/device execution, Gradle, or R8")
     finally:
         after = hashes()

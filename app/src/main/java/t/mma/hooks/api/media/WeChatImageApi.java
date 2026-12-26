@@ -66,6 +66,7 @@ public final class WeChatImageApi {
     private final DexFinder dexFinder;
     private final Logger logger;
     private volatile WeChatImageDownloadApi nativeDownloads;
+    private volatile OriginalPath8080 originalPath8080;
     private final Set<String> nativeDownloadLoggedFailures = ConcurrentHashMap.newKeySet();
     private static final ConcurrentMap<Class<?>, Boolean> marsHookedManagerClasses =
             new ConcurrentHashMap<>();
@@ -756,6 +757,87 @@ public final class WeChatImageApi {
         } catch (Throwable error) {
             imageSourceFailure("path", error);
             return "";
+        }
+    }
+
+    /**
+     * Resolve only the selected parent's ORIGIN_IMAGE resource using an existing native message.
+     * Unlike getBigPicPath, this read-only 8.0.80 branch never falls back to MID_IMAGE.
+     * The caller must still bind the parent key, independent length, exclusions and decoded bytes.
+     * Other profiles deliberately return empty; the legacy storage APIs are unchanged.
+     */
+    public String resolveOriginalImageStoragePath(Object nativeMessage, String parentPath) {
+        if (!usesWeChat8080ImageProfile() || nativeMessage == null || TextUtils.isEmpty(parentPath)
+                || Thread.currentThread().isInterrupted()
+                || parentPath.regionMatches(true, 0, "THUMBNAIL", 0, "THUMBNAIL".length())) return "";
+        try {
+            ClassLoader loader = nativeMessage.getClass().getClassLoader();
+            OriginalPath8080 binding = originalPath8080;
+            if (binding == null || binding.loader != loader) {
+                binding = new OriginalPath8080(loader);
+                originalPath8080 = binding;
+            }
+            if (!binding.messageClass.isInstance(nativeMessage)) return "";
+            // Resolve the service afresh: cache descriptors, never an account-owned service/message.
+            Object service = KavaReflector.invokeOrThrow(binding.getService, null, binding.serviceInterface);
+            if (!binding.owner.isInstance(service) || Thread.currentThread().isInterrupted()) return "";
+            String path = (String) KavaReflector.invokeOrThrow(binding.path, service,
+                    nativeMessage, binding.originalType, parentPath, "", "", false, false);
+            if (Thread.currentThread().isInterrupted() || TextUtils.isEmpty(path)) return "";
+            String readable = materializeImagePath(path, loader, true);
+            if (readable.isEmpty()) return "";
+            File resolved = new File(readable);
+            return resolved.isFile() && resolved.canRead() && resolved.length() > 0L
+                    && resolved.length() <= MAX_MATERIALIZED_IMAGE_BYTES ? readable : "";
+        } catch (Throwable error) {
+            if (nativeDownloadLoggedFailures.add("original-path-8080")) {
+                t.mma.utils.HLog.e("[Hchat:ImageOriginalPath] 微信8.0.80/3220 stage=resolve"
+                        + " target=mc0.b.Nj(f9,e0,String,String,String,boolean,boolean):String", error);
+            }
+            return "";
+        }
+    }
+
+    /** Fixed, smali-verified ABI; no speculative method scan or DexKit lookup on the worker. */
+    private static final class OriginalPath8080 {
+        final ClassLoader loader;
+        final Class<?> messageClass, owner, serviceInterface;
+        final Method getService, path;
+        final Object originalType;
+
+        OriginalPath8080(ClassLoader loader) throws Exception {
+            this.loader = loader;
+            messageClass = KavaReflector.loadClass("com.tencent.mm.storage.f9", loader);
+            owner = KavaReflector.loadClass("mc0.b", loader);
+            serviceInterface = KavaReflector.loadClass("ep3.u0", loader);
+            Class<?> type = KavaReflector.loadClass("jv5.e0", loader);
+            Class<?> services = KavaReflector.loadClass("fi5.n0", loader);
+            Class<?> serviceBase = KavaReflector.loadClass("fi5.m", loader);
+            if (messageClass == null || owner == null || serviceInterface == null || type == null
+                    || services == null || serviceBase == null || !type.isEnum()
+                    || !serviceInterface.isInterface() || !serviceInterface.isAssignableFrom(owner)
+                    || !serviceBase.isAssignableFrom(owner)) {
+                throw new ClassNotFoundException("8.0.80 original image service ABI unavailable");
+            }
+            // Smali declares field `g`, constructed with the enum name ORIGIN_IMAGE.
+            // Validate both the obfuscated field and its semantic value before use.
+            Field originField = KavaReflector.findDeclaredField(type, "g");
+            if (originField == null || !KavaReflector.isStatic(originField) || originField.getType() != type) {
+                throw new NoSuchFieldException("jv5.e0.g (ORIGIN_IMAGE)");
+            }
+            originalType = KavaReflector.readFieldOrThrow(originField, null);
+            if (!(originalType instanceof Enum) || !"ORIGIN_IMAGE".equals(((Enum<?>) originalType).name())) {
+                throw new NoSuchFieldException("jv5.e0.g is not ORIGIN_IMAGE");
+            }
+            getService = KavaReflector.findDeclaredMethod(services, "c", Class.class);
+            path = KavaReflector.findDeclaredMethod(owner, "Nj", messageClass, type,
+                    String.class, String.class, String.class, boolean.class, boolean.class);
+            if (getService == null || !KavaReflector.isStatic(getService)
+                    || KavaReflector.isAbstract(getService) || getService.getReturnType() != serviceBase
+                    || path == null || KavaReflector.isStatic(path) || KavaReflector.isAbstract(path)
+                    || path.getReturnType() != String.class) {
+                throw new NoSuchMethodException("8.0.80 read-only original image path ABI unavailable");
+            }
         }
     }
 

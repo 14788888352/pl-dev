@@ -70,6 +70,7 @@ private fun test(name: String, body: () -> Unit) {
     WeChatApis.hostVersion = Version("8.0.80", 3220)
     WeChatApis.storeApi.current = null
     storage.paths.clear(); storage.bestPath = ""
+    mc0.b.shared.reset()
     z6.files.clear(); z6.opens = 0; z6.closed = 0
     yx0.t.migrated = false; yx0.t.failure = false
     BitmapFactory.reset()
@@ -221,6 +222,195 @@ fun main(args: Array<String>) {
         bytes(prepare(msg(), progress), parentBytes)
         quality(progress, "高清原图")
         expect(db.nativeRequests.isEmpty(), "identity-bound parent is read without guessing the native best-path branch")
+    }
+    test("complete parent bare key resolves only the selected native ORIGIN resource in the new directory") {
+        val commonLength = maxOf(normal.size, hd.size) + 16
+        val normalBytes = normal.copyOf(commonLength)
+        val originalBytes = hd.copyOf(commonLength)
+        seed(row(commonLength).apply { put("reserved1", 29L) })
+        db.parents["29"] = parent(commonLength, "selected-parent-original-key")
+        val native = NativeImageMessage().also { db.native = it }
+        val original = file(originalBytes, "native-origin-new-directory")
+        mc0.b.shared.originals[native to "selected-parent-original-key"] = original.absolutePath
+        storage.bestPath = file(normalBytes, "native-M2-normal-equal-length").absolutePath
+        val progress = mutableListOf<String>()
+        bytes(prepare(msg("THUMBNAIL://selected-token"), progress), originalBytes)
+        quality(progress, "高清原图")
+        expect(mc0.b.shared.calls.single().let { it.message === native && it.name == "selected-parent-original-key" },
+            "the exact parent key and existing selected native message reach ORIGIN, not generic M2")
+        expect(db.boundNativeRequests.all { it == ("room@chatroom" to 123L) }, "native owner lookup remains conversation-bound")
+        bytes(original, originalBytes)
+    }
+    test("new-directory ORIGIN VFS bytes remain exact without independent XML hdlength") {
+        seed(row(normal.size).apply { put("reserved1", 29L) })
+        db.parents["29"] = parent(hd.size, "parent-vfs-key")
+        val native = NativeImageMessage().also { db.native = it }
+        mc0.b.shared.originals[native to "parent-vfs-key"] = "vfs://self/selected-origin"
+        z6.files["vfs://self/selected-origin"] = hd
+        val progress = mutableListOf<String>()
+        bytes(prepare(msg(), progress), hd)
+        quality(progress, "高清原图")
+        expect(z6.opens > 0 && z6.opens == z6.closed, "native original VFS is materialized and closed")
+    }
+    test("invalid legacy parent file does not hide the valid new-directory ORIGIN") {
+        seed(row(normal.size).apply { put("reserved1", 29L) })
+        db.parents["29"] = parent(hd.size, "parent-key-with-stale-legacy-file")
+        val stale = file(normal, "stale-legacy-original")
+        storage.paths["parent-key-with-stale-legacy-file"] = stale.absolutePath
+        val native = NativeImageMessage().also { db.native = it }
+        mc0.b.shared.originals[native to "parent-key-with-stale-legacy-file"] = file(hd, "real-new-origin").absolutePath
+        bytes(prepare(msg()), hd)
+        expect(mc0.b.shared.calls.size == 1, "failed byte validation still tries the explicit origin service")
+        bytes(stale, normal)
+    }
+    test("new-directory ORIGIN partial parent never certifies its own readable file") {
+        seed(row(normal.size).apply { put("reserved1", 29L) })
+        db.parents["29"] = parent(hd.size, "partial-parent-key").apply { put("offset", 1L) }
+        val native = NativeImageMessage().also { db.native = it }
+        val original = file(hd, "partial-origin")
+        mc0.b.shared.originals[native to "partial-parent-key"] = original.absolutePath
+        fail(msg())
+        expect(mc0.b.shared.calls.isEmpty(), "without complete parent or XML length no path probing certifies HD")
+        bytes(original, hd)
+    }
+    test("new-directory ORIGIN still accepts independent XML length while parent transfer is incomplete") {
+        seed(row(normal.size).apply { put("reserved1", 29L) })
+        db.parents["29"] = parent(hd.size, "partial-parent-XML-key").apply { put("offset", 1L) }
+        val native = NativeImageMessage().also { db.native = it }
+        mc0.b.shared.originals[native to "partial-parent-XML-key"] = file(hd, "XML-certified-origin").absolutePath
+        val progress = mutableListOf<String>()
+        bytes(prepare(msg(xml = "<msg><img hdlength='${hd.size}' /></msg>"), progress), hd)
+        quality(progress, "高清原图")
+    }
+    test("new-directory ORIGIN rejects wrong byte lengths and undecodable complete files") {
+        seed(row(normal.size).apply { put("reserved1", 29L) })
+        db.parents["29"] = parent(hd.size, "invalid-parent-key")
+        val native = NativeImageMessage().also { db.native = it }
+        for ((name, payload) in listOf("short" to hd.copyOf(hd.size - 1), "corrupt" to ByteArray(hd.size))) {
+            val source = file(payload, "invalid-origin-$name")
+            mc0.b.shared.originals[native to "invalid-parent-key"] = source.absolutePath
+            fail(msg())
+            bytes(source, payload)
+        }
+    }
+    test("new-directory ORIGIN cannot promote a known thumbnail or secondary alias") {
+        seed(row(normal.size).apply { put("reserved1", 29L) })
+        db.parents["29"] = parent(hd.size, "aliased-parent-key")
+        val native = NativeImageMessage().also { db.native = it }
+        val alias = file(hd, "known-preview-origin-alias")
+        mc0.b.shared.originals[native to "aliased-parent-key"] = alias.absolutePath
+        for (field in listOf("thumbImgPath", "midImgPath")) {
+            seed(row(normal.size).apply { put("reserved1", 29L); put(field, "known-preview-key") })
+            storage.paths["known-preview-key"] = alias.absolutePath
+            fail(msg())
+        }
+        bytes(alias, hd)
+    }
+    test("new-directory ORIGIN decode cannot hand off a replaced parent identity") {
+        val firstBytes = hd + byteArrayOf(1)
+        val nextBytes = hd + byteArrayOf(2)
+        val record = row(normal.size).apply { put("reserved1", 29L) }
+        seed(record)
+        db.parents["29"] = parent(firstBytes.size, "old-parent-key")
+        val native = NativeImageMessage().also { db.native = it }
+        val first = file(firstBytes, "origin-before-replacement")
+        val next = file(nextBytes, "origin-after-replacement")
+        mc0.b.shared.originals[native to "old-parent-key"] = first.absolutePath
+        mc0.b.shared.originals[native to "new-parent-key"] = next.absolutePath
+        var replaced = false
+        BitmapFactory.beforeDecodeFile = { _, options ->
+            if (!replaced && options?.inJustDecodeBounds == false) {
+                replaced = true
+                record["reserved1"] = 30L
+                db.parents["30"] = parent(nextBytes.size, "new-parent-key").apply { put("id", 30L) }
+            }
+        }
+        bytes(prepare(msg()), nextBytes)
+        expect(replaced && mc0.b.shared.calls.map { it.name } == listOf("old-parent-key", "new-parent-key"),
+            "old decoded original is revoked, then the newly bound parent is read")
+        expect(File(root, "output-$cases").listFiles().orEmpty().size == 1, "only the selected snapshot remains")
+        bytes(first, firstBytes)
+    }
+    test("new-directory ORIGIN cancellation during resolution never returns or retains a snapshot") {
+        seed(row(normal.size).apply { put("reserved1", 29L) })
+        db.parents["29"] = parent(hd.size, "cancelled-parent-key")
+        val native = NativeImageMessage().also { db.native = it }
+        val original = file(hd, "cancelled-native-origin")
+        mc0.b.shared.originals[native to "cancelled-parent-key"] = original.absolutePath
+        mc0.b.shared.beforeResolve = { Thread.currentThread().interrupt() }
+        val error = runCatching { prepare(msg()) }.exceptionOrNull()
+        expect(error is java.io.InterruptedIOException, "interrupted native lookup stops source preparation")
+        expect(File(root, "output-$cases").listFiles().orEmpty().isEmpty(), "cancelled resolution leaves no owned snapshot")
+        Thread.interrupted()
+        bytes(original, hd)
+    }
+    test("new-directory ORIGIN always rereads selected-message metadata before handing off decoded bytes") {
+        seed(row(normal.size).apply { put("reserved1", 29L) })
+        db.parents["29"] = parent(hd.size, "metadata-refresh-parent-key")
+        val native = NativeImageMessage().also { db.native = it }
+        mc0.b.shared.originals[native to "metadata-refresh-parent-key"] = file(hd, "metadata-refresh-origin").absolutePath
+        val initial = msg(xml = "<msg><img hdlength='${hd.size}' marker='before' /></msg>")
+        val updated = msg(xml = "<msg><img hdlength='${hd.size}' marker='after' /></msg>")
+        var replaced = false
+        BitmapFactory.beforeDecodeFile = { _, options ->
+            if (!replaced && options?.inJustDecodeBounds == false) {
+                replaced = true
+                WeChatApis.storeApi.current = updated
+            }
+        }
+        bytes(prepare(initial), hd)
+        expect(replaced && mc0.b.shared.calls.size == 2, "metadata replacement revokes the first snapshot without waiting for the normal refresh interval")
+        expect(File(root, "output-$cases").listFiles().orEmpty().size == 1, "metadata refresh retains only the new snapshot")
+    }
+    test("new-directory ORIGIN is discarded when forced selected-message reread misses") {
+        seed(row(normal.size).apply { put("reserved1", 29L) })
+        db.parents["29"] = parent(hd.size, "missing-refresh-parent-key")
+        val native = NativeImageMessage().also { db.native = it }
+        mc0.b.shared.originals[native to "missing-refresh-parent-key"] = file(hd, "missing-refresh-origin").absolutePath
+        val initial = msg()
+        WeChatApis.storeApi.current = initial
+        var replaced = false
+        BitmapFactory.beforeDecodeFile = { _, options ->
+            if (!replaced && options?.inJustDecodeBounds == false) {
+                replaced = true
+                WeChatApis.storeApi.current = null
+            }
+        }
+        fail(initial)
+        expect(replaced && mc0.b.shared.calls.isNotEmpty(), "missing current message cannot reuse the pre-refresh identity")
+    }
+    test("new-directory ORIGIN preview alias published during decode revokes the selected original") {
+        val record = row(normal.size).apply { put("reserved1", 29L) }
+        seed(record)
+        db.parents["29"] = parent(hd.size, "new-preview-parent-key")
+        val native = NativeImageMessage().also { db.native = it }
+        val original = file(hd, "origin-newly-preview")
+        mc0.b.shared.originals[native to "new-preview-parent-key"] = original.absolutePath
+        storage.paths["new-preview-key"] = original.absolutePath
+        var replaced = false
+        BitmapFactory.beforeDecodeFile = { _, options ->
+            if (!replaced && options?.inJustDecodeBounds == false) {
+                replaced = true
+                record["thumbImgPath"] = "new-preview-key"
+            }
+        }
+        fail(msg())
+        expect(replaced, "the new preview alias was published during real decode")
+        bytes(original, hd)
+    }
+    test("explicit ORIGIN API is isolated to exact host version and rejects absent context or thumbnail keys") {
+        val api = WeChatApis.imageApi!!
+        val native = NativeImageMessage()
+        for (profile in listOf(Version("8.0.78", 3180), Version("8.0.80", 3221), Version("8.0.81", 3220))) {
+            WeChatApis.hostVersion = profile
+            expect(api.resolveOriginalImageStoragePath(native, "selected-parent-key").isEmpty(), "other profiles preserve existing path handling")
+        }
+        WeChatApis.hostVersion = Version("8.0.80", 3220)
+        expect(api.resolveOriginalImageStoragePath(null, "selected-parent-key").isEmpty(), "missing native message is not synthesized")
+        for (key in listOf("", "THUMBNAIL://token", "thumbnail_dirpath://token")) {
+            expect(api.resolveOriginalImageStoragePath(native, key).isEmpty(), "thumbnail and empty keys are not ORIGIN resources")
+        }
+        expect(fi5.n0.calls == 0 && mc0.b.shared.calls.isEmpty(), "guarded calls never acquire the host image service")
     }
     test("partial parent and arbitrary stored file do not self-certify HD") {
         seed(row(normal.size).apply { put("reserved1", 29L) })

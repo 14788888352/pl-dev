@@ -53,6 +53,52 @@
       "evidence": ["lines 64-70 bind the DEX field g to ORIGIN_IMAGE."]
     }
   ],
+  "explicit_origin_path": {
+    "profile": "8.0.80/3220 only",
+    "service": "fi5.n0.c(ep3.u0.class):fi5.m -> mc0.b extends fi5.w implements ep3.u0; fi5.w implements fi5.m",
+    "method": "mc0.b.Nj(com.tencent.mm.storage.f9,jv5.e0,String,String,String,boolean,boolean):String",
+    "arguments": ["selected native f9", "jv5.e0.g named ORIGIN_IMAGE", "selected parent bigImgPath", "", "", false, false],
+    "chain": "mc0.b.Nj -> mc0.b.Oj -> fi5.n0.c(pt.w0.class) -> cb0.b.Nj(jv5.x,String,boolean,boolean,boolean)",
+    "exports": [
+      {
+        "name": "mc0/b.smali",
+        "sha256": "fa37999f0a8ea310c9598e2257ebf15384c8c73628491bd4471c1f432fbf6c15",
+        "evidence": "lines 1506-1669: Nj delegates to Oj with third boolean false; Oj resolves the same ORIGIN descriptor through the internal path service."
+      },
+      {
+        "name": "cb0/b.smali",
+        "sha256": "95e8669047dca4db32b1701b990bdc09fbf3e45cb8975b07ffe5e4fc9148d60a",
+        "evidence": "lines 198-606: ORIGIN_IMAGE selects origin or a same-type jv5.y.i path; a missing file returns the supplied legacy original path, not MID_IMAGE."
+      },
+      {
+        "name": "ep3/u0.smali",
+        "sha256": "5acb9553cb1bdc93754c40466cbe6eb4903718cbbbec84178b89e18ab5d5ab31",
+        "evidence": "kc casts the outer service to mc0.b and calls the complete Nj descriptor."
+      },
+      {
+        "name": "jv5/e0.smali",
+        "sha256": "9f526ac3de15d2135d3bf20571a1e982dc13b1a23ada89a6560b15dc543748cd",
+        "evidence": "lines 62-70: field g is constructed with the enum name ORIGIN_IMAGE."
+      },
+      {
+        "name": "fi5/n0.smali",
+        "sha256": "8e43753afe8b90057aaf6e4eff4fb7d630c2948aee5fd074b04373ec819e7887",
+        "evidence": "line 294: static c(Class) returns fi5.m, not Object."
+      },
+      {
+        "name": "fi5/w.smali",
+        "sha256": "c35bc68d8e0664829c18ae82f27c4587e3f84a84aefd4eeaba5f69b3966f80ae",
+        "evidence": "class declaration implements fi5.m; mc0.b inherits this base."
+      }
+    ],
+    "export_boundary": "These are newly verified complete exports. Earlier selected_smali entries and their hashes remain the migration/M2 baseline; differing export hashes are not silently replaced.",
+    "quality_boundary": "Read-only explicit ORIGIN lookup is only a candidate. Require a selected parent key, completed parent length or independent same-message XML hdlength, exact encoded length, actual decode and preview-alias exclusions. Force-reread the selected message and recheck row/source snapshots after decode; reject absent or changed identity, metadata or evidence. Descriptors are cached per host ClassLoader; service and native message instances are not cached across tasks.",
+    "verification": {
+      "image_source": {"cases": 144, "assertions": 901},
+      "production_image_api_source": {"cases": 37, "assertions": 204},
+      "boundary": "Production Java ImageApi, Kotlin ImageSource and KavaReflector execute unchanged with real encoded image bytes and ImageIO decode. Host service/database, native-message lookup and Android/VFS are explicit JVM fixtures. SDK36 type checks are separate. No live WeChat/device execution or local Gradle build."
+    }
+  },
   "implementation_boundaries": [
     "New lookup behavior is gated by exact versionName 8.0.80 and versionCode 3220.",
     "Native migration state is read afresh using the host class loader; failure keeps the strict talker predicate.",

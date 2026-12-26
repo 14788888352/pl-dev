@@ -26,6 +26,57 @@ SOURCES = [
 ]
 FIXTURE = ROOT / "scripts/quote_ai_image_source_fixture.kt"
 API_FIXTURE = ROOT / "scripts/quote_ai_image_source_api_fixture.kt"
+# Verified host ABI doubles, not another implementation of the production resolver.
+# The service has separate original/normal resources so generic M2 fallback cannot
+# accidentally make the missing explicit-ORIGIN integration pass.
+ORIGINAL_PATH_STUBS = {
+    "NativeOriginalMessage.kt": """package com.tencent.mm.storage
+open class f9
+""",
+    "OriginalResourceType.kt": """package jv5
+enum class e0 {
+ UNKNOWN, ORIGIN_IMAGE, MID_IMAGE, THUMB_IMAGE, HD_THUMB_IMAGE;
+ companion object {
+  @JvmField val f=UNKNOWN
+  @JvmField val g=ORIGIN_IMAGE
+  @JvmField val h=MID_IMAGE
+  @JvmField val i=THUMB_IMAGE
+  @JvmField val m=HD_THUMB_IMAGE
+ }
+}
+""",
+    "OriginalPathInterface.kt": """package ep3
+interface u0 : fi5.m
+""",
+    "OriginalPathServices.kt": """package fi5
+interface m
+abstract class w : m
+class n0 { companion object {
+ var calls=0
+ @JvmStatic fun c(type:Class<*>):m? {
+  check(type==ep3.u0::class.java);calls++;return mc0.b.shared
+ }
+} }
+""",
+    "OriginalPathStorage.kt": """package mc0
+import com.tencent.mm.storage.f9
+import jv5.e0
+data class OriginalCall(val message:f9,val type:e0,val name:String,val prefix:String,val suffix:String,val mkdir:Boolean,val forWrite:Boolean)
+class b : fi5.w(),ep3.u0 {
+ val originals=mutableMapOf<Pair<f9,String>,String>()
+ val calls=mutableListOf<OriginalCall>()
+ var beforeResolve:(()->Unit)?=null
+ fun Nj(message:f9,type:e0,name:String,prefix:String,suffix:String,mkdir:Boolean,forWrite:Boolean):String {
+  check(type==e0.g && type.name=="ORIGIN_IMAGE" && prefix.isEmpty() && suffix.isEmpty() && !mkdir && !forWrite)
+  calls+=OriginalCall(message,type,name,prefix,suffix,mkdir,forWrite)
+  beforeResolve?.invoke()
+  return originals[message to name].orEmpty()
+ }
+ fun reset(){originals.clear();calls.clear();beforeResolve=null;fi5.n0.calls=0}
+ companion object {val shared=b()}
+}
+""",
+}
 STUBS = {
     "BitmapFactory.kt": FIXTURES["BitmapFactory.kt"],
     "Apis.kt": '''package t.mma.hooks.api.core
@@ -171,6 +222,7 @@ class WeChatImageApi {
         storageRequests+=path
         return storagePaths[path] ?: if(File(path).isAbsolute || path.startsWith("vfs://")) path else ""
     }
+    fun resolveOriginalImageStoragePath(native:Any,parentPath:String):String=""
     fun resolveReadableImagePath(path:String):String {
         readablePaths+=path
         return when {
@@ -266,7 +318,9 @@ class Database {
         api_stub = api_stub.replace("  val parent=sql==", "  beforeQuery?.invoke(queries.size)\n  val parent=sql==")
         stubs = {**API_STUBS, **{name: text for name, text in CACHE_STUBS.items() if name != "OriginalCache.kt"},
                  "WeChatApis.kt": api_stub, "ImageMigration.kt": RECORD_STUBS["ImageMigration.kt"],
-                 "BitmapFactory.kt": FIXTURES["BitmapFactory.kt"]}
+                 "BitmapFactory.kt": FIXTURES["BitmapFactory.kt"], **ORIGINAL_PATH_STUBS}
+        stubs["Storage.kt"] = stubs["Storage.kt"].replace(
+            "class NativeImageMessage", "class NativeImageMessage : com.tencent.mm.storage.f9()")
         fixtures = [API_FIXTURE]
         for name, text in stubs.items():
             path = temp / name
