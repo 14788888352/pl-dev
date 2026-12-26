@@ -11,6 +11,7 @@ internal object Plan {
     @Volatile var onConstruct: ((XiaoweiHostSession) -> Unit)? = null
     @Volatile var constructorFailure: Throwable? = null
     @Volatile var onStart: ((XiaoweiHostSession, XiaoweiInput) -> Unit)? = null
+    @Volatile var onBegin: (() -> Unit)? = null
     @Volatile var onRead: (() -> XiaoweiStoreUpdate?)? = null
     @Volatile var onDownload: ((XiaoweiImage, File) -> File)? = null
     @Volatile var onStoreClose: (() -> Unit)? = null
@@ -26,7 +27,7 @@ internal object Plan {
     @Volatile var constructorEntered = CountDownLatch(1)
     @Volatile var storeClosed = CountDownLatch(1)
     fun reset() {
-        onConstruct = null; constructorFailure = null; onStart = null; onRead = null
+        onConstruct = null; constructorFailure = null; onStart = null; onBegin = null; onRead = null
         onDownload = null; onStoreClose = null; autoClean = true
         sessions.clear(); prepared.clear(); events.clear(); reads.set(0)
         storeConstructions.set(0); downloadConstructions.set(0)
@@ -81,6 +82,7 @@ internal class XiaoweiHostSession(
 internal class XiaoweiMessageStore(loader: ClassLoader, private val current: () -> Boolean) : AutoCloseable {
     init { Plan.storeConstructions.incrementAndGet() }
     fun begin(marker: String) {
+        Plan.onBegin?.invoke()
         check(current()); check(marker.startsWith("[请求编号 "))
         Plan.events += "baseline"; Plan.began.countDown()
     }

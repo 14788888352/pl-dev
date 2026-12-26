@@ -358,6 +358,33 @@ private fun backendCases() {
         verify(observed === timeout && snapshots.isEmpty(), "timeout delivered as answer")
         request.close()
     }
+    case("cancellation inside staged operations stays interruption rather than stage failure") {
+        for (stage in listOf("begin", "read", "download")) {
+            val request = backend().createRequest()
+            val original = IOException("cancelled inside $stage")
+            when (stage) {
+                "begin" -> Plan.onBegin = { request.cancel(); throw original }
+                "read" -> Plan.onRead = { request.cancel(); throw original }
+                "download" -> {
+                    Plan.onRead = { row(text = null, image = image()) }
+                    Plan.onDownload = { _, _ -> request.cancel(); throw original }
+                }
+            }
+            try {
+                val observed = expect<InterruptedException>("cancelled $stage outcome") {
+                    request.execute(QuoteAiInput("question"), output()) {}
+                }
+                verify(observed.cause === original, "cancelled $stage loses original guard failure")
+                verify(Thread.currentThread().isInterrupted, "cancelled $stage clears interruption")
+            } finally {
+                Thread.interrupted()
+                request.close()
+            }
+            eventually("cancelled $stage released") { lease() == null }
+            if (stage == "begin") verify(Plan.sessions.isEmpty(), "cancelled baseline constructed host")
+            Plan.onBegin = null; Plan.onRead = null; Plan.onDownload = null
+        }
+    }
     case("cancel/execute entry races never submit after closed entry or duplicate execute") {
         repeat(20) {
             val request = backend().createRequest(); val go = CountDownLatch(1)

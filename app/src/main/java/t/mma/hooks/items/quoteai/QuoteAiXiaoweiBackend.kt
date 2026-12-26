@@ -194,13 +194,16 @@ internal class QuoteAiXiaoweiBackend(private val context: Context) : QuoteAiNati
 
         private inline fun <T> atStage(stage: XiaoweiFailureStage, action: () -> T): T = try {
             action()
-        } catch (error: XiaoweiFailure) {
-            throw error
         } catch (error: InterruptedException) {
             throw error
         } catch (error: java.io.InterruptedIOException) {
             throw error
         } catch (error: Exception) {
+            // Store/host guards may report inactivity as IOException or check failure.
+            // Cancellation can win after requireCurrent() and before those guards;
+            // it remains cancellation, never an operational stage failure.
+            if (!current()) throw InterruptedException("小微请求已取消或账号已切换").apply { initCause(error) }
+            if (error is XiaoweiFailure) throw error
             throw XiaoweiFailure(stage, error)
         }
 
