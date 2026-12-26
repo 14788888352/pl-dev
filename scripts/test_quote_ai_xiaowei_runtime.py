@@ -7,7 +7,7 @@ deterministic worker ordering. No Gradle, live host, network or JNI execution.
 from __future__ import annotations
 
 from test_quote_ai_native_backend import NATIVE_TESTS
-from test_quote_ai_runtime import STUBS, main as run_runtime
+from test_quote_ai_runtime import BASE, STUBS, main as run_runtime
 
 
 SCENARIOS = r'''
@@ -117,6 +117,20 @@ fun main(args:Array<String>){
 
 def main() -> None:
     native = NATIVE_TESTS.split("fun main(args:Array<String>){", 1)[0]
+    # The derived suite owns its streaming adapter instrumentation below; strip
+    # the base adapter's callback helper/override before injecting those blocks
+    # so a shared NATIVE_TESTS fixture never declares either member twice.
+    native = native.replace(
+        ' fun emitText(value:String,ended:Boolean=false){checkNotNull(text){"native text callback not installed"}.invoke(value,ended)}\n',
+        "",
+    )
+    native = native.replace(
+        '''   override fun executeWithUpdates(input:QuoteAiInput,directory:File,onProgress:(String)->Unit,onText:(String,Boolean)->Unit):QuoteAiResult {
+    p.text=onText;return execute(input,directory,onProgress)
+   }
+''',
+        "",
+    )
     native = native.replace(
         "@Volatile var progress:((String)->Unit)?=null",
         """@Volatile var progress:((String)->Unit)?=null
@@ -141,7 +155,7 @@ def main() -> None:
     stubs = dict(STUBS)
     shared = stubs["Main.kt"].split("fun main(args:Array<String>){", 1)[0]
     stubs["Main.kt"] = shared + native + SCENARIOS
-    run_runtime(stubs)
+    run_runtime(stubs, extra_sources=[BASE / "QuoteAiPanelLogic.kt"])
 
 
 if __name__ == "__main__":

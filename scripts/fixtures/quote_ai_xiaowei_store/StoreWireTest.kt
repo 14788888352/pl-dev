@@ -18,8 +18,59 @@ private fun text(tag: Int, value: String): ByteArray = data(tag, value.toByteArr
 private fun meta(dialogue: Long, server: Long): ByteArray = numeric(5, dialogue) + numeric(6, server)
 private fun textCard(dialogue: Long, server: Long, value: String): ByteArray = data(1,
     numeric(1, 30) + data(12, meta(dialogue, server)) + data(16, text(2, value)))
-private fun imageCard(dialogue: Long, server: Long): ByteArray = data(1,
-    numeric(1, 1) + data(12, meta(dialogue, server)) + data(3, text(1, "https://fixture.invalid/image") + text(4, "2")))
+private fun imageCard(dialogue: Long, server: Long, url: String = "https://fixture.invalid/image",
+                      fileId: String = "", key: String = ""): ByteArray = data(1,
+    numeric(1, 1) + data(12, meta(dialogue, server)) + data(3, text(1, url) + text(2, fileId) + text(3, key) + text(4, "2")))
+
+private fun markdownCases(root: File) {
+    val url = "http://wxapp.tc.qq.com/285/20304/stodownload?m=&filekey=fixture%2Bkey&is_aigc=1&task_id=fixture"
+    for (order in listOf("text-first", "resource-first", "both", "foreign", "different-url", "changed-credentials")) {
+        db.reset(File(root, order))
+        File(db.root, "ChatBot/chatbot_message.sqlite3").apply { parentFile.mkdirs(); writeText("synthetic presence") }
+        val marker = "[请求编号 markdown-$order]"
+        XiaoweiMessageStore(db.javaClass.classLoader) { true }.use { store ->
+            store.begin(marker)
+            db.add(1, direction = 1, type = 1, blob = XiaoweiWire.textRequest("hchat-fixture", "reuse-fixture",
+                XiaoweiInput("改衣服", "quoted", null, marker)))
+            fun addText() = db.add(2, server = 502, blob = textCard(if (order == "foreign") 78 else 77, 502, "已修改\n![]($url)"))
+            fun addImage() = db.add(3, type = 1, server = 601, blob = imageCard(77, 601, url, "file", "key"))
+            if (order == "resource-first") {
+                addImage()
+                check(store.read()!!.image!!.let { it.serverId == 601L && !it.fromMarkdown })
+                addText()
+            } else {
+                addText()
+                if (order == "text-first" || order == "different-url" || order == "changed-credentials") {
+                    val first = checkNotNull(store.read())
+                    check(first.text == "已修改" && first.textServerId == 502L)
+                    check(first.image!!.let { it.fromMarkdown && it.serverId == 502L && it.queryId == 77L && it.url == url })
+                }
+                addImage()
+            }
+            val result = checkNotNull(store.read())
+            check(result.image!!.let { it.url == url && it.fileId == "file" && it.key == "key" && it.serverId == 601L && !it.fromMarkdown })
+            check(result.text == if (order == "foreign") null else "已修改")
+            if (order == "different-url" || order == "changed-credentials") {
+                val changed = imageCard(77, 601, if (order == "different-url") url + "-other" else url,
+                    "file", if (order == "changed-credentials") "different-key" else "key")
+                db.execute("UPDATE chatbot_message SET cardWrapListData=? WHERE localId=?", changed, 3)
+                try { store.read(); error("expected conflicting resource rejection") } catch (_: IOException) { }
+            }
+        }
+        check(db.cursorOpened == db.cursorClosed && db.coreClosed == 0)
+    }
+    val rich = XiaoweiImage(url, "file", "key", "2", 77, 601)
+    val bare = XiaoweiImage(url, null, null, "2", 77, 502, fromMarkdown = true)
+    check(bare.mergeDescriptor(rich) === rich && rich.mergeDescriptor(bare) === rich)
+    val resourceUrlOnly = rich.copy(fileId = null, key = null)
+    check(bare.mergeDescriptor(resourceUrlOnly) === resourceUrlOnly && resourceUrlOnly.mergeDescriptor(bare) === resourceUrlOnly)
+    check(bare.copy(fileId = "file").mergeDescriptor(rich.copy(fileId = null))!!.let { it.fileId == null && it.key == "key" && !it.fromMarkdown })
+    check(rich.mergeDescriptor(bare.copy(queryId = 78)) == null)
+    check(rich.mergeDescriptor(bare.copy(key = "conflict")) == null)
+    check(rich.mergeDescriptor(rich.copy(serverId = 602)) == null)
+    check(bare.mergeDescriptor(bare.copy(serverId = 503)) == null)
+    println("PASS production Store+Wire Markdown image integration: six SQLite scenarios, same-resource descriptor enrichment without credential mixing, unchanged ambiguity/identity/cursor gates")
+}
 
 fun main(args: Array<String>) {
     db.start(args[1], args[2])
@@ -81,6 +132,7 @@ fun main(args: Array<String>) {
         }
         check(db.cursorOpened == db.cursorClosed && db.coreClosed == 0 && db.readOnlyOpened == db.readOnlyClosed)
         println("PASS production Store+Wire+Coordinator integration: unopened native pool/read-only baseline excludes old real PB; real SQLite old-to-empty same-SVRID then final never restores old text; whitespace clear, image-only null, marker, double identity, full snapshots and cursor lifecycle")
+        markdownCases(File(args[0], "markdown"))
     } finally {
         db.stop()
     }

@@ -113,8 +113,27 @@ internal data class XiaoweiImage(
     val key: String?,
     val fileType: String,
     val queryId: Long,
-    val serverId: Long
-)
+    val serverId: Long,
+    val fromMarkdown: Boolean = false
+) {
+    /** The same signed URL can be repeated by text and resource cards with distinct SVRIDs.
+     * Both cards must already have passed their own metadata identity checks. Never
+     * combine credentials from separate descriptors; keep one complete descriptor.
+     */
+    fun mergeDescriptor(other: XiaoweiImage): XiaoweiImage? {
+        if (this == other) return this
+        if (queryId != other.queryId || serverId <= 0 || other.serverId <= 0 || url.isBlank() ||
+            url != other.url || fileType != other.fileType ||
+            serverId != other.serverId && fromMarkdown == other.fromMarkdown) return null
+        if (!fileId.isNullOrBlank() && !other.fileId.isNullOrBlank() && fileId != other.fileId ||
+            !key.isNullOrBlank() && !other.key.isNullOrBlank() && key != other.key) return null
+        fun credentials(value: XiaoweiImage) = (if (value.fileId.isNullOrBlank()) 0 else 1) +
+            (if (value.key.isNullOrBlank()) 0 else 1)
+        val rank = credentials(this)
+        val otherRank = credentials(other)
+        return if (otherRank > rank || otherRank == rank && fromMarkdown && !other.fromMarkdown) other else this
+    }
+}
 
 internal data class XiaoweiCard(
     val serverId: Long,

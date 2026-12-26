@@ -132,6 +132,54 @@ def vectors() -> list[tuple[str, str, bytes, int, int, str]]:
     add("text-present-empty-body", "card", wrap(30, blob(16, b"")), card_result(""))
     add("text-no-body", "card", wrap(30, b""), "NULL")
     add("text-foreign-empty-body", "card", answer("", dialogue=102), "NULL")
+    generated_url = "http://wxapp.tc.qq.com/285/20304/stodownload?m=&filekey=fixture%2Bkey&hy=SH&storeid=fixture&bizid=1023&is_aigc=1&task_id=fixture"
+    generated = (generated_url, None, None, "2")
+    markdown = f"![]({generated_url})"
+    add("markdown-edit-result", "card", answer("衣服已换成黑色，其余保留。\n\n" + markdown), card_result("衣服已换成黑色，其余保留。", generated))
+    add("markdown-image-only", "card", answer(markdown), card_result("", generated))
+    add("markdown-https-alt", "card", answer(f"![修改后的图片](<{generated_url.replace('http:', 'https:')}>)"), card_result("", (generated_url.replace("http:", "https:"), None, None, "2")))
+    add("markdown-split-text-parts", "card", answer("完成\n![", f"]({generated_url})"), card_result("完成", generated))
+    add("markdown-split-matching-wraps", "card", answer("完成\n![](") + answer(generated_url + ")"), card_result("完成", generated))
+    add("markdown-identical-repeat", "card", answer(markdown + "\n" + markdown), card_result("", generated))
+    add("markdown-conflicting-results", "card", answer(markdown + "\n" + markdown.replace("fixture%2Bkey", "other")), "ERROR")
+    add("markdown-with-same-structured-resource", "card", answer("完成\n" + markdown) + wrap(1, blob(3, image(generated_url))), card_result("完成", (generated_url, "id-中文", "key", "2")))
+    add("markdown-with-different-structured-resource", "card", answer(markdown) + wrap(1, blob(3, image())), "ERROR")
+    add("markdown-foreign-dialogue", "card", answer(markdown, dialogue=102), "NULL")
+    add("markdown-foreign-server", "card", answer(markdown, server=203), "NULL")
+    add("markdown-foreign-keeps-own-text", "card", answer(markdown, dialogue=102) + answer("识图说明"), card_result("识图说明"))
+    for label, value in [
+        ("plain-link", generated_url),
+        ("normal-markdown-link", f"[示例]({generated_url})"),
+        ("ordinary-image", "![](https://example.invalid/example.png)"),
+        ("inline-code", "`" + markdown + "`"),
+        ("fenced-code", "```markdown\n" + markdown + "\n```"),
+        ("tilde-fenced-code", "~~~markdown\n" + markdown + "\n~~~"),
+        ("fence-interior-backticks", "```markdown\ntext ``` trailing\n" + markdown + "\n```"),
+        ("fence-closure-trailing-text", "```markdown\n``` trailing\n" + markdown + "\n```"),
+        ("fence-shorter-closure", "````markdown\n```\n" + markdown + "\n````"),
+        ("fence-indented", "   ~~~markdown\n" + markdown + "\n   ~~~"),
+        ("inline-long-backticks", "``literal ` text " + markdown + "``"),
+        ("indented-code", "    " + markdown),
+        ("tab-code", "\t" + markdown),
+        ("escaped-image", "\\" + markdown),
+        ("incomplete-image", markdown[:-1]),
+        ("non-generated", markdown.replace("is_aigc=1", "is_aigc=0")),
+        ("missing-generated", markdown.replace("&is_aigc=1", "")),
+        ("duplicate-generated", markdown.replace("is_aigc=1", "is_aigc=1&is_aigc=1")),
+        ("missing-filekey", markdown.replace("filekey=fixture%2Bkey", "filekey=")),
+        ("duplicate-filekey", markdown.replace("filekey=fixture%2Bkey", "filekey=a&filekey=b")),
+        ("wrong-host", markdown.replace("wxapp.tc.qq.com", "wxapp.tc.qq.com.example.invalid")),
+        ("userinfo-host", markdown.replace("wxapp.tc.qq.com", "wxapp.tc.qq.com@example.invalid")),
+        ("userinfo", markdown.replace("wxapp.tc.qq.com", "name@wxapp.tc.qq.com")),
+        ("explicit-port", markdown.replace("wxapp.tc.qq.com", "wxapp.tc.qq.com:80")),
+        ("wrong-path", markdown.replace("/stodownload", "/another")),
+        ("path-traversal", markdown.replace("/285/20304/", "/285/../")),
+        ("fragment", markdown[:-1] + "#part)"),
+        ("newline", markdown.replace("filekey=", "filekey=\n")),
+        ("overlong-url", markdown.replace("fixture%2Bkey", "x" * 4096)),
+    ]:
+        add("markdown-text-" + label, "card", answer(value), card_result(value))
+    add("markdown-code-then-real", "card", answer("`" + markdown + "`\n" + markdown), card_result("`" + markdown + "`", generated))
     add("text-meta-first", "card", wrap(30, blob(16, text(2, "stable")), before=True), card_result("stable"))
     add("text-unknown-fields", "card", answer("stable") + unknown, card_result("stable"))
     add("card-exact-limit", "card", padded(answer("bounded"), 65536), card_result("bounded"))

@@ -6,7 +6,7 @@ No Gradle, network, Android/device execution, JNI or model-client wrapping.
 """
 from __future__ import annotations
 
-from test_quote_ai_runtime import STUBS, main as run_runtime
+from test_quote_ai_runtime import BASE, STUBS, main as run_runtime
 
 
 NATIVE_TESTS = r'''
@@ -20,9 +20,11 @@ private class NativePlan(
  val cancellations=java.util.concurrent.atomic.AtomicInteger();val closes=java.util.concurrent.atomic.AtomicInteger()
  val interruptions=java.util.concurrent.atomic.AtomicInteger()
  @Volatile var progress:((String)->Unit)?=null
+ @Volatile var text:((String,Boolean)->Unit)?=null
  @Volatile var input:QuoteAiInput?=null;@Volatile var directory:File?=null
  @Volatile var createThread="";@Volatile var executeThread=""
  fun emit(text:String){progress?.invoke(text)}
+ fun emitText(value:String,ended:Boolean=false){checkNotNull(text){"native text callback not installed"}.invoke(value,ended)}
  fun await(latch:CountDownLatch){while(true){try{latch.await();return}catch(e:InterruptedException){interruptions.incrementAndGet();if(!ignoreInterrupt)throw e}}}
 }
 private class NativeBackend : QuoteAiNativeBackend {
@@ -40,6 +42,9 @@ private class NativeBackend : QuoteAiNativeBackend {
    override fun execute(input:QuoteAiInput,directory:File,onProgress:(String)->Unit):QuoteAiResult {
     p.input=input;p.directory=directory;p.progress=onProgress;p.executeThread=Thread.currentThread().name;p.entered.countDown()
     try{p.await(p.release);p.error?.let{throw it};return p.result(directory)}finally{p.returned.countDown()}
+   }
+   override fun executeWithUpdates(input:QuoteAiInput,directory:File,onProgress:(String)->Unit,onText:(String,Boolean)->Unit):QuoteAiResult {
+    p.text=onText;return execute(input,directory,onProgress)
    }
     override fun cancel(){p.cancellations.incrementAndGet();p.cancelError?.let{throw it}}
    override fun close(){p.closes.incrementAndGet()}
@@ -135,6 +140,48 @@ private fun testNativeImages(){withNative("images"){runtime,_,backend->
  expect(images.sent.toList()==listOf("source-chat" to selected.absolutePath)&&sender.sent.isEmpty(),"only manually selected native image sends once")
  expect(selected.isFile&&p.input!!.imageFile!!.isFile,"async host send retains original/output paths")
 }}
+private fun testNativeTextToImageReview(){withNative("text-to-image-review"){runtime,_,backend->
+  val markdown="已按要求修改：\n![新图](https://fixture.invalid/result.png)"
+  val initial=backend.plan(NativePlan(gated=true,result={dir->QuoteAiResult("已处理",listOf(output(dir,"review-a.png"),output(dir,"review-b.png")))}))
+  val ui=panel(runtime,quote(title="#小微把背景改成蓝色",type=3));nativeEntered(initial)
+  Handler.drain()
+  val panelCount=QuoteAiTaskPanel.shown.size;val id=ui.latest().id
+  val source=checkNotNull(ui.latest().originalImage);val quality=ui.latest().sourceInfo
+  val review=QuoteAiPanelState(ui.snapshots.first())
+  expect(!review.snapshot.imageTask&&!ui.latest().imageTask,"native starts in text modality even for a quoted image")
+  expect(review.accept(ui.latest())&&review.originalImage==source&&!review.canSend(true)&&!review.canSave(true),"source arrival alone does not unlock image or text publication")
+  initial.emitText(markdown,ended=true);Handler.drain()
+  expect(review.accept(ui.latest())&&review.draft==markdown&&!review.snapshot.imageTask&&review.snapshot.phase==QuoteAiTaskPhase.WORKING,"complete Markdown text snapshot remains a non-final native text preview")
+  expect(!review.canSend(true)&&!review.canSave(true)&&!review.canDescribeNewImage,"streamed image link never qualifies as a send/save result")
+  ui.actions.send(markdown,0)
+  expect(sender.sent.isEmpty()&&images.sent.isEmpty(),"forged early send cannot publish the streamed Markdown link")
+  initial.release.countDown();ready(runtime,ui)
+  expect(QuoteAiTaskPanel.shown.size==panelCount&&ui.latest().id==id&&review.accept(ui.latest()),"downloaded native result updates the same review rather than opening another panel")
+  expect(review.snapshot.imageTask&&!review.snapshot.generationMode&&review.originalImage==source&&review.snapshot.sourceInfo==quality,"final image upgrades modality while retaining immutable quoted comparison and quality")
+  expect(review.resultImages.map{it.name}==listOf("review-a.png","review-b.png")&&review.draft=="已处理","downloaded image files replace the streamed Markdown preview")
+  expect(review.canDescribeNewImage&&review.canSend(true)&&review.canSave(true)&&!review.canSend(false)&&!review.canSave(false),"upgraded review shares decoded-image send and existing-file save gates")
+  expect(!review.sendRequested&&sender.sent.isEmpty()&&images.sent.isEmpty(),"completing and displaying native images never sends automatically")
+  val obsolete=ui.latest();val renders=ui.snapshots.size
+  initial.emitText("迟到的纯文字",true);initial.emit("下载旧结果");Handler.drain()
+  expect(ui.snapshots.size==renders&&ui.latest()==obsolete,"completed native request cannot downgrade image review through late text or progress")
+  expect(review.select(1)&&review.selectedImage==obsolete.resultImages[1],"native outputs use the shared selected-image pager")
+  expect(review.expandPrompt()&&review.originalImage==source&&review.selectedImage==null&&!review.canSend(true)&&!review.canSave(true),"describe-again clears only output preview and disables both publication gates")
+  expect(review.accept(obsolete)&&review.resultImages.isEmpty()&&review.promptExpanded,"same-revision completion cannot restore cleared native previews")
+  val replacement=backend.plan(NativePlan(gated=true,result=nativeImage("review-redraw.png")))
+  expect(review.beginGeneration("新的背景"),"shared native review admits explicit redraw")
+  ui.actions.generate("新的背景");nativeEntered(replacement)
+  expect(review.accept(ui.latest())&&review.snapshot.id==id&&review.snapshot.revision==1L&&review.busy,"redraw keeps panel identity and advances the shared revision")
+  expect(replacement.input?.imageFile==source&&replacement.input?.quotedText=="[引用图片]"&&replacement.input?.editImage==true&&replacement.input?.generateImage==false,"redraw edits original quote, never its previous selected output")
+  expect(QuoteAiImageSource.prepared.size==1&&review.originalImage==source&&review.snapshot.sourceInfo==quality,"redraw reuses original bytes and source metadata without resolving media again")
+  expect(!review.accept(obsolete)&&review.resultImages.isEmpty()&&!review.canSend(true)&&!review.canSave(true),"old native revision cannot restore output or publication while redraw is running")
+  replacement.release.countDown();ready(runtime,ui)
+  expect(review.accept(ui.latest())&&!review.promptExpanded&&review.canDescribeNewImage&&review.selectedImage?.name=="review-redraw.png","fresh native image folds the description and restores shared review controls")
+  val selected=checkNotNull(review.selectedImage)
+  expect(sender.sent.isEmpty()&&images.sent.isEmpty()&&QuoteAiTaskPanel.shown.size==panelCount,"redraw completion still waits for manual send on the original panel")
+  expect(review.beginSend(true)&&!review.beginSend(true)&&!review.canSave(true),"manual send admits once and disables album save")
+  ui.actions.send("never publish this caption",review.selectedIndex);ui.actions.send("",review.selectedIndex);idle(runtime)
+  expect(images.sent.toList()==listOf("source-chat" to selected.absolutePath)&&sender.sent.isEmpty(),"manual confirmation publishes exactly the current downloaded image, not its Markdown/caption")
+ }}
 private fun testNativeGeneration(){withNative("generation"){runtime,context,backend->
  for(type in listOf(1,3,47)){
   WeChatApis.messages.storeApi.original=if(type==1)original() else null
@@ -158,7 +205,7 @@ private fun testNativeRegenerate(){withNative("regenerate"){runtime,context,back
   expect(previous.isCancelled&&old.cancellations.get()==1&&old.closes.get()==1,"regenerate immediately aborts and closes its old request")
  expect(fresh.input?.question=="新的背景"&&fresh.input?.imageFile==source&&fresh.input?.editImage==true,"replacement request reuses immutable original source")
  expect(ui.latest().revision==1L&&QuoteAiImageSource.prepared.size==1&&QuoteAiFiles.cacheInfo(context).activeDirectories==2,"source and replacement directories retained independently")
- val renders=ui.snapshots.size;old.emit("下载旧结果");Handler.drain();expect(ui.snapshots.size==renders,"old revision progress cannot touch replacement")
+ val renders=ui.snapshots.size;old.emit("下载旧结果");old.emitText("旧轮次 ![图](https://fixture.invalid/obsolete.png)",true);Handler.drain();expect(ui.snapshots.size==renders,"old revision progress and streamed text cannot touch replacement")
  old.release.countDown();until("old native finally closes"){old.closes.get()==1};Handler.drain()
  expect(ui.latest().resultImages.isEmpty()&&ui.latest().revision==1L&&source.isFile,"late old result cannot overwrite or cancel current source")
  fresh.release.countDown();ready(runtime,ui)
@@ -171,7 +218,7 @@ private fun testNativeCancel(){withNative("cancel"){runtime,context,backend->
  until("native worker interrupted"){p.interruptions.get()>0}
   expect(pending.isCancelled&&p.cancellations.get()==1&&p.closes.get()==1,"cancel invalidates request and future and closes once")
  expect(ui.closed&&sessions(runtime).isEmpty()&&QuoteAiFiles.cacheInfo(context).activeDirectories==1,"cancelled worker retains in-use directory only")
- p.emit("迟到进度");p.release.countDown();idle(runtime)
+ p.emit("迟到进度");p.emitText("已取消 ![图](https://fixture.invalid/cancelled.png)",true);p.release.countDown();idle(runtime)
  expect(p.closes.get()==1&&QuoteAiFiles.cacheInfo(context).activeDirectories==0,"actual worker exit releases request and directory")
  ui.actions.send("late",0);ui.actions.generate("late");idle(runtime)
  expect(ui.snapshots.size==renders&&sender.sent.isEmpty()&&images.sent.isEmpty(),"late callback/result/actions cannot revive cancellation")
@@ -432,13 +479,13 @@ private fun testLongPressNativeIsolation(){
 }
 fun main(args:Array<String>){
  root=File(args[0]).also{it.mkdirs()}
- testNativeTrigger();testNativeUnavailable();testNativeText();testNativeImages();testNativeGeneration();testNativeRegenerate()
+ testNativeTrigger();testNativeUnavailable();testNativeText();testNativeImages();testNativeTextToImageReview();testNativeGeneration();testNativeRegenerate()
   testNativeCancel();testNativeCreateRace();testNativeRoutingAba();testNativeAccountAndClose();testNativeErrors();testNativeStageErrors();testNativeCacheLeases()
  testNativeCancelThrows();testNativeCreateCancelThrows();testNativeRoutingCancelThrows();testNativeRegenerateCancelThrows()
  testExactHostAndExternal();testLongPressNativeIsolation()
  println("PASS quote AI native routing/contract: $assertions assertions")
  counts.forEach{(name,count)->println("  $name: $count")}
-  println("Boundary: production Runtime/NativeBackend/TaskState/Trigger/WeChatMessage; deterministic native test adapter and unavailable descriptor double; no Android/device/network/Gradle")
+  println("Boundary: production Runtime/NativeBackend/TaskState/PanelState/Trigger/WeChatMessage; deterministic native test adapter and unavailable descriptor double; no Android/device/network/Gradle")
 }
 '''
 
@@ -447,7 +494,7 @@ def main() -> None:
     stubs = dict(STUBS)
     shared = stubs["Main.kt"].split("fun main(args:Array<String>){", 1)[0]
     stubs["Main.kt"] = shared + NATIVE_TESTS
-    run_runtime(stubs)
+    run_runtime(stubs, extra_sources=[BASE / "QuoteAiPanelLogic.kt"])
 
 
 if __name__ == "__main__":

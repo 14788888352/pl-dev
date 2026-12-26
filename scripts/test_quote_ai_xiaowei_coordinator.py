@@ -18,7 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 BASE = ROOT / "app/src/main/java/t/mma/hooks/items/quoteai"
 FIXTURES = ROOT / "scripts/fixtures/quote_ai_xiaowei_coordinator"
 SOURCES = [BASE / "QuoteAiXiaoweiBackend.kt", BASE / "QuoteAiNativeBackend.kt",
-           BASE / "xiaowei/XiaoweiContracts.kt", BASE / "xiaowei/XiaoweiRequestCoordinator.kt"]
+           BASE / "xiaowei/XiaoweiContracts.kt", BASE / "xiaowei/XiaoweiRequestCoordinator.kt",
+           BASE / "xiaowei/XiaoweiWire.kt"]
 
 
 def main() -> None:

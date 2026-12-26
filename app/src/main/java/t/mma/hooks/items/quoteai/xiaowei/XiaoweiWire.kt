@@ -4,6 +4,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.InterruptedIOException
+import java.net.URI
 import java.nio.ByteBuffer
 import java.nio.CharBuffer
 import java.nio.charset.CharacterCodingException
@@ -184,11 +185,119 @@ internal object XiaoweiWire {
         }
         // A present, matching text body is a full snapshot, including an explicit clear.
         // Only absent text is null; collapsing an empty body would resurrect prior text.
-        val answer = if (matchedText) answerText.toString() else null
+        var answer = if (matchedText) answerText.toString() else null
+        if (answer != null) {
+            // Some generated/edit results arrive as a type30 Markdown image rather
+            // than a type1 resource card. Interpret only the observed host result
+            // endpoint, AFTER the same card metadata identity checks above. This
+            // feeds the existing downloader and shared image review, not a WebView
+            // or an unvalidated remote URL in the result editor.
+            val result = generatedImage(answer)
+            result.second?.let { descriptor ->
+                val generated = XiaoweiImage(descriptor.url, null, null, "2", dialogueId, serverId, fromMarkdown = true)
+                image = image?.let { it.mergeDescriptor(generated) ?: invalid("ambiguous image card") } ?: generated
+                answer = result.first
+            }
+        }
         return if (answer == null && image == null) null else XiaoweiCard(serverId, answer, image)
     }
 
     private data class ImageDescriptor(val url: String, val fileId: String?, val key: String?, val fileType: String)
+
+    /** Bounded single-image Markdown adapter; ordinary links and code stay text. */
+    private fun generatedImage(text: String): Pair<String, ImageDescriptor?> {
+        val output = StringBuilder(text.length)
+        var image: ImageDescriptor? = null
+        var index = 0
+        var code = '\u0000'
+        var codeWidth = 0
+        var fenced = false
+        var lineStart = 0
+        var lineEnd = text.indexOf('\n').let { if (it < 0) text.length else it }
+        fun nextLine() {
+            lineEnd = text.indexOf('\n', lineStart).let { if (it < 0) text.length else it }
+        }
+        while (index < text.length) {
+            val char = text[index]
+            if (code == '\u0000' && char == '\\' && index + 1 < text.length) {
+                output.append(char).append(text[index + 1])
+                if (text[index + 1] == '\n' || text[index + 1] == '\r') { lineStart = index + 2; nextLine() }
+                index += 2
+                continue
+            }
+            if (char == '`' || char == '~') {
+                var end = index + 1
+                while (end < text.length && text[end] == char) end++
+                val width = end - index
+                val linePrefix = index - lineStart <= 3 && (lineStart until index).all { text[it] == ' ' }
+                if (code == '\u0000' && width >= 3 && linePrefix &&
+                    (char == '~' || (end until lineEnd).none { text[it] == '`' })) {
+                    code = char
+                    codeWidth = width
+                    fenced = true
+                } else if (code == '\u0000' && char == '`') {
+                    code = char
+                    codeWidth = width
+                    fenced = false
+                } else if (code == char && if (fenced) width >= codeWidth && linePrefix &&
+                    (end until lineEnd).all { text[it] == ' ' || text[it] == '\t' || text[it] == '\r' }
+                    else width == codeWidth) {
+                    code = '\u0000'
+                    codeWidth = 0
+                    fenced = false
+                }
+                output.append(text, index, end)
+                index = end
+                continue
+            }
+            val indentedCode = char == '!' && index > lineStart &&
+                (lineStart until index).all { text[it] == ' ' || text[it] == '\t' } &&
+                (index - lineStart >= 4 || (lineStart until index).any { text[it] == '\t' })
+            if (code == '\u0000' && !indentedCode && char == '!' && text.getOrNull(index + 1) == '[') {
+                val labelEnd = findWithin(text, ']', index + 2, 257)
+                if (labelEnd in index + 2..minOf(index + 258, text.lastIndex) &&
+                    text.getOrNull(labelEnd + 1) == '(' &&
+                    text.substring(index + 2, labelEnd).none { it == '\n' || it == '\r' }) {
+                    val end = findWithin(text, ')', labelEnd + 2, 4099)
+                    if (end in labelEnd + 3..minOf(labelEnd + 4100, text.lastIndex)) {
+                        val raw = text.substring(labelEnd + 2, end)
+                        val url = if (raw.startsWith('<') && raw.endsWith('>')) raw.substring(1, raw.length - 1) else raw
+                        val descriptor = generatedDescriptor(url)
+                        if (descriptor != null) {
+                            if (image != null && image != descriptor) invalid("ambiguous image card")
+                            image = descriptor
+                            index = end + 1
+                            continue
+                        }
+                    }
+                }
+            }
+            output.append(char)
+            if (char == '\n' || char == '\r') { lineStart = index + 1; nextLine() }
+            index++
+        }
+        return (if (image == null) text else output.toString().trim()) to image
+    }
+
+    private fun findWithin(text: String, char: Char, start: Int, limit: Int): Int {
+        for (index in start until minOf(start + limit, text.length)) if (text[index] == char) return index
+        return -1
+    }
+
+    private fun generatedDescriptor(url: String): ImageDescriptor? {
+        if (url.length !in 1..4_096 || url.any { it.isWhitespace() || it.isISOControl() || it == '\\' }) return null
+        val uri = try { URI(url) } catch (_: Exception) { return null }
+        if (uri.scheme !in setOf("http", "https") || !uri.host.equals("wxapp.tc.qq.com", ignoreCase = true) ||
+            uri.rawUserInfo != null || uri.rawFragment != null || uri.port != -1 ||
+            !Regex("/[0-9]+/[0-9]+/stodownload").matches(uri.rawPath.orEmpty())) return null
+        // Keep the original signed query intact. Do not decode credentials or
+        // manufacture a URL from a bare link, file ID, quoted prompt or alt text.
+        val query = uri.rawQuery?.split('&') ?: return null
+        val generated = query.filter { it.substringBefore('=') == "is_aigc" }
+        val key = query.filter { it.substringBefore('=') == "filekey" }
+        if (generated != listOf("is_aigc=1") || key.size != 1 || key.single().substringAfter('=', "").isBlank()) return null
+        return ImageDescriptor(url, null, null, "2")
+    }
 
     private fun metadata(reader: Reader): Pair<Long, Long> {
         var query = 0L

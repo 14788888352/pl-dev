@@ -68,7 +68,7 @@ def main() -> None:
     shared = stubs["Main.kt"].split("fun main(args:Array<String>){", 1)[0]
     backend = NATIVE_TESTS.split("fun main(args:Array<String>){", 1)[0]
     stubs["Main.kt"] = shared + backend + TESTS
-    run_runtime(stubs)
+    run_runtime(stubs, extra_sources=[BASE / "QuoteAiPanelLogic.kt"])
     assert not (BASE / "QuoteAiXiaoweiHandoff80.kt").exists()
     feature = (BASE / "QuoteAiFeature.kt").read_text(encoding="utf-8")
     runtime = (BASE / "QuoteAiRuntime.kt").read_text(encoding="utf-8")

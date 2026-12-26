@@ -54,6 +54,21 @@ private fun row(text: String? = "answer", id: Long = 700, image: XiaoweiImage? =
     XiaoweiStoreUpdate(dialogue, trace, text, if (text == null) 0 else id, image, true)
 private fun image(dialogue: Long = 17, id: Long = 701) =
     XiaoweiImage("https://example.invalid/result", "file", "key", "2", dialogue, id)
+private const val GENERATED_URL = "http://wxapp.tc.qq.com/285/20304/stodownload?m=&filekey=fixture%2Bkey&is_aigc=1&task_id=fixture"
+private fun markdownRow(body: String): XiaoweiStoreUpdate {
+    fun number(value: Long): ByteArray {
+        var remaining = value
+        val output = java.io.ByteArrayOutputStream()
+        while (remaining >= 128) { output.write((remaining.toInt() and 127) or 128); remaining = remaining ushr 7 }
+        output.write(remaining.toInt())
+        return output.toByteArray()
+    }
+    fun field(tag: Long, bytes: ByteArray) = number((tag shl 3) or 2) + number(bytes.size.toLong()) + bytes
+    val metadata = number(5L shl 3) + number(17) + number(6L shl 3) + number(700)
+    val wrap = number(1L shl 3) + number(30) + field(12, metadata) + field(16, field(2, body.toByteArray(Charsets.UTF_8)))
+    val card = checkNotNull(XiaoweiWire.card(field(1, wrap), 17, 700))
+    return row(card.text, 700, card.image)
+}
 private fun reset() {
     eventually("previous single-flight released") { lease() == null }
     Plan.reset(); HLog.entries.clear(); KavaReflector.fault = ""
@@ -222,6 +237,43 @@ private fun backendCases() {
         val result = request.execute(QuoteAiInput("edit", imageFile = File(root, "original").also { it.writeText("original") }), directory) {}
         verify(result.images.single().parentFile == directory && result.images.single().readText() == "result", "image result")
         verify(Plan.downloadConstructions.get() == 1, "image download count")
+        request.close()
+    }
+    case("actual Markdown edit result uses host download and returns shared image-review files") {
+        val body = "衣服已换成黑色，其余保留。\n\n![]($GENERATED_URL)"
+        val parsed = markdownRow(body)
+        verify(parsed.text == "衣服已换成黑色，其余保留。" && parsed.image?.url == GENERATED_URL, "production wire did not extract resource")
+        verify(parsed.image?.queryId == 17L && parsed.image?.serverId == 700L, "resource lost matching card IDs")
+        Plan.onRead = { parsed }
+        Plan.onDownload = { resource, directory ->
+            verify(resource.url == GENERATED_URL && resource.fileId == null && resource.key == null, "signed URL changed or credentials invented")
+            File(directory, "edited.image").also { it.writeText("downloaded validated image") }
+        }
+        val progress = mutableListOf<String>()
+        val updates = mutableListOf<Pair<String, Boolean>>()
+        val request = backend().createRequest(); val directory = output()
+        val result = request.executeWithUpdates(QuoteAiInput("把她衣服换成黑色"), directory, { progress += it }, { text, end -> updates += text to end })
+        verify(result.text == "衣服已换成黑色，其余保留。" && result.images.single().parentFile == directory, "image stayed a text/link result")
+        verify(result.images.single().readText() == "downloaded validated image" && Plan.downloadConstructions.get() == 1, "image was not downloaded")
+        verify(updates == listOf("衣服已换成黑色，其余保留。" to false), "raw Markdown credentials exposed to editor")
+        verify(progress.last() == "下载小微生成图片", "image download stage missing")
+        request.close()
+    }
+    case("Markdown image-only result bypasses text final without fabricating text") {
+        val parsed = markdownRow("![]($GENERATED_URL)")
+        Plan.onRead = { parsed }
+        val request = backend().createRequest()
+        val result = request.execute(QuoteAiInput("生成图片"), output()) {}
+        verify(result.text.isEmpty() && result.images.single().isFile, "empty caption stalled or became fake text")
+        request.close()
+    }
+    case("Markdown download failure remains media-stage failure and never a link-only success") {
+        Plan.onRead = { markdownRow("完成\n![]($GENERATED_URL)") }
+        val cause = IOException("fixture media failure")
+        Plan.onDownload = { _, _ -> throw cause }
+        val request = backend().createRequest()
+        val error = expect<XiaoweiFailure>("download failure") { request.execute(QuoteAiInput("改图"), output()) {} }
+        verify(error.stage == XiaoweiFailureStage.DOWNLOAD && error.cause === cause, "download failed as text success or wrong stage")
         request.close()
     }
     case("cancel during constructor retains handle until cleanup; late callbacks ignored") {

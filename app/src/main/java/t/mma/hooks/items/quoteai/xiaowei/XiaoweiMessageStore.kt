@@ -134,17 +134,18 @@ internal class XiaoweiMessageStore(
                             if (it.queryId != bound.dialogue || it.serverId != serverId) {
                                 throw IOException("小微图片卡片归属不匹配")
                             }
-                            if (image != null && image != it) throw IOException("小微回答出现多个图片卡片")
-                            image = it
+                            image = image?.mergeDescriptor(it)
+                                ?: if (image == null) it else throw IOException("小微回答出现多个图片卡片")
                         }
                     }
                 }
             }
             requireActive()
             if (text == null && image == null) return null
-            if (image != null && lastImage != null && image != lastImage) {
-                throw IOException("小微请求在不同轮询出现多个图片结果")
-            }
+            val currentImage = image
+            val previousImage = lastImage
+            if (currentImage != null && previousImage != null) image = previousImage.mergeDescriptor(currentImage)
+                ?: throw IOException("小微请求在不同轮询出现多个图片结果")
             val newText = text != null && (text != lastText || textId != lastTextServerId)
             // SQL returns a full per-type snapshot. Retain an earlier matching type while
             // another type is being inserted, but never append duplicate full snapshots.

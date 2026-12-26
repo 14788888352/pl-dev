@@ -158,7 +158,42 @@ fun main(args:Array<String>) {
  check(generationRetry.accept(generationRetry.snapshot.copy(phase=QuoteAiTaskPhase.READY,resultImages=listOf(first))))
  check(!generationRetry.promptExpanded && generationRetry.canDescribeNewImage && generationRetry.originalImage==old && generationRetry.selectedImage==first)
  check(generationRetry.expandPrompt() && generationRetry.dismissShouldCancel() && !generationRetry.beginGeneration("已关闭"))
- println("PASS panel production logic: wipe/fit/sample/motion; READY/send-once; save gates and selection; quoted-result-only prompt; original retained after clear/retries; stale completion isolation; busy generation gate; prompt folds after fresh completion; dismiss-once")
+  // Native starts as text. Only downloaded result files may promote this exact review to image mode.
+  val nativeTask=QuoteAiTaskState(base.copy(id="native-modality",description="把背景改成蓝色"))
+  val native=QuoteAiPanelState(nativeTask.snapshot())
+  check(!native.snapshot.imageTask && nativeTask.progress(0,"连接微信小微",old))
+  check(native.accept(nativeTask.snapshot()) && native.originalImage==old && !native.canSave(true))
+  val markdown="已处理\n![新图](https://fixture.invalid/result.png)"
+  check(nativeTask.textSnapshot(0,markdown,true) && native.accept(nativeTask.snapshot()))
+  check(!native.snapshot.imageTask && native.draft==markdown && native.busy && !native.canSend(true) && !native.canSave(true))
+  check(nativeTask.complete(0,QuoteAiResult("已处理",listOf(first,second))) && native.accept(nativeTask.snapshot()))
+  check(native.snapshot.id=="native-modality" && native.snapshot.revision==0L && native.snapshot.imageTask && !native.snapshot.generationMode)
+  check(native.originalImage==old && native.selectedImage==first && !native.sendRequested && native.canDescribeNewImage)
+  check(native.canSend(true) && native.canSave(true) && !native.canSend(false) && !native.canSave(false))
+  val nativeReady=nativeTask.snapshot()
+  check(!nativeTask.textSnapshot(0,"迟到文字",true) && nativeTask.snapshot()==nativeReady)
+  check(native.select(1) && native.selectedImage==second && native.canSave(true))
+  check(native.expandPrompt() && native.originalImage==old && native.selectedImage==null && !native.canSend(true) && !native.canSave(true))
+  check(native.accept(nativeReady) && native.promptExpanded && native.resultImages.isEmpty())
+  check(native.beginGeneration("再次描述") && nativeTask.regenerate("再次描述")==1L && native.accept(nativeTask.snapshot()))
+  check(native.originalImage==old && native.promptExpanded && native.busy && !native.snapshot.generationMode)
+  check(!native.accept(nativeReady) && !nativeTask.complete(0,QuoteAiResult(images=listOf(second))))
+  check(nativeTask.complete(1,QuoteAiResult(images=listOf(second))) && native.accept(nativeTask.snapshot()))
+  check(!native.promptExpanded && native.originalImage==old && native.selectedImage==second && native.canSend(true) && native.canSave(true))
+  check(nativeTask.cancel() && native.accept(nativeTask.snapshot()))
+  check(!native.canSend(true) && !native.canSave(true) && !native.canDescribeNewImage)
+  check(!nativeTask.textSnapshot(1,markdown,true) && !nativeTask.complete(1,QuoteAiResult(images=listOf(first))))
+  check(!native.accept(nativeReady) && !native.dismissShouldCancel())
+  check(!native.accept(nativeReady.copy(revision=3)) && native.selectedImage==second && !native.beginSend(true))
+  // A quoted image alone is not an edit result: plain recognition stays editable text.
+  val recognitionTask=QuoteAiTaskState(base.copy(id="native-recognition",originalImage=old))
+  val recognition=QuoteAiPanelState(recognitionTask.snapshot())
+  check(recognitionTask.textSnapshot(0,"这是一只猫",true) && recognition.accept(recognitionTask.snapshot()) && !recognition.canSend(false))
+  check(recognitionTask.complete(0,QuoteAiResult("这是一只猫")) && recognition.accept(recognitionTask.snapshot()))
+  check(!recognition.snapshot.imageTask && recognition.originalImage==old && recognition.selectedImage==null)
+  check(recognition.canSend(false) && !recognition.canSave(true) && !recognition.canDescribeNewImage && !recognition.expandPrompt())
+  recognition.edit("人工确认后的识图文字");check(recognition.draft=="人工确认后的识图文字" && recognition.beginSend(false))
+  println("PASS panel production logic: wipe/fit/sample/motion; READY/send-once; save gates and selection; quoted-result-only prompt; original retained after clear/retries; stale completion isolation; native text-to-image promotion and text-only recognition; busy generation gate; prompt folds after fresh completion; dismiss-once")
 }
 '''
 
@@ -384,10 +419,14 @@ fun main(args:Array<String>){
   else {if(shownResult!==image)shownResult?.recycle();shownResult=image}
  }
  val resultFile=File(args[0],"generated.png").apply{writeText("full generated image")}
- val panel=QuoteAiPanelState(QuoteAiTaskSnapshot("retained",description="quoted",imageTask=true,
-  phase=QuoteAiTaskPhase.READY,originalImage=file,resultImages=listOf(resultFile)))
+ val native=QuoteAiTaskState(QuoteAiTaskSnapshot("retained",description="quoted"))
+ val panel=QuoteAiPanelState(native.snapshot())
+ check(native.progress(0,"连接微信小微",file) && panel.accept(native.snapshot()) && !panel.snapshot.imageTask)
+ check(native.textSnapshot(0,"![新图](https://fixture.invalid/result.png)",true) && panel.accept(native.snapshot()))
+ check(native.complete(0,QuoteAiResult(images=listOf(resultFile))) && panel.accept(native.snapshot()) && panel.snapshot.imageTask)
  retained.load(panel.snapshot.revision,panel.originalImage,panel.selectedImage);Handler.take();Handler.take()
  val retainedOriginal=checkNotNull(shownOriginal);val clearedResult=checkNotNull(shownResult)
+ check(retainedOriginal.tag==file.absolutePath && clearedResult.tag==resultFile.absolutePath)
  val decodesBefore=BitmapFactory.samples.size
  check(panel.expandPrompt())
  retained.load(panel.snapshot.revision,panel.originalImage,panel.selectedImage)
