@@ -19,6 +19,7 @@ BASE = ROOT / "app/src/main/java/t/mma/hooks/items/quoteai"
 SOURCES = [BASE / name for name in (
     "QuoteAiTrigger.kt", "QuoteAiRuntime.kt", "QuoteAiTaskState.kt", "QuoteAiCache.kt",
     "QuoteAiNativeBackend.kt", "QuoteAiOriginalResolver.kt",
+    "xiaowei/XiaoweiContracts.kt",
 )] + [ROOT / "app/src/main/java/t/mma/hooks/api/model" / name
      for name in ("WeChatMessage.kt", "WeChatMessageTypes.kt")]
 
@@ -136,7 +137,8 @@ class Media {val api=Images();fun images():Images?=api}
 class Images {
  val sent=java.util.concurrent.CopyOnWriteArrayList<Pair<String,String>>()
  @Volatile var accepted=true
- fun sendOriginal(talker:String,path:String):Boolean {sent+=talker to path;return accepted}
+ @Volatile var hook:((String,String)->Boolean)?=null
+ fun sendOriginal(talker:String,path:String):Boolean {sent+=talker to path;return hook?.invoke(talker,path)?:accepted}
 }
 class CurrentActivity {@Volatile var value:Activity?=Activity();fun currentActivity()=value}
 class ChatPage {@Volatile var talker="source-chat";fun currentTalker()=talker}
@@ -354,7 +356,7 @@ private fun ready(runtime:QuoteAiRuntime,panel:QuoteAiTaskPanel){until("panel RE
 fun output(directory:File,name:String)=File(directory,name).also{it.writeText("result image $name")}
 private fun withRuntime(name:String,takeover:Boolean=false,nativeBackend:QuoteAiNativeBackend=QuoteAiNativeBackend.Unavailable,
  hostName:String?="8.0.80",hostCode:Long=3220L,action:(QuoteAiRuntime,Context)->Unit){
- group=name;Handler.drain();android.app.Decor.drainFrame();sender.sent.clear();sender.accepted=true;sender.hook=null;images.sent.clear();images.accepted=true
+  group=name;Handler.drain();android.app.Decor.drainFrame();sender.sent.clear();sender.accepted=true;sender.hook=null;images.sent.clear();images.accepted=true;images.hook=null
   WeChatApis.accountApi.id="account-a";WeChatApis.accountApi.fields.clear();WeChatApis.contactsApi.displayNamePrefix="name:";WeChatApis.messages.storeApi.original=null;WeChatApis.messages.storeApi.byId.clear();WeChatApis.messages.storeApi.requests.clear()
   WeChatApis.messages.storeApi.intervalRows.clear();WeChatApis.messages.storeApi.intervalQueries.clear()
  WeChatApis.activityApi.value=Activity();WeChatApis.chatApi.talker="source-chat";QuoteAiSettings.enabled=true
@@ -372,7 +374,7 @@ private fun withRuntime(name:String,takeover:Boolean=false,nativeBackend:QuoteAi
  android.content.HostVersion.name=hostName;android.content.HostVersion.code=hostCode
   val context=Context(File(root,name).also{it.mkdirs()});val runtime=QuoteAiRuntime(context,nativeBackend)
  try{action(runtime,context)}finally{
-  sender.hook=null;QuoteAiClient.calls.forEach{it.release.countDown()};QuoteAiClient.plans.forEach{it.release.countDown()}
+   sender.hook=null;images.hook=null;QuoteAiClient.calls.forEach{it.release.countDown()};QuoteAiClient.plans.forEach{it.release.countDown()}
    runtime.close();until("closed executors terminate"){executor(runtime).isTerminated&&executor(runtime,"failures").isTerminated};android.app.Decor.drainFrame();Handler.drain()
   expect(WeChatApis.lifecycleApi.listeners.isEmpty(),"lifecycle subscription released")
  }
@@ -1055,7 +1057,7 @@ fun testFiles(){
   val second=QuoteAiFiles.create(context)
   expect(original.isFile&&directory.isDirectory,"active old preview retained during pruning")
   expect(!expired.exists()&&recent.isDirectory,"only expired inactive directories pruned")
-  QuoteAiFiles.release(directory)
+   QuoteAiFiles.release(directory, retainForSend=true)
   val historical=File(cache,"historical-release").also{it.mkdirs();output(it,"old-sent.png").setLastModified(old);it.setLastModified(old)}
   val third=QuoteAiFiles.create(context)
   expect(directory.isDirectory&&original.isFile&&second.isDirectory&&third.isDirectory,"just-released old preview retained for async host send")

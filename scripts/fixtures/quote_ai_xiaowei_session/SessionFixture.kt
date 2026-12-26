@@ -34,6 +34,8 @@ object Host {
     var submitError = 0L
     var changeRevision = false
     var imageBusy = false
+    var serviceMissing = false
+    var serviceRegisters = true
     var constructorBeforeLifecycle = false
     var constructorAfterLifecycle = false
     var constructForeign = false
@@ -77,12 +79,13 @@ object Host {
         round = 1; startError = 0; claimSid = "sid"; claimRevision = 1; claimPending = true
         pictureRevision = 1; pictureError = 0; pictureReport = false; submitRevision = 1; submitError = 0
         changeRevision = false; imageBusy = false; constructorBeforeLifecycle = false
+        serviceMissing = false; serviceRegisters = true
         constructorAfterLifecycle = false; dropThrows = false; synchronousFence = false
         constructForeign = false; concurrentForeign = false; allowOffMain = false; foreignObserver = null
         startHook = null; encodingHook = null; reportStub = null; attached = null; detached = null
         cancelled = 0; destroyedReuse = ""; fence = null; alive = true
         originalLifecycle = 0; originalReports = 0; originalLaunch = 0; originalDismiss = 0; originalDestroy = 0
-        n8.a = h00.v.a
+        n8.a = null // Cold start: normal service lookup runs host-owned onCreate registration.
     }
 }
 
@@ -178,7 +181,7 @@ private fun installationFailures() {
     Host.reset(); Host.constructorAfterLifecycle = true
     val partial = TestSession(); partial.start(); Handler.drain()
     check(!partial.session.cleanupComplete && partial.errors.size == 1)
-    check(partial.errors.single().message == "constructor after lifecycle") { "constructor root cause preserved" }
+    check(partial.errors.single().cause?.message == "constructor after lifecycle") { "constructor root cause preserved" }
     partial.finish(); check(Host.events.none { it == "start-text" })
     for (registration in 1..7) {
         Host.reset(); Hooks.failRegistration = registration
@@ -288,7 +291,7 @@ private fun uncertainCleanup() {
     Host.reset(); Host.constructorBeforeLifecycle = true
     val unknown = TestSession(); unknown.start(); Handler.drain()
     check(!unknown.session.cleanupComplete && unknown.errors.size == 1)
-    check(unknown.errors.single().message == "constructor before lifecycle")
+    check(unknown.errors.single().cause?.message == "constructor before lifecycle")
     check("detach" !in Host.events && "destroy" !in Host.events) { "unknown native ownership stays pinned" }
     Host.reset(); Host.emitLaunch = false
     val missing = TestSession(); missing.start(); Handler.drain()
@@ -310,10 +313,35 @@ private fun uncertainCleanup() {
     mismatch.finish(); check(Host.cancelled == 0L) { "mismatched SID never cancels an unverified round" }
 }
 
+private fun lazyServiceRegistration() {
+    for (image in listOf(false, true)) {
+        Host.reset()
+        check(n8.a == null)
+        val cold = TestSession(); cold.start(image); Handler.drain()
+        check(cold.errors.isEmpty() && n8.a === h00.v.a)
+        check(Host.events.first() == "service-lookup" && Host.events.count { it == "service-lookup" } == 1)
+        check(Host.events.indexOf("service-lookup") < Host.events.indexOf("construct-observer"))
+        cold.finish()
+    }
+    for (mode in 0..2) {
+        Host.reset()
+        when (mode) {
+            0 -> Host.serviceMissing = true
+            1 -> Host.serviceRegisters = false
+            2 -> n8.a = object : com.tencent.wechat.zidl2.ZidlStubCreator {}
+        }
+        val failed = TestSession(); failed.start(true); Handler.drain()
+        check(failed.errors.single() is XiaoweiFailure)
+        check((failed.errors.single() as XiaoweiFailure).stage == XiaoweiFailureStage.SESSION)
+        check(Host.events == listOf("service-lookup") && failed.session.cleanupComplete && Hooks.count() == 0)
+        check(n8.a !== h00.v.a) { "module must not replace missing/foreign registration" }
+    }
+}
+
 fun main() {
     val tests = listOf(::textIdentity, ::cancellationRaces, ::installationFailures,
         ::reportFailure, ::pictureFlow, ::strictIdentityReports, ::foreignObserverConstruction,
-        ::concurrentForeignObserverConstruction, ::uncertainCleanup)
+        ::concurrentForeignObserverConstruction, ::uncertainCleanup, ::lazyServiceRegistration)
     for (test in tests) { test(); println("PASS ${test.name}") }
     println("PASS ${tests.size} production-session groups; fake JNI/Handler/Xposed ABI only")
 }

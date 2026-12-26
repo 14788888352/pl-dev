@@ -68,7 +68,7 @@ internal class XiaoweiRequestCoordinator {
     @Synchronized
     fun snapshot(): Snapshot {
         if (closed) throw InterruptedException("小微请求已取消")
-        failure?.let { throw IOException("小微请求处理失败", it) }
+        failure?.let { if (it is XiaoweiFailure) throw it else throw IOException("小微请求处理失败", it) }
         val row = update
         val signal = report
         // This is the reference adapter's completion rule, additionally requiring the

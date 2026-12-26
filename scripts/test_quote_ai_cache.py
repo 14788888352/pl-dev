@@ -30,6 +30,7 @@ def main() -> None:
         context.write_text("package android.content\nopen class Context(val cacheDir: java.io.File)\n", encoding="utf-8")
         wrapper = temp / "QuoteAiFiles.kt"
         wrapper.write_text("package t.mma.hooks.items.quoteai\nimport java.io.File\nimport android.content.Context\n" + facade, encoding="utf-8")
+        (temp / "classes").mkdir()
         args = ["-no-stdlib", "-no-reflect", "-nowarn", "-jvm-target", "17", "-classpath", str(stdlib),
                 "-d", str(temp / "classes"), str(sources[1]), str(wrapper), str(context), str(ROOT / "scripts/quote_ai_cache_fixture.kt")]
         argfile = temp / "compiler.args"

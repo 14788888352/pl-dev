@@ -83,6 +83,7 @@ internal class XiaoweiHostSession(
     private var retiringHooks = false
     private var errorReported = false
     private val loggedStages = HashSet<String>()
+    @Volatile private var failureStage = XiaoweiFailureStage.SESSION
     private var cleanupNotified = false
     private var picture = false
     private var shown = false
@@ -118,6 +119,7 @@ internal class XiaoweiHostSession(
             business = "hchat_quote_${UUID.randomUUID()}"
         }
         try {
+            failureStage = XiaoweiFailureStage.INPUT
             val key = input.image?.let(XiaoweiWire::imageMd5) ?: UUID.randomUUID().toString()
             val bytes = if (input.image == null) XiaoweiWire.textRequest(business, key, input)
                 else XiaoweiWire.pictureRequest(business, input)
@@ -182,8 +184,12 @@ internal class XiaoweiHostSession(
         synchronized(lock) { busy = true; installing = true }
         try {
             if (!active()) return
+            failureStage = XiaoweiFailureStage.SESSION
             val a = Abi(loader)
             api = a
+            // uy.e3.onCreate installs n8.a. Resolve the normal host service first:
+            // checking registration before this lazy lookup rejects a cold start.
+            a.initializeService()
             a.requireLaunchRegistration()
             voice = a.read(a.voiceSingleton, null) ?: throw IOException("小微文字服务尚未就绪")
             launch = a.read(a.launchSingleton, null) ?: throw IOException("小微会话服务尚未就绪")
@@ -192,6 +198,7 @@ internal class XiaoweiHostSession(
             installHooks(a)
             synchronized(lock) { installing = false }
             if (!active()) return
+            failureStage = XiaoweiFailureStage.OBSERVER
             createObserver(a)
             if (!active()) return
             if (picture) startPicture(a, bytes) else startText(a, bytes)
@@ -233,6 +240,7 @@ internal class XiaoweiHostSession(
 
     private fun startText(a: Abi, bytes: ByteArray) {
         if (!active()) return
+        failureStage = XiaoweiFailureStage.TEXT_START
         synchronized(lock) { startInvoked = true }
         val result = XiaoweiWire.readStart(a.byteResult(a.call(a.start, voice, bytes)))
         synchronized(lock) {
@@ -244,10 +252,12 @@ internal class XiaoweiHostSession(
     }
 
     private fun startPicture(a: Abi, bytes: ByteArray) {
+        failureStage = XiaoweiFailureStage.PICTURE_CONTEXT
         val config = a.pictureConfig(bytes)
         if (!active()) return
         val native = a.read(a.launchNative, launch) ?: throw IOException("小微图片服务尚未就绪")
         val handler = a.handler(launch)
+        failureStage = XiaoweiFailureStage.PICTURE_START
         synchronized(lock) { startInvoked = true }
         val receipt = XiaoweiWire.readReceipt(a.byteResult(a.call(a.pictureStart, launch, config)), false)
         synchronized(lock) {
@@ -261,6 +271,7 @@ internal class XiaoweiHostSession(
         if (session.isBlank()) throw IOException("微信尚未为本次图片建立后台会话")
         synchronized(lock) { sid = session }
         if (!active()) return
+        failureStage = XiaoweiFailureStage.PICTURE_CLAIM
         val keyBytes = receipt.key.toByteArray(Charsets.UTF_8)
         val claim = XiaoweiWire.readReceipt(a.byteResult(a.call(a.claim, native, handler, keyBytes)), true)
         if (!claim.pending || claim.revision != receipt.revision || claim.key != session ||
@@ -271,6 +282,7 @@ internal class XiaoweiHostSession(
             if (destroyed || revision != receipt.revision) throw IOException("小微图片轮次已变化")
         }
         if (!active()) return
+        failureStage = XiaoweiFailureStage.PICTURE_SUBMIT
         val submitted = XiaoweiWire.readReceipt(a.byteResult(a.call(a.submitPicture, native,
             handler, keyBytes, receipt.revision, ByteArray(0))), false)
         if (submitted.revision != receipt.revision || submitted.error != 0L ||
@@ -670,9 +682,16 @@ internal class XiaoweiHostSession(
             notify to (loggedStages.size < 16 && loggedStages.add(stage))
         }
         if (log) HLog.e("[Hchat:QuoteAi/XiaoweiSession] wechat=8.0.80/3220 stage=$stage", cause)
+        val category = when {
+            stage == "cleanup" || stage.startsWith("cleanup ") || stage.startsWith("observer destructor") -> XiaoweiFailureStage.CLEANUP
+            stage == "identity/presentation" -> XiaoweiFailureStage.IDENTITY
+            stage == "owned callback" -> XiaoweiFailureStage.REPORT
+            else -> failureStage
+        }
+        val failure = if (cause is XiaoweiFailure) cause else XiaoweiFailure(category, cause)
         if (notify) {
             main.post {
-                try { listener.error(cause) } catch (callback: Throwable) {
+                try { listener.error(failure) } catch (callback: Throwable) {
                     HLog.e("[Hchat:QuoteAi/XiaoweiSession] error listener", callback)
                 }
             }
@@ -744,6 +763,7 @@ internal class XiaoweiHostSession(
         private val creatorClass = load("h00.v")
         private val launchRegistration = field(type("n8"), "a", load("com.tencent.wechat.zidl2.ZidlStubCreator"), true)
         private val launchCreator = field(creatorClass, "a", creatorClass, true)
+        private var service: Any? = null
         val pictureStart = method(launchClass, "k", bytes, false, bytes)
         val claim = method(launchNativeClass, "ZIDL_IB", bytes, false, long, bytes)
         val bindPicture = method(launchNativeClass, "ZIDL_LB", void, false, long, bytes, bytes)
@@ -796,10 +816,16 @@ internal class XiaoweiHostSession(
             check(registered != null && registered === read(launchCreator, null)) { "小微原生启动接收器尚未注册" }
         }
 
+        fun initializeService() {
+            val value = call(method(load("fi5.n0"), "c", load("fi5.m"), true, Class::class.java), null, load("uy.l8"))
+            if (!load("uy.e3").isInstance(value)) throw IOException("小微宿主服务尚未就绪")
+            service = value
+        }
+
         fun pictureConfig(bytes: ByteArray): ByteArray {
             val serviceClass = load("uy.e3")
-            val service = call(method(load("fi5.n0"), "c", load("fi5.m"), true, Class::class.java), null, load("uy.l8"))
-            if (!serviceClass.isInstance(service) || call(method(serviceClass, "Kj", bool, false), service) == true) {
+            val currentService = service
+            if (!serviceClass.isInstance(currentService) || call(method(serviceClass, "Kj", bool, false), currentService) == true) {
                 throw IOException("微信图片助手正忙，请稍后重新引用")
             }
             val managerClass = load("h00.p")

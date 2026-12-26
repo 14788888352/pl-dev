@@ -40,7 +40,9 @@ def main() -> None:
                            dependency("kavaref-extension", "1.1.0", work, libraries),
                            dependency("kotlin-reflect", "2.4.0", work, libraries)]
         behavior_classpath = os.pathsep.join(map(str, [standard, *reflection_deps]))
-        compiler_classpath = os.pathsep.join(str(path) for path in libraries.glob("*.jar"))
+        # Java expands a classpath wildcard itself; listing every Gradle JAR can
+        # exceed Windows CreateProcess's command-line limit before tests start.
+        compiler_classpath = str(libraries / "*")
         subprocess.run([
             java, "-Xmx512m", "-cp", compiler_classpath,
             "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-no-stdlib", "-no-reflect",

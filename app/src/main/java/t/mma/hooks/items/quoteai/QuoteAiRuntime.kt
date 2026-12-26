@@ -328,9 +328,45 @@ internal class QuoteAiRuntime(
                 if (!validOrCancel(session, revision)) return@submit
                 if (result.imageTask) {
                     val image = result.resultImages[imageIndex]
-                    if (!image.isFile || WeChatApis.media()?.images()?.sendOriginal(session.task.talker, image.absolutePath) != true) {
+                    val imageDirectory = checkNotNull(image.parentFile) { "图片发送缓存已失效" }
+                    check(image.isFile && synchronized(session) {
+                        session.directories.values.any { it.directory == imageDirectory }
+                    }) { "图片发送缓存已失效" }
+                    // Persist while still on the send worker, before host admission.
+                    // A process exit immediately after acceptance must not lose its lease.
+                    try {
+                        QuoteAiFiles.prepareSend(imageDirectory)
+                    } catch (error: Exception) {
+                        // No host call happened: do not turn a failed preparation into
+                        // a new 24-hour lease. Failed rollback stays conservatively protected.
+                        try { QuoteAiFiles.discardSendPreparation(imageDirectory) }
+                        catch (cleanup: Exception) { HLog.e("$TAG 发送保护准备回滚失败", cleanup) }
+                        throw error
+                    }
+                    if (!validOrCancel(session, revision)) {
+                        QuoteAiFiles.discardSendPreparation(imageDirectory)
+                        return@submit
+                    }
+                    val accepted = try {
+                        WeChatApis.media()?.images()?.sendOriginal(session.task.talker, image.absolutePath) == true
+                    } catch (error: Exception) {
+                        // A throwing host call has unknown admission: preserve the durable
+                        // lease rather than deleting a potentially accepted asynchronous send.
+                        synchronized(session) {
+                            session.directories.values.firstOrNull { it.directory == imageDirectory }?.retainForSend = true
+                        }
+                        throw error
+                    }
+                    if (!accepted) {
+                        QuoteAiFiles.discardSendPreparation(imageDirectory)
                         taskFailed(session, revision, "图片发送失败")
                         return@submit
+                    }
+                    synchronized(session) {
+                        // sendOriginal admits an asynchronous host send. Even cancellation
+                        // after acceptance must keep this exact output directory available.
+                        session.directories.values.firstOrNull { it.directory == image.parentFile }
+                            ?.retainForSend = true
                     }
                 } else {
                     for (part in textParts(text)) {
@@ -388,7 +424,18 @@ internal class QuoteAiRuntime(
     }
 
     private fun taskFailed(session: Session, revision: Long, reason: String) {
-        if (!valid(session, revision) || !session.state.fail(revision, reason)) return
+        synchronized(session) {
+            // Failure, cancellation and retention form one transaction: a late
+            // failure must never re-pin directories already retired by finish().
+            if (!valid(session, revision) || !session.state.fail(revision, reason)) return
+            // Partial files with no live preview/retry reference are idle once the
+            // worker exits; a failed panel alone must not pin every old task directory.
+            val snapshot = session.state.snapshot()
+            val previewDirectories = (snapshot.resultImages + listOfNotNull(snapshot.originalImage))
+                .mapNotNull { it.parentFile?.absolutePath }.toSet()
+            session.directories.values.forEach { it.retained = it.directory.absolutePath in previewDirectories }
+            releaseObsoleteDirectoriesLocked(session)
+        }
         HLog.e("$TAG 任务失败：${reason.take(120)}")
         render(session)
         notifyFailure(session.task, reason) {
@@ -571,12 +618,16 @@ internal class QuoteAiRuntime(
 
     /** Release a retired directory only after every worker for its revision has exited. */
     private fun releaseObsoleteDirectoriesLocked(session: Session) {
+        val sourceDirectory = session.state.snapshot().originalImage?.parentFile
         val iterator = session.directories.values.iterator()
         while (iterator.hasNext()) {
             val lease = iterator.next()
-            if (!lease.retained && (session.activeWorkers[lease.revision] ?: 0) == 0) {
+            // A replacement revision reads the original held by an older revision.
+            // Cancelling the review must wait for every such worker to actually exit.
+            val sourceInUse = lease.directory == sourceDirectory && session.activeWorkers.isNotEmpty()
+            if (!lease.retained && !sourceInUse && (session.activeWorkers[lease.revision] ?: 0) == 0) {
                 iterator.remove()
-                QuoteAiFiles.release(lease.directory)
+                QuoteAiFiles.release(lease.directory, retainForSend = lease.retainForSend)
             }
         }
     }
@@ -590,7 +641,8 @@ internal class QuoteAiRuntime(
         }
     }
 
-    private class DirectoryLease(val revision: Long, val directory: File, var retained: Boolean)
+    private class DirectoryLease(val revision: Long, val directory: File, var retained: Boolean,
+        var retainForSend: Boolean = false)
 
     /** Cancel and worker finally can race; each request still receives one terminal close. */
     private class NativeRequestHandle(val request: QuoteAiNativeBackend.Request) {
@@ -684,11 +736,20 @@ internal class QuoteAiRuntime(
         }
 
         private fun nativeReason(error: Exception): String {
+            if (error is java.net.SocketTimeoutException) return "等待小微回答超时，请重试"
             if (error is java.io.InterruptedIOException || error is InterruptedException) return "小微任务已中断"
             val message = error.message.orEmpty()
             if (message == QuoteAiNativeBackend.Unavailable.REASON) return message
             // Native payloads, URLs and request identifiers are not user-facing errors.
             HLog.e("$TAG 小微请求失败", error)
+            var cause: Throwable? = error
+            repeat(12) {
+                val failure = cause as? t.mma.hooks.items.quoteai.xiaowei.XiaoweiFailure
+                if (failure != null) return "小微${failure.stage.label}失败（${failure.stage.code}），请重试"
+                val next = cause?.cause
+                if (next === cause) return@repeat
+                cause = next
+            }
             return "小微任务失败，请检查原生回答通道"
         }
     }
@@ -707,7 +768,9 @@ internal object QuoteAiFiles {
     )
     private val cache = QuoteAiCache()
     fun create(context: Context): File = cache.create(context.cacheDir)
-    fun release(directory: File) = cache.release(directory)
+    fun release(directory: File, retainForSend: Boolean = false) = cache.release(directory, retainForSend)
+    fun prepareSend(directory: File) = cache.prepareSend(directory)
+    fun discardSendPreparation(directory: File) = cache.discardSendPreparation(directory)
     fun cacheInfo(context: Context): CacheInfo = cache.cacheInfo(context.cacheDir)
     fun clearCache(context: Context): CacheClearResult = cache.clearCache(context.cacheDir)
 }

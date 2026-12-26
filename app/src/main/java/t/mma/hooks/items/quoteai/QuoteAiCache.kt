@@ -20,10 +20,11 @@ internal class QuoteAiCache(
         const val MAX_BYTES = 256L * 1024 * 1024
         private const val MAX_ENTRIES = 20_000
         private const val MAX_DEPTH = 64
+        private const val SEND_LEASE_FILE = ".hchat-send-lease"
     }
 
-    // The monitor orders admission, inspection, cleanup and deferred timestamp writes.
-    // Release publishes a concurrent lease without waiting for worker-thread disk I/O.
+    // The monitor orders admission, inspection, cleanup and deferred marker writes.
+    // Release publishes only actual host-send leases before giving up active ownership.
     private val active = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val released = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val touches = ThreadPoolExecutor(1, 1, 20, TimeUnit.SECONDS,
@@ -36,11 +37,11 @@ internal class QuoteAiCache(
         val absent = attributes(root) == null
         check(!absent || io.mkdir(root)) { "缓存目录创建失败" }
         check(safe(root, root)?.isDirectory == true) { "缓存目录无效" }
-        val before = scan(root)
-        clean(root, before)
-        val remaining = scan(root)
+        val before = scan(root, manual = false)
+        clean(root, before, manual = false)
+        val remaining = scan(root, manual = false)
         check(remaining.failures.isEmpty() && remaining.skipped.isEmpty()) { "缓存包含不可访问或异常路径，请检查引用问AI缓存" }
-        require(remaining.totalBytes < MAX_BYTES) { "图片缓存已满，请在引用问AI设置清理过期缓存后重试" }
+        require(remaining.totalBytes < MAX_BYTES) { "图片缓存已满，请在引用问AI设置清理闲置缓存后重试" }
         return File(root, UUID.randomUUID().toString()).also { directory ->
             check(safe(root, root)?.isDirectory == true && io.mkdir(directory) &&
                 safe(root, directory)?.isDirectory == true) { "任务缓存创建失败" }
@@ -48,21 +49,76 @@ internal class QuoteAiCache(
         }
     }
 
-    /** No disk I/O: finish/cancel can run on the main thread. Timestamp persistence is deferred. */
-    fun release(directory: File) {
+    /** Worker-only: make the asynchronous host-send lease durable BEFORE asking WeChat to send. */
+    @Synchronized fun prepareSend(directory: File) {
+        try {
+            val root = directory.parentFile ?: throw IOException("发送缓存目录无效")
+            if (directory.absolutePath !in active || safe(root, directory)?.isDirectory != true) {
+                throw IOException("发送缓存目录已释放或无效")
+            }
+            val at = clock()
+            released[directory.absolutePath] = at
+            if (!persistSendLease(root, directory, at)) throw IOException("发送缓存保护写入失败")
+        } catch (error: IOException) {
+            throw error
+        } catch (error: Exception) {
+            throw IOException("发送缓存保护写入失败", error)
+        }
+    }
+
+    /** Worker-only: only a definitely rejected/unattempted send may revoke its preparation. */
+    @Synchronized fun discardSendPreparation(directory: File) {
+        try {
+            val path = directory.absolutePath
+            val root = directory.parentFile ?: throw IOException("发送缓存目录无效")
+            if (path !in active || safe(root, directory)?.isDirectory != true) {
+                throw IOException("发送缓存目录已释放或无效")
+            }
+            // Keep memory protection through every failed metadata/delete operation.
+            released.putIfAbsent(path, clock())
+            val marker = File(directory, SEND_LEASE_FILE)
+            if (attributes(marker) != null) {
+                val attrs = safe(root, marker) ?: throw IOException("发送缓存租约无效")
+                if (!attrs.isRegularFile || attrs.size() != 0L || !io.delete(marker)) {
+                    throw IOException("发送缓存保护撤销失败")
+                }
+            }
+            released.remove(path)
+        } catch (error: IOException) {
+            throw error
+        } catch (error: Exception) {
+            throw IOException("发送缓存保护撤销失败", error)
+        }
+    }
+
+    private fun persistSendLease(root: File, directory: File, at: Long): Boolean {
+        val marker = File(directory, SEND_LEASE_FILE)
+        val created = attributes(marker) == null && io.createFile(marker)
+        if (safe(root, marker)?.let { it.isRegularFile && it.size() == 0L } == true && io.touch(marker, at)) return true
+        if (created && safe(root, marker)?.isRegularFile == true) {
+            // A failed timestamp write must not invent a different lease from creation time.
+            io.delete(marker)
+        }
+        return false
+    }
+
+    /** No disk I/O: idle/cancelled work is reclaimable immediately; only accepted sends get a lease. */
+    fun release(directory: File, retainForSend: Boolean = false) {
         val path = directory.absolutePath
         if (path !in active) return
-        val at = clock()
-        // Publish the lease before dropping ownership, even while a worker scans the cache.
-        released[path] = at
+        val at = if (retainForSend) clock() else 0L
+        // Publish the send lease before dropping ownership, even while a worker scans.
+        if (retainForSend) released.merge(path, at, ::maxOf)
         if (!active.remove(path)) return
+        if (!retainForSend) return
         try {
             touches.execute {
                 synchronized(this) {
                     try {
                         val root = directory.parentFile ?: return@synchronized
-                        if (safe(root, directory)?.isDirectory == true && io.touch(directory, at)) {
-                            // The filesystem timestamp now carries the lease across process restarts.
+                        if (safe(root, directory)?.isDirectory != true) return@synchronized
+                        if (persistSendLease(root, directory, at)) {
+                            // A distinct no-follow marker, not an arbitrary file's mtime, survives restart.
                             if (released[path] == at) released.remove(path)
                         }
                     } catch (_: Exception) { /* The in-memory lease remains if persistence fails. */ }
@@ -84,7 +140,7 @@ internal class QuoteAiCache(
             return QuoteAiFiles.CacheClearResult(failedFiles = 1)
         }
         val before = scan(root)
-        val deleted = clean(root, before)
+        val deleted = clean(root, before, manual = true)
         val after = scan(root)
         return QuoteAiFiles.CacheClearResult(deleted.bytes, after.totalBytes, after.protectedBytes,
             deleted.files, (before.failures + deleted.failures + after.failures).size,
@@ -141,7 +197,29 @@ internal class QuoteAiCache(
 
     private fun retained(modified: Long, now: Long): Boolean = modified <= 0 || modified > now || now - modified <= RETAIN_MILLIS
 
-    private fun scan(root: File): Scan {
+    /** Null is no lease; unreadable/redirected markers fail closed and are reported by traversal. */
+    private fun sendLease(root: File, file: File): Long? {
+        if (safe(root, file)?.isDirectory != true) return null
+        val marker = File(file, SEND_LEASE_FILE)
+        if (attributes(marker) == null) return null
+        val attrs = safe(root, marker) ?: throw IOException("发送缓存租约无效")
+        check(attrs.isRegularFile && attrs.size() == 0L) { "发送缓存租约无效" }
+        return attrs.lastModifiedTime().toMillis()
+    }
+
+    private fun protected(root: File, file: File, modified: Long, now: Long, manual: Boolean): Boolean {
+        val key = file.absolutePath
+        if (key in active) return true
+        val lease = released[key]
+        if (lease != null) {
+            if (retained(lease, now)) return true
+            released.remove(key, lease)
+        }
+        val persisted = sendLease(root, file)
+        return persisted != null && retained(persisted, now) || !manual && retained(modified, now)
+    }
+
+    private fun scan(root: File, manual: Boolean = true): Scan {
         val report = Scan()
         var entries = 0
         fun node(file: File, depth: Int): Node? {
@@ -172,15 +250,13 @@ internal class QuoteAiCache(
                 val item = node(file, 1) ?: continue
                 val key = file.absolutePath
                 val owned = key in active
-                val lease = released[key] ?: 0L
-                val recent = retained(maxOf(item.modified, lease), now)
-                val protected = owned || recent
+                val protected = try { protected(root, file, item.modified, now, manual) }
+                    catch (_: Exception) { report.failures += key; true }
                 report.groups += Group(item, protected)
                 report.totalBytes += item.bytes
                 if (protected) report.protectedBytes += item.bytes else report.reclaimableBytes += item.bytes
                 if (item.directory && owned) report.activeDirectories++
-                else if (item.directory && recent) report.retainedDirectories++
-                if (!owned && lease > 0 && !retained(lease, now)) released.remove(key)
+                else if (item.directory && protected) report.retainedDirectories++
             }
         } catch (_: Exception) { report.failures += root.absolutePath }
         return report
@@ -193,7 +269,7 @@ internal class QuoteAiCache(
         val skipped = HashSet<String>()
     }
 
-    private fun clean(root: File, report: Scan): Deleted {
+    private fun clean(root: File, report: Scan, manual: Boolean): Deleted {
         val result = Deleted()
         val now = clock()
         fun remove(node: Node): Boolean {
@@ -205,7 +281,7 @@ internal class QuoteAiCache(
                     false
                 } else if (attrs.isDirectory != node.directory ||
                     (!attrs.isDirectory && !attrs.isRegularFile) ||
-                    retained(attrs.lastModifiedTime().toMillis(), now)) {
+                    !manual && retained(attrs.lastModifiedTime().toMillis(), now)) {
                     result.skipped += key
                     false
                 } else {
@@ -233,7 +309,13 @@ internal class QuoteAiCache(
                 }
             } catch (_: Exception) { result.failures += key; false }
         }
-        report.groups.filterNot { it.protected }.forEach { remove(it.node) }
+        report.groups.filterNot { it.protected }.forEach { group ->
+            val key = group.node.file.absolutePath
+            try {
+                // Recheck ownership and published send leases immediately before touching a group.
+                if (!protected(root, group.node.file, group.node.modified, now, manual)) remove(group.node)
+            } catch (_: Exception) { result.failures += key }
+        }
         return result
     }
 }
@@ -251,6 +333,7 @@ internal open class QuoteAiCacheIo {
         entries.toTypedArray()
     }
     open fun mkdir(file: File): Boolean = file.mkdir()
+    open fun createFile(file: File): Boolean = file.createNewFile()
     open fun delete(file: File): Boolean = file.delete()
     open fun touch(file: File, time: Long): Boolean = file.setLastModified(time)
 }

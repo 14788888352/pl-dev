@@ -273,8 +273,119 @@ private fun testNativeErrors(){withNative("errors"){runtime,_,backend->
   expect(p.closes.get()==if(p.createError==null)1 else 0,"returned request closes once even on native error")
   ui.actions.send("fake answer",0);ui.actions.cancel();Handler.drain()
  }
- expect(sender.sent.isEmpty()&&images.sent.isEmpty(),"native error never publishes chat failure or fabricated answer")
-}}
+  expect(sender.sent.isEmpty()&&images.sent.isEmpty(),"native error never publishes chat failure or fabricated answer")
+ }}
+private fun testNativeStageErrors(){withNative("stage-errors"){runtime,context,backend->
+  for(stage in t.mma.hooks.items.quoteai.xiaowei.XiaoweiFailureStage.entries){
+   val cause=java.io.IOException("https://private/result?secret=credential; raw-sid")
+   val failure=t.mma.hooks.items.quoteai.xiaowei.XiaoweiFailure(stage,cause)
+   backend.plan(NativePlan(error=java.io.IOException("wrapped",failure)))
+   val ui=panel(runtime,quote(title="#小微解释"));until("stage error rendered"){ui.latest().phase==QuoteAiTaskPhase.FAILED};idle(runtime)
+   expect(ui.latest().error=="小微${stage.label}失败（${stage.code}），请重试","typed stage uses only fixed local labels")
+   expect(!ui.latest().error.contains("secret")&&!ui.latest().error.contains("raw-sid"),"stage never leaks host payload")
+   expect(QuoteAiFiles.cacheInfo(context).activeDirectories==0,"failed text task releases idle cache after actual worker exit")
+   ui.actions.cancel();Handler.drain()
+  }
+  backend.plan(NativePlan(error=java.net.SocketTimeoutException("private timeout")))
+  val timeout=panel(runtime,quote(title="#小微超时"));until("timeout rendered"){timeout.latest().phase==QuoteAiTaskPhase.FAILED};idle(runtime)
+  expect(timeout.latest().error=="等待小微回答超时，请重试","socket timeout is distinct from cancellation")
+  timeout.actions.cancel();Handler.drain()
+  expect(sender.sent.isEmpty()&&images.sent.isEmpty(),"stage and timeout errors stay in the local panel")
+ }}
+private fun testNativeCacheLeases(){
+ withNative("cache-review"){runtime,context,backend->
+  val p=backend.plan(NativePlan(gated=true,result=nativeImage("review.png")))
+  val ui=panel(runtime,quote(title="#小微改图",type=3));nativeEntered(p)
+  val source=checkNotNull(ui.latest().originalImage)
+  expect(QuoteAiFiles.clearCache(context).deletedBytes==0L&&source.isFile,"manual cleanup protects active native input")
+  p.release.countDown();ready(runtime,ui);val result=ui.latest().resultImages.single()
+  expect(QuoteAiFiles.clearCache(context).deletedBytes==0L&&result.isFile,"manual cleanup protects READY review")
+  ui.actions.cancel();idle(runtime)
+  val idle=QuoteAiFiles.cacheInfo(context)
+  expect(idle.activeDirectories==0&&idle.retainedDirectories==0&&idle.reclaimableBytes>0L,"cancelled review becomes immediately reclaimable without send lease")
+  expect(QuoteAiFiles.clearCache(context).deletedBytes>0L&&!result.exists()&&!source.exists(),"manual cleanup immediately deletes cancelled review files")
+ }
+ for(cancelDuringSend in listOf(false,true))withNative("cache-send-$cancelDuringSend"){runtime,context,backend->
+  backend.plan(NativePlan(result=nativeImage("sent.png")))
+  val ui=panel(runtime,quote(title="#小微改图",type=3));ready(runtime,ui)
+  val result=ui.latest().resultImages.single()
+  images.hook={_,_->
+   expect(File(result.parentFile,".hchat-send-lease").isFile,"send lease is already durable before host admission")
+   if(cancelDuringSend)ui.actions.cancel()
+   true
+  }
+  ui.actions.send("",0);idle(runtime)
+  val info=QuoteAiFiles.cacheInfo(context)
+  expect(info.activeDirectories==0&&info.retainedDirectories==1&&info.protectedBytes>0L,"accepted async image keeps exactly its send lease after terminal/cancel race")
+  expect(QuoteAiFiles.clearCache(context).deletedBytes==0L&&result.isFile,"manual cleanup preserves host-accepted image send")
+ }
+ withNative("cache-rejected-send"){runtime,context,backend->
+  backend.plan(NativePlan(result=nativeImage("rejected.png")))
+  val ui=panel(runtime,quote(title="#小微改图",type=3));ready(runtime,ui);images.accepted=false
+  val result=ui.latest().resultImages.single();ui.actions.send("",0)
+  until("rejected send failed"){ui.latest().phase==QuoteAiTaskPhase.FAILED};idle(runtime)
+  expect(QuoteAiFiles.clearCache(context).deletedBytes==0L&&result.isFile,"failed send retains visible review until dismissal")
+  ui.actions.cancel();idle(runtime)
+  expect(QuoteAiFiles.cacheInfo(context).retainedDirectories==0,"rejected send never receives a send lease")
+  expect(QuoteAiFiles.clearCache(context).deletedBytes>0L&&!result.exists(),"dismissed rejected send is immediately reclaimable")
+ }
+ withNative("cache-uncertain-send"){runtime,context,backend->
+  backend.plan(NativePlan(result=nativeImage("uncertain.png")))
+  val ui=panel(runtime,quote(title="#小微改图",type=3));ready(runtime,ui)
+  val result=ui.latest().resultImages.single()
+  images.hook={_,_->throw java.io.IOException("host admission uncertain")}
+  ui.actions.send("",0);until("uncertain send failed"){ui.latest().phase==QuoteAiTaskPhase.FAILED};idle(runtime)
+  ui.actions.cancel();idle(runtime)
+  expect(QuoteAiFiles.cacheInfo(context).retainedDirectories==1,"throwing host call retains conservative send protection")
+  expect(QuoteAiFiles.clearCache(context).deletedBytes==0L&&result.isFile,"unknown host admission never deletes a potentially queued send")
+ }
+ withNative("cache-source-revision"){runtime,context,backend->
+  backend.plan(NativePlan(result=nativeImage("initial.png")))
+  val ui=panel(runtime,quote(title="#小微改图",type=3));ready(runtime,ui)
+  val source=checkNotNull(ui.latest().originalImage)
+  val replacement=backend.plan(NativePlan(gated=true,ignoreInterrupt=true,result=nativeImage("obsolete.png")))
+  ui.actions.generate("新的背景");nativeEntered(replacement)
+  val pendingDirectory=checkNotNull(replacement.directory)
+  expect(replacement.input?.imageFile==source,"replacement worker depends on original revision directory")
+  ui.actions.cancel();Handler.drain()
+  expect(QuoteAiFiles.clearCache(context).deletedBytes==0L&&source.isFile&&pendingDirectory.isDirectory,
+   "cancelled replacement keeps both current output and older source while worker still reads")
+  replacement.release.countDown();idle(runtime)
+  expect(QuoteAiFiles.cacheInfo(context).activeDirectories==0,"both revisions release only after replacement worker actually exits")
+  expect(QuoteAiFiles.clearCache(context).deletedBytes>0L&&!source.exists()&&!pendingDirectory.exists(),
+   "source and obsolete output become reclaimable together after worker exit")
+ }
+ withNative("cache-failure-cancel-race"){runtime,context,backend->
+  backend.plan(NativePlan(result=nativeImage("preview.png")))
+  val ui=panel(runtime,quote(title="#小微改图",type=3));ready(runtime,ui)
+  val source=checkNotNull(ui.latest().originalImage)
+  val replacement=backend.plan(NativePlan(gated=true,ignoreInterrupt=true,result=nativeImage("late.png")))
+  ui.actions.generate("受控失败与取消");nativeEntered(replacement)
+  val session=sessions(runtime).getValue(ui.latest().id)
+  val pendingDirectory=checkNotNull(replacement.directory)
+  val revision=ui.latest().revision
+  val method=runtime.javaClass.getDeclaredMethod("taskFailed",session.javaClass,java.lang.Long.TYPE,String::class.java).apply{isAccessible=true}
+  val failure=java.util.concurrent.atomic.AtomicReference<Throwable?>()
+  lateinit var racing:Thread
+  synchronized(session){
+   // Old code publishes FAILED before taking this lock; new code waits before
+   // changing either state or retention. Cancellation wins this exact window.
+   racing=Thread({try{method.invoke(runtime,session,revision,"racing failure")}catch(error:Throwable){failure.set(error)}},"failure-racer")
+   racing.start()
+   val deadline=System.nanoTime()+2_000_000_000L
+   while(racing.state!=Thread.State.BLOCKED&&racing.isAlive&&System.nanoTime()<deadline)Thread.yield()
+   expect(racing.state==Thread.State.BLOCKED,"failure callback reaches controlled session-lock barrier")
+   ui.actions.cancel()
+  }
+  racing.join(2000);Handler.drain()
+  expect(!racing.isAlive&&failure.get()==null,"cancelled failure callback exits without error")
+  expect(source.isFile&&pendingDirectory.isDirectory,"cancel keeps source and output until controlled worker exits")
+  replacement.release.countDown();idle(runtime)
+  expect(QuoteAiFiles.cacheInfo(context).activeDirectories==0,"late failure cannot revive retired cache leases")
+  expect(QuoteAiFiles.clearCache(context).deletedBytes>0L&&!source.exists()&&!pendingDirectory.exists(),
+   "failure/cancel race leaves no permanently active orphan cache")
+ }
+}
 private fun testExactHostAndExternal(){
  for((name,code) in listOf("8.0.80" to 3219L,"8.0.79" to 3220L,"8.0.78" to 3180L,null to 3220L)){
   val backend=NativeBackend()
@@ -311,7 +422,7 @@ private fun testLongPressNativeIsolation(){
 fun main(args:Array<String>){
  root=File(args[0]).also{it.mkdirs()}
  testNativeTrigger();testNativeUnavailable();testNativeText();testNativeImages();testNativeGeneration();testNativeRegenerate()
- testNativeCancel();testNativeCreateRace();testNativeRoutingAba();testNativeAccountAndClose();testNativeErrors()
+  testNativeCancel();testNativeCreateRace();testNativeRoutingAba();testNativeAccountAndClose();testNativeErrors();testNativeStageErrors();testNativeCacheLeases()
  testNativeCancelThrows();testNativeCreateCancelThrows();testNativeRoutingCancelThrows();testNativeRegenerateCancelThrows()
  testExactHostAndExternal();testLongPressNativeIsolation()
  println("PASS quote AI native routing/contract: $assertions assertions")

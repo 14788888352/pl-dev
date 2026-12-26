@@ -341,7 +341,8 @@ private fun backendCases() {
         await(reached, "progress-only stage")
         verify(progress.size >= 2 && run.result.get() == null, "progress became final")
         val host = Plan.sessions.single(); repeat(4) { host.error(original) }; proceed.countDown(); run.finish()
-        verify(run.error.get() is IOException && run.error.get()?.cause === original, "callback cause wrapped away")
+        val failure = run.error.get() as? XiaoweiFailure
+        verify(failure?.stage == XiaoweiFailureStage.REPORT && failure.cause === original, "callback stage/cause wrapped away")
         verify(HLog.entries.size == 1 && HLog.entries.single().error === original, "callback log not original/limited")
         request.close()
     }

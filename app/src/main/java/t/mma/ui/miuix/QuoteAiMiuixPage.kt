@@ -396,13 +396,14 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
                 cacheMessage = withContext(Dispatchers.IO) {
                     if (clear) {
                         val result = QuoteAiFiles.clearCache(context)
-                        "已清理 ${quoteAiCacheSize(result.deletedBytes)}；剩余 ${quoteAiCacheSize(result.remainingBytes)}" +
-                            "，保留 ${quoteAiCacheSize(result.protectedBytes)}" +
-                            if (result.failedFiles > 0 || result.skippedFiles > 0) "；失败 ${result.failedFiles} 项，跳过 ${result.skippedFiles} 项" else ""
-                    } else {
                         val info = QuoteAiFiles.cacheInfo(context)
-                        "共 ${quoteAiCacheSize(info.totalBytes)}，可清理 ${quoteAiCacheSize(info.reclaimableBytes)}，保留 ${quoteAiCacheSize(info.protectedBytes)}" +
-                            if (info.failedFiles > 0 || info.skippedFiles > 0) "；读取失败 ${info.failedFiles} 项，跳过 ${info.skippedFiles} 项" else ""
+                        "已清理 ${quoteAiCacheSize(result.deletedBytes)}（${result.deletedFiles} 个文件）；" +
+                            quoteAiCacheSummary(info) +
+                            if (result.failedFiles > 0 || result.skippedFiles > 0) {
+                                "；清理失败 ${result.failedFiles} 项，跳过 ${result.skippedFiles} 项，可重试"
+                            } else ""
+                    } else {
+                        quoteAiCacheSummary(QuoteAiFiles.cacheInfo(context))
                     }
                 }
             } catch (error: CancellationException) {
@@ -690,14 +691,14 @@ internal fun QuoteAiMiuixPage(context: Context, provider: FeatureSettingsProvide
                     item { SmallTitle(text = "本地缓存") }
                     item {
                         SettingsCard {
-                            QuoteAiNote("仅管理引用问 AI 的本地图片缓存；活动任务和释放后 24 小时内的文件保留，供预览、重绘及微信异步发送使用。相册、微信媒体和模型方案保持。")
+                            QuoteAiNote("仅管理引用问 AI 的本地图片缓存；手动清理立即删除安全闲置文件，无需等待 24 小时。正在处理、待确认预览和已交给微信发送未满 24 小时的图片保留；后台自动清理仍按 24 小时过期策略。相册、微信媒体和模型方案保持。")
                             ActionRow("清理本地缓存", if (cacheBusy) "正在处理缓存…" else cacheMessage) {
                                 if (!cacheBusy) clearCacheConfirm = true
                             }
                             InsetDivider()
                             ActionRow("刷新缓存用量", "后台读取当前引用问 AI 缓存", { refreshCache(clear = false) })
                             if (clearCacheConfirm) {
-                                QuoteAiNote("将清理过期闲置文件，正在使用和近期发送的文件会跳过。")
+                                QuoteAiNote("将立即清理失败、取消及其它闲置任务的缓存；正在处理、待确认预览和微信异步发送保护期内的图片会保留。")
                                 ActionRow("确认清理缓存", "清理后显示实际释放空间") {
                                     clearCacheConfirm = false; refreshCache(clear = true)
                                 }
@@ -737,6 +738,11 @@ internal fun quoteAiCacheSize(bytes: Long): String {
         else -> "$size B"
     }
 }
+
+internal fun quoteAiCacheSummary(info: QuoteAiFiles.CacheInfo): String =
+    "共 ${quoteAiCacheSize(info.totalBytes)}，可清理 ${quoteAiCacheSize(info.reclaimableBytes)}，保留 ${quoteAiCacheSize(info.protectedBytes)}" +
+        "（处理中/待确认 ${info.activeDirectories} 项，发送保护 ${info.retainedDirectories} 项）" +
+        if (info.failedFiles > 0 || info.skippedFiles > 0) "；读取失败 ${info.failedFiles} 项，跳过 ${info.skippedFiles} 项" else ""
 
 @Composable
 private fun QuoteAiModelTitle(image: Boolean) {

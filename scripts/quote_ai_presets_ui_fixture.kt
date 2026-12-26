@@ -101,19 +101,24 @@ fun main(args:Array<String>)=runBlocking {
  expect(QuoteAiClient.calls.count{it.operation=="models" && !it.image}>previousCalls,"same preset reload refetches models")
  // Cache page drives real cache IO, leases and byte counters rather than a fake result.
  val activeDir=QuoteAiFiles.create(context);File(activeDir,"active.png").writeBytes(ByteArray(23))
- val retained=QuoteAiFiles.create(context);File(retained,"recent.png").writeBytes(ByteArray(29));QuoteAiFiles.release(retained)
+ val retained=QuoteAiFiles.create(context);File(retained,"recent.png").writeBytes(ByteArray(29));QuoteAiFiles.release(retained,retainForSend=true)
+ val idle=QuoteAiFiles.create(context);File(idle,"cancelled.png").writeBytes(ByteArray(31));QuoteAiFiles.release(idle)
  val expired=File(context.cacheDir,"Hchat_quote_ai/expired-old").apply{mkdirs()}
  val oldTime=System.currentTimeMillis()-3L*24*60*60*1000
  File(expired,"expired.png").apply{writeBytes(ByteArray(41));setLastModified(oldTime)};expired.setLastModified(oldTime)
  action("刷新缓存用量")
  withTimeout(3000){while(true){yield();render();if(!Ui.summaries.getValue("清理本地缓存").contains("正在处理"))break}}
+ expect(Ui.summaries.getValue("清理本地缓存").contains("可清理 72 B"),"recent cancelled and expired bytes both immediately reclaimable")
+ expect(Ui.summaries.getValue("清理本地缓存").contains("处理中/待确认 1 项，发送保护 1 项"),"cache protection reasons and task counts rendered")
+ expect(Ui.texts.any{"手动清理立即删除" in it && "无需等待 24 小时" in it},"manual versus automatic TTL explained")
  action("清理本地缓存");expect("确认清理缓存" in Ui.actions,"clear requires page confirmation")
  action("取消清理");expect(File(expired,"expired.png").exists(),"cancel leaves bytes")
  action("清理本地缓存");action("确认清理缓存")
  withTimeout(3000){while(true){yield();render();if(!Ui.summaries.getValue("清理本地缓存").contains("正在处理"))break}}
  expect(File(activeDir,"active.png").length()==23L && File(retained,"recent.png").length()==29L,"active and recent bytes protected")
- expect(!expired.exists(),"expired directory really removed")
- expect(Ui.summaries.getValue("清理本地缓存").contains("41 B"),"actual cleared byte count rendered")
+ expect(!expired.exists() && !idle.exists(),"expired and recent cancelled directories really removed")
+ expect(Ui.summaries.getValue("清理本地缓存").contains("已清理 72 B（2 个文件）"),"actual cleared byte/file count rendered")
+ expect(Ui.summaries.getValue("清理本地缓存").contains("共 52 B，可清理 0 B，保留 52 B"),"successful clear refreshes remaining cache accounting")
  QuoteAiFiles.release(activeDir)
  Ui.switches.getValue("引用问 AI")(false);render()
  expect("清理本地缓存" in Ui.actions && Ui.primary==null,"disabled page retains cache tools")
@@ -125,6 +130,9 @@ fun main(args:Array<String>)=runBlocking {
  action("刷新缓存用量")
  withTimeout(3000){while(true){yield();render();if(!Ui.summaries.getValue("清理本地缓存").contains("正在处理"))break}}
  expect(Ui.summaries.getValue("清理本地缓存").contains("读取失败 1 项"),"root IO fault truthfully rendered")
+ action("清理本地缓存");action("确认清理缓存")
+ withTimeout(3000){while(true){yield();render();if(!Ui.summaries.getValue("清理本地缓存").contains("正在处理"))break}}
+ expect(Ui.summaries.getValue("清理本地缓存").contains("清理失败 1 项") && Ui.summaries.getValue("清理本地缓存").contains("可重试"),"clear failure does not claim full success and offers retry")
  expect(cacheRoot.delete(),"remove verified wrong-type fixture root")
  action("清理本地缓存");action("确认清理缓存")
  withTimeout(3000){while(true){yield();render();if(!Ui.summaries.getValue("清理本地缓存").contains("正在处理"))break}}

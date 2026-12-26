@@ -5,6 +5,8 @@ import android.os.Build
 import t.mma.hooks.api.contact.WeChatAccountApi
 import t.mma.hooks.api.core.WeChatApis
 import t.mma.hooks.items.quoteai.xiaowei.XiaoweiHostSession
+import t.mma.hooks.items.quoteai.xiaowei.XiaoweiFailure
+import t.mma.hooks.items.quoteai.xiaowei.XiaoweiFailureStage
 import t.mma.hooks.items.quoteai.xiaowei.XiaoweiInput
 import t.mma.hooks.items.quoteai.xiaowei.XiaoweiMediaDownloader
 import t.mma.hooks.items.quoteai.xiaowei.XiaoweiMessageStore
@@ -71,14 +73,15 @@ internal class QuoteAiXiaoweiBackend(private val context: Context) : QuoteAiNati
                 val prepared = XiaoweiInput(input.question, input.quotedText, copyInput(input.imageFile), marker)
                 requireCurrent()
                 val loader = context.classLoader
-                store = XiaoweiMessageStore(loader, ::current)
-                store.begin(marker) // Must precede every text/image submission.
+                val reader = atStage(XiaoweiFailureStage.STORE_OPEN) {
+                    XiaoweiMessageStore(loader, ::current).also { store = it; it.begin(marker) }
+                } // Must precede every text/image submission.
                 val host = XiaoweiHostSession(context, loader, ::current, object : XiaoweiHostSession.Listener {
                     override fun report(report: XiaoweiReport) { if (current()) coordinator.report(report) }
                     override fun error(error: Throwable) {
                         if (current()) {
                             logFailure("宿主回调失败", error)
-                            coordinator.fail(error)
+                            coordinator.fail(if (error is XiaoweiFailure) error else XiaoweiFailure(XiaoweiFailureStage.REPORT, error))
                         }
                     }
                     override fun cleaned() { releaseIfClean() }
@@ -99,8 +102,8 @@ internal class QuoteAiXiaoweiBackend(private val context: Context) : QuoteAiNati
                 while (true) {
                     requireCurrent()
                     if (System.nanoTime() >= deadline) throw SocketTimeoutException("等待小微回答超时，请重试")
-                    store.read()?.let(coordinator::update)
-                    val snapshot = coordinator.snapshot()
+                    atStage(XiaoweiFailureStage.STORE_READ) { reader.read() }?.let(coordinator::update)
+                    val snapshot = atStage(XiaoweiFailureStage.IDENTITY) { coordinator.snapshot() }
                     if (snapshot.newText && snapshot.text != null) {
                         requireCurrent()
                         onText(snapshot.text, snapshot.textEnded)
@@ -112,7 +115,7 @@ internal class QuoteAiXiaoweiBackend(private val context: Context) : QuoteAiNati
                         synchronized(lock) { downloader = media }
                         try {
                             requireCurrent()
-                            val image = media.download(snapshot.image, directory)
+                            val image = atStage(XiaoweiFailureStage.DOWNLOAD) { media.download(snapshot.image, directory) }
                             requireCurrent()
                             return QuoteAiResult(snapshot.text.orEmpty(), listOf(image))
                         } finally {
@@ -187,6 +190,18 @@ internal class QuoteAiXiaoweiBackend(private val context: Context) : QuoteAiNati
 
         private fun requireCurrent() {
             if (!current()) throw InterruptedException("小微请求已取消或账号已切换")
+        }
+
+        private inline fun <T> atStage(stage: XiaoweiFailureStage, action: () -> T): T = try {
+            action()
+        } catch (error: XiaoweiFailure) {
+            throw error
+        } catch (error: InterruptedException) {
+            throw error
+        } catch (error: java.io.InterruptedIOException) {
+            throw error
+        } catch (error: Exception) {
+            throw XiaoweiFailure(stage, error)
         }
 
         private fun copyInput(source: File?): File? {

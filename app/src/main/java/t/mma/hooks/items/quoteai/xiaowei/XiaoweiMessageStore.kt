@@ -236,10 +236,10 @@ internal class XiaoweiMessageStore(
         if (closed || !current()) throw IOException("小微消息任务已失效")
     }
 
-    private fun failure(message: String, @Suppress("UNUSED_PARAMETER") error: Exception): IOException {
+    private fun failure(message: String, error: Exception): IOException {
         // The SDK/database may include raw SQL values or paths in exception text;
         // callers receive an explicit phase failure without reflecting those details.
-        return IOException(message)
+        return IOException(message, error)
     }
 
     private fun releaseReader() {
