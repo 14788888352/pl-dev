@@ -1190,9 +1190,13 @@ internal fun MainSettingsPage(
 }
 
 internal fun List<FeatureSettingsProvider>.filterByIds(vararg ids: String): List<FeatureSettingsProvider> {
-    val order = ids.toList()
+    val order = HashMap<String, Int>(ids.size)
+    ids.forEachIndexed { index, id ->
+        // Keep the first position when a group declares an ID more than once.
+        if (id !in order) order[id] = index
+    }
     return filter { it.featureId() in order }
-        .sortedBy { order.indexOf(it.featureId()) }
+        .sortedBy { order.getValue(it.featureId()) }
 }
 
 internal fun newFeatureProviders(

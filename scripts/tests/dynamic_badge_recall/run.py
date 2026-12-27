@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """JVM checks for production window observer and account-scoped recall store; no APK."""
 from pathlib import Path
-import subprocess,tempfile
+import os,subprocess,tempfile
 repo=Path(__file__).resolve().parents[3]
-libs=Path('/tmp/pl-kotlin-libs')
+libs=Path(os.environ.get('KOTLIN_LIB_DIR', '/tmp/pl-kotlin-libs'))
 if not libs.exists():
     raise SystemExit('Prepare /tmp/pl-kotlin-libs with Kotlin compiler/stdlib dependencies first')
 std=next(libs.glob('kotlin-stdlib-*.jar'))
@@ -102,5 +102,5 @@ with tempfile.TemporaryDirectory(prefix='pl-dynamic-lifecycle-') as d:
  p=Path(d)
  for name,text in stubs.items():(p/name).write_text(text)
  sources=[repo/'app/src/main/java/t/mma/hooks/items/dynamicbadge/BadgeWindowObserver.kt',repo/'app/src/main/java/t/mma/hooks/items/dynamicbadge/BadgeListRecovery.kt',repo/'app/src/main/java/t/mma/hooks/items/antirecall/DynamicRecallStore.kt',repo/'app/src/main/java/t/mma/hooks/items/antirecall/AntiRecallSettings.kt',*p.glob('*.kt')]
- subprocess.run(['java','-Xmx256m','-cp',':'.join(map(str,libs.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-classpath',str(std),'-d',str(p/'test.jar'),*map(str,sources)],check=True)
- subprocess.run(['java','-cp',str(p/'test.jar')+':'+str(std),'t.mma.hooks.items.dynamicbadge.CheckKt'],check=True)
+ subprocess.run(['java','-Xmx256m','-cp',os.pathsep.join(map(str,libs.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-classpath',str(std),'-d',str(p/'test.jar'),*map(str,sources)],check=True)
+ subprocess.run(['java','-cp',os.pathsep.join(map(str,(p/'test.jar',std))),'t.mma.hooks.items.dynamicbadge.CheckKt'],check=True)

@@ -1,7 +1,7 @@
 """Production badge observers with synthetic View fault injection; no Android/device."""
 from pathlib import Path
-import ast, subprocess, tempfile
-r=Path(__file__).resolve().parents[1]; libs=Path('/tmp/pl-kotlin-libs'); std=next(libs.glob('kotlin-stdlib-[0-9]*.jar'))
+import ast, os, subprocess, tempfile
+r=Path(__file__).resolve().parents[1]; libs=Path(os.environ.get('KOTLIN_LIB_DIR', '/tmp/pl-kotlin-libs')); std=next(libs.glob('kotlin-stdlib-[0-9]*.jar'))
 tree=ast.parse((r/'scripts/tests/dynamic_badge_recall/run.py').read_text())
 stubs=next(ast.literal_eval(n.value) for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='stubs' for t in n.targets))
 v=stubs['View.kt']
@@ -47,5 +47,5 @@ fun main(){
 with tempfile.TemporaryDirectory(prefix='pl-badge-cleanup-') as td:
  p=Path(td);(p/'View.kt').write_text(v);(p/'Test.kt').write_text(check)
  sources=[r/'app/src/main/java/t/mma/hooks/items/dynamicbadge'/n for n in ['BadgeListRecovery.kt','BadgeWindowObserver.kt']]+list(p.glob('*.kt'))
- subprocess.run(['java','-Xmx256m','-cp',':'.join(map(str,libs.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-nowarn','-no-stdlib','-no-reflect','-classpath',str(std),'-d',str(p/'test.jar'),*map(str,sources)],check=True,timeout=60)
- subprocess.run(['java','-cp',str(p/'test.jar')+':'+str(std),'t.mma.hooks.items.dynamicbadge.TestKt'],check=True,timeout=15)
+ subprocess.run(['java','-Xmx256m','-cp',os.pathsep.join(map(str,libs.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-nowarn','-no-stdlib','-no-reflect','-classpath',str(std),'-d',str(p/'test.jar'),*map(str,sources)],check=True,timeout=60)
+ subprocess.run(['java','-cp',os.pathsep.join(map(str,(p/'test.jar',std))),'t.mma.hooks.items.dynamicbadge.TestKt'],check=True,timeout=15)

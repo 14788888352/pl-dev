@@ -113,9 +113,12 @@ open class View(val context:android.content.Context) {
   var visibility=VISIBLE;var width=0;var height=0;var measuredWidth=0;var measuredHeight=0
    var isAttachedToWindow=true;val isShown:Boolean get()=visibility==VISIBLE&&(parent?.isShown!=false);var windowVisibility=VISIBLE;var invalidatedFrames=0
   fun postInvalidateOnAnimation(){invalidatedFrames++}
- var contentDescription:CharSequence="";var isClickable=false;var isFocusable=false;var importantForAccessibility=0
+  var contentDescriptionWrites=0;var layoutRequests=0;var invalidations=0
+  var contentDescription:CharSequence=""
+   set(value){field=value;contentDescriptionWrites++}
+  var isClickable=false;var isFocusable=false;var importantForAccessibility=0
  var rootWindowInsets:WindowInsets?=WindowInsets()
- fun setLayerType(type:Int,paint:Any?){};fun requestLayout(){};fun invalidate(){};fun bringToFront(){}
+  fun setLayerType(type:Int,paint:Any?){};fun requestLayout(){layoutRequests++};fun invalidate(){invalidations++};fun bringToFront(){}
  fun performHapticFeedback(type:Int)=true
  fun postOnAnimation(action:Runnable){frames+=action}
  val frames=mutableListOf<Runnable>()
@@ -314,9 +317,49 @@ private fun draw(view:VoiceFloatingPlayerView) {
  val params=view.layoutParams!!;view.width=params.width;view.height=params.height
  view.onDraw(android.graphics.Canvas())
 }
- fun main() {
- runForwardHandoffTests()
- // Exact gate keeps older/currently-unverified builds on the old path.
+  fun main() {
+  runForwardHandoffTests()
+  // Measure production setters/drawing rather than a copied model of their behavior.
+  val perfContext=android.content.Context()
+  for(style in VoiceFloatingStyle.entries){
+   val view=VoiceFloatingPlayerView(perfContext).apply{
+    this.style=style;width=style.widthDp;height=style.heightDp
+    state=VoiceFloatingPlaybackSession.Snapshot(preparedAudio=VoicePanelAudio("","",185000),loading=false,position=45000)
+   }
+   val layouts=view.layoutRequests;val redraws=view.invalidations;val descriptions=view.contentDescriptionWrites
+   repeat(300){view.style=style;view.state=view.state.copy()}
+   check(view.layoutRequests==layouts&&view.invalidations==redraws&&view.contentDescriptionWrites==descriptions)
+   val first=android.graphics.Canvas();view.onDraw(first)
+   repeat(240){
+    val frame=android.graphics.Canvas();view.onDraw(frame)
+    check(frame.texts.size==first.texts.size)
+    frame.texts.forEachIndexed{index,text->check(text===first.texts[index]){"$style allocated time label during draw"}}
+   }
+   repeat(9){view.state=view.state.copy(position=45100+it*100)}
+   check(view.contentDescriptionWrites==descriptions&&view.invalidations==redraws+9)
+   check(view.state.position==45900)
+   view.state=view.state.copy(position=46000)
+   check(view.contentDescriptionWrites==descriptions+1&&"0:46 / 3:05" in view.contentDescription)
+   view.state=view.state.copy(playing=true)
+   check(view.contentDescriptionWrites==descriptions+2&&"正在播放" in view.contentDescription)
+   view.style=if(style==VoiceFloatingStyle.RECORD)VoiceFloatingStyle.BAR else VoiceFloatingStyle.RECORD
+   check(view.layoutRequests==layouts+1)
+   check(("点击唱臂" in view.contentDescription)==(view.style==VoiceFloatingStyle.RECORD))
+  }
+  val quiet=VoiceFloatingPlaybackSession(0,0,"",0,{null},{},{true})
+  var deliveries=0;quiet.observe{deliveries++}
+  repeat(100){quiet.pause();quiet.setSpeed(1f)}
+  check(deliveries==1)
+  quiet.close();check(deliveries==2)
+  val alternate=VoicePanelAudio("alternate","",7000)
+  val primary=VoicePanelAudio("primary","",3000,alternative=alternate)
+  for(index in listOf(-1,0,1,2)){
+   val value=VoiceFloatingPlaybackSession.Snapshot(preparedAudio=primary,selectedIndex=index)
+   check(value.audio===value.tracks.getOrNull(index))
+   check(value.duration==(value.audio?.realDurationMillis?:0))
+  }
+  println("PASS performance counters: 300 equal updates cause zero layouts/redraws/accessibility writes; 240 draws reuse time labels in all styles; sub-second progress preserved, second/play/style accessibility refreshed; equal session snapshots emit once")
+  // Exact gate keeps older/currently-unverified builds on the old path.
  val app=Application();val chat=Activity(app);val home=Activity(app)
  check(VoiceFloatingRuntime.supports(chat))
  for((version,code) in listOf("8.0.80" to 3219L,"8.0.78" to 3180L,"8.0.81" to 3220L)){

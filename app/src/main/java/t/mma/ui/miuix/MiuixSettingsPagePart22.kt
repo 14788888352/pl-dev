@@ -1065,15 +1065,32 @@ internal data class ContactOption(
     val official: Boolean = false,
     val extraSummary: String = "",
     val searchAliases: List<String> = emptyList()
-)
+) {
+    // Per-option, lazy fields avoid repeated case folding on every keystroke.
+    // Keep fields separate so a query cannot match across unrelated values.
+    internal val searchFieldsLower: List<String> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        buildList {
+            add(label.lowercase(Locale.US))
+            add(id.lowercase(Locale.US))
+            labels.forEach { add(it.lowercase(Locale.US)) }
+            add(extraSummary.lowercase(Locale.US))
+            searchAliases.forEach { add(it.lowercase(Locale.US)) }
+        }
+    }
+}
 
 internal fun ContactOption.matchesSearch(lower: String): Boolean {
-    return lower.isEmpty() ||
-        label.lowercase(Locale.US).contains(lower) ||
-        id.lowercase(Locale.US).contains(lower) ||
-        labels.any { it.lowercase(Locale.US).contains(lower) } ||
-        extraSummary.lowercase(Locale.US).contains(lower) ||
-        searchAliases.any { it.lowercase(Locale.US).contains(lower) }
+    return lower.isEmpty() || searchFieldsLower.any { it.contains(lower) }
+}
+
+internal fun contactPickerRowKeys(contacts: List<ContactOption>): List<String> {
+    val occurrences = HashMap<String, Int>()
+    return contacts.map { option ->
+        val occurrence = occurrences[option.id] ?: 0
+        occurrences[option.id] = occurrence + 1
+        // Preserve duplicate source rows without key collisions or absolute-index churn.
+        "${option.id.length}:${option.id}:$occurrence"
+    }
 }
 
 internal data class MessageBlockContactOption(
@@ -2320,23 +2337,7 @@ internal fun normalizeGroupMemberEntry(value: String): String? {
 }
 
 suspend fun loadAvatarBitmap(wxId: String, primary: String, backup: String): ImageBitmap? = withContext(Dispatchers.IO) {
-    val sources = avatarSources(wxId, primary, backup)
-    if (sources.isEmpty()) {
-        null
-    } else {
-        val cacheKey = sources.joinToString("|")
-        val cached = AvatarMemoryCache.cached(cacheKey)
-        if (cached.first) {
-            cached.second
-        } else {
-            var bitmap: ImageBitmap? = null
-            for (source in sources) {
-                bitmap = loadAvatarSource(source)?.asImageBitmap()
-                if (bitmap != null) break
-            }
-            bitmap?.also { AvatarMemoryCache.put(cacheKey, it) }
-        }
-    }
+    AvatarImageLoader.load(avatarSources(wxId, primary, backup))
 }
 
 internal fun avatarSources(wxId: String, primary: String, backup: String): List<String> {

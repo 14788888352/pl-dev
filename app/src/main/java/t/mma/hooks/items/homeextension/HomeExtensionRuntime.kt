@@ -441,8 +441,11 @@ internal class HomeExtensionRuntime(private val context: FeatureContext) {
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(12), dp(5), dp(12), dp(5)) }
         }
         private fun resizeHeader(height: Int) {
-            root.layoutParams = if (listHeader) AbsListView.LayoutParams(-1, height)
-            else (root.layoutParams ?: android.view.ViewGroup.LayoutParams(-1, height)).apply {
+            val current = root.layoutParams
+            if (current?.width == -1 && current.height == height &&
+                (!listHeader || current is AbsListView.LayoutParams)) return
+            root.layoutParams = (if (listHeader) current as? AbsListView.LayoutParams ?: AbsListView.LayoutParams(-1, height)
+            else current ?: android.view.ViewGroup.LayoutParams(-1, height)).apply {
                 width = -1
                 this.height = height
             }

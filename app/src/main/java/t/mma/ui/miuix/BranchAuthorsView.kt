@@ -206,6 +206,7 @@ private class HeartWall(context: Context, private val selected: (BranchAuthor) -
     private val circle = Path()
     private val stage = RectF()
     private val dst = RectF()
+    private val src = Rect()
     private val viewport = BranchAuthorViewport()
     private val seed = java.security.SecureRandom().nextLong()
     private var members = emptyList<BranchAuthor>()
@@ -259,7 +260,7 @@ private class HeartWall(context: Context, private val selected: (BranchAuthor) -
         canvas.translate(viewport.offsetX, viewport.offsetY); canvas.scale(viewport.scale, viewport.scale)
         for (slot in slots) {
             val member = members.getOrNull(slot.memberIndex) ?: continue
-            drawPortrait(canvas, paint, circle, dst, member, slot.x, slot.y, slot.radius)
+            drawPortrait(canvas, paint, circle, src, dst, member, slot.x, slot.y, slot.radius)
             paint.style = Paint.Style.STROKE; paint.strokeWidth = max(0.6f * density, slot.radius * .018f)
             paint.color = 0xFF9E9299.toInt(); canvas.drawCircle(slot.x, slot.y, slot.radius, paint)
         }
@@ -285,7 +286,7 @@ private class HeartWall(context: Context, private val selected: (BranchAuthor) -
     }
 }
 
-private fun drawPortrait(canvas: Canvas, paint: Paint, clip: Path, dst: RectF, author: BranchAuthor,
+private fun drawPortrait(canvas: Canvas, paint: Paint, clip: Path, src: Rect, dst: RectF, author: BranchAuthor,
                          x: Float, y: Float, radius: Float) {
     if (radius <= 0f) return
     paint.style = Paint.Style.FILL; paint.shader = null; paint.color = 0xFF343039.toInt()
@@ -294,9 +295,9 @@ private fun drawPortrait(canvas: Canvas, paint: Paint, clip: Path, dst: RectF, a
     if (image != null && !image.isRecycled) {
         canvas.save(); clip.rewind(); clip.addCircle(x, y, radius, Path.Direction.CW); canvas.clipPath(clip)
         val edge = min(image.width, image.height)
-        val source = Rect((image.width - edge) / 2, (image.height - edge) / 2, (image.width + edge) / 2, (image.height + edge) / 2)
+        src.set((image.width - edge) / 2, (image.height - edge) / 2, (image.width + edge) / 2, (image.height + edge) / 2)
         dst.set(x - radius, y - radius, x + radius, y + radius)
-        canvas.drawBitmap(image, source, dst, paint); canvas.restore()
+        canvas.drawBitmap(image, src, dst, paint); canvas.restore()
     } else {
         paint.color = 0xFFE5D9E0.toInt(); paint.textAlign = Paint.Align.CENTER; paint.textSize = radius * .8f
         val text = author.nickname.take(1)
@@ -309,6 +310,10 @@ private class CrownPortrait(context: Context, private val author: BranchAuthor) 
     private val clip = Path()
     private val crownPath = Path()
     private val dst = RectF()
+    private val src = Rect()
+    private val rimGradient = SweepGradient(0f, 0f,
+        intArrayOf(0xFF9E6B31.toInt(), 0xFFFFE3A5.toInt(), 0xFFBF8B48.toInt(), 0xFFFFEBC2.toInt(), 0xFF9E6B31.toInt()), null)
+    private val rimMatrix = Matrix()
     private var phase = 0f
     private var ticker: ValueAnimator? = null
     init { contentDescription = "${author.nickname}，动态皇冠头像框" }
@@ -329,11 +334,11 @@ private class CrownPortrait(context: Context, private val author: BranchAuthor) 
         super.onDraw(canvas)
         val r = min(width * .36f, height * .33f); val x = width / 2f; val y = height * .58f
         paint.alpha = 255
-        drawPortrait(canvas, paint, clip, dst, author, x, y, r)
+        drawPortrait(canvas, paint, clip, src, dst, author, x, y, r)
         paint.style = Paint.Style.STROKE; paint.strokeWidth = r * .065f
-        paint.shader = SweepGradient(x, y, intArrayOf(0xFF9E6B31.toInt(), 0xFFFFE3A5.toInt(), 0xFFBF8B48.toInt(), 0xFFFFEBC2.toInt(), 0xFF9E6B31.toInt()), null).apply {
-            setLocalMatrix(Matrix().apply { setRotate(phase * 360f, x, y) })
-        }
+        // The origin-centered shader follows the portrait center without per-frame native objects.
+        rimMatrix.setRotate(phase * 360f); rimMatrix.postTranslate(x, y)
+        rimGradient.setLocalMatrix(rimMatrix); paint.shader = rimGradient
         canvas.drawCircle(x, y, r * 1.08f, paint); paint.shader = null
         val top = y - r * 1.43f
         crownPath.rewind(); crownPath.moveTo(x - r * .46f, top + r * .32f)

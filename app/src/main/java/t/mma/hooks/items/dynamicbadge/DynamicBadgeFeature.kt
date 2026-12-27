@@ -779,6 +779,10 @@ private class DynamicBadgeRuntime(private val context: FeatureContext) {
     ) : Drawable() {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         private val rect = RectF()
+        private val dotRect = RectF()
+        private var dotShader: android.graphics.LinearGradient? = null
+        private var dotShaderStart = 0
+        private var dotShaderEnd = 0
         private val selectableEffect = SelectableBorderEffect()
         private val motionMatrix = android.graphics.Matrix()
         private var motionShader: android.graphics.SweepGradient? = null
@@ -855,11 +859,24 @@ private class DynamicBadgeRuntime(private val context: FeatureContext) {
                 RotatingGradientStroke.draw(canvas, paint, rect, rect.height() / 2f, start, end, phase)
             } else {
                 val pulse = (0.35f + 0.65f * (0.5f + 0.5f * kotlin.math.cos(phase * Math.PI / 180.0))).toFloat()
-                val dotRect = RectF(rect.left - density, rect.top - density, rect.right + density, rect.bottom + density)
+                val dotLeft = rect.left - density
+                val dotTop = rect.top - density
+                val dotRight = rect.right + density
+                val dotBottom = rect.bottom + density
+                // Geometry includes bounds, density and stroke; only pulse alpha changes each frame.
+                if (dotShader == null || dotShaderStart != start || dotShaderEnd != end ||
+                    dotRect.left != dotLeft || dotRect.top != dotTop ||
+                    dotRect.right != dotRight || dotRect.bottom != dotBottom) {
+                    val shader = android.graphics.LinearGradient(dotLeft, dotTop, dotRight, dotBottom, start, end, android.graphics.Shader.TileMode.CLAMP)
+                    dotRect.set(dotLeft, dotTop, dotRight, dotBottom)
+                    dotShaderStart = start
+                    dotShaderEnd = end
+                    dotShader = shader
+                }
                 paint.style = Paint.Style.STROKE
                 paint.strokeWidth = stroke
                 paint.alpha = (pulse * 255).toInt()
-                paint.shader = android.graphics.LinearGradient(dotRect.left, dotRect.top, dotRect.right, dotRect.bottom, start, end, android.graphics.Shader.TileMode.CLAMP)
+                paint.shader = dotShader
                 canvas.drawOval(dotRect, paint)
             }
             paint.shader = null

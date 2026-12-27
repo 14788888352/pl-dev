@@ -715,28 +715,34 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
             }
             return prefs.getString(key, null)?.takeIf { it.isNotBlank() } ?: "我"
         }
+        private fun bindAvatar(bitmap: android.graphics.Bitmap) {
+            val image = avatar ?: return
+            // Inspect the actual drawable: another owner may have cleared or replaced it.
+            if ((image.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap !== bitmap) image.setImageBitmap(bitmap)
+        }
         private fun loadAvatar() {
             if (!active.get() || !attached) return
             val now = android.os.SystemClock.uptimeMillis()
             if (now < nextAvatarAttemptAt || !avatarLoading.compareAndSet(false, true)) return
             val wxid = WeChatApis.account()?.selfWxId().orEmpty()
             if (wxid.isBlank()) { avatarLoading.set(false); return }
-            val url = runCatching { WeChatApis.contacts()?.getContact(wxid)?.avatarUrl.orEmpty() }.getOrDefault("")
-            if (loadedAvatarAccount == wxid && retainedAvatar?.isRecycled == false) {
-                avatar?.setImageBitmap(retainedAvatar)
+            val retained = retainedAvatar
+            if (loadedAvatarAccount == wxid && retained != null && !retained.isRecycled) {
+                bindAvatar(retained)
                 avatarLoading.set(false)
                 return
             }
-            if (loadedAvatarAccount == wxid && (url.isBlank() || avatarUrl == url)) {
-                avatarLoading.set(false)
-                return
-            }
+            val knownAccount = loadedAvatarAccount
+            val knownUrl = avatarUrl
             nextAvatarAttemptAt = now + 1500L
             val started = now
             try {
                 profileLoader.execute {
                     if (!active.get()) { avatarLoading.set(false); return@execute }
                     try {
+                        // Contact lookup can query SQLite; keep it with the existing disk/network work.
+                        val url = runCatching { WeChatApis.contacts()?.getContact(wxid)?.avatarUrl.orEmpty() }.getOrDefault("")
+                        if (knownAccount == wxid && (url.isBlank() || knownUrl == url)) return@execute
                         val digest = MessageDigest.getInstance("SHA-256").digest(wxid.toByteArray()).joinToString("") { "%02x".format(it) }
                         val directory = File(t.mma.preferences.HchatStorage.storageDir(activity), "home_profile")
                         val file = File(directory, "$digest.png")
@@ -744,7 +750,7 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
                         if (cached != null) postActive {
                             if (active.get() && attached && WeChatApis.account()?.selfWxId() == wxid) {
                                 retainedAvatar = cached
-                                avatar?.setImageBitmap(cached)
+                                bindAvatar(cached)
                                 loadedAvatarAccount = wxid
                                 HLog.i("[Hchat:HomeSidePanel] avatarCacheMs=${android.os.SystemClock.uptimeMillis() - started}")
                             }
@@ -768,7 +774,7 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
                                     postActive {
                                         if (active.get() && attached && WeChatApis.account()?.selfWxId() == wxid) {
                                             retainedAvatar = bitmap
-                                            avatar?.setImageBitmap(bitmap)
+                                            bindAvatar(bitmap)
                                             loadedAvatarAccount = wxid
                                             avatarUrl = url
                                         }
@@ -797,16 +803,15 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
             }
         }
         private fun findActionBarContent(root: ViewGroup): ViewGroup? {
-            val pkg = root.context.packageName
             // 8078运行树确认hb为Toolbar内全宽自定义标题，gp为文字标题，coz为右侧按钮。
-            val customId = root.context.resources.getIdentifier("hb", "id", pkg)
+            val customId = hostResourceId("hb")
             if (customId != 0) {
                 val custom = root.findViewById<View>(customId)
                 if (custom is RelativeLayout && custom.parent?.javaClass?.name?.contains("Toolbar") == true) return custom
             }
-            val id = root.context.resources.getIdentifier("ih", "id", pkg)
+            val id = hostResourceId("ih")
             if (id != 0) root.findViewById<ViewGroup>(id)?.let { return it }
-            val toolbarId = root.context.resources.getIdentifier("ez", "id", pkg)
+            val toolbarId = hostResourceId("ez")
             if (toolbarId != 0) root.findViewById<ViewGroup>(toolbarId)?.let { tb ->
                 for (i in 0 until tb.childCount) if (tb.getChildAt(i) is ViewGroup) return tb.getChildAt(i) as ViewGroup
                 return tb

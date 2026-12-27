@@ -89,6 +89,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.ClickableText
@@ -1486,15 +1487,19 @@ internal fun FavoritePickerPage(
     }
 
     val lower = query.trim().lowercase(Locale.US)
-    val visible = favorites.filter { item ->
-        filter.matches(item.type) && (
-            lower.isEmpty() ||
-                item.displayTitle().lowercase(Locale.US).contains(lower) ||
-                item.displaySummary().lowercase(Locale.US).contains(lower) ||
-                item.tags.any { it.lowercase(Locale.US).contains(lower) }
-            )
-    }.selectedFirst { initialSelectedIds.contains(it.localId.toString()) }
-    val visibleIds = visible.map { it.localId.toString() }.toSet()
+    val visible = remember(favorites, filter, lower, initialSelectedIds) {
+        favorites.filter { item ->
+            filter.matches(item.type) && (
+                lower.isEmpty() ||
+                    item.displayTitle().lowercase(Locale.US).contains(lower) ||
+                    item.displaySummary().lowercase(Locale.US).contains(lower) ||
+                    item.tags.any { it.lowercase(Locale.US).contains(lower) }
+                )
+        }.selectedFirst { initialSelectedIds.contains(it.localId.toString()) }
+    }
+    val visibleIds = remember(visible) {
+        visible.mapTo(linkedSetOf()) { it.localId.toString() }
+    }
     val visibleAllSelected = visibleIds.isNotEmpty() && visibleIds.all { selectedIds.contains(it) }
     PageScaffold(
         title = request.title,
@@ -1564,23 +1569,21 @@ internal fun FavoritePickerPage(
                     }
                 }
                 visible.isEmpty() -> item { SettingsCard { EmptyText("正在后台查找收藏...") } }
-                else -> visible.forEach { favorite ->
-                    item {
-                        val id = favorite.localId.toString()
-                        FavoriteListCard(
-                            item = favorite,
-                            selected = selectedIds.contains(id),
-                            multiSelect = request.multiSelect,
-                            onPreview = { path -> preview = FavoriteMediaPreview(favorite, path) },
-                            onClick = {
-                                selectedIds = if (request.multiSelect) {
-                                    if (selectedIds.contains(id)) selectedIds - id else selectedIds + id
-                                } else {
-                                    setOf(id)
-                                }
+                else -> items(items = visible, key = { it.localId }) { favorite ->
+                    val id = favorite.localId.toString()
+                    FavoriteListCard(
+                        item = favorite,
+                        selected = selectedIds.contains(id),
+                        multiSelect = request.multiSelect,
+                        onPreview = { path -> preview = FavoriteMediaPreview(favorite, path) },
+                        onClick = {
+                            selectedIds = if (request.multiSelect) {
+                                if (selectedIds.contains(id)) selectedIds - id else selectedIds + id
+                            } else {
+                                setOf(id)
                             }
-                        )
-                    }
+                        }
+                    )
                 }
             }
             if (backgroundLoading && visible.isNotEmpty()) {
@@ -1612,6 +1615,9 @@ internal fun GroupMemberPickerPage(
         parseGroupMemberEntries(request.existingValue).filterTo(linkedSetOf()) { entry ->
             request.allowedGroupIds?.let { entry.substringBefore('/') in it } != false
         }
+    }
+    val initialSelectedGroupIds = remember(initialSelectedEntries) {
+        initialSelectedEntries.mapTo(HashSet()) { it.substringBefore('/') }
     }
     var selectedEntries by remember(request) { mutableStateOf<Set<String>>(initialSelectedEntries) }
     var selectionEdited by remember(request) { mutableStateOf(initialSelectedEntries.isNotEmpty()) }
@@ -1697,15 +1703,18 @@ internal fun GroupMemberPickerPage(
             val routeGroup = (route as? GroupMemberPickerRoute.Members)?.group
             val lower = query.trim().lowercase(Locale.US)
             val rows = if (routeGroup == null) groups else members
-            val visible = rows.filter {
-                it.matchesSearch(lower)
-            }.selectedFirst { option ->
-                if (routeGroup == null) {
-                    initialSelectedEntries.any { it.substringBefore('/') == option.id }
-                } else {
-                    initialSelectedEntries.contains(groupMemberEntry(routeGroup.id, option.id))
+            val visible = remember(rows, routeGroup?.id, lower, initialSelectedEntries) {
+                rows.filter {
+                    it.matchesSearch(lower)
+                }.selectedFirst { option ->
+                    if (routeGroup == null) {
+                        option.id in initialSelectedGroupIds
+                    } else {
+                        initialSelectedEntries.contains(groupMemberEntry(routeGroup.id, option.id))
+                    }
                 }
             }
+            val rowKeys = remember(visible) { contactPickerRowKeys(visible) }
             val routeListState = if (routeGroup == null) groupListState else memberListState
             LazyColumn(
                 modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
@@ -1737,26 +1746,24 @@ internal fun GroupMemberPickerPage(
                     routeGroup != null && memberLoading -> item { SettingsCard { EmptyText("正在载入群成员...") } }
                     routeGroup != null && memberError.isNotEmpty() -> item { SettingsCard { EmptyText(memberError) } }
                     visible.isEmpty() -> item { SettingsCard { EmptyText("没有匹配结果") } }
-                    else -> visible.forEach { option ->
-                        item {
-                            val entry = routeGroup?.let { groupMemberEntry(it.id, option.id) }.orEmpty()
-                            ContactListCard(
-                                option = option,
-                                selected = if (routeGroup == null) false else selectedEntries.contains(entry),
-                                multiSelect = routeGroup != null,
-                                onClick = {
-                                    if (routeGroup == null) {
-                                        selectedGroup = option
-                                    } else if (selectedEntries.contains(entry)) {
-                                        selectedEntries = selectedEntries - entry
-                                        selectionEdited = true
-                                    } else {
-                                        selectedEntries = selectedEntries + entry
-                                        selectionEdited = true
-                                    }
+                    else -> itemsIndexed(items = visible, key = { index, _ -> rowKeys[index] }) { _, option ->
+                        val entry = routeGroup?.let { groupMemberEntry(it.id, option.id) }.orEmpty()
+                        ContactListCard(
+                            option = option,
+                            selected = if (routeGroup == null) false else selectedEntries.contains(entry),
+                            multiSelect = routeGroup != null,
+                            onClick = {
+                                if (routeGroup == null) {
+                                    selectedGroup = option
+                                } else if (selectedEntries.contains(entry)) {
+                                    selectedEntries = selectedEntries - entry
+                                    selectionEdited = true
+                                } else {
+                                    selectedEntries = selectedEntries + entry
+                                    selectionEdited = true
                                 }
-                            )
-                        }
+                            }
+                        )
                     }
                 }
             }

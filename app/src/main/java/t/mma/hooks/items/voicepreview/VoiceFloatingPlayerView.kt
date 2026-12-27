@@ -37,13 +37,13 @@ enum class VoiceFloatingStyle(val key: String, val label: String, val widthDp: I
 class VoiceFloatingPlayerView(context: Context, private val preview: Boolean = false) : View(context) {
     var style = VoiceFloatingStyle.STANDARD
         set(value) {
-            if (field != value) {
-                updateRecordRotation(SystemClock.uptimeMillis(), false)
-                updateArtworkTime(SystemClock.uptimeMillis(), false)
-                field = value
-                timeCount = 0
-                pressedTime = -1
-            }
+            if (field == value) return
+            updateRecordRotation(SystemClock.uptimeMillis(), false)
+            updateArtworkTime(SystemClock.uptimeMillis(), false)
+            field = value
+            timeCount = 0
+            pressedTime = -1
+            updateContentDescription()
             requestLayout(); invalidate()
         }
     var recordArtwork: Bitmap? = null
@@ -72,19 +72,20 @@ class VoiceFloatingPlayerView(context: Context, private val preview: Boolean = f
         }
     var state = VoiceFloatingPlaybackSession.Snapshot(loading = false)
         set(value) {
+            if (field == value) return
             val now = SystemClock.uptimeMillis()
-            if (field.playing != value.playing) {
+            val playingChanged = field.playing != value.playing
+            if (playingChanged) {
                 // Capture the exact pause angle, including time since the last drawn frame.
                 updateRecordRotation(now, false)
                 armFrom = armPosition(now)
                 armTarget = if (value.playing) 1f else 0f
                 armStarted = now
             }
+            val labelsChanged = updateTimeLabels(value)
             field = value
             updateRecordRotation(now, recordAnimationVisible() && value.playing)
-            contentDescription = "语音悬浮播放器，${if (value.playing) "正在播放" else "已暂停"}，" +
-                "${time(value.position)} / ${time(value.duration)}，" +
-                (if (style == VoiceFloatingStyle.RECORD) "点击唱臂播放或暂停，" else "") + "点击时间胶囊返回面板，长按拖动"
+            if (playingChanged || labelsChanged) updateContentDescription()
             invalidate()
         }
     var onToggle: () -> Unit = {}
@@ -102,6 +103,12 @@ class VoiceFloatingPlayerView(context: Context, private val preview: Boolean = f
     private var recordFrameAt: Long? = null
     private var artworkElapsed = 0L
     private var artworkFrameAt: Long? = null
+    private var positionSecond = 0
+    private var durationSecond = 0
+    private var positionLabel = "0:00"
+    private var durationLabel = "0:00"
+    private var combinedTimeLabel = "0:00 / 0:00"
+    private val recordGrooves = floatArrayOf(24f, 31f, 38f, 45f)
     private val artworkClip = Path().apply { addCircle(58f, 80f, 50f, Path.Direction.CW) }
     private val armPath = Path().apply {
         moveTo(104f, 32f); lineTo(109f, 49f); lineTo(106f, 70f); lineTo(93f, 94f)
@@ -136,6 +143,7 @@ class VoiceFloatingPlayerView(context: Context, private val preview: Boolean = f
         isClickable = !preview
         isFocusable = !preview
         importantForAccessibility = if (preview) IMPORTANT_FOR_ACCESSIBILITY_NO else IMPORTANT_FOR_ACCESSIBILITY_YES
+        updateContentDescription()
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -186,13 +194,13 @@ class VoiceFloatingPlayerView(context: Context, private val preview: Boolean = f
         paint.color = ink; paint.textSize = 12f
         if (style == VoiceFloatingStyle.STANDARD) {
             val label = if (state.loading) "正在载入…" else if (state.failure.isNotEmpty()) "播放失败" else
-                "${time(state.position)} / ${time(state.duration)}"
+                combinedTimeLabel
             drawTime(canvas, label, start, 14f, 11f, w - start - 43f)
         } else if (style == VoiceFloatingStyle.BAR) {
-            drawTime(canvas, time(state.position), 53f, 18f, 10f, 36f)
-            drawTime(canvas, time(state.duration), w - 78f, 18f, 10f, 40f)
+            drawTime(canvas, positionLabel, 53f, 18f, 10f, 36f)
+            drawTime(canvas, durationLabel, w - 78f, 18f, 10f, 40f)
         } else {
-            drawTime(canvas, time(state.position), start, 8f, 10f)
+            drawTime(canvas, positionLabel, start, 8f, 10f)
         }
         paint.color = if (dark) 0xFF50565B.toInt() else 0xFFE0E6E3.toInt()
         paint.strokeWidth = 3f
@@ -224,7 +232,7 @@ class VoiceFloatingPlayerView(context: Context, private val preview: Boolean = f
         if (artworkShader == null && recordAnimation == null) {
             paint.color = 0x556F7584
             paint.style = Paint.Style.STROKE; paint.strokeWidth = .6f
-            listOf(24f, 31f, 38f, 45f).forEach { canvas.drawCircle(58f, 80f, it, paint) }
+            recordGrooves.forEach { canvas.drawCircle(58f, 80f, it, paint) }
             paint.style = Paint.Style.FILL
         }
         // A translucent centre label and spindle leave the user's picture visible.
@@ -264,7 +272,7 @@ class VoiceFloatingPlayerView(context: Context, private val preview: Boolean = f
         canvas.drawCircle(104f, 32f, 1.3f, paint)
         playBounds.set(86f * sx, 25f * sy, 124f * sx, 104f * sy)
         seekBounds.set(4f * sx, 26f * sy, 112f * sx, 134f * sy)
-        drawTime(canvas, time(state.position), 68f, 116f, 10f)
+        drawTime(canvas, positionLabel, 68f, 116f, 10f)
         drawClose(canvas, 108f, 12f, sx, sy)
         if ((visible && (state.playing || arm != armTarget)) ||
             (artworkAnimationVisible() && recordAnimation != null))
@@ -459,7 +467,28 @@ class VoiceFloatingPlayerView(context: Context, private val preview: Boolean = f
         ACTION_OPEN -> { onOpen(); true }
         else -> super.performAccessibilityAction(action, arguments)
     }
-    private fun time(ms: Int) = String.format(Locale.US, "%d:%02d", ms.coerceAtLeast(0) / 60000, ms.coerceAtLeast(0) / 1000 % 60)
+    // Progress still paints at its original cadence; labels and accessibility change only per second.
+    private fun updateTimeLabels(value: VoiceFloatingPlaybackSession.Snapshot): Boolean {
+        val position = value.position.coerceAtLeast(0) / 1000
+        val duration = value.duration.coerceAtLeast(0) / 1000
+        if (position == positionSecond && duration == durationSecond) return false
+        if (position != positionSecond) {
+            positionSecond = position
+            positionLabel = time(position)
+        }
+        if (duration != durationSecond) {
+            durationSecond = duration
+            durationLabel = time(duration)
+        }
+        combinedTimeLabel = "$positionLabel / $durationLabel"
+        return true
+    }
+    private fun updateContentDescription() {
+        contentDescription = "语音悬浮播放器，${if (state.playing) "正在播放" else "已暂停"}，" +
+            "$combinedTimeLabel，" +
+            (if (style == VoiceFloatingStyle.RECORD) "点击唱臂播放或暂停，" else "") + "点击时间胶囊返回面板，长按拖动"
+    }
+    private fun time(seconds: Int) = String.format(Locale.US, "%d:%02d", seconds / 60, seconds % 60)
     private companion object {
         const val ACTION_TOGGLE = 0x48435631
         const val ACTION_CLOSE = 0x48435632

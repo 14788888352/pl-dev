@@ -37,7 +37,11 @@ class VoiceFloatingPlaybackSession(
         val closed: Boolean = false
     ) {
         val tracks: List<VoicePanelAudio> get() = listOfNotNull(preparedAudio, preparedAudio?.alternative)
-        val audio: VoicePanelAudio? get() = tracks.getOrNull(selectedIndex)
+        val audio: VoicePanelAudio? get() = when (selectedIndex) {
+            0 -> preparedAudio
+            1 -> preparedAudio?.alternative
+            else -> null
+        }
         val duration: Int get() = audio?.realDurationMillis?.coerceAtLeast(0) ?: 0
     }
 
@@ -267,6 +271,7 @@ class VoiceFloatingPlaybackSession(
 
     private fun currentAccount() = runCatching(accountIsCurrent).getOrDefault(false)
     private fun update(value: Snapshot) {
+        if (value == snapshot) return
         val beganPlaying = value.playing && !snapshot.playing
         snapshot = value
         if (beganPlaying) { main.removeCallbacks(tick); main.post(tick) }

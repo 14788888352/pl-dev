@@ -49,6 +49,26 @@ internal open class HomeMusicPaintedView(c:Context,private val style:Int,private
     private var cachedState:MusicPaintState?=null
     private val textPaint=android.text.TextPaint()
     private val boldTypeface=Typeface.create("sans-serif",Typeface.BOLD)
+    private data class FittedText(val source:String,val size:Float,val max:Float,val font:Typeface?,val value:String,val width:Float)
+    // View-local and bounded: advancing lyrics must not retain a whole playlist.
+    private val fittedTexts=ArrayList<FittedText>(32)
+    private var textConfiguration:android.content.res.Configuration?=null
+    private var textDirection=-1
+    // Position and duration recur in several labels each frame; cache primitive seconds, not boxed keys.
+    private val timeSeconds=IntArray(4){-1}
+    private val timeValues=arrayOfNulls<String>(4)
+    private var timeNext=0
+    private var timeFormatLocale:java.util.Locale?=null
+    private fun clearTimeCache(){timeSeconds.fill(-1);timeValues.fill(null);timeNext=0;timeFormatLocale=null}
+    private fun resetTextCacheIfNeeded(){
+        val configuration=resources.configuration
+        if(textConfiguration!=configuration||textDirection!=layoutDirection){
+            fittedTexts.clear()
+            clearTimeCache()
+            textConfiguration=android.content.res.Configuration(configuration)
+            textDirection=layoutDirection
+        }
+    }
     private val changed:()->Unit={
         needsRefresh=true
         if(!state().playing){portraitAngle=0f;rotationFrameAt=0L;animationFrameAt=0L;animationPhase=0f;removeCallbacks(frame);scheduled=false;invalidate()}
@@ -130,6 +150,7 @@ internal open class HomeMusicPaintedView(c:Context,private val style:Int,private
         backgroundTransform?.detach();backgroundTransform=null;backgroundDrawable=null
         HomeMusic.removeListener(changed)
         observer?.takeIf{it.isAlive}?.removeOnScrollChangedListener(scrollListener);observer=null
+        fittedTexts.clear();clearTimeCache();textConfiguration=null;textDirection=-1
         removeCallbacks(frame);scheduled=false;rotationFrameAt=0L;animationFrameAt=0L;generation++;customGeneration++;backgroundGeneration++;customLoading=false;backgroundLoading=false;coverKey="";cachedState=null;decoration=null;cardBackground=null;backgroundRevision=-1L
         super.onDetachedFromWindow()
     }
@@ -142,6 +163,7 @@ internal open class HomeMusicPaintedView(c:Context,private val style:Int,private
     private fun stroke(canvas:Canvas,path:Path,color:Int,width:Float){p.shader=null;p.style=Paint.Style.STROKE;p.strokeCap=Paint.Cap.ROUND;p.strokeJoin=Paint.Join.ROUND;p.strokeWidth=width;p.color=color;canvas.drawPath(path,p);p.style=Paint.Style.FILL}
     override fun onDraw(canvas:Canvas){
         super.onDraw(canvas);val w=width.toFloat();val h=height.toFloat();if(w<=0||h<=0)return
+        resetTextCacheIfNeeded()
         // Normalised layout only positions components. Glyphs, discs and portraits always use one scale.
         sx=w/360f;sy=h/(if(full)720f else 209f);hits.clear();val s=cachedState?.takeUnless{needsRefresh}?:state().also{cachedState=it};loadCover(s.coverUrl)
         if(style in 2..3&&!s.playing){portraitAngle=0f;rotationFrameAt=0L}
@@ -325,7 +347,18 @@ internal open class HomeMusicPaintedView(c:Context,private val style:Int,private
         }
     }
 
-    private fun text(c:Canvas,s:String,x:Float,y:Float,size:Float,max:Float,color:Int,center:Boolean=false){p.shader=null;p.color=color;p.typeface=boldTypeface;p.textSize=size;textPaint.set(p);val t=android.text.TextUtils.ellipsize(s,textPaint,max,android.text.TextUtils.TruncateAt.END).toString();c.drawText(t,if(center)x-p.measureText(t)/2 else x,y,p)}
+    private fun text(c:Canvas,s:String,x:Float,y:Float,size:Float,max:Float,color:Int,center:Boolean=false){
+        p.shader=null;p.color=color;p.typeface=boldTypeface;p.textSize=size
+        val fitted=fittedTexts.firstOrNull{it.source==s&&it.size==size&&it.max==max&&it.font===p.typeface}?:run{
+            textPaint.set(p)
+            val value=android.text.TextUtils.ellipsize(s,textPaint,max,android.text.TextUtils.TruncateAt.END).toString()
+            FittedText(s,size,max,p.typeface,value,p.measureText(value)).also{
+                if(fittedTexts.size>=32)fittedTexts.removeAt(0)
+                fittedTexts.add(it)
+            }
+        }
+        c.drawText(fitted.value,if(center)x-fitted.width/2 else x,y,p)
+    }
     private fun spectrum(c:Canvas,s:MusicPaintState,area:RectF){if(barGradient==null||barGradientLeft!=area.left||barGradientRight!=area.right){barGradientLeft=area.left;barGradientRight=area.right;barGradient=LinearGradient(area.left,0f,area.right,0f,if(style==2)intArrayOf(0xFFFF109A.toInt(),0xFF08F6DE.toInt())else intArrayOf(0xFFC2FF00.toInt(),0xFF00FFD9.toInt(),0xFFFF139C.toInt()),null,Shader.TileMode.CLAMP)};p.shader=barGradient;for(i in 0..63){val value=if(s.playing)s.spectrum.getOrElse(i){0f}else 0f;val bw=area.width()/64;val hh=max(sx,value*area.height());c.drawRect(area.left+i*bw,area.bottom-hh,area.left+(i+0.65f)*bw,area.bottom,p)};p.shader=null}
     private fun drawProgress(c:Canvas,s:MusicPaintState,left:Float,right:Float,y:Float,lime:Boolean){
         progress.set(left,y-14*sx,right,y+14*sx)
@@ -337,7 +370,7 @@ internal open class HomeMusicPaintedView(c:Context,private val style:Int,private
         if(full){text(c,time(s.position),left,y+16*sx,9*sx,70*sx,Color.LTGRAY);text(c,time(s.duration),right-35*sx,y+16*sx,9*sx,45*sx,Color.LTGRAY)}
     }
 
-    private fun icon(c:Canvas,key:String,act:String,x:Float,y:Float,size:Float,color:Int){val bounds=size/0.52f;val v=icons.getOrPut(key){MusicIcon(context,key)};v.setTextColor(color);if(v.width!=bounds.toInt()||v.height!=bounds.toInt())v.layout(0,0,bounds.toInt(),bounds.toInt());val save=c.save();c.translate(x-bounds/2,y-bounds/2);v.draw(c);c.restoreToCount(save);val hit=max(18*sx,size*0.7f);val index=hits.size;val entry=hitPool.getOrNull(index)?.takeIf{it.second==act}?: (RectF() to act).also{if(index<hitPool.size)hitPool[index]=it else hitPool.add(it)};entry.first.set(x-hit,y-hit,x+hit,y+hit);hits.add(entry)}
+    private fun icon(c:Canvas,key:String,act:String,x:Float,y:Float,size:Float,color:Int){val bounds=size/0.52f;val v=icons.getOrPut(key){MusicIcon(context,key)};if(v.currentTextColor!=color)v.setTextColor(color);if(v.width!=bounds.toInt()||v.height!=bounds.toInt())v.layout(0,0,bounds.toInt(),bounds.toInt());val save=c.save();c.translate(x-bounds/2,y-bounds/2);v.draw(c);c.restoreToCount(save);val hit=max(18*sx,size*0.7f);val index=hits.size;val entry=hitPool.getOrNull(index)?.takeIf{it.second==act}?: (RectF() to act).also{if(index<hitPool.size)hitPool[index]=it else hitPool.add(it)};entry.first.set(x-hit,y-hit,x+hit,y+hit);hits.add(entry)}
     private fun playIcon(c:Canvas,s:MusicPaintState,x:Float,y:Float,r:Float,dark:Boolean){p.color=if(dark)Color.BLACK else Color.WHITE;if(dark)c.drawCircle(x,y,r,p)else{p.style=Paint.Style.STROKE;p.strokeWidth=1.5f*sx;c.drawCircle(x,y,r,p);p.style=Paint.Style.FILL};icon(c,if(s.playing)"Ⅱ"else"▶","play",x,y,r*0.9f,if(dark)0xFFB4FF00.toInt()else Color.WHITE)}
     private fun favoriteIcon(c:Canvas,s:MusicPaintState,x:Float,y:Float,size:Float,color:Int){
         icon(c,if(s.favorite)"♥" else "♡","favorite",x,y,size,if(s.favorite)Color.RED else color)
@@ -373,7 +406,15 @@ internal open class HomeMusicPaintedView(c:Context,private val style:Int,private
         }
         when(e.actionMasked){MotionEvent.ACTION_DOWN->{downX=e.x;downY=e.y;tracking=progress.contains(e.x,e.y);parent?.requestDisallowInterceptTouchEvent(tracking);return true};MotionEvent.ACTION_MOVE->{if(tracking)seek(((e.x-progress.left)/progress.width()).coerceIn(0f,1f));return true};MotionEvent.ACTION_CANCEL->{tracking=false;parent?.requestDisallowInterceptTouchEvent(false);return true};MotionEvent.ACTION_UP->{parent?.requestDisallowInterceptTouchEvent(false);if(tracking){seek(((e.x-progress.left)/progress.width()).coerceIn(0f,1f));tracking=false;return true};if(abs(e.x-downX)>12*sx||abs(e.y-downY)>12*sx)return true;performClick();val hit=hits.filter{it.first.contains(e.x,e.y)}.minByOrNull{val dx=e.x-it.first.centerX();val dy=e.y-it.first.centerY();dx*dx+dy*dy};if(hit!=null)action(hit.second)else if(!full)action("open");return true}};return true}
     override fun performClick():Boolean{super.performClick();return true}
-    private fun time(ms:Int)="%02d:%02d".format(ms.coerceAtLeast(0)/60000,ms.coerceAtLeast(0)/1000%60)
+    private fun time(ms:Int):String{
+        val locale=java.util.Locale.getDefault(java.util.Locale.Category.FORMAT)
+        if(timeFormatLocale!=locale){clearTimeCache();timeFormatLocale=locale}
+        val seconds=ms.coerceAtLeast(0)/1000
+        for(i in timeSeconds.indices)if(timeSeconds[i]==seconds)timeValues[i]?.let{return it}
+        val value="%02d:%02d".format(seconds/60,seconds%60)
+        timeSeconds[timeNext]=seconds;timeValues[timeNext]=value;timeNext=(timeNext+1)%timeSeconds.size
+        return value
+    }
     companion object{
         private val covers=object:android.util.LruCache<String,Bitmap>(12*1024*1024){
             override fun sizeOf(key:String,value:Bitmap)=value.byteCount

@@ -83,6 +83,11 @@ internal object ChatInputBubbleMenu {
         private var measureWidth = 0
         private var measureHeight = 0
         private var desiredHeight = 0
+        private val visibleRect = Rect()
+        private val windowFrame = Rect()
+        private val safeRect = Rect()
+        private val rootLocation = IntArray(2)
+        private val anchorLocation = IntArray(2)
         private val labels = mutableListOf<TextView>()
         private val skin = BubbleDrawable(dp(28).toFloat(), dp(20).toFloat(), bubbleColors.background,
             Color.argb(surfaceAlpha * 35 / 100, 255, 255, 255))
@@ -203,11 +208,11 @@ internal object ChatInputBubbleMenu {
             if (activity.isFinishing || activity.isDestroyed || !anchor.isAttachedToWindow || !anchor.isShown ||
                 anchor.windowToken != root.windowToken) { close(); return true }
             if (root.width <= 0 || root.height <= 0) return true
-            val visible = Rect()
+            val visible = visibleRect
             if (!anchor.getGlobalVisibleRect(visible)) { close(); return true }
-            val origin = IntArray(2).also(root::getLocationOnScreen)
-            val frame = Rect().also(root::getWindowVisibleDisplayFrame)
-            val safe = Rect(origin[0], origin[1], origin[0] + root.width, origin[1] + root.height)
+            val origin = rootLocation.also(root::getLocationOnScreen)
+            val frame = windowFrame.also(root::getWindowVisibleDisplayFrame)
+            val safe = safeRect.apply { set(origin[0], origin[1], origin[0] + root.width, origin[1] + root.height) }
             if (!frame.isEmpty && !safe.intersect(frame)) { close(); return true }
             if (Build.VERSION.SDK_INT >= 30) {
                 val metrics = activity.windowManager.currentWindowMetrics
@@ -218,7 +223,7 @@ internal object ChatInputBubbleMenu {
                         bounds.right - inset.right, bounds.bottom - inset.bottom)) { close(); return true }
             }
             safe.offset(-origin[0], -origin[1])
-            val coords = IntArray(2).also(anchor::getLocationOnScreen)
+            val coords = anchorLocation.also(anchor::getLocationOnScreen)
             val target = ChatInputBubbleGeometry.Bounds(coords[0] - origin[0], coords[1] - origin[1],
                 coords[0] - origin[0] + anchor.width, coords[1] - origin[1] + anchor.height)
             val available = ChatInputBubbleGeometry.Bounds(safe.left, safe.top, safe.right, safe.bottom)

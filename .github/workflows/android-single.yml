@@ -153,11 +153,13 @@ jobs:
               python3 scripts/test_home_extension_8080_regression.py
               python3 scripts/test_home_extension_shutdown.py
               python3 scripts/tests/home-extension-recycle/run.py
+              python3 scripts/test_badge_ui_performance.py
           - suite: monet
             command: |
               python3 scripts/test_monet_engine.py
           - suite: panel
             command: |
+              python3 scripts/test_settings_ui_performance.py
               python3 scripts/test_settings_bottom_bar.py
               python3 scripts/test_settings_switch_sdk.py
               python3 scripts/test_home_side_panel_1970.py
@@ -168,6 +170,7 @@ jobs:
               python3 scripts/test_panel_layout.py
               python3 scripts/test_panel_actions.py
               python3 scripts/test_panel_editor.py
+              python3 scripts/test_home_ui_performance.py
           - suite: abi
             command: |
               python3 scripts/test_auto_merge.py
@@ -199,6 +202,7 @@ jobs:
               python3 scripts/test_bsh_generated_class_failure.py
               python3 scripts/test_chat_input_bubble_geometry.py
               python3 scripts/test_chat_input_bubble_lifecycle.py
+              python3 scripts/test_chat_input_bubble_performance.py
               python3 scripts/check_chat_input_bubble_sdk.py
               python3 scripts/test_emoji_at_profile.py
               python3 scripts/test_emoji_member_runtime.py
@@ -213,6 +217,7 @@ jobs:
               python3 scripts/test_auto_cache_lifecycle.py
               python3 scripts/test_keyword_notification_avatar_cache.py
               python3 scripts/test_memory_pressure_callbacks.py
+              python3 scripts/test_ui_image_performance.py
     env:
       HCHAT_REGRESSION_BASELINE: HEAD^
       KOTLIN_LIB_DIR: /tmp/hchat-voice-regression

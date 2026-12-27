@@ -541,21 +541,7 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.random.Random
 
-internal fun loadAvatarSource(value: String): android.graphics.Bitmap? {
-    return try {
-        if (value.startsWith("http://") || value.startsWith("https://")) {
-            val connection = URL(value).openConnection()
-            connection.connectTimeout = 3000
-            connection.readTimeout = 3000
-            connection.getInputStream().use { BitmapFactory.decodeStream(it) }
-        } else {
-            val file = File(value)
-            if (file.exists()) BitmapFactory.decodeFile(file.absolutePath) else null
-        }
-    } catch (_: Throwable) {
-        null
-    }
-}
+internal fun loadAvatarSource(value: String): android.graphics.Bitmap? = AvatarImageLoader.loadSource(value)
 
 internal fun isDarkMode(context: Context): Boolean {
     val night = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
