@@ -86,7 +86,7 @@ def verify(settings, provider, groups, page, runtime, clicks, inspector, ui, fil
     assert 'Modifier.size(46.dp).clip(CircleShape).background(' in ui
     assert 'Canvas(Modifier.size(24.dp)) { drawPlaybackGlyph(trackPlaying, ink) }' in ui
     assert 'PlaybackTimeline(trackPosition, trackDuration, !busy && track != null && (!selected || ready),' in ui
-    assert 'panelVisible && selected, blue, secondary, Modifier.weight(1f))' in ui
+    assert 'panelVisible && selected, blue, secondary, Modifier.weight(1f), reuseWavePath)' in ui
     assert 'if (!busy) { selectTrack(index); seek(it) }' in ui
     assert 'var selectedIndex by remember { mutableStateOf(0) }' in ui
     assert 'val audio = tracks.getOrNull(selectedIndex)' in ui
@@ -110,6 +110,23 @@ def verify(settings, provider, groups, page, runtime, clicks, inspector, ui, fil
     assert 'LaunchedEffect(animateWave)' in timeline and 'if (!animateWave) return@LaunchedEffect' in timeline
     assert 'withFrameNanos' in timeline and 'while (isActive)' in timeline and 'playing' not in timeline
     assert 'phase = wavePhaseAfterFrame(phase, now - previousFrame)' in timeline
+    # The extra argument only selects allocation strategy; keep the existing
+    # ready/selected/visible, full-width layout, phase and legacy route contracts.
+    assert 'val reuseWavePath = remember(activity) { supportsWavePathReuse8080(activity) }' in ui
+    assert 'modifier: Modifier, reuseWavePath: Boolean, onSeek: (Float) -> Unit' in timeline
+    assert 'val wave = remember(reuseWavePath) { if (reuseWavePath) Path() else null }' in timeline
+    assert ('if (wave != null) drawTimeline8080(clampedPosition(position, duration), duration, phase, blue, wave)\n'
+            '                else drawTimeline(clampedPosition(position, duration), duration, phase, blue)') in timeline
+    reuse_gate = ui.split('private fun supportsWavePathReuse8080(', 1)[1].split('private fun timelineWavePath8080(', 1)[0]
+    assert 'activity.packageManager.getPackageInfo(activity.packageName, 0)' in reuse_gate
+    assert 'if (android.os.Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()' in reuse_gate
+    assert 'info.versionName == "8.0.80" && code == 3220L' in reuse_gate
+    assert 'runCatching {' in reuse_gate and 'getOrDefault(false)' in reuse_gate
+    reusable_wave = ui.split('private fun timelineWavePath8080(', 1)[1].split('private fun DrawScope.drawTimeline8080(', 1)[0]
+    assert reusable_wave.index('wave.reset()') < reusable_wave.index('return false')
+    assert not any(token in reusable_wave for token in ('Path()', 'Offset(', '.map', '.drop'))
+    assert 'wave.moveTo(startX + distance, y)' in reusable_wave and 'wave.lineTo(startX + distance, y)' in reusable_wave
+    assert 'private fun timelineWavePoints(' in ui and 'private fun DrawScope.drawTimeline(' in ui
     assert 'waveAnimationEnabled(visible: Boolean, ready: Boolean, position: Int, duration: Int)' in ui
     assert 'return visible && ready && duration > 0 && clampedPosition(position, duration) < duration' in ui
     assert 'drawTimeline(clampedPosition(position, duration), duration, phase, blue)' in timeline
@@ -170,11 +187,20 @@ mutations = [(0, 'DEFAULT_TAKEOVER_ENABLE = false', 'DEFAULT_TAKEOVER_ENABLE = t
              (7, 'mutableStateOf(0) }', 'mutableStateOf(1) }'),
              (7, 'val audio = tracks.getOrNull(selectedIndex)', 'val audio = tracks.firstOrNull()'),
              (7, 'val selected = index == selectedIndex', 'val selected = true'),
-             (7, 'if (tracks.size > 1 && selected)', 'if (tracks.size > 1)')]
+             (7, 'if (tracks.size > 1 && selected)', 'if (tracks.size > 1)'),
+             (7, 'Modifier.weight(1f), reuseWavePath)', 'Modifier.weight(1f), false)'),
+             (7, 'if (reuseWavePath) Path() else null', 'Path()'),
+             (7, 'if (wave != null) drawTimeline8080(', 'if (false) drawTimeline8080('),
+             (7, 'else drawTimeline(clampedPosition(position, duration), duration, phase, blue)', 'else Unit'),
+             (7, 'info.versionName == "8.0.80" && code == 3220L', 'code == 3220L'),
+             (7, 'code == 3220L', 'code == 3221L'),
+             (7, 'info.longVersionCode else info.versionCode.toLong()', 'info.versionCode.toLong() else info.versionCode.toLong()'),
+             (7, 'remember(activity) { supportsWavePathReuse8080(activity) }', 'true'),
+             (7, 'wave.reset()', 'wave.close()')]
 for index, before, after in mutations:
     assert before in args[index]
     changed = args.copy(); changed[index] = changed[index].replace(before, after)
     try: verify(*changed)
     except (AssertionError, ValueError): pass
     else: raise AssertionError(f'Contract failed to reject mutation {index}: {before}')
-print(f'PASS voice takeover wiring: dual tracks, cover default/unique highlight, selected metadata/actions, reference-card layout, endpoint times/waves, visibility/completion, nickname, single preference, native entries and leases; {len(mutations)} negative mutations rejected')
+print(f'PASS voice takeover wiring: dual tracks, cover default/unique highlight, selected metadata/actions, reference-card layout, endpoint times/waves, visibility/completion, exact 8080 reusable Path gate with retained legacy drawing, nickname, single preference, native entries and leases; {len(mutations)} negative mutations rejected')

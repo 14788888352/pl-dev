@@ -12,9 +12,11 @@ object HLog {
 object KavaReflector {
     @Volatile var fault = ""
     val loads = CopyOnWriteArrayList<String>()
+    val loaders = CopyOnWriteArrayList<ClassLoader>()
     val lookups = CopyOnWriteArrayList<String>()
     fun loadClass(name: String, loader: ClassLoader): Class<*>? {
         loads += name
+        loaders += loader
         if (fault == "missing:$name") return null
         return runCatching { Class.forName(name, false, loader) }.getOrNull()
     }

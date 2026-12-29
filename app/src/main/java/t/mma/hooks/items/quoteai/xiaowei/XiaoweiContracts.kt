@@ -26,6 +26,18 @@ internal class XiaoweiFailure(val stage: XiaoweiFailureStage, cause: Throwable) 
     val panelMessage: String = failurePanelMessage(stage, cause)
 }
 
+/** Initialization subcodes are local constants; original host failures stay in the cause. */
+internal enum class XiaoweiSessionStep(val code: String, val label: String) {
+    INTERFACE("A1", "接口解析"),
+    SERVICE("A2", "宿主服务"),
+    REGISTRATION("A3", "接收器注册"),
+    HANDLERS("A4", "原生句柄"),
+    HOOKS("A5", "安装Hook")
+}
+
+internal class XiaoweiSessionFailure(val step: XiaoweiSessionStep, cause: Throwable) :
+    IOException("小微初始化步骤失败：${step.code}/${step.label}", cause)
+
 /** Stable local subcodes: never interpolate a host message, SQL, path or request value. */
 internal enum class XiaoweiStoreStep(val code: String, val label: String) {
     INTERFACE("A1", "接口解析"),
@@ -46,12 +58,24 @@ internal class XiaoweiStoreFailure(val step: XiaoweiStoreStep, cause: Throwable)
     IOException("小微消息库步骤失败：${step.code}/${step.label}", cause)
 
 private fun failurePanelMessage(stage: XiaoweiFailureStage, error: Throwable): String {
+    if (stage == XiaoweiFailureStage.SESSION) {
+        var cause: Throwable? = error
+        repeat(12) {
+            val detail = cause as? XiaoweiSessionFailure
+            if (detail != null) {
+                return "小微${stage.label}失败（${stage.code}-${detail.step.code}：${detail.step.label}/${failureErrorKind(detail)}），请导出运行日志"
+            }
+            val next = cause?.cause
+            if (next === cause) return@repeat
+            cause = next
+        }
+    }
     if (stage == XiaoweiFailureStage.STORE_OPEN) {
         var cause: Throwable? = error
         repeat(12) {
             val detail = cause as? XiaoweiStoreFailure
             if (detail != null) {
-                return "小微${stage.label}失败（${stage.code}-${detail.step.code}：${detail.step.label}/${storeErrorKind(detail)}），请导出运行日志"
+                return "小微${stage.label}失败（${stage.code}-${detail.step.code}：${detail.step.label}/${failureErrorKind(detail)}），请导出运行日志"
             }
             val next = cause?.cause
             if (next === cause) return@repeat
@@ -61,7 +85,7 @@ private fun failurePanelMessage(stage: XiaoweiFailureStage, error: Throwable): S
     return "小微${stage.label}失败（${stage.code}），请重试"
 }
 
-private fun storeErrorKind(error: Throwable): String {
+private fun failureErrorKind(error: Throwable): String {
     var root = error
     repeat(12) {
         val next = root.cause
@@ -75,7 +99,7 @@ private fun storeErrorKind(error: Throwable): String {
         else -> when (root) {
             is UnsatisfiedLinkError -> "原生库链接"
             is ClassNotFoundException, is NoClassDefFoundError -> "类加载"
-            is NoSuchMethodException, is NoSuchMethodError -> "接口签名"
+            is NoSuchMethodException, is NoSuchMethodError, is NoSuchFieldException, is NoSuchFieldError -> "接口签名"
             is SecurityException, is IllegalAccessException -> "访问权限"
             is LinkageError -> "接口链接"
             is IOException -> "读写异常"

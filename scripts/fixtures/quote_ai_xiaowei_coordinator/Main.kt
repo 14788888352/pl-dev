@@ -175,13 +175,49 @@ private fun backendCases() {
         HostVersion.code = 3221; verify(!backend().available, "wrong versionCode")
         HostVersion.code = 3220; HostVersion.name = "8.0.81"; verify(!backend().available, "wrong versionName")
         HostVersion.name = "8.0.80"
-        verify(!QuoteAiXiaoweiBackend(Context(root, packageName = "other")).available, "wrong package")
+        for (name in listOf("com.tencent.mm", "com.tencent.mm.clone", "com.tencent.mm2")) {
+            verify(QuoteAiXiaoweiBackend(Context(root, packageName = name)).available, "supported host prefix $name")
+        }
+        for (name in listOf("other", "org.example.com.tencent.mm", "com.tencent.m", "")) {
+            verify(!QuoteAiXiaoweiBackend(Context(root, packageName = name)).available, "wrong package $name")
+        }
+        verify(Initialization.initialized.isEmpty() && Initialization.invoked.isEmpty() &&
+            Plan.sessions.isEmpty() && Plan.storeConstructions.get() == 0 && AccountState.reads == 0,
+            "clone admission must retain zero-initialization/account/host side effects")
         for (fault in listOf("no-launch", "wrong-launch", "static-launch", "abstract-launch", "no-marker",
                              "missing:com.tencent.wechat.aff.chatbot.j3")) {
             KavaReflector.fault = fault; verify(!backend().available, "admitted descriptor $fault")
         }
         KavaReflector.fault = ""; android.os.Build.VERSION.SDK_INT = 27
         verify(backend().available, "legacy API version code path")
+    }
+    case("resolved host loader overrides blocked Context loader for admission and all request components") {
+        val parent = Context::class.java.classLoader
+        val blocked = object : ClassLoader(parent) {
+            override fun loadClass(name: String, resolve: Boolean): Class<*> {
+                if (name.startsWith("com.tencent.wechat.") || name.startsWith("ia3.")) {
+                    throw ClassNotFoundException("base loader has no host ABI")
+                }
+                return super.loadClass(name, resolve)
+            }
+        }
+        val resolved = object : ClassLoader(parent) {}
+        val host = Context(root, classLoader = blocked)
+        verify(!QuoteAiXiaoweiBackend(host).available, "negative control: base Context loader must fail admission")
+        val constructor = QuoteAiXiaoweiBackend::class.java.declaredConstructors.firstOrNull {
+            it.parameterTypes.contentEquals(arrayOf(Context::class.java, ClassLoader::class.java))
+        }
+        verify(constructor != null, "backend must accept the framework-resolved host loader")
+        val actual = constructor!!.also { it.isAccessible = true }.newInstance(host, resolved) as QuoteAiXiaoweiBackend
+        KavaReflector.loaders.clear()
+        verify(actual.available && KavaReflector.loaders.isNotEmpty() && KavaReflector.loaders.all { it === resolved },
+            "descriptor checks must use only the resolved host loader")
+        Plan.onRead = { row(null, image = image()) }
+        val request = actual.createRequest()
+        val result = request.execute(QuoteAiInput("question"), output()) {}
+        verify(result.images.size == 1 && Plan.loaders.map { it.first } == listOf("store", "session", "media") &&
+            Plan.loaders.all { it.second === resolved }, "Store/Session/Media must share admission's exact loader")
+        request.close()
     }
     case("close-before-execute and cancel-before-execute are terminal and release single flight") {
         for (cancel in listOf(false, true)) {

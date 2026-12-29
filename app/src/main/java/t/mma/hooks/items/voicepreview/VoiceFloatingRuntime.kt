@@ -31,7 +31,7 @@ internal class VoiceFloatingRuntime(
     private val onAccountRetired: () -> Unit = {}
 ) : AutoCloseable {
     private val application = context.applicationContext as? Application
-    private val packageName = context.packageName
+    private val activityIdentity = VoicePanelActivityIdentity(context, supports(context))
     private val prefs = HchatStorage.preferences(context, VoicePreviewSettings.PREFS_NAME)
     private val main = Handler(Looper.getMainLooper())
     private var owner = WeakReference<Activity>(null)
@@ -122,7 +122,10 @@ internal class VoiceFloatingRuntime(
     fun show(activity: Activity, messageId: Long, declared: Int, sender: String, sentAt: Long,
              prepare: () -> VoicePanelAudio?, release: () -> Unit,
              onForward: (Activity, VoicePanelAudio, () -> Boolean) -> Unit): Boolean {
-        if (closed || !eligible(activity)) return false
+        if (closed || !eligible(activity)) {
+            runCatching(release)
+            return false
+        }
         return try {
             showOwned(activity, messageId, declared, sender, sentAt, prepare, release, onForward)
         } catch (error: Throwable) {
@@ -388,7 +391,7 @@ internal class VoiceFloatingRuntime(
     private fun floatingEnabled() = prefs.getBoolean(VoicePreviewSettings.KEY_FLOATING_ENABLE, VoicePreviewSettings.DEFAULT_FLOATING_ENABLE)
     private fun style() = VoiceFloatingStyle.from(prefs.getString(VoicePreviewSettings.KEY_FLOATING_STYLE, VoicePreviewSettings.DEFAULT_FLOATING_STYLE))
     private fun currentActivity() = resumed.get()?.takeIf(::eligible)
-    private fun eligible(activity: Activity) = !activity.isFinishing && !activity.isDestroyed && activity.packageName == packageName
+    private fun eligible(activity: Activity) = activityIdentity.allows(activity)
     private fun loadArtwork(target: VoiceFloatingPlayerView) {
         artworkLoad?.close(); artworkLoad = null
         target.recordArtwork = null

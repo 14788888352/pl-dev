@@ -110,6 +110,7 @@ internal class VoicePanelMenus(
                 return false
             }
             val b = bridge ?: Bridge(context.hostClassLoader(), profile).also { bridge = it }
+            val identity = VoicePanelActivityIdentity(host, profile == VoicePanelHostProfile.WX_8080)
             val created = hook(b.create, object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     if (closed || param.hasThrowable()) return
@@ -124,7 +125,7 @@ internal class VoicePanelMenus(
                             ?: run { report("create/chat-null"); return }
                         val activity = KavaReflector.invokeOrThrow(b.activity, chat) as? Activity
                             ?: run { report("create/activity-null"); return }
-                        if (activity.isFinishing || activity.isDestroyed || activity.packageName != host.packageName) return
+                        if (!identity.allows(activity)) return
                         create(menu, view, message, activity)
                     } catch (error: Throwable) { logger("语音接管菜单创建失败: ${b.create.toGenericString()}", error) }
                 }

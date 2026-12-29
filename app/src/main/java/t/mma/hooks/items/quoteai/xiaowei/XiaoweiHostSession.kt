@@ -84,6 +84,7 @@ internal class XiaoweiHostSession(
     private var errorReported = false
     private val loggedStages = HashSet<String>()
     @Volatile private var failureStage = XiaoweiFailureStage.SESSION
+    @Volatile private var sessionStep = XiaoweiSessionStep.INTERFACE
     private var cleanupNotified = false
     private var picture = false
     private var shown = false
@@ -185,16 +186,21 @@ internal class XiaoweiHostSession(
         try {
             if (!active()) return
             failureStage = XiaoweiFailureStage.SESSION
+            sessionStep = XiaoweiSessionStep.INTERFACE
             val a = Abi(loader)
             api = a
             // uy.e3.onCreate installs n8.a. Resolve the normal host service first:
             // checking registration before this lazy lookup rejects a cold start.
+            sessionStep = XiaoweiSessionStep.SERVICE
             a.initializeService()
+            sessionStep = XiaoweiSessionStep.REGISTRATION
             a.requireLaunchRegistration()
+            sessionStep = XiaoweiSessionStep.HANDLERS
             voice = a.read(a.voiceSingleton, null) ?: throw IOException("小微文字服务尚未就绪")
             launch = a.read(a.launchSingleton, null) ?: throw IOException("小微会话服务尚未就绪")
             reddot = a.read(a.reddotSingleton, null) ?: throw IOException("小微派发服务尚未就绪")
             check(a.handler(voice) != 0L && a.handler(launch) != 0L) { "小微宿主句柄为空" }
+            sessionStep = XiaoweiSessionStep.HOOKS
             installHooks(a)
             synchronized(lock) { installing = false }
             if (!active()) return
@@ -688,7 +694,10 @@ internal class XiaoweiHostSession(
             stage == "owned callback" -> XiaoweiFailureStage.REPORT
             else -> failureStage
         }
-        val failure = if (cause is XiaoweiFailure) cause else XiaoweiFailure(category, cause)
+        val detail = if (category == XiaoweiFailureStage.SESSION && cause !is XiaoweiSessionFailure) {
+            XiaoweiSessionFailure(sessionStep, cause)
+        } else cause
+        val failure = if (cause is XiaoweiFailure) cause else XiaoweiFailure(category, detail)
         if (notify) {
             main.post {
                 try { listener.error(failure) } catch (callback: Throwable) {

@@ -143,14 +143,14 @@ private class VoicePreviewRuntime(
     private fun interceptNativeVoice(activity: Activity, message: Any): Boolean {
         if (!enabled() || !takeoverEnabled()) return false
         if (!alive(activity)) return false
-        // Once the user opts in, a voice click never silently falls back to native playback.
-        runCatching { showPreview(activity, message) }.onSuccess { shown ->
+        // Only the verified 8.0.80 shared runtime falls back when it rejects an open.
+        val shown = runCatching { showPreview(activity, message) }.onSuccess { shown ->
             if (!shown && floating != null) toast(activity, "语音面板暂未就绪，请稍后重试")
         }.onFailure {
             logger("打开接管语音面板失败", it)
             toast(activity, "语音面板打开失败，请重试")
-        }
-        return true
+        }.getOrDefault(false)
+        return if (floating != null) shown else true
     }
 
     private fun showPreview(activity: Activity, native: Any, resolved: Source? = null): Boolean {

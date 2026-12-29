@@ -76,13 +76,16 @@ def main() -> None:
     for removed in ("nativeHandoff", "transferToNative", "QuoteAiXiaoweiHandoff80"):
         assert removed not in feature + runtime, removed
     assert "private val nativeBackend: QuoteAiNativeBackend = QuoteAiXiaoweiBackend(context)" in runtime
-    assert "exactBuild() && descriptorsPresent(context.classLoader)" in production_backend
+    assert "QuoteAiXiaoweiBackend(host, context.hostClassLoader())" in feature
+    assert "private val loader: ClassLoader = context.classLoader" in production_backend
+    assert "exactBuild() && descriptorsPresent(loader)" in production_backend
+    assert "val loader = context.classLoader" not in production_backend
     assert 'info.versionName == "8.0.80" && code == 3220L' in production_backend
-    assert 'context.packageName != "com.tencent.mm"' in production_backend
+    assert 'context.packageName.startsWith("com.tencent.mm")' in production_backend
     assert 'KavaReflector.loadClass(' in production_backend
     assert 'KavaReflector.findDeclaredMethod(' in production_backend
     print("PASS native UI handoff removed from production feature/runtime")
-    print("PASS Runtime selects production Xiaowei backend with exact version/build/package and descriptor admission; executable admission probes are covered by coordinator suite")
+    print("PASS Feature injects resolved host loader; backend retains exact version/build, host-prefix and descriptor admission; executable probes are covered by feature/coordinator suites")
 
 
 if __name__ == "__main__":

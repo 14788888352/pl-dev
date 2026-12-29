@@ -98,6 +98,7 @@ internal class VoicePanelMessageClicks(
                 return false
             }
             val b = bridge ?: Bridge(context.hostClassLoader(), profile).also { bridge = it }
+            val identity = VoicePanelActivityIdentity(host, profile == VoicePanelHostProfile.WX_8080)
             b.entries.map { entry ->
                 if (hooks.containsKey(entry.method)) return@map true
                 runCatching {
@@ -109,7 +110,7 @@ internal class VoicePanelMessageClicks(
                             try {
                                 val chat = param.args.getOrNull(entry.chatIndex) ?: return
                                 val activity = KavaReflector.invokeOrThrow(b.activity, chat) as? Activity ?: return
-                                if (activity.isFinishing || activity.isDestroyed || activity.packageName != host.packageName) return
+                                if (!identity.allows(activity)) return
                                 if (intercept(activity, message)) {
                                      // g0 acknowledges a handled click; void entries skip the whole branch.
                                      // 8.0.80 consumes both g0 dispatches and the permission-granted sq.s path.

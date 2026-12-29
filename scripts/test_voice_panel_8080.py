@@ -18,17 +18,27 @@ BASE = ROOT / 'app/src/main/java/t/mma'
 
 STUBS = {
     'Context.kt': '''package android.content
-open class Context(val packageName:String="com.tencent.mm") {val packageManager=android.content.pm.PackageManager()}
+ open class Context(open val packageName:String="com.tencent.mm") {
+  open val applicationContext:Context get()=this
+  val packageManager=android.content.pm.PackageManager(packageName)
+ }
 ''',
     'Package.kt': '''package android.content.pm
 class PackageInfo {var versionName:String?="8.0.80";var versionCode=3220;var longVersionCode=3220L}
-class PackageManager {val info=PackageInfo();fun getPackageInfo(name:String,flags:Int)=info}
+class PackageManager(private val owner:String) {
+ val info=PackageInfo();val queries=mutableListOf<String>();var missing=false
+ fun getPackageInfo(name:String,flags:Int):PackageInfo {queries+=name;check(name==owner){"queried another package: $name"};if(missing)error("missing current package");return info}
+}
 ''',
     'Os.kt': '''package android.os
 object Build {object VERSION {var SDK_INT=36}}
 ''',
     'Activity.kt': '''package android.app
-class Activity:android.content.Context(){var isFinishing=false;var isDestroyed=false}
+class Application(name:String="com.tencent.mm"):android.content.Context(name)
+class Activity(val application:Application=Application(),name:String=application.packageName):android.content.Context(name){
+ override val applicationContext get()=application
+ var isFinishing=false;var isDestroyed=false
+}
 ''',
     'View.kt': '''package android.view
 open class View(val context:android.content.Context=android.content.Context()) {var tag:Any?=null}
@@ -178,9 +188,9 @@ import com.tencent.mm.ui.chatting.viewitems.*
 import wk5.d
 
 fun main(){
- val host=android.content.Context()
+ val host=android.app.Application()
  val context=FeatureContext(host)
- val activity=Activity();val chat=d(activity);val message=f9();val tag=ws(message);val view=View(host).apply{this.tag=tag};val quote=MsgQuoteItem()
+ val activity=Activity(host);val chat=d(activity);val message=f9();val tag=ws(message);val view=View(host).apply{this.tag=tag};val quote=MsgQuoteItem()
  check(VoicePanelHostProfile.from("8.0.80",3220L)==VoicePanelHostProfile.WX_8080)
  check(message.javaClass.getDeclaredMethod("getType").declaringClass==f9::class.java)
  check(runCatching{message.javaClass.getDeclaredMethod("getMsgId")}.isFailure)
@@ -240,6 +250,47 @@ fun main(){
  check(!retry.install());check(HookRegistry.active()==3);check(retry.install()&&HookRegistry.active()==4)
  retry.close();check(HookRegistry.active()==0)
  println("PASS menu version mismatch and partial playback Hook retry/cleanup")
+
+ // A clone may report a different Activity Context package while owning the
+ // exact same Application. A package prefix alone never proves ownership.
+ val clone=android.app.Application("com.tencent.mm.clone")
+ val cloneContext=FeatureContext(clone)
+ val cloneActivity=Activity(clone,"com.tencent.mm")
+ var cloneIntercepts=0;var cloneMenus=0;var accepted=false
+ val cloneHooks=VoicePanelMessageClicks(cloneContext,{true},{a,m->check(a===cloneActivity&&m===message);cloneIntercepts++;accepted},{_,_->})
+ val cloneMenuHooks=VoicePanelMenus(cloneContext,{_,_,m,a->check(m===message&&a===cloneActivity);cloneMenus++},{},{_,_->})
+ check(cloneHooks.install()&&cloneMenuHooks.install())
+ fun dispatchTo(candidate:Activity):Int {
+  var originals=0;val candidateChat=d(candidate)
+  for(method in playback) {
+   val args=if(method.name=="g0")arrayOf(view,candidateChat,message,tag,quote) else arrayOf(1,candidateChat,message)
+   HookRegistry.fire(method,null,*args){originals++;if(method.returnType==java.lang.Boolean.TYPE)false else null}
+  }
+  val candidateOwner=o0(candidateChat)
+  HookRegistry.fire(create,candidateOwner,ak5.h4(),view,null){null}
+  return originals
+ }
+ check(dispatchTo(cloneActivity)==4&&cloneIntercepts==4&&cloneMenus==1){"same-Application clone Activity must reach all playback/menu callbacks"}
+ accepted=true
+ check(dispatchTo(cloneActivity)==0&&cloneIntercepts==8&&cloneMenus==2)
+ for(foreign in listOf(Activity(android.app.Application("com.tencent.mm.clone"),"com.tencent.mm"),
+     Activity(android.app.Application("com.tencent.mm.clone")),Activity(clone,"org.example.external"))) {
+  check(dispatchTo(foreign)==4&&cloneIntercepts==8&&cloneMenus==2){"foreign Application or package accepted"}
+ }
+ cloneActivity.isFinishing=true;check(dispatchTo(cloneActivity)==4&&cloneIntercepts==8);cloneActivity.isFinishing=false
+ cloneActivity.isDestroyed=true;check(dispatchTo(cloneActivity)==4&&cloneIntercepts==8);cloneActivity.isDestroyed=false
+ cloneHooks.close();cloneMenuHooks.close()
+ check(clone.packageManager.queries.isNotEmpty()&&clone.packageManager.queries.all{it==clone.packageName})
+ for(badHost in listOf(android.app.Application("com.tencent.mm.clone").apply{packageManager.info.longVersionCode=3221L},
+     android.app.Application("com.tencent.mm.clone").apply{packageManager.missing=true})) {
+  val badContext=FeatureContext(badHost)
+  val badClicks=VoicePanelMessageClicks(badContext,{true},{_,_->error("wrong clone version")},{_,_->})
+  val badMenus=VoicePanelMenus(badContext,{_,_,_,_->error("wrong clone version")},{},{_,_->})
+  check(!badClicks.install()&&!badMenus.install()&&HookRegistry.active()==0)
+  check(badHost.packageManager.queries.all{it==badHost.packageName})
+  badClicks.close();badMenus.close()
+ }
+ println("PASS clone ownership: same Application alias reaches four clicks and menu; failed opens preserve original calls; foreign/same-package Application, external package, dead Activity, wrong/missing current version rejected without querying main package")
 }
 ''',
 }
@@ -255,6 +306,7 @@ with tempfile.TemporaryDirectory(prefix='voice-panel-8080-') as td:
     production = [
         BASE / 'hooks/items/voicepreview/VoicePanelMessageClicks.kt',
         BASE / 'hooks/items/voicepreview/VoicePanelMenus.kt',
+        BASE / 'hooks/items/voicepreview/VoicePanelActivityIdentity.kt',
         BASE / 'hooks/api/model/WeChatMessageTypes.kt',
     ]
     subprocess.run([

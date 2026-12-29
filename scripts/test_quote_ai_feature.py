@@ -18,7 +18,7 @@ TOOLS = runpy.run_path(str(Path(__file__).with_name("test_quote_ai_runtime.py"))
 
 FIXTURES = {
     "Context.kt": '''package android.content
-open class Context
+open class Context(val classLoader:ClassLoader=Context::class.java.classLoader)
 interface SharedPreferences {
  fun interface OnSharedPreferenceChangeListener { fun onSharedPreferenceChanged(prefs:SharedPreferences,key:String?) }
  fun registerOnSharedPreferenceChangeListener(listener:OnSharedPreferenceChangeListener)
@@ -47,7 +47,7 @@ object Events { class DexReady }
 ''',
     "Core.kt": '''package t.mma.hooks.core
 import android.content.Context
-class FeatureContext {private val context=Context();fun hostContext()=context;fun hostClassLoader():ClassLoader=FeatureContext::class.java.classLoader}
+ class FeatureContext(private val context:Context=Context(),private val loader:ClassLoader=FeatureContext::class.java.classLoader) {fun hostContext()=context;fun hostClassLoader():ClassLoader=loader}
 open class BaseFeature {
  private val resources=mutableListOf<()->Unit>()
  private val handlers=mutableMapOf<Class<*>,(Any)->Unit>()
@@ -118,7 +118,8 @@ internal class QuoteAiMenu(context:t.mma.hooks.core.FeatureContext,val enabled:(
  fun close(){check(!closed);closed=true}
  companion object {val created=mutableListOf<QuoteAiMenu>()}
 }
-internal class QuoteAiRuntime(context:Context) {
+internal class QuoteAiXiaoweiBackend(val context:Context,val loader:ClassLoader=context.classLoader)
+internal class QuoteAiRuntime(context:Context,val backend:QuoteAiXiaoweiBackend=QuoteAiXiaoweiBackend(context)) {
  var closed=false;var closes=0;val messages=mutableListOf<String>()
  var cancellations=0;var routingChanges=0;val prompts=mutableListOf<Pair<String,String>>()
  init {created+=this}
@@ -141,6 +142,19 @@ import t.mma.preferences.MemoryPrefs
 private var checks=0
 private fun expect(value:Boolean,message:String){checks++;check(value){message}}
 private fun reset(){HchatStorage.prefs=MemoryPrefs();QuoteAiRuntime.created.clear();DexInstallScheduler.tickets.clear();WeChatApis.messages.api=WeChatMessageChangeApi();WeChatApis.image.ready=true;WeChatApis.image.attempts=0;WeChatApis.mediaAvailable=true}
+private fun splitLoader(){
+ reset();val prefs=HchatStorage.prefs;prefs.enabled=true
+ val base=object:ClassLoader(FeatureContext::class.java.classLoader){}
+ val patched=object:ClassLoader(FeatureContext::class.java.classLoader){}
+ val host=android.content.Context(base);val context=FeatureContext(host,patched)
+ val feature=QuoteAiFeature();feature.onFeatureInstall(context)
+ val owner=QuoteAiRuntime.created.single()
+ expect(owner.backend.context===host,"backend retains host context for account/files")
+ expect(owner.backend.loader===patched&&owner.backend.loader!==host.classLoader,"Feature must inject resolved host loader rather than Context base loader")
+ prefs.emit(null);feature.emit(Events.DexReady())
+ expect(QuoteAiRuntime.created.single()===owner&&owner.backend.loader===patched,"refresh preserves the resolved loader on the same owner")
+ feature.dispose();expect(owner.closed,"split-loader owner cleans normally")
+}
 private fun lifecycle(){
  reset();val context=FeatureContext();val feature=QuoteAiFeature();val prefs=HchatStorage.prefs
  feature.onFeatureInit(context);expect(feature.providers.single() is QuoteAiSettingsProvider,"one settings provider")
@@ -263,7 +277,7 @@ private fun takeoverRouting(){
  retired.onSharedPreferenceChanged(prefs,QuoteAiSettings.KEY_XIAOWEI_TAKEOVER)
   expect(owner.closed&&owner.routingChanges==routed,"retired takeover callback never touches closed owner")
 }
-fun main(){lifecycle();supplementation();ownership();longPress();takeoverRouting();println("PASS real QuoteAiFeature lifecycle: $checks checks");println("Boundary: deterministic preference/Dex scheduler/host/Runtime fixtures; real Feature compiled and executed; no Android/native/network/Gradle")}
+fun main(){splitLoader();lifecycle();supplementation();ownership();longPress();takeoverRouting();println("PASS real QuoteAiFeature lifecycle: $checks checks");println("Boundary: deterministic preference/Dex scheduler/host/Runtime fixtures; real Feature compiled and executed; no Android/native/network/Gradle")}
 ''',
 }
 

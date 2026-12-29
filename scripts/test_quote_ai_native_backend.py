@@ -334,7 +334,7 @@ private fun testNativeStageErrors(){withNative("stage-errors"){runtime,context,b
    expect(QuoteAiFiles.cacheInfo(context).activeDirectories==0,"failed text task releases idle cache after actual worker exit")
     ui.actions.cancel();Handler.drain()
    }
-   for(step in t.mma.hooks.items.quoteai.xiaowei.XiaoweiStoreStep.entries){
+    for(step in t.mma.hooks.items.quoteai.xiaowei.XiaoweiStoreStep.entries){
     val original=UnsatisfiedLinkError("https://private/result?secret=credential; raw-sid")
     val detail=t.mma.hooks.items.quoteai.xiaowei.XiaoweiStoreFailure(step,java.lang.reflect.InvocationTargetException(original))
     val failure=t.mma.hooks.items.quoteai.xiaowei.XiaoweiFailure(t.mma.hooks.items.quoteai.xiaowei.XiaoweiFailureStage.STORE_OPEN,java.io.IOException("wrapped",detail))
@@ -343,8 +343,19 @@ private fun testNativeStageErrors(){withNative("stage-errors"){runtime,context,b
     expect(ui.latest().error==failure.panelMessage&&ui.latest().error.contains("XW-D1-${step.code}")&&ui.latest().error.contains("原生库链接"),"exact typed diagnostic survives Runtime and task state")
     expect(ui.latest().error.length<=120&&!ui.latest().error.contains("secret")&&!ui.latest().error.contains("raw-sid"),"diagnostic stays bounded and excludes original payload")
     expect(detail.cause?.cause===original,"panel rendering never replaces original diagnostic cause")
-    ui.actions.cancel();Handler.drain()
-   }
+     ui.actions.cancel();Handler.drain()
+    }
+    for(step in t.mma.hooks.items.quoteai.xiaowei.XiaoweiSessionStep.entries){
+     val original=ClassNotFoundException("https://private/result?secret=credential; raw-sid")
+     val detail=t.mma.hooks.items.quoteai.xiaowei.XiaoweiSessionFailure(step,java.lang.reflect.InvocationTargetException(original))
+     val failure=t.mma.hooks.items.quoteai.xiaowei.XiaoweiFailure(t.mma.hooks.items.quoteai.xiaowei.XiaoweiFailureStage.SESSION,java.io.IOException("wrapped",detail))
+     backend.plan(NativePlan(error=java.io.IOException("outer",failure)))
+     val ui=panel(runtime,quote(title="#小微解释"));until("session diagnostic rendered"){ui.latest().phase==QuoteAiTaskPhase.FAILED};idle(runtime)
+     expect(ui.latest().error==failure.panelMessage&&ui.latest().error.contains("XW-S1-${step.code}")&&ui.latest().error.contains("类加载"),"exact initialization diagnostic survives Runtime and task state")
+     expect(ui.latest().error.length<=120&&listOf("secret","raw-sid","http","ClassNotFoundException").none{ui.latest().error.contains(it)},"initialization diagnostics stay fixed and bounded")
+     expect(detail.cause?.cause===original,"initialization panel retains original cause chain")
+     ui.actions.send("fake answer",0);ui.actions.cancel();Handler.drain()
+    }
   backend.plan(NativePlan(error=java.net.SocketTimeoutException("private timeout")))
   val timeout=panel(runtime,quote(title="#小微超时"));until("timeout rendered"){timeout.latest().phase==QuoteAiTaskPhase.FAILED};idle(runtime)
   expect(timeout.latest().error=="等待小微回答超时，请重试","socket timeout is distinct from cancellation")

@@ -27,13 +27,14 @@ object Hooks {
     val callbacks = HashMap<Member, MutableList<XC_MethodHook>>()
     var registrations = 0
     var failRegistration = 0
+    var failure: Throwable = IllegalStateException("synthetic hook failure")
     fun hook(member: Member, callback: XC_MethodHook): XC_MethodHook.Unhook {
-        if (++registrations == failRegistration) throw IllegalStateException("synthetic hook failure")
+        if (++registrations == failRegistration) throw failure
         callbacks.getOrPut(member) { ArrayList() }.add(callback)
         return XC_MethodHook.Unhook(member, callback)
     }
     fun count() = callbacks.values.sumOf { it.size }
-    fun reset() { callbacks.clear(); registrations = 0; failRegistration = 0 }
+    fun reset() { callbacks.clear(); registrations = 0; failRegistration = 0; failure = IllegalStateException("synthetic hook failure") }
     fun run(method: Member, receiver: Any?, args: Array<Any?>, original: () -> Any?): Any? {
         val param = XC_MethodHook.MethodHookParam(method, receiver, args)
         val before = callbacks[method]?.toList() ?: emptyList()

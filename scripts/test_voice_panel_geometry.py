@@ -7,7 +7,11 @@ gating and registration cleanup, not Android vsync or Compose recomposition.
 Source guards enforce the screenshot's fixed full-width track ABOVE two equal
 single-line current/total slots, Canvas-relative clamped touch, slider semantics,
 2x4 metadata, and existing resource ownership. Real APIs compile separately in
-check_voice_panel_ui_sdk.py. No Gradle, APK, downloads or device-pass claim.
+check_voice_panel_ui_sdk.py. The retained legacy helpers from a pinned Git HEAD
+execute alongside the current production helpers: exact ordered draw traces,
+reused-path cleanup, and constructor/map/drop operation probes are compared.
+These probes count production operations, not Android allocations or frame time.
+No Gradle, APK, downloads or device-pass claim.
 """
 import argparse
 from pathlib import Path
@@ -42,7 +46,7 @@ def verify_layout(source):
     assert '.clickable(enabled = !busy && track != null && (!selected || ready), role = Role.Button)' in controls
     assert 'Canvas(Modifier.size(24.dp)) { drawPlaybackGlyph(trackPlaying, ink) }' in controls
     assert 'PlaybackTimeline(trackPosition, trackDuration, !busy && track != null && (!selected || ready),' in controls
-    assert 'panelVisible && selected, blue, secondary, Modifier.weight(1f))' in controls
+    assert 'panelVisible && selected, blue, secondary, Modifier.weight(1f), reuseWavePath)' in controls
     assert 'if (!busy) { selectTrack(index); seek(it) }' in controls
     assert '"Ⅱ"' not in controls and '"▶"' not in controls
     timeline = production_block(source, '@Composable private fun PlaybackTimeline(')
@@ -74,6 +78,10 @@ def verify_layout(source):
     assert 'detectTapGestures { if (ready && duration > 0) seek(seekFraction(it.x, size.width.toFloat())) }' in timeline
     assert 'change.consume(); seek(seekFraction(change.position.x, size.width.toFloat()))' in timeline
     assert 'drawTimeline(clampedPosition(position, duration), duration, phase, blue)' in timeline
+    assert 'modifier: Modifier, reuseWavePath: Boolean, onSeek: (Float) -> Unit' in timeline
+    assert 'val wave = remember(reuseWavePath) { if (reuseWavePath) Path() else null }' in timeline
+    assert ('if (wave != null) drawTimeline8080(clampedPosition(position, duration), duration, phase, blue, wave)\n'
+            '                else drawTimeline(clampedPosition(position, duration), duration, phase, blue)') in timeline
     assert 'progressBarRangeInfo = ProgressBarRangeInfo(timelineProgress(position, duration), 0f..1f)' in timeline
     assert 'stateDescription = "$positionText / $durationText"' in timeline
     assert 'if (!ready || duration <= 0) disabled()' in timeline
@@ -111,6 +119,14 @@ def verify_layout(source):
     # call-site guards so neither route can silently drop the existing layout.
     assert legacy.count('PanelContent(') == 1 and floating.count('PanelContent(') == 1
     panel = production_block(source, 'private fun PanelContent(')
+    assert 'val reuseWavePath = remember(activity) { supportsWavePathReuse8080(activity) }' in panel
+    reuse_gate = production_block(source, 'private fun supportsWavePathReuse8080(')
+    assert 'activity.packageManager.getPackageInfo(activity.packageName, 0)' in reuse_gate
+    assert 'info.versionName == "8.0.80" && code == 3220L' in reuse_gate
+    assert 'getOrDefault(false)' in reuse_gate
+    reusable_wave = production_block(source, 'private fun timelineWavePath8080(')
+    assert not any(token in reusable_wave for token in ('Path()', 'Offset(', '.map', '.drop'))
+    assert reusable_wave.index('wave.reset()') < reusable_wave.index('return false')
     assert panel.count('MetadataRow(') == 4
     assert 'if (mismatch) {' in panel and '.border(1.dp, outline, RoundedCornerShape(30.dp))' in panel
     assert 'listOf(.5f, .75f, 1f, 1.5f, 2f)' in panel
@@ -130,19 +146,44 @@ def verify_layout(source):
 
 STUBS = {
     'Geometry.kt': '''package androidx.compose.ui.geometry
-data class Offset(val x: Float, val y: Float)
+import androidx.compose.ui.graphics.DrawWork
+data class Offset(val x: Float, val y: Float) { init { DrawWork.offsets++ } }
 data class Size(val width: Float, val height: Float)
 ''',
     'Graphics.kt': '''package androidx.compose.ui.graphics
-import androidx.compose.ui.geometry.Offset
 data class Color(val alpha: Float = 1f)
 enum class StrokeCap { Butt, Round }
+data class RecordedPoint(val x: Float, val y: Float)
+data class PathRecord(val points: List<RecordedPoint>, val closed: Boolean)
+data class WorkCount(val paths: Int, val resets: Int, val offsets: Long,
+    val maps: Int, val mapped: Long, val drops: Int, val dropped: Long,
+    val moves: Int, val lines: Long) {
+    fun json() = """{"path_constructions":$paths,"path_resets":$resets,"geometry_offset_constructions":$offsets,"map_calls":$maps,"mapped_items":$mapped,"drop_calls":$drops,"dropped_items":$dropped,"move_commands":$moves,"line_commands":$lines}"""
+}
+object DrawWork {
+    var paths = 0; var resets = 0; var offsets = 0L
+    var maps = 0; var mapped = 0L; var drops = 0; var dropped = 0L
+    var moves = 0; var lines = 0L
+    fun reset() { paths = 0; resets = 0; offsets = 0; maps = 0; mapped = 0; drops = 0; dropped = 0; moves = 0; lines = 0 }
+    fun snapshot() = WorkCount(paths, resets, offsets, maps, mapped, drops, dropped, moves, lines)
+}
 class Path {
-    val points = mutableListOf<Offset>()
+    init { DrawWork.paths++ }
+    // Recording points are deliberately NOT Offset: recorder allocations must
+    // never be counted as production geometry Offset constructions.
+    val points = mutableListOf<RecordedPoint>()
+    val commands = mutableListOf<List<Int>>()
     var closed = false
-    fun moveTo(x: Float, y: Float) { check(points.isEmpty()); points += Offset(x, y) }
-    fun lineTo(x: Float, y: Float) { points += Offset(x, y) }
-    fun close() { closed = true }
+    fun moveTo(x: Float, y: Float) {
+        check(points.isEmpty()); DrawWork.moves++; points += RecordedPoint(x, y)
+        commands.add(listOf(0, x.toRawBits(), y.toRawBits()))
+    }
+    fun lineTo(x: Float, y: Float) {
+        DrawWork.lines++; points += RecordedPoint(x, y)
+        commands.add(listOf(1, x.toRawBits(), y.toRawBits()))
+    }
+    fun close() { closed = true; commands.add(listOf(2)) }
+    fun reset() { DrawWork.resets++; points.clear(); commands.clear(); closed = false }
 }
 ''',
     'Units.kt': '''package androidx.compose.ui.unit
@@ -155,6 +196,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathRecord
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.unit.Dp
 data class Stroke(val width: Float, val cap: StrokeCap = StrokeCap.Butt)
@@ -162,12 +204,21 @@ data class Rect(val topLeft: Offset, val size: Size)
 data class Line(val start: Offset, val end: Offset, val strokeWidth: Float)
 class DrawScope(val size: Size, val density: Float) {
     val rects = mutableListOf<Rect>()
-    val paths = mutableListOf<Path>()
+    val paths = mutableListOf<PathRecord>()
+    val pathReferences = mutableListOf<Path>()
     val lines = mutableListOf<Line>()
-    fun drawRect(color: Color, topLeft: Offset, size: Size) { rects += Rect(topLeft, size) }
-    fun drawPath(path: Path, color: Color, style: Stroke? = null) { paths += path }
+    val trace = mutableListOf<Any>()
+    fun drawRect(color: Color, topLeft: Offset, size: Size) {
+        rects += Rect(topLeft, size)
+        trace.add(listOf("rect", color.alpha.toRawBits(), topLeft.x.toRawBits(), topLeft.y.toRawBits(), size.width.toRawBits(), size.height.toRawBits()))
+    }
+    fun drawPath(path: Path, color: Color, style: Stroke? = null) {
+        paths += PathRecord(path.points.toList(), path.closed); pathReferences += path
+        trace.add(listOf("path", color.alpha.toRawBits(), style?.width?.toRawBits(), style?.cap, path.commands.toList()))
+    }
     fun drawLine(color: Color, start: Offset, end: Offset, strokeWidth: Float, cap: StrokeCap = StrokeCap.Butt) {
         lines += Line(start, end, strokeWidth)
+        trace.add(listOf("line", color.alpha.toRawBits(), start.x.toRawBits(), start.y.toRawBits(), end.x.toRawBits(), end.y.toRawBits(), strokeWidth.toRawBits(), cap))
     }
     fun Dp.toPx() = value * density
 }
@@ -176,6 +227,8 @@ class DrawScope(val size: Size, val density: Float) {
 class Activity(val application: Application = Application()) {
     var isFinishing = false
     var isDestroyed = false
+    val packageName = "com.tencent.mm"
+    val packageManager = android.content.pm.PackageManager()
 }
 class Application {
     interface ActivityLifecycleCallbacks {
@@ -194,6 +247,24 @@ class Application {
 ''',
     'Bundle.kt': '''package android.os
 class Bundle
+object Build { object VERSION { var SDK_INT = 36 } }
+''',
+    'PackageManager.kt': '''package android.content.pm
+class PackageInfo {
+    var versionName: String? = "8.0.80"
+    var longVersionCode = 3220L
+    val versionCode get() = longVersionCode.toInt()
+}
+class PackageManager {
+    val info = PackageInfo()
+    var fail = false
+    var reads = 0
+    fun getPackageInfo(name: String, flags: Int): PackageInfo {
+        check(name == "com.tencent.mm" && flags == 0); reads++
+        if (fail) error("injected package lookup failure")
+        return info
+    }
+}
 ''',
     'View.kt': '''package android.view
 class ViewTreeObserver {
@@ -255,6 +326,7 @@ IMPORTS = '''package t.mma.ui.miuix
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.DrawWork
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -264,11 +336,36 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalView
 import android.app.Activity
 import java.util.Locale
+import kotlin.collections.map as standardMap
+import kotlin.collections.drop as standardDrop
+
+// Probe the real standard-library operations called by the verbatim helpers.
+// No production body is rewritten or replaced with a mirrored implementation.
+private inline fun <T, R> Iterable<T>.map(transform: (T) -> R): List<R> {
+    DrawWork.maps++
+    return standardMap(transform).also { DrawWork.mapped += it.size }
+}
+private fun <T> Iterable<T>.drop(count: Int): List<T> {
+    DrawWork.drops++
+    return standardDrop(count).also { DrawWork.dropped += it.size }
+}
 '''
 
 
-def geometry_object(name, helpers):
-    return 'object ' + name + ' {\n' + '\n\n'.join(helpers) + '''
+def geometry_object(name, helpers, reuse_helpers=()):
+    reuse = '''
+    fun reusableTimeline(scope: DrawScope, position: Int, duration: Int, phase: Float, wave: Path) {
+        scope.drawTimeline8080(position, duration, phase, Color(), wave)
+    }
+    fun reusableWave(wave: Path, w: Float, h: Float, p: Float, phase: Float, amp: Float, period: Float, stroke: Float) =
+        timelineWavePath8080(wave, w, h, p, phase, amp, period, stroke)
+    fun supports(activity: Activity) = supportsWavePathReuse8080(activity)
+''' if reuse_helpers else '''
+    fun reusableTimeline(scope: DrawScope, position: Int, duration: Int, phase: Float, wave: Path) {
+        scope.drawTimeline(position, duration, phase, Color())
+    }
+'''
+    return 'object ' + name + ' {\n' + '\n\n'.join([*helpers, *reuse_helpers]) + reuse + '''
     fun glyph(scope: DrawScope, playing: Boolean) { scope.drawPlaybackGlyph(playing, Color()) }
     fun timeline(scope: DrawScope, position: Int, duration: Int, phase: Float) { scope.drawTimeline(position, duration, phase, Color()) }
     fun clamp(position: Int, duration: Int) = clampedPosition(position, duration)
@@ -499,6 +596,9 @@ private fun verifyClock() {
     for (minutes in 0..(Int.MAX_VALUE / 60000)) check(ProductionGeometry.clock(minutes * 60000).length <= "35791:23.6".length)
 }
 fun main() {
+    verifyHeadEquivalence()
+    verifyReuseExtras()
+    if (EQUIVALENCE_ONLY) return
     verifyGlyph(ProductionGeometry::glyph)
     val timelineCases = verifyTimeline(ProductionGeometry::timeline, ProductionGeometry::clamp)
     verifyMovingWave(ProductionGeometry::timeline)
@@ -521,6 +621,158 @@ fun main() {
     println("PASS verbatim phase/gate/frame-loop with deterministic JVM frame doubles: paused-independent active phase, hidden/foreground/ended/zero-duration stop, first resumed frame no catch-up, cancellation zero callbacks")
     println("PASS verbatim visibility helper with Activity/View doubles: initial dialog without focus dependency, foreign owner ignored, pause/stop/destroy/hidden/window/detach gated, resume/attach restored, all listener disposal")
     println("PASS 9 executable negative mutations: triangle/bars/clamp/marker/join/static wave/seek/gate/phase")
+}
+'''
+
+
+EQUIVALENCE_TEST = r'''
+private fun sameTrace(expected: DrawScope, actual: DrawScope) {
+    check(expected.trace == actual.trace) {
+        "ordered draw trace changed: size=${actual.size}, density=${actual.density}"
+    }
+}
+private fun verifyHeadEquivalence() {
+    val wave = androidx.compose.ui.graphics.Path()
+    val sizes = listOf(-1f, 0f, .0001f, .1f, 1f, 16f, 80f, 360f, 520f,
+        4095f, 4096f, 4097f, 7680f, 1000000f, Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY)
+    val phases = listOf(-1f, 0f, .125f, .51f, .99f, Float.MAX_VALUE,
+        Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY)
+    val states = listOf(Int.MIN_VALUE to -1, -1 to 0, 0 to 0, 0 to 1, 1 to 1,
+        -1 to 1000, 0 to 1000, 1 to 1000, 250 to 1000, 990 to 1000,
+        999 to 1000, 1000 to 1000, 1001 to 1000, Int.MAX_VALUE to Int.MAX_VALUE,
+        1 to Int.MAX_VALUE, Int.MIN_VALUE to Int.MAX_VALUE)
+    var cases = 0
+    fun compare(size: Size, density: Float, position: Int, duration: Int, phase: Float) {
+        val baseline = DrawScope(size, density)
+        val legacy = DrawScope(size, density)
+        val reused = DrawScope(size, density)
+        BaselineGeometry.timeline(baseline, position, duration, phase)
+        ProductionGeometry.timeline(legacy, position, duration, phase)
+        ProductionGeometry.reusableTimeline(reused, position, duration, phase, wave)
+        sameTrace(baseline, legacy); sameTrace(baseline, reused)
+        cases++
+    }
+    for (density in listOf(.75f, 1f, 1.5f, 2f, 3f, 4f))
+        for (width in sizes) for ((position, duration) in states) for (phase in phases)
+            compare(Size(width, 40f * density), density, position, duration, phase)
+    for (height in sizes) for ((position, duration) in states) for (phase in phases)
+        compare(Size(4096f, height), 1f, position, duration, phase)
+    for (density in listOf(-1f, 0f, Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY))
+        for ((position, duration) in states) for (phase in phases)
+            compare(Size(360f, 40f), density, position, duration, phase)
+
+    // Identical 120 paused frames: phase changes, position never does. Count the
+    // exact baseline helper's map/drop/Path/Offset work, not a mirrored formula.
+    val frames = 120
+    for (width in listOf(360f, 4096f)) {
+        fun workload(draw: (DrawScope, Int, Int, Float) -> Unit): androidx.compose.ui.graphics.WorkCount {
+            androidx.compose.ui.graphics.DrawWork.reset()
+            repeat(frames) { frame -> draw(DrawScope(Size(width, 40f), 1f), 250, 1000, frame / 120f) }
+            return androidx.compose.ui.graphics.DrawWork.snapshot()
+        }
+        val baseline = workload(BaselineGeometry::timeline)
+        val optimized = workload { scope, position, duration, phase ->
+            ProductionGeometry.reusableTimeline(scope, position, duration, phase, wave)
+        }
+        if (REQUIRE_REUSE) {
+            check(baseline.paths == frames && baseline.maps == frames && baseline.drops == frames)
+            check(optimized.paths == 0 && optimized.maps == 0 && optimized.drops == 0)
+            check(optimized.resets == frames)
+            check(optimized.moves == baseline.moves && optimized.lines == baseline.lines)
+            check(baseline.offsets - optimized.offsets == baseline.mapped)
+            check(optimized.offsets == frames * 4L) // Played line and marker only.
+        }
+        println("WORKLOAD {\"width_px\":$width,\"frames\":$frames,\"paused_position\":250,\"duration\":1000,\"baseline\":${baseline.json()},\"current\":${optimized.json()}}")
+    }
+    println("PASS HEAD_EQUIVALENCE cases=$cases exact raw-float ordered line/Path/color/stroke/cap traces; legacy and reusable helpers vs pinned Git production; 4k +/-1 and segment cap, invalid dimensions/density/phase, negative/zero/end/overshoot duration/position")
+}
+'''
+
+
+REUSE_TEST = r'''
+private fun verifyReuseExtras() {
+    val path = androidx.compose.ui.graphics.Path()
+    var cases = 0
+    val invalid = listOf(-1f, 0f, Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY)
+    val widths = listOf(.0001f, .1f, 1f, 4f, 100f, 4095f, 4096f, 4097f, 1000000f)
+    val heights = listOf(.001f, 1f, 10f, 40f)
+    val progress = listOf(Float.NaN, Float.NEGATIVE_INFINITY, Float.POSITIVE_INFINITY,
+        -1f, 0f, .0001f, .5f, .999999f, 1f, 2f)
+    val phases = listOf(Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY, -1f, 0f, .25f, .99f)
+    fun compare(w: Float, h: Float, p: Float, phase: Float, amp: Float, period: Float, stroke: Float) {
+        val expected = BaselineGeometry.wave(w, h, p, phase, amp, period, stroke)
+        val visible = ProductionGeometry.reusableWave(path, w, h, p, phase, amp, period, stroke)
+        check(visible == expected.isNotEmpty() && path.points.size == expected.size)
+        check(!path.closed && path.points.size <= 2049)
+        expected.forEachIndexed { index, value ->
+            val actual = path.points[index]
+            check(value.x.toRawBits() == actual.x.toRawBits() && value.y.toRawBits() == actual.y.toRawBits()) {
+                "wave sample changed at $index: $value vs $actual"
+            }
+        }
+        cases++
+    }
+    for (w in widths) for (h in heights) for (p in progress) for (phase in phases)
+        compare(w, h, p, phase, 1000f, Float.NaN, Float.NaN)
+    for (value in invalid) {
+        compare(value, 40f, .2f, .2f, 5f, 36f, 2.5f)
+        compare(100f, value, .2f, .2f, 5f, 36f, 2.5f)
+    }
+    for (amp in listOf(-1f, 0f, 5f, Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY))
+        for (period in listOf(-1f, 0f, .1f, 36f, Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY))
+            for (stroke in listOf(-1f, 0f, 2.5f, 100f, Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY))
+                for (p in listOf(0f, .5f, .999f, 1f)) compare(4096f, 40f, p, .25f, amp, period, stroke)
+
+    // Reuse the same mutable Path across shrinking/growing/repeated/completed
+    // frames and invalid dimensions. Each draw snapshot stays immutable and
+    // every no-wave frame clears stale samples, even after a manually closed path.
+    val sequence = listOf(
+        Size(4096f, 40f) to 0, Size(4096f, 40f) to 250, Size(1f, 40f) to 999,
+        Size(4096f, 40f) to 1000, Size(Float.NaN, 40f) to 0, Size(0f, 40f) to 0,
+        Size(360f, -1f) to 0, Size(360f, 40f) to 250, Size(4097f, 40f) to 0)
+    repeat(8) { repeatIndex ->
+        for ((size, position) in sequence) {
+            path.reset(); path.moveTo(-99f, -99f); path.close()
+            val current = DrawScope(size, 1f); val expected = DrawScope(size, 1f)
+            ProductionGeometry.reusableTimeline(current, position, 1000, repeatIndex / 8f, path)
+            BaselineGeometry.timeline(expected, position, 1000, repeatIndex / 8f)
+            sameTrace(expected, current)
+            if (current.paths.isEmpty()) check(path.points.isEmpty() && !path.closed)
+            else check(current.pathReferences.single() === path && !path.closed)
+        }
+    }
+    val paused = DrawScope(Size(360f, 40f), 1f)
+    ProductionGeometry.reusableTimeline(paused, 250, 1000, 0f, path)
+    val frozen = paused.trace.toList()
+    val pausedNext = DrawScope(Size(360f, 40f), 1f)
+    ProductionGeometry.reusableTimeline(pausedNext, 250, 1000, .25f, path)
+    check(paused.lines == pausedNext.lines && paused.trace == frozen && paused.trace != pausedNext.trace)
+    check(paused.pathReferences.single() === pausedNext.pathReferences.single())
+
+    for (sdk in listOf(27, 28, 36)) {
+        android.os.Build.VERSION.SDK_INT = sdk
+        for (name in listOf(null, "8.0.49", "8.0.78", "8.0.80", "8.0.81"))
+            for (code in listOf(0L, 3180L, 3219L, 3220L, 3221L, (1L shl 32) + 3220L)) {
+                val owner = Activity()
+                owner.packageManager.info.versionName = name
+                owner.packageManager.info.longVersionCode = code
+                val expected = name == "8.0.80" && (if (sdk >= 28) code else code.toInt().toLong()) == 3220L
+                check(ProductionGeometry.supports(owner) == expected && owner.packageManager.reads == 1)
+            }
+        val failure = Activity().apply { packageManager.fail = true }
+        check(!ProductionGeometry.supports(failure))
+    }
+    android.os.Build.VERSION.SDK_INT = 36
+    check(runCatching { MutantReuseReset.reusableTimeline(DrawScope(Size(360f, 40f), 1f), 250, 1000, .5f, path) }.isFailure)
+    val endpoint = DrawScope(Size(360f, 40f), 1f)
+    val expectedEndpoint = DrawScope(Size(360f, 40f), 1f)
+    MutantReuseEndpoint.reusableTimeline(endpoint, 250, 1000, .5f, androidx.compose.ui.graphics.Path())
+    BaselineGeometry.timeline(expectedEndpoint, 250, 1000, .5f)
+    check(runCatching { sameTrace(expectedEndpoint, endpoint) }.isFailure)
+    val marker = DrawScope(Size(360f, 40f), 1f)
+    MutantReuseMarker.reusableTimeline(marker, 250, 1000, .5f, androidx.compose.ui.graphics.Path())
+    check(runCatching { sameTrace(expectedEndpoint, marker) }.isFailure)
+    println("PASS REUSE_BOUNDARIES cases=$cases raw-float wave samples vs Git production; 72 seeded repeated frames clear reused Path including completed/invalid, snapshots detached; paused frames move wave and keep marker; 93 exact-version/SDK/failure gates; 3 executable reuse mutations rejected")
 }
 '''
 
@@ -568,9 +820,18 @@ def verify_vertical_centers(source):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--report-dir', type=Path, default=REPORT)
-    report = parser.parse_args().report_dir.resolve()
+    parser.add_argument('--baseline-ref', default=os.environ.get('HCHAT_REGRESSION_BASELINE', 'HEAD'),
+                        help='Pin this Git commit before extracting unmodified baseline helpers (default: HCHAT_REGRESSION_BASELINE or HEAD)')
+    parser.add_argument('--equivalence-only', action='store_true', help='Run ordered-trace/workload/reuse tests without the existing full geometry matrix')
+    parser.add_argument('--baseline-only', action='store_true', help='Measure retained legacy helpers before/without the reusable 8080 route')
+    args = parser.parse_args()
+    report = args.report_dir.resolve()
     before = SOURCE.read_bytes()
     source = before.decode('utf-8').replace('\r\n', '\n')
+    baseline_commit = subprocess.run(['git', 'rev-parse', '--verify', args.baseline_ref + '^{commit}'], cwd=ROOT,
+                                     check=True, capture_output=True, encoding='utf-8').stdout.strip()
+    baseline_source = subprocess.run(['git', 'show', baseline_commit + ':' + SOURCE.relative_to(ROOT).as_posix()], cwd=ROOT,
+                                     check=True, capture_output=True, encoding='utf-8').stdout.replace('\r\n', '\n')
     blocks = verify_layout(source)
     vertical_center = verify_vertical_centers(source)
     mutations = (
@@ -591,6 +852,10 @@ def main():
         ('Row(Modifier.fillMaxWidth().height(timeLabelsHeight),', 'Row(Modifier.fillMaxWidth().height(16.dp),'),
         ('with(LocalDensity.current) { timeStyle.lineHeight.toDp() }', '16.dp'),
         ('Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically)', 'Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top)'),
+        ('if (wave != null) drawTimeline8080(', 'if (false) drawTimeline8080('),
+        ('if (reuseWavePath) Path() else null', 'Path()'),
+        ('info.versionName == "8.0.80" && code == 3220L', 'code == 3220L'),
+        ('remember(activity) { supportsWavePathReuse8080(activity) }', 'true'),
     )
     for original, mutated in mutations:
         assert original in source
@@ -605,6 +870,13 @@ def main():
                'private fun wavePhaseAfterFrame(', 'private fun timelineWavePoints(', 'private fun DrawScope.drawTimeline(')
     helpers = [production_block(source, anchor) for anchor in anchors]
     helpers.append(source[source.index('private fun time(ms: Int)'):source.index('private fun seconds(ms: Int)')].strip())
+    baseline_helpers = [production_block(baseline_source, anchor) for anchor in anchors]
+    baseline_helpers.append(baseline_source[baseline_source.index('private fun time(ms: Int)'):baseline_source.index('private fun seconds(ms: Int)')].strip())
+    for anchor in ('private fun timelineWavePoints(', 'private fun DrawScope.drawTimeline('):
+        assert production_block(source, anchor) == production_block(baseline_source, anchor), 'Legacy helper changed vs pinned baseline: ' + anchor
+    reuse_anchors = ('private fun supportsWavePathReuse8080(', 'private fun timelineWavePath8080(',
+                     'private fun DrawScope.drawTimeline8080(')
+    reuse_helpers = [] if args.baseline_only else [production_block(source, anchor) for anchor in reuse_anchors]
     objects = [('ProductionGeometry', helpers)]
     for name, old, new in (
         ('MutantTriangle', '.78f', '.80f'), ('MutantBars', '.56f', '.59f'),
@@ -618,6 +890,15 @@ def main():
     ):
         assert any(old in block for block in helpers), old
         objects.append((name, [block.replace(old, new) for block in helpers]))
+    reuse_mutants = []
+    if reuse_helpers:
+        for name, old, new in (
+            ('MutantReuseReset', 'wave.reset()', '/* reset removed */'),
+            ('MutantReuseEndpoint', 'height / 2f\n                else', 'height / 2f + 1f\n                else'),
+            ('MutantReuseMarker', 'val x = size.width * progress', 'val x = size.width * progress + phase'),
+        ):
+            assert any(old in block for block in reuse_helpers), old
+            reuse_mutants.append((name, [block.replace(old, new) for block in reuse_helpers]))
     animation = production_block(source, 'LaunchedEffect(animateWave) {')
     visibility = production_block(source, '@Composable private fun rememberPanelVisible(')
     phase_helper = production_block(source, 'private fun wavePhaseAfterFrame(')
@@ -636,19 +917,24 @@ object ProductionVisibility {
 }
 '''.replace('PHASE_HELPER', phase_helper).replace('ANIMATION', animation).replace('VISIBILITY', visibility)
     report.mkdir(parents=True, exist_ok=True)
-    (report / 'verbatim-production-helpers.kt').write_text(IMPORTS + geometry_object('ProductionGeometry', helpers) + extras, encoding='utf-8')
+    (report / 'verbatim-production-helpers.kt').write_text(IMPORTS + geometry_object('ProductionGeometry', helpers, reuse_helpers) + extras, encoding='utf-8')
+    (report / 'verbatim-baseline-helpers.kt').write_text(IMPORTS + geometry_object('BaselineGeometry', baseline_helpers), encoding='utf-8')
     with tempfile.TemporaryDirectory(prefix='.voice-geometry-test-', dir=ROOT) as temporary:
         target = Path(temporary)
         (target / 'classes').mkdir()
-        production = IMPORTS + '\n'.join(geometry_object(name, values) for name, values in objects) + extras
-        for name, content in {**STUBS, 'Production.kt': production, 'Test.kt': TEST}.items():
+        production = IMPORTS + '\n'.join(geometry_object(name, values, reuse_helpers if name == 'ProductionGeometry' else []) for name, values in objects) + extras
+        production += geometry_object('BaselineGeometry', baseline_helpers)
+        production += '\n'.join(geometry_object(name, helpers, values) for name, values in reuse_mutants)
+        reuse_test = REUSE_TEST if reuse_helpers else '\nprivate fun verifyReuseExtras() {}\n'
+        test = TEST.replace('EQUIVALENCE_ONLY', str(args.equivalence_only).lower()) + EQUIVALENCE_TEST.replace('REQUIRE_REUSE', str(bool(reuse_helpers)).lower()) + reuse_test
+        for name, content in {**STUBS, 'Production.kt': production, 'Test.kt': test}.items():
             (target / name).write_text(content, encoding='utf-8')
         subprocess.run([JAVA, '-Xmx384m', '-cp', str(LIB / '*'),
                         'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-nowarn', '-no-stdlib', '-no-reflect',
                         '-classpath', str(STDLIB), '-d', str(target / 'classes'),
                         *map(str, target.glob('*.kt'))], check=True, timeout=90)
         result = subprocess.run([JAVA, '-Xmx384m', '-cp', os.pathsep.join([str(target / 'classes'), str(STDLIB)]),
-                                 't.mma.ui.miuix.TestKt'], check=True, timeout=40,
+                                 't.mma.ui.miuix.TestKt'], check=True, timeout=120,
                                  capture_output=True, encoding='utf-8')
         print(result.stdout, end='')
         (report / 'test.log').write_text(result.stdout + result.stderr, encoding='utf-8')
@@ -657,15 +943,22 @@ object ProductionVisibility {
         'production_source': str(SOURCE.relative_to(ROOT)),
         'production_sha256': hashlib.sha256(before).hexdigest(),
         'production_unchanged_during_run': True,
-        'helpers_executed_verbatim': [anchor.removeprefix('private fun ').removesuffix('(') for anchor in anchors] + ['time', 'LaunchedEffect(animateWave)', 'rememberPanelVisible'],
-        'helpers_sha256': [hashlib.sha256(block.encode()).hexdigest() for block in [*helpers, animation, visibility]],
+        'baseline_commit': baseline_commit,
+        'baseline_source_sha256': hashlib.sha256(baseline_source.encode()).hexdigest(),
+        'baseline_helpers_sha256': [hashlib.sha256(block.encode()).hexdigest() for block in baseline_helpers],
+        'legacy_wave_and_draw_unchanged_vs_baseline': True,
+        'reusable_8080_route_executed': bool(reuse_helpers),
+        'workload': [json.loads(line.removeprefix('WORKLOAD ')) for line in result.stdout.splitlines() if line.startswith('WORKLOAD ')],
+        'workload_boundary': 'Counts are constructors and standard-library map/drop calls/items in verbatim JVM helper execution; recording allocations excluded. Compose Offset is a value class, so Offset constructor counts do not equal ART allocations. No frame timing/GPU/vsync claim.',
+        'helpers_executed_verbatim': [anchor.removeprefix('private fun ').removesuffix('(') for anchor in (*anchors, *(reuse_anchors if reuse_helpers else ()))] + ['time', 'LaunchedEffect(animateWave)', 'rememberPanelVisible'],
+        'helpers_sha256': [hashlib.sha256(block.encode()).hexdigest() for block in [*helpers, *reuse_helpers, animation, visibility]],
         'layout_guard': 'fixed full-width Canvas vertically centered with play button; font-scaled lower labels balanced by equal upper space; track width has no time metrics; 2x4 metadata fixed label/value slots, original resources retained',
         'vertical_center': vertical_center,
         'layout_source_sha256': hashlib.sha256(''.join(blocks).encode()).hexdigest(),
-        'timeline_cases': 23760,
-        'wave_boundary_cases': 1296,
-        'touch_cases': 70,
-        'negative_mutations_rejected': 9 + len(mutations),
+        'timeline_cases': 0 if args.equivalence_only else 23760,
+        'wave_boundary_cases': 0 if args.equivalence_only else 1296,
+        'touch_cases': 0 if args.equivalence_only else 70,
+        'negative_mutations_rejected': (0 if args.equivalence_only else 9) + len(mutations) + len(reuse_mutants),
         'animation_execution': 'verbatim frame-loop and visibility helper execute with deterministic JVM LaunchedEffect/withFrameNanos/Activity/View doubles; Android vsync and real Compose recomposition are outside this result',
         'boundaries': ['NaN/Infinity/zero/narrow dimensions', 'negative/overshoot positions', 'duration<=0',
                        'progress0/progress1 endpoint join', 'remaining segment still moves paused',

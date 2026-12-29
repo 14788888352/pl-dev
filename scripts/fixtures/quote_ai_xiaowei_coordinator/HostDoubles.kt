@@ -19,6 +19,7 @@ internal object Plan {
     val sessions = CopyOnWriteArrayList<XiaoweiHostSession>()
     val prepared = CopyOnWriteArrayList<XiaoweiInput>()
     val events = CopyOnWriteArrayList<String>()
+    val loaders = CopyOnWriteArrayList<Pair<String, ClassLoader>>()
     val reads = AtomicInteger()
     val storeConstructions = AtomicInteger()
     val downloadConstructions = AtomicInteger()
@@ -29,7 +30,7 @@ internal object Plan {
     fun reset() {
         onConstruct = null; constructorFailure = null; onStart = null; onBegin = null; onRead = null
         onDownload = null; onStoreClose = null; autoClean = true
-        sessions.clear(); prepared.clear(); events.clear(); reads.set(0)
+        sessions.clear(); prepared.clear(); events.clear(); loaders.clear(); reads.set(0)
         storeConstructions.set(0); downloadConstructions.set(0)
         began = CountDownLatch(1); started = CountDownLatch(1); constructorEntered = CountDownLatch(1)
         storeClosed = CountDownLatch(1)
@@ -48,6 +49,7 @@ internal class XiaoweiHostSession(
     @Volatile var closeCalls = 0
     val shown = CopyOnWriteArrayList<Boolean>()
     init {
+        Plan.loaders += "session" to loader
         Plan.constructorEntered.countDown()
         Plan.constructorFailure?.let { throw it }
         Plan.onConstruct?.invoke(this)
@@ -80,7 +82,7 @@ internal class XiaoweiHostSession(
 }
 
 internal class XiaoweiMessageStore(loader: ClassLoader, private val current: () -> Boolean) : AutoCloseable {
-    init { Plan.storeConstructions.incrementAndGet() }
+    init { Plan.storeConstructions.incrementAndGet(); Plan.loaders += "store" to loader }
     fun begin(marker: String) {
         Plan.onBegin?.invoke()
         check(current()); check(marker.startsWith("[请求编号 "))
@@ -97,7 +99,7 @@ internal class XiaoweiMessageStore(loader: ClassLoader, private val current: () 
 }
 
 internal class XiaoweiMediaDownloader(context: Context, loader: ClassLoader, private val current: () -> Boolean) : AutoCloseable {
-    init { Plan.downloadConstructions.incrementAndGet() }
+    init { Plan.downloadConstructions.incrementAndGet(); Plan.loaders += "media" to loader }
     fun download(image: XiaoweiImage, directory: File): File {
         check(current())
         return Plan.onDownload?.invoke(image, directory) ?: File(directory, "result.image").also { it.writeText("result") }

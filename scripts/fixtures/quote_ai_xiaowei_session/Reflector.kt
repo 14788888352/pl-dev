@@ -31,7 +31,12 @@ object KavaReflector {
     fun isStatic(field: Field) = Modifier.isStatic(field.modifiers)
     fun isAbstract(method: Method) = Modifier.isAbstract(method.modifiers)
     fun invokeOrThrow(method: Method, receiver: Any?, vararg args: Any?) = method.invoke(receiver, *args)
-    fun readFieldOrThrow(field: Field, receiver: Any?) = field.get(receiver)
+    fun readFieldOrThrow(field: Field, receiver: Any?): Any? {
+        val host = t.mma.hooks.items.quoteai.xiaowei.Host
+        if (field.name == "b" && field.declaringClass.simpleName == host.missingSingleton) return null
+        if (field.name == "nativeHandler" && host.zeroHandle) return 0L
+        return field.get(receiver)
+    }
     fun writeField(field: Field, receiver: Any?, value: Any?): Boolean = runCatching { field.set(receiver, value); true }.getOrDefault(false)
     fun newInstance(constructor: Constructor<*>, vararg args: Any?) = runCatching { constructor.newInstance(*args) }.getOrNull()
     fun newInstanceOrThrow(constructor: Constructor<*>, vararg args: Any?): Any? = constructor.newInstance(*args)

@@ -36,6 +36,9 @@ object Host {
     var imageBusy = false
     var serviceMissing = false
     var serviceRegisters = true
+    var serviceFailure: Throwable? = null
+    var missingSingleton = ""
+    var zeroHandle = false
     var constructorBeforeLifecycle = false
     var constructorAfterLifecycle = false
     var constructForeign = false
@@ -80,6 +83,7 @@ object Host {
         pictureRevision = 1; pictureError = 0; pictureReport = false; submitRevision = 1; submitError = 0
         changeRevision = false; imageBusy = false; constructorBeforeLifecycle = false
         serviceMissing = false; serviceRegisters = true
+        serviceFailure = null; missingSingleton = ""; zeroHandle = false
         constructorAfterLifecycle = false; dropThrows = false; synchronousFence = false
         constructForeign = false; concurrentForeign = false; allowOffMain = false; foreignObserver = null
         startHook = null; encodingHook = null; reportStub = null; attached = null; detached = null
@@ -104,13 +108,13 @@ internal object XiaoweiWire {
     }
 }
 
-private class TestSession {
+private class TestSession(loader: ClassLoader = Context::class.java.classLoader) {
     var current = true
     var cleaned = 0
     val reports = ArrayList<XiaoweiReport>()
     val errors = ArrayList<Throwable>()
     val coordinator = XiaoweiRequestCoordinator()
-    val session = XiaoweiHostSession(Context(), javaClass.classLoader, { current }, object : XiaoweiHostSession.Listener {
+    val session = XiaoweiHostSession(Context(), loader, { current }, object : XiaoweiHostSession.Listener {
         override fun report(report: XiaoweiReport) { reports.add(report); coordinator.report(report) }
         override fun error(error: Throwable) { errors.add(error) }
         override fun cleaned() { cleaned++ }
@@ -370,6 +374,10 @@ private fun lazyServiceRegistration() {
         check(Host.events.first() == "service-lookup" && Host.events.count { it == "service-lookup" } == 1)
         check(Host.events.indexOf("service-lookup") < Host.events.indexOf("construct-observer"))
         cold.finish()
+        Host.reset(); n8.a = h00.v.a; Host.serviceRegisters = false
+        val warm = TestSession(); warm.start(image); Handler.drain()
+        check(warm.errors.isEmpty() && n8.a === h00.v.a && Host.events.first() == "service-lookup")
+        warm.finish()
     }
     for (mode in 0..2) {
         Host.reset()
@@ -386,8 +394,65 @@ private fun lazyServiceRegistration() {
     }
 }
 
+private fun sessionDiagnostic(test: TestSession, code: String, original: Throwable? = null) {
+    val failure = test.errors.single() as XiaoweiFailure
+    check(failure.stage == XiaoweiFailureStage.SESSION && failure.panelMessage.contains("XW-S1-$code")) {
+        "exact initialization step missing: ${failure.panelMessage}"
+    }
+    check(failure.panelMessage.length <= 120 && listOf("secret", "private", "raw-sid", "http").none {
+        failure.panelMessage.contains(it)
+    }) { "initialization diagnostics must contain only fixed local labels" }
+    var root: Throwable = failure
+    repeat(12) { root.cause?.takeIf { it !== root }?.let { root = it } }
+    if (original != null) check(root === original && HLog.errors.single() === original) {
+        "original initialization Throwable must survive logging and panel wrapping"
+    }
+    check(test.session.cleanupComplete && test.cleaned == 1 && Hooks.count() == 0)
+    check(Host.references.isEmpty() && Host.attached == null && Host.request.isEmpty() &&
+        Host.cancelled == 0L && Host.destroyedReuse.isEmpty()) { "S1 failure must not submit or claim host state" }
+}
+
+private fun sessionDiagnostics() {
+    Host.reset(); KavaReflector.wrongDescriptor = true
+    val abi = TestSession(); abi.start(); Handler.drain(); sessionDiagnostic(abi, "A1")
+    check(Host.events.isEmpty())
+    Host.reset()
+    val blocked = object : ClassLoader(Context::class.java.classLoader) {
+        override fun loadClass(name: String, resolve: Boolean): Class<*> {
+            if (name.startsWith("com.tencent.wechat.")) throw ClassNotFoundException("private ABI")
+            return super.loadClass(name, resolve)
+        }
+    }
+    val missingAbi = TestSession(blocked); missingAbi.start(); Handler.drain(); sessionDiagnostic(missingAbi, "A1")
+    check(Host.events.isEmpty())
+    for (original in listOf(java.io.IOException("private secret raw-sid http://fixture"),
+        UnsatisfiedLinkError("private secret"), IllegalStateException("private secret"))) {
+        Host.reset(); Host.serviceFailure = original
+        val service = TestSession(); service.start(); Handler.drain(); sessionDiagnostic(service, "A2", original)
+        check(Host.events == listOf("service-lookup"))
+    }
+    Host.reset(); Host.serviceMissing = true
+    val service = TestSession(); service.start(); Handler.drain(); sessionDiagnostic(service, "A2")
+    for (foreign in listOf(false, true)) {
+        Host.reset(); Host.serviceRegisters = false
+        if (foreign) n8.a = object : com.tencent.wechat.zidl2.ZidlStubCreator {}
+        val registration = TestSession(); registration.start(); Handler.drain(); sessionDiagnostic(registration, "A3")
+        check(n8.a !== h00.v.a)
+    }
+    for (name in listOf("j3", "l2", "t0")) {
+        Host.reset(); Host.missingSingleton = name
+        val singleton = TestSession(); singleton.start(); Handler.drain(); sessionDiagnostic(singleton, "A4")
+    }
+    Host.reset(); Host.zeroHandle = true
+    val handle = TestSession(); handle.start(); Handler.drain(); sessionDiagnostic(handle, "A4")
+    for (registration in 1..7) {
+        Host.reset(); Hooks.failRegistration = registration
+        val hook = TestSession(); hook.start(); Handler.drain(); sessionDiagnostic(hook, "A5", Hooks.failure)
+    }
+}
+
 fun main() {
-    val tests = listOf(::textIdentity, ::cancellationRaces, ::installationFailures,
+    val tests = listOf(::sessionDiagnostics, ::textIdentity, ::cancellationRaces, ::installationFailures,
         ::reportFailure, ::pictureFlow, ::strictIdentityReports, ::foreignObserverConstruction,
         ::concurrentForeignObserverConstruction, ::uncertainCleanup, ::lazyServiceRegistration,
         ::textCompletionSignals)

@@ -25,10 +25,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /** Fixed-build, request-owned adapter using only existing Java/ZIDL host entry points. */
-internal class QuoteAiXiaoweiBackend(private val context: Context) : QuoteAiNativeBackend {
+internal class QuoteAiXiaoweiBackend(
+    private val context: Context,
+    private val loader: ClassLoader = context.classLoader
+) : QuoteAiNativeBackend {
     // No singleton reads, constructors, engine eligibility calls, database or JNI in admission.
     override val available: Boolean
-        get() = exactBuild() && descriptorsPresent(context.classLoader)
+        get() = exactBuild() && descriptorsPresent(loader)
 
     override fun createRequest(): QuoteAiNativeBackend.Request {
         check(available) { "当前微信构建的小微后台接口不可用" }
@@ -72,7 +75,6 @@ internal class QuoteAiXiaoweiBackend(private val context: Context) : QuoteAiNati
                 val marker = "[请求编号 ${UUID.randomUUID()}]"
                 val prepared = XiaoweiInput(input.question, input.quotedText, copyInput(input.imageFile), marker)
                 requireCurrent()
-                val loader = context.classLoader
                 val reader = atStage(XiaoweiFailureStage.STORE_OPEN) {
                     XiaoweiMessageStore(loader, ::current).also { store = it; it.begin(marker) }
                 } // Must precede every text/image submission.
@@ -279,7 +281,8 @@ internal class QuoteAiXiaoweiBackend(private val context: Context) : QuoteAiNati
     }
 
     private fun exactBuild(): Boolean = runCatching {
-        if (context.packageName != "com.tencent.mm") return@runCatching false
+        // Match ModuleEntry's host-prefix admission, including repackaged clones.
+        if (!context.packageName.startsWith("com.tencent.mm")) return@runCatching false
         val info = context.packageManager.getPackageInfo(context.packageName, 0)
         @Suppress("DEPRECATION")
         val code = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()

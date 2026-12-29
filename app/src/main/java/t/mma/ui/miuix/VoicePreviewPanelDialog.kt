@@ -534,6 +534,7 @@ object VoicePreviewPanelDialog {
         val blue = if (night) Color(0xFF8DB8FF) else Color(0xFF155CC5)
         val selectedBlue = if (night) Color(0xFF3D609C) else Color(0xFF2365CA)
         val duration = audio?.realDurationMillis ?: 0
+        val reuseWavePath = remember(activity) { supportsWavePathReuse8080(activity) }
         val mismatch = duration > 0 && declared > 0 && abs(duration.toLong() - declared.toLong()) > 600L
         Box(
             Modifier.fillMaxSize().background(Color.Black.copy(alpha = .56f))
@@ -634,7 +635,7 @@ object VoicePreviewPanelDialog {
                         }
                         Spacer(Modifier.width(12.dp))
                         PlaybackTimeline(trackPosition, trackDuration, !busy && track != null && (!selected || ready),
-                            panelVisible && selected, blue, secondary, Modifier.weight(1f)) {
+                            panelVisible && selected, blue, secondary, Modifier.weight(1f), reuseWavePath) {
                             if (!busy) { selectTrack(index); seek(it) }
                         }
                     }
@@ -809,6 +810,63 @@ object VoicePreviewPanelDialog {
         drawLine(color, Offset(x, y - halfTick), Offset(x, y + halfTick), stroke, StrokeCap.Butt)
     }
 
+    private fun supportsWavePathReuse8080(activity: Activity): Boolean {
+        return runCatching {
+            val info = activity.packageManager.getPackageInfo(activity.packageName, 0)
+            @Suppress("DEPRECATION")
+            val code = if (android.os.Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
+            info.versionName == "8.0.80" && code == 3220L
+        }.getOrDefault(false)
+    }
+
+    /** Same samples and arithmetic as the legacy helper, written straight into one timeline-owned Path. */
+    private fun timelineWavePath8080(
+        wave: Path, width: Float, height: Float, progress: Float, phase: Float,
+        amplitude: Float, wavelength: Float, stroke: Float
+    ): Boolean {
+        wave.reset()
+        if (!width.isFinite() || !height.isFinite() || width <= 0f || height <= 0f) return false
+        val fraction = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
+        val startX = width * fraction
+        val remaining = width - startX
+        if (remaining <= 0f) return false
+        val safeStroke = if (stroke.isFinite()) stroke.coerceIn(0f, height) else 0f
+        val limit = minOf((height - safeStroke) / 2f, remaining / 4f)
+        val peak = if (amplitude.isFinite()) amplitude.coerceIn(0f, limit) else 0f
+        val period = if (wavelength.isFinite() && wavelength > 0f) wavelength else 1f
+        val turn = if (phase.isFinite()) phase.toDouble() else 0.0
+        val segments = kotlin.math.ceil(remaining.toDouble() / 2.0).toInt().coerceIn(1, 2048)
+        val ramp = minOf(12f, remaining / 2f)
+        for (index in 0..segments) {
+            val distance = remaining * (index.toFloat() / segments)
+            val edge = minOf(distance / ramp, (remaining - distance) / ramp, 1f).coerceIn(0f, 1f)
+            val envelope = edge * edge * (3f - 2f * edge)
+            val sine = kotlin.math.sin(((startX + distance).toDouble() / period - turn) * 2.0 * Math.PI)
+            val y = if (index == 0 || index == segments) height / 2f
+                else height / 2f + (peak * envelope * sine).toFloat()
+            if (index == 0) wave.moveTo(startX + distance, y) else wave.lineTo(startX + distance, y)
+        }
+        return true
+    }
+
+    private fun DrawScope.drawTimeline8080(position: Int, duration: Int, phase: Float, color: Color, wave: Path) {
+        if (!size.width.isFinite() || !size.height.isFinite() || size.width <= 0f || size.height <= 0f) {
+            wave.reset()
+            return
+        }
+        val progress = timelineProgress(position, duration)
+        val y = size.height / 2f
+        val x = size.width * progress
+        val stroke = minOf(2.5.dp.toPx(), size.height)
+        drawLine(color, Offset(0f, y), Offset(x, y), stroke, StrokeCap.Butt)
+        if (timelineWavePath8080(wave, size.width, size.height, progress, phase,
+                5.dp.toPx(), 36.dp.toPx(), stroke)) {
+            drawPath(wave, color.copy(alpha = .72f), style = Stroke(stroke, cap = StrokeCap.Butt))
+        }
+        val halfTick = minOf(8.dp.toPx(), (size.height - stroke) / 2f)
+        drawLine(color, Offset(x, y - halfTick), Offset(x, y + halfTick), stroke, StrokeCap.Butt)
+    }
+
     @Composable private fun rememberPanelVisible(activity: Activity): State<Boolean> {
         val view = LocalView.current
         val visible = remember(activity, view) { mutableStateOf(false) }
@@ -867,7 +925,7 @@ object VoicePreviewPanelDialog {
 
     @Composable private fun PlaybackTimeline(
         position: Int, duration: Int, ready: Boolean, visible: Boolean, blue: Color, secondary: Color,
-        modifier: Modifier, onSeek: (Float) -> Unit
+        modifier: Modifier, reuseWavePath: Boolean, onSeek: (Float) -> Unit
     ) {
         val durationText = time(duration)
         val positionText = time(clampedPosition(position, duration))
@@ -876,6 +934,8 @@ object VoicePreviewPanelDialog {
         val timeLabelsHeight = with(LocalDensity.current) { timeStyle.lineHeight.toDp() }
         val seek by rememberUpdatedState(onSeek)
         var phase by remember { mutableFloatStateOf(0f) }
+        // One Path per timeline, never shared across cards or kept past this composition.
+        val wave = remember(reuseWavePath) { if (reuseWavePath) Path() else null }
         val animateWave = waveAnimationEnabled(visible, ready, position, duration)
         LaunchedEffect(animateWave) {
             if (!animateWave) return@LaunchedEffect
@@ -910,7 +970,8 @@ object VoicePreviewPanelDialog {
                         }
                     }
                 }) {
-                drawTimeline(clampedPosition(position, duration), duration, phase, blue)
+                if (wave != null) drawTimeline8080(clampedPosition(position, duration), duration, phase, blue, wave)
+                else drawTimeline(clampedPosition(position, duration), duration, phase, blue)
             }
             Row(Modifier.fillMaxWidth().height(timeLabelsHeight), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(positionText, color = secondary, style = timeStyle, modifier = Modifier.weight(1f),

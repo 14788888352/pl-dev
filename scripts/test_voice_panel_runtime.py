@@ -1,4 +1,4 @@
-"""Exercise production voice takeover against verified WeChat 8.0.78 ABI fixtures.
+"""Exercise production 8.0.78 takeover and the exact 8.0.80 Feature failure boundary.
 No Gradle, JNI, device or host UI operations. The actual modern Xposed bridge,
 XC_MethodHook, KavaReflector and exact VoicePanelMenus are compiled; framework,
 scheduling, UI and host bodies are synthetic doubles with ABI projected from smali.
@@ -14,7 +14,7 @@ import urllib.request
 from test_voice_panel_encrypted import audio_model, compile_envelope
 
 ROOT = Path(__file__).resolve().parents[1]
-TOOLCHAIN = ROOT.parents[1] / '.toolchain'
+TOOLCHAIN = next((p / '.toolchain' for p in ROOT.parents if (p / '.toolchain/folded-kotlin').is_dir()), ROOT.parents[1] / '.toolchain')
 JAVA = os.environ.get('VOICE_TEST_JAVA') or shutil.which('java') or str(TOOLCHAIN / 'jdk-21.0.13+9/bin/java.exe')
 LIB = Path(os.environ['VOICE_TEST_KOTLIN_LIB']) if os.environ.get('VOICE_TEST_KOTLIN_LIB') else next((TOOLCHAIN / 'gradle-home/wrapper/dists/gradle').glob('*/gradle-*/lib'))
 STDLIB = next(LIB.glob('kotlin-stdlib-*.jar'))
@@ -55,7 +55,8 @@ _KOTLIN_VERSION = STDLIB.stem.removeprefix('kotlin-stdlib-')
 REFLECT = next(LIB.glob(f'kotlin-reflect-{_KOTLIN_VERSION}.jar'), None) or _cached_or_maven('org.jetbrains.kotlin', 'kotlin-reflect', _KOTLIN_VERSION)
 STUBS = {
 'Android.kt': '''package android.content
-open class Context(val packageName:String="com.tencent.mm") {
+ open class Context(val packageName:String="com.tencent.mm") {
+  open val applicationContext:Context get()=this
  val cacheDir=java.io.File(System.getProperty("java.io.tmpdir"));val resources=android.content.res.Resources()
  val packageManager=android.content.pm.PackageManager()
 }
@@ -80,7 +81,8 @@ class Resources {
 }
 ''',
 'Activity.kt': '''package android.app
-class Activity:android.content.Context(){var isFinishing=false;var isDestroyed=false;val window=Window();class Window{var decorView:android.view.View=android.view.ViewGroup()}}
+ class Application(name:String="com.tencent.mm"):android.content.Context(name)
+ class Activity(val application:Application=Application(),name:String=application.packageName):android.content.Context(name){override val applicationContext get()=application;var isFinishing=false;var isDestroyed=false;val window=Window();class Window{var decorView:android.view.View=android.view.ViewGroup()}}
 ''',
 'Os.kt': '''package android.os
 object Build {object VERSION {var SDK_INT=36}}
@@ -320,9 +322,14 @@ class VoicePreviewSettingsProvider
 class VoiceFloatingRuntime(context:android.content.Context,changed:(Boolean)->Unit,retired:()->Unit={}):AutoCloseable {
  fun show(activity:android.app.Activity,id:Long,declared:Int,sender:String,sentAt:Long,
    prepare:()->t.mma.ui.miuix.VoicePanelAudio?,release:()->Unit,
-   forward:(android.app.Activity,t.mma.ui.miuix.VoicePanelAudio,()->Boolean)->Unit):Boolean=error("8078 must retain the original panel path")
+    forward:(android.app.Activity,t.mma.ui.miuix.VoicePanelAudio,()->Boolean)->Unit):Boolean {
+   check(supported){"8078 must retain the original panel path"};shows++
+   if(throwOnShow)error("fixture floating failure")
+   if(!showEnabled)release()
+   return showEnabled
+  }
  override fun close(){}
- companion object {fun supports(context:android.content.Context)=false}
+  companion object {var supported=false;var shows=0;var showEnabled=false;var throwOnShow=false;fun supports(context:android.content.Context)=supported}
 }
 ''',
 'NativeBase.kt': '''package im
@@ -606,8 +613,12 @@ fun main(args:Array<String>){
  val missingNative=nativePlays();entry(qEntry,nullChat);check(nativePlays()==missingNative+1)
  WeChatApis.current.activity=fallback
  val stillMissing=nativePlays();entry(qEntry,nullChat);check(nativePlays()==stillMissing+1)
- activity.isDestroyed=true;val deadNative=nativePlays();entry(qEntry);check(nativePlays()==deadNative+1);activity.isDestroyed=false
- hooks.close();hooks.close();check(HookRegistry.active()==0);check(!hooks.install())
+  activity.isDestroyed=true;val deadNative=nativePlays();entry(qEntry);check(nativePlays()==deadNative+1);activity.isDestroyed=false
+  // 8.0.78 retains package equality even for an alias owned by the same Application.
+  val legacyAlias=gk5.d(com.tencent.mm.ui.chatting.BaseChattingUIFragment(android.app.Activity(activity.application,"com.tencent.mm.clone")))
+  val aliasNative=nativePlays();val aliasIntercepts=intercepted;entry(qEntry,legacyAlias)
+  check(nativePlays()==aliasNative+1&&intercepted==aliasIntercepts)
+  hooks.close();hooks.close();check(HookRegistry.active()==0);check(!hooks.install())
  val destroyedNative=nativePlays();entry(qEntry);check(nativePlays()==destroyedNative+1)
  println("PASS five production native entries via real modern bridge: bubble send/receive, continue bypass gate, q(false), one interception per call, static proceed, OFF/nonvoice/id/activity/foreign passthrough and destroy")
 
@@ -893,6 +904,30 @@ fun main(args:Array<String>){
  val afterDestroy=Panel.shows;val destroyNative=nativePlays();entry(receiveEntry);check(Panel.shows==afterDestroy&&nativePlays()==destroyNative+1)
  check(invoke("interceptNativeVoice",activity,message)==false)
  println("PASS production sender parsing: room nickname before WeChat nickname, private/self/unknown labels without raw IDs; destroy releases hooks")
+
+ // Exercise the real Feature return value across the explicit 8080 floating
+ // boundary. The complete floating account/owner state is tested separately.
+ VoiceFloatingRuntime.supported=true
+ val host8080=android.content.Context().apply{packageManager.info.versionName="8.0.80";packageManager.info.longVersionCode=3220}
+ val runtime8080=ctor.newInstance(t.mma.hooks.core.FeatureContext(host8080),log)
+ val consume8080=runtimeClass.declaredMethods.single{it.name=="interceptNativeVoice"}.apply{isAccessible=true}
+ var original8080=0
+ fun click8080():Boolean {
+  val consumed=consume8080.invoke(runtime8080,activity,message) as Boolean
+  if(!consumed)original8080++
+  return consumed
+ }
+ prefs.values[VoicePreviewSettings.KEY_TAKEOVER_ENABLE]=true
+ VoiceFloatingRuntime.showEnabled=false
+ check(!click8080()&&original8080==1){"8080 rejected account/panel must preserve native click"}
+ VoiceFloatingRuntime.showEnabled=true
+ check(click8080()&&original8080==1)
+ VoiceFloatingRuntime.throwOnShow=true
+ check(!click8080()&&original8080==2){"8080 failed open must preserve native click"}
+ VoiceFloatingRuntime.throwOnShow=false
+ runtimeClass.declaredMethods.single{it.name=="destroy"}.apply{isAccessible=true}.invoke(runtime8080)
+ VoiceFloatingRuntime.supported=false
+ println("PASS production Feature: 8080 rejected/throwing panel leaves native click intact; successful open consumes; legacy 8078 failure behavior retained")
 }
 '''
 }
@@ -911,7 +946,7 @@ with tempfile.TemporaryDirectory(prefix='.voice-panel-test-', dir=ROOT) as temp:
                    check=True, timeout=30)
     sources = list(target.glob('*.kt'))
     sources += [BASE / 'hooks/items/voicepreview' / name for name in [
-        'VoicePreviewFeature.kt', 'VoicePreviewSettings.kt', 'VoicePanelAudioInspector.kt', 'VoicePanelMessageClicks.kt', 'VoicePanelMenus.kt']]
+        'VoicePreviewFeature.kt', 'VoicePreviewSettings.kt', 'VoicePanelAudioInspector.kt', 'VoicePanelMessageClicks.kt', 'VoicePanelMenus.kt', 'VoicePanelActivityIdentity.kt']]
     sources += [BASE / 'hooks/api/model' / name for name in ['WeChatMessageTypes.kt', 'WeChatMessage.kt']]
     sources += [BASE / 'utils/KavaReflector.kt']
     sources += list((BASE / 'compat/kavaref').rglob('*.kt'))

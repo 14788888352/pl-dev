@@ -20,9 +20,8 @@ STDLIB = next(LIB.glob('kotlin-stdlib-[0-9]*.jar'))
 
 STUBS = {
     'Context.kt': '''package android.content
-open class Context {
+open class Context(open val packageName:String = "com.tencent.mm") {
  open val applicationContext: Context get() = this
- val packageName = "com.tencent.mm"
  val resources = android.content.res.Resources()
  val packageManager = android.content.pm.PackageManager()
 }
@@ -87,7 +86,7 @@ class Handler(looper:Looper) {
 }
 ''',
     'Activity.kt': '''package android.app
-open class Application:android.content.Context() {
+open class Application(name:String="com.tencent.mm"):android.content.Context(name) {
  interface ActivityLifecycleCallbacks {
   fun onActivityCreated(activity:Activity,state:android.os.Bundle?);fun onActivityStarted(activity:Activity)
   fun onActivityResumed(activity:Activity);fun onActivityPaused(activity:Activity);fun onActivityStopped(activity:Activity)
@@ -100,7 +99,7 @@ open class Application:android.content.Context() {
  fun resume(activity:Activity){callbacks.toList().forEach{it.onActivityResumed(activity)}}
  fun destroy(activity:Activity){activity.isDestroyed=true;callbacks.toList().forEach{it.onActivityDestroyed(activity)}}
 }
-class Activity(val application:Application):android.content.Context() {
+class Activity(val application:Application,name:String=application.packageName):android.content.Context(name) {
  override val applicationContext get()=application
  var isFinishing=false;var isDestroyed=false
  val window=android.view.Window(this)
@@ -166,9 +165,10 @@ class WindowInsets {
     'Graphics.kt': '''package android.graphics
 class Paint(flags:Int){var color=0;var strokeWidth=0f;var strokeCap=Cap.ROUND;var style=Style.FILL;var textSize=0f;var typeface:Typeface?=null;var shader:Shader?=null;var isFilterBitmap=false
  fun measureText(text:String)=text.length*textSize*.6f
- val fontMetrics get()=FontMetrics(-textSize*.8f,textSize*.2f)
- data class FontMetrics(val ascent:Float,val descent:Float)
- fun setShadowLayer(a:Float,b:Float,c:Float,d:Int){};fun clearShadowLayer(){};enum class Cap{ROUND};enum class Style{FILL,STROKE};companion object{const val ANTI_ALIAS_FLAG=1}}
+  val fontMetrics get()=FontMetrics().also{getFontMetrics(it)}
+  fun getFontMetrics(metrics:FontMetrics):Float {metrics.ascent=-textSize*.8f;metrics.descent=textSize*.2f;return textSize}
+  class FontMetrics {var ascent=0f;var descent=0f;init{allocations++}}
+  fun setShadowLayer(a:Float,b:Float,c:Float,d:Int){};fun clearShadowLayer(){};enum class Cap{ROUND};enum class Style{FILL,STROKE};companion object{const val ANTI_ALIAS_FLAG=1;var allocations=0}}
 class Bitmap(val width:Int=100,val height:Int=100){var isRecycled=false;fun recycle(){isRecycled=true}}
 open class Shader {enum class TileMode{CLAMP}}
 class BitmapShader(val bitmap:Bitmap,x:Shader.TileMode,y:Shader.TileMode):Shader(){fun setLocalMatrix(matrix:Matrix){}}
@@ -183,7 +183,9 @@ class RectF {var left=0f;var right=0f;var top=0f;var bottom=0f;fun set(l:Float,t
   fun draw(canvas:Canvas,x:Float,y:Float){canvas.movies++;canvas.movieTimes+=at;canvas.movieTurns+=canvas.currentTurns()}
  }
 class Canvas {
-   val texts=mutableListOf<String>();var arcs=0;val rotations=mutableListOf<Float>()
+    val texts=mutableListOf<String>();var arcs=0;val rotations=mutableListOf<Float>()
+    data class TextDraw(val text:String,val x:Float,val y:Float,val size:Float,val color:Int)
+    val textDraws=mutableListOf<TextDraw>()
    data class Turn(val degrees:Float,val x:Float,val y:Float)
    val turns=mutableListOf<Turn>();private val stack=mutableListOf<List<Turn>>();private var active=listOf<Turn>()
    val pictureTurns=mutableListOf<List<Turn>>();val armTurns=mutableListOf<List<Turn>>();val controlTurns=mutableListOf<List<Turn>>()
@@ -194,7 +196,7 @@ class Canvas {
    fun rotate(degrees:Float,x:Float,y:Float){rotations+=degrees;val turn=Turn(degrees,x,y);turns+=turn;active=active+turn}
    fun drawRoundRect(l:Float,t:Float,r:Float,b:Float,rx:Float,ry:Float,p:Paint){if(p.color==0x88000000.toInt())badges+=listOf(l,t,r,b,rx,ry)}
    fun drawCircle(x:Float,y:Float,r:Float,p:Paint){if(p.color==0x88000000.toInt()){closeDiscs++;controlTurns+=active};if(p.shader!=null){pictures++;pictureTurns+=active}};fun drawLine(x:Float,y:Float,x2:Float,y2:Float,p:Paint){}
-  fun drawText(text:String,x:Float,y:Float,p:Paint){texts+=text;controlTurns+=active};fun drawPath(path:Path,p:Paint){armTurns+=active}
+   fun drawText(text:String,x:Float,y:Float,p:Paint){texts+=text;textDraws+=TextDraw(text,x,y,p.textSize,p.color);controlTurns+=active};fun drawPath(path:Path,p:Paint){armTurns+=active}
   fun drawArc(l:Float,t:Float,r:Float,b:Float,start:Float,sweep:Float,useCenter:Boolean,p:Paint){arcs++;controlTurns+=active}
 }
 ''',
@@ -318,7 +320,29 @@ private fun draw(view:VoiceFloatingPlayerView) {
  view.onDraw(android.graphics.Canvas())
 }
   fun main() {
-  runForwardHandoffTests()
+   runForwardHandoffTests()
+   // Compile the complete production View twice, replacing only the new
+   // FontMetrics call with its historical allocating form in the second copy.
+   // Compare every recorded text coordinate/style and count real constructor calls.
+   var coordinateCases=0
+   for(style in VoiceFloatingStyle.entries)for(scale in listOf(.5f,1f,2f))for(duration in listOf(0,185000,Int.MAX_VALUE)) {
+    val context=android.content.Context()
+    val current=VoiceFloatingPlayerView(context).apply{this.style=style;width=(style.widthDp*scale).toInt();height=(style.heightDp*scale).toInt()}
+    val historical=AllocatingVoiceFloatingPlayerView(context).apply{this.style=style;width=current.width;height=current.height}
+    val value=VoiceFloatingPlaybackSession.Snapshot(preparedAudio=VoicePanelAudio("","",duration),loading=false,position=if(duration==0)0 else minOf(duration,45000))
+    current.state=value;historical.state=value
+    var currentAllocations=0;var historicalAllocations=0
+    repeat(240) {
+     val a=android.graphics.Canvas();val b=android.graphics.Canvas()
+     val before=android.graphics.Paint.allocations;current.onDraw(a);currentAllocations+=android.graphics.Paint.allocations-before
+     val oldBefore=android.graphics.Paint.allocations;historical.onDraw(b);historicalAllocations+=android.graphics.Paint.allocations-oldBefore
+     check(a.textDraws==b.textDraws&&a.badges==b.badges&&a.closeDiscs==b.closeDiscs&&a.arcs==b.arcs){"$style/$scale/$duration draw changed"}
+    }
+    check(currentAllocations==0){"$style allocated $currentAllocations FontMetrics during 240 production draws"}
+    check(historicalAllocations==240*(if(style==VoiceFloatingStyle.BAR)2 else 1))
+    coordinateCases++
+   }
+   println("PASS FontMetrics: $coordinateCases production View old/new text coordinate/size/color and badge draw cases x240 frames; zero new metrics versus historical 240/480")
   // Measure production setters/drawing rather than a copied model of their behavior.
   val perfContext=android.content.Context()
   for(style in VoiceFloatingStyle.entries){
@@ -368,6 +392,28 @@ private fun draw(view:VoiceFloatingPlayerView) {
  }
  chat.packageManager.info.versionName="8.0.80";chat.packageManager.info.longVersionCode=3220
  check(!HchatStorage.prefs.getBoolean(VoicePreviewSettings.KEY_FLOATING_ENABLE,VoicePreviewSettings.DEFAULT_FLOATING_ENABLE))
+
+ // Current-package admission is exact; a Context alias must still belong to
+ // the same Application instance. Prefix-only and same-package foreign apps fail.
+ val cloneApp=Application("com.tencent.mm.clone");val alias=Activity(cloneApp,"com.tencent.mm")
+ val cloneRuntime=VoiceFloatingRuntime(cloneApp,onTakeoverChanged={})
+ val cloneSession=shown(cloneRuntime,alias,90)
+ check(!cloneSession.snapshot.closed&&VoicePreviewPanelDialog.last!!.isShowing())
+  val foreignOwners=listOf(Activity(Application("com.tencent.mm.clone")),Activity(Application("com.tencent.mm.clone"),"com.tencent.mm"),Activity(cloneApp,"org.example.external"))
+  for(foreign in foreignOwners) {
+   var releases=0
+   check(!cloneRuntime.show(foreign,91,0,"",0,{error("foreign owner prepared")},{releases++}){_,_,_->})
+   check(releases==1&&playback(cloneRuntime)===cloneSession)
+  }
+  setFloating(true);VoicePreviewPanelDialog.last!!.close()
+  check(bubble(alias).state.preparedAudio!=null)
+  val nextAlias=Activity(cloneApp,"com.tencent.mm.clone.page")
+  cloneApp.pause(alias);cloneApp.resume(nextAlias)
+  check(alias.window.decorView.children.isEmpty()&&bubble(nextAlias).state.preparedAudio!=null&&playback(cloneRuntime)===cloneSession)
+  for(foreign in foreignOwners){cloneApp.resume(foreign);check(foreign.window.decorView.children.isEmpty()&&bubble(nextAlias).state.preparedAudio!=null)}
+  cloneRuntime.close();check(cloneApp.callbacks.isEmpty())
+  setFloating(false)
+  println("PASS floating clone: same-Application Context alias opens/transfers on lifecycle; different Application/external package rejected at entry/resume, failed input released and existing session retained")
 
  // OFF pending presentation: owner pause before the first frame retires rather than hiding an orphan.
  val offPending=VoiceFloatingRuntime(chat,onTakeoverChanged={})
@@ -897,11 +943,20 @@ fun runForwardHandoffTests() {
 def main():
     with tempfile.TemporaryDirectory(prefix='.voice-floating-', dir=ROOT) as directory:
         target = Path(directory)
-        for name, content in {**STUBS, 'Test.kt': TEST, 'ProductionHandoff.kt': handoff_fixture()}.items():
+        view = (MAIN / 'hooks/items/voicepreview/VoiceFloatingPlayerView.kt').read_text(encoding='utf-8')
+        allocating_view = view.replace('class VoiceFloatingPlayerView(', 'class AllocatingVoiceFloatingPlayerView(')
+        allocating_view = allocating_view.replace('    private val timeMetrics = Paint.FontMetrics()\n', '')
+        allocating_view = allocating_view.replace('        paint.getFontMetrics(timeMetrics)', '        val timeMetrics = paint.fontMetrics')
+        allocating_view = allocating_view[allocating_view.index('package '):]
+        # Keep the enum shared so every unchanged production branch executes.
+        enum_start = allocating_view.index('enum class VoiceFloatingStyle(')
+        enum_end = allocating_view.index('/** The preview', enum_start)
+        allocating_view = allocating_view[:enum_start] + allocating_view[enum_end:]
+        for name, content in {**STUBS, 'Test.kt': TEST, 'ProductionHandoff.kt': handoff_fixture(), 'AllocatingView.kt': allocating_view}.items():
             (target / name).write_text(content, encoding='utf-8')
         sources = [*target.glob('*.kt'), MAIN / 'hooks/api/model/DatabaseChange.kt', *[MAIN / 'hooks/items/voicepreview' / name for name in (
             'VoicePreviewSettings.kt', 'VoiceFloatingPlaybackSession.kt', 'VoiceFloatingRuntime.kt',
-            'VoiceFloatingGeometry.kt', 'VoiceFloatingPlayerView.kt')]]
+            'VoiceFloatingGeometry.kt', 'VoiceFloatingPlayerView.kt', 'VoicePanelActivityIdentity.kt')]]
         subprocess.run([JAVA, '-Xmx384m', '-cp', str(LIB / '*'),
                         'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-nowarn', '-no-stdlib', '-no-reflect',
                         '-classpath', str(STDLIB), '-d', str(target / 'classes'), *map(str, sources)],

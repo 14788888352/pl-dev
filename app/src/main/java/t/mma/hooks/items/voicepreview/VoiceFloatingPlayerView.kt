@@ -95,6 +95,7 @@ class VoiceFloatingPlayerView(context: Context, private val preview: Boolean = f
     var onDrag: (Float, Float) -> Unit = { _, _ -> }
     var onDragEnd: () -> Unit = {}
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { isFilterBitmap = true }
+    private val timeMetrics = Paint.FontMetrics()
     private var artworkShader: BitmapShader? = null
     private var armFrom = 0f
     private var armTarget = 0f
@@ -330,8 +331,8 @@ class VoiceFloatingPlayerView(context: Context, private val preview: Boolean = f
         paint.color = 0x88000000.toInt()
         canvas.drawRoundRect(left, top, left + width, top + height, height / 2f, height / 2f, paint)
         paint.color = Color.WHITE
-        val metrics = paint.fontMetrics
-        canvas.drawText(label, left + 6f, top + height / 2f - (metrics.ascent + metrics.descent) / 2f, paint)
+        paint.getFontMetrics(timeMetrics)
+        canvas.drawText(label, left + 6f, top + height / 2f - (timeMetrics.ascent + timeMetrics.descent) / 2f, paint)
     }
 
     private fun timeIndexAt(x: Float, y: Float): Int {
