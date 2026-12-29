@@ -1,16 +1,20 @@
 """Compile and exercise the production DexKit generation/lease manager without Gradle or native loading."""
 from pathlib import Path
+import os
 import subprocess
 import tempfile
 
 root = Path(__file__).resolve().parents[1]
-libs = Path('/tmp/pl-kotlin-libs')
+libs = Path(os.environ.get('KOTLIN_LIB_DIR', '/tmp/pl-kotlin-libs'))
 stdlib = next(libs.glob('kotlin-stdlib-[0-9]*.jar'))
-dexkit = Path('/tmp/pl-dexkit.jar')
+dexkit = Path(os.environ.get('DEXKIT_JAR', '/tmp/pl-dexkit.jar'))
+java = os.environ.get('JAVA') or 'java'
+javac = os.environ.get('JAVAC') or 'javac'
 manager = root / 'app/src/main/java/t/mma/dexkit/DexKitBridgeManager.java'
 scheduler = root / 'app/src/main/java/t/mma/hooks/core/DexInstallScheduler.kt'
 
-with tempfile.TemporaryDirectory() as td:
+# Ignore cleanup-only Windows file locks, never compiler/JVM failures.
+with tempfile.TemporaryDirectory(dir=os.environ.get('HCHAT_TEST_TMP'), ignore_cleanup_errors=True) as td:
     p = Path(td)
     classes = p / 'classes'
     classes.mkdir()
@@ -29,15 +33,15 @@ with tempfile.TemporaryDirectory() as td:
         'class Handler(l:Looper) { fun removeCallbacks(r:Runnable){}; '
         'fun postDelayed(r:Runnable,d:Long)=true }\n'
     )
-    cp = f'{classes}:{stdlib}:{dexkit}'
+    cp = os.pathsep.join(map(str, [classes, stdlib, dexkit]))
     compiler = [
-        'java', '-Xmx256m', '-cp', ':'.join(map(str, libs.glob('*.jar'))),
+        java, '-Xmx256m', '-cp', os.pathsep.join(map(str, libs.glob('*.jar'))),
         'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-nowarn', '-no-stdlib',
         '-no-reflect', '-classpath', cp, '-d', str(classes)
     ]
-    subprocess.run(['javac', '-cp', str(stdlib), '-d', str(classes), str(p / 'DexKitBridge.java')], check=True)
+    subprocess.run([javac, '-cp', str(stdlib), '-d', str(classes), str(p / 'DexKitBridge.java')], check=True)
     subprocess.run(compiler + [str(scheduler), str(p / 'Log.kt'), str(p / 'Handler.kt')], check=True, timeout=45)
-    subprocess.run(['javac', '-cp', cp, '-d', str(classes), str(manager)], check=True, timeout=30)
+    subprocess.run([javac, '-cp', cp, '-d', str(classes), str(manager)], check=True, timeout=30)
     (p / 'Test.java').write_text(r'''
 import java.util.concurrent.Callable;
 import org.luckypray.dexkit.DexKitBridge;
@@ -123,5 +127,6 @@ public class Test {
   }
 }
 ''')
-    subprocess.run(['javac', '-cp', f'{classes}:{stdlib}', '-d', str(classes), str(p / 'Test.java')], check=True)
-    subprocess.run(['java', '-cp', f'{classes}:{stdlib}', 'Test'], check=True, timeout=15)
+    runtime_cp = os.pathsep.join(map(str, [classes, stdlib]))
+    subprocess.run([javac, '-cp', runtime_cp, '-d', str(classes), str(p / 'Test.java')], check=True)
+    subprocess.run([java, '-cp', runtime_cp, 'Test'], check=True, timeout=15)

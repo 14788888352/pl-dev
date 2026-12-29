@@ -922,7 +922,7 @@ internal fun DisableHotUpdateMiuixPage(
                         sp,
                         DisableHotUpdateSettings.KEY_ENABLE,
                         "屏蔽热更新",
-                        "阻止微信加载和应用热更新补丁",
+                        "阻止微信加载和应用热更新补丁；开启后重启微信，已加载补丁不会在当前进程卸载",
                         DisableHotUpdateSettings.DEFAULT_ENABLE
                     )
                 }

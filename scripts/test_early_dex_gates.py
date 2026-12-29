@@ -8,21 +8,33 @@ std=next(libs.glob('kotlin-stdlib-[0-9]*.jar'))
 sdk=Path(os.environ.get('ANDROID_JAR','/usr/lib/android-sdk/platforms/android-36/android.jar'))
 dex=Path(os.environ.get('DEXKIT_JAR','/tmp/pl-dexkit.jar'))
 compiler=['java','-Xmx256m','-cp',os.pathsep.join(map(str,libs.glob('*.jar'))),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-nowarn','-no-stdlib','-no-reflect','-jvm-target','17']
-with tempfile.TemporaryDirectory() as td:
+# Keep the compiler result authoritative even when Windows briefly locks a
+# generated class during best-effort cleanup of this test-owned directory.
+with tempfile.TemporaryDirectory(dir=os.environ.get('HCHAT_TEST_TMP'), ignore_cleanup_errors=True) as td:
  p=Path(td)
  stubs={
  'Core.kt':'''package t.mma.hooks.core
-open class BaseFeature {open fun featureId()="";open fun name()="";open fun onFeatureInit(c:FeatureContext){};open fun onFeatureInstall(c:FeatureContext){};fun registerSettingsProvider(p:Any){}}
-class FeatureContext {fun hostContext():android.content.Context=error("fixture");fun hostClassLoader():ClassLoader=error("fixture");fun dexKitBridge():org.luckypray.dexkit.DexKitBridge=error("fixture");fun dexKitManager():t.mma.dexkit.DexKitBridgeManager=error("fixture")}
-object HookRegistry {fun get()=this;fun hook(m:java.lang.reflect.Member,c:de.robv.android.xposed.XC_MethodHook){}}
+ open class BaseFeature {open fun featureId()="";open fun name()="";open fun onFeatureInit(c:FeatureContext){};open fun onFeatureInstall(c:FeatureContext){};fun registerSettingsProvider(p:Any){};fun trackResource(close:()->Unit){}}
+ class FeatureContext {fun hostContext():android.content.Context=error("fixture");fun hostClassLoader():ClassLoader=error("fixture");fun dexKitBridge():org.luckypray.dexkit.DexKitBridge=error("fixture");fun dexKitManager():t.mma.dexkit.DexKitBridgeManager=error("fixture")}
+ object HookRegistry {fun get()=this;fun hook(m:java.lang.reflect.Member,c:de.robv.android.xposed.XC_MethodHook)=de.robv.android.xposed.XC_MethodHook.Unhook();fun unhook(handle:de.robv.android.xposed.XC_MethodHook.Unhook){}}
+ ''',
+  'Xposed.kt':'''package de.robv.android.xposed
+ open class XC_MethodHook {class Unhook;class MethodHookParam{var result:Any?=null;var args:Array<Any?> = emptyArray();var thisObject:Any?=null};open fun beforeHookedMethod(param:MethodHookParam){};open fun afterHookedMethod(param:MethodHookParam){}}
+ object XposedBridge
 ''',
- 'Xposed.kt':'''package de.robv.android.xposed
-open class XC_MethodHook {class MethodHookParam{var result:Any?=null;var args:Array<Any?> = emptyArray();var thisObject:Any?=null};open fun beforeHookedMethod(param:MethodHookParam){};open fun afterHookedMethod(param:MethodHookParam){}}
-object XposedBridge
-''',
- 'Log.kt':'''package t.mma.utils
-object HLog {fun d(s:String){};fun i(s:String){};fun w(s:String){};fun e(s:String,t:Throwable?=null){}}
-''',
+  'Log.kt':'''package t.mma.utils
+ object HLog {fun d(s:String){};fun i(s:String){};fun w(s:String){};fun e(s:String,t:Throwable?=null){}}
+ object KavaReflector {
+  fun loadClass(name:String?,loader:ClassLoader?):Class<*>?=null
+  fun declaredMethods(type:Class<*>?):List<java.lang.reflect.Method> = emptyList()
+  fun findDeclaredMethod(type:Class<*>?,name:String?,vararg params:Class<*>):java.lang.reflect.Method?=null
+  fun isStatic(method:java.lang.reflect.Method?)=false
+  fun isAbstract(method:java.lang.reflect.Method?)=false
+  fun isPublic(method:java.lang.reflect.Method?)=false
+  fun modifiers(method:java.lang.reflect.Method?)=0
+  fun invokeOrThrow(method:java.lang.reflect.Method?,receiver:Any?,vararg args:Any?):Any?=null
+ }
+ ''',
  'Storage.kt':'''package t.mma.preferences
 object HchatStorage {fun preferences(c:android.content.Context,n:String):android.content.SharedPreferences=error("fixture");fun runtimePreferences(c:android.content.Context,n:String):android.content.SharedPreferences=error("fixture")}
 ''',

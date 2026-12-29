@@ -304,6 +304,16 @@ public class ModuleEntry implements IXposedHookLoadPackage {
                 DisableHotUpdateFeature.installEarly(context, lpparam.classLoader);
                 return;
             }
+            // The exact 8080 ABI is verified against its APK. Install synchronously
+            // after Tinker in every process without constructing or querying DexKit.
+            if (DisableHotUpdateFeature.isTargetBuild(context)) {
+                ClassLoader hostClassLoader = resolveTinkerClassLoader(param.thisObject);
+                if (hostClassLoader == null) {
+                    hostClassLoader = resolveHostClassLoader(context, lpparam);
+                }
+                DisableHotUpdateFeature.installTarget(context, hostClassLoader);
+                return;
+            }
             new Thread(() -> {
                 DexInstallScheduler.runDexKitTask(() -> {
                     try {

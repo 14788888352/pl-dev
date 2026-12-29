@@ -176,6 +176,7 @@ jobs:
               python3 scripts/test_auto_merge.py
               python3 scripts/test_auto_merge_80.py
               python3 scripts/test_auto_merge_sdk.py
+              python3 scripts/test_hot_update.py
               python3 scripts/test_groupbar_install_lifecycle.py
               python3 scripts/test_step_multiplier_lifecycle.py
               python3 scripts/test_voice_to_text.py

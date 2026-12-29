@@ -100,6 +100,12 @@ for suite in (
     assert (ROOT / script).is_file(), script
     once(workflow, rf"^ +python3 {re.escape(script)}$")
 
+hot_update_script = "scripts/test_hot_update.py"
+assert (ROOT / hot_update_script).is_file(), hot_update_script
+once(workflow, rf"^ +python3 {re.escape(hot_update_script)}$")
+abi_suite = workflow.split("          - suite: abi\n", 1)[1].split("          - suite:", 1)[0]
+once(abi_suite, rf"^ +python3 {re.escape(hot_update_script)}$")
+
 download = read(ROOT / "scripts/download_release_apk.sh")
 assert 'repo="14788888352/pl-dev"' in download and f'apk="{APK}"' in download
 once(download, r'gh release download "\$tag" --repo "\$repo" --pattern "\$apk"')

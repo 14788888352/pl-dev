@@ -3,6 +3,10 @@
 
 # Hchat 功能框架
 
+## 屏蔽热更新定向修复
+
+2026-12-29 针对微信 8.0.80/3220，按实际 APK 的 18 DEX 静态证据，只安装 private loader internal 与 public 实例 `f56.b.b(String,String):int` 两个精确 Hook，复用原生 `-1` 禁用语义并保留 Intent、子类报告与拒绝回调；修复 early 空实现、部分失败误标完成和动态关闭仍拦截。该功能阻止加载／应用，不阻断网络下载、不新增补丁文件删除；已加载补丁需全进程强停后冷启动，跨进程设置即时传播仍待实机核验。22/22 离线回归、基线三项预期红、CI 唯一接线和静态／设备边界见[专项修复记录](HOT_UPDATE_FIX_20261229.md)。
+
 ## 分身语音／小微接管与绘制工作量修复
 
 2026-12-29 针对微信 8.0.80/3220，显式固定小微宿主 ClassLoader、补充分身准入与脱敏 S1 子阶段诊断，语音按同一 Application 校验 Context 别名，在同步拒绝打开时放行原生；下一帧异步挂载失败沿用既有日志与清理，不重放原点击。账号隔离、人工发送及旧版路径保持。悬浮时间 FontMetrics 与目标版波浪 Path 复用已通过离线绘制等价和工作量计数，实机分身日志、帧耗时及最终发布验收边界见[专项修复记录](CLONE_TAKEOVER_FIX_20261229.md)。
@@ -304,14 +308,18 @@ export WECHAT_APK_8077="/你的路径/微信8077.apk"
 - `8.0.66` / `8.0.68`: 支付、媒体、AppMsg 等链路出现过参数差异，适合补兼容。
 - `8.0.72` / `8.0.74` / `8.0.76` / `8.0.77`: 新版基线，优先确认当前高版本行为；`8.0.77` 的 versionCode 以实际 APK 为准。
 
-微信热更新相关逆向时，优先先看这些共同入口，不要先猜微信自有混淆类：
+微信热更新的历史横向逆向可从下列共同入口追踪调用链；这些是调查线索，不是要求每个版本都安装的 Hook 清单：
 
 - `com.tencent.tinker.loader.app.TinkerApplication#getTinkerFlags`
 - `com.tencent.tinker.loader.TinkerLoader#tryLoadPatchFilesInternal(...)`
 - `com.tencent.mm.plugin.hp.util.TinkerSyncResponse` 对应的“start to run patch”补丁应用方法
 - `com.tencent.mm.hotpatch.LegacyTinkerCore$PatchService`
 
-`8.0.49`、`8.0.58`、`8.0.66`、`8.0.68`、`8.0.72`、`8.0.74` 都能对到上面这些共性点；新增“屏蔽热更新”这类功能时优先拦这些入口，不要写死微信业务混淆类名。当前项目里的“屏蔽热更新”除了禁用 Tinker 加载外，也会短路热更新响应处理、`TinkerSyncResponse` 下发响应消费入口和补丁文件应用入口。Tinker 加载拦截必须在 `TinkerApplication.onBaseContextAttached` 原方法执行前安装，不能等普通功能初始化；响应/补丁应用拦截则在 attach 后用最终 ClassLoader 安装。拦截方法时要按目标返回类型给兼容值，避免 `Integer`/`Boolean` 拆箱空值崩溃。已横向确认 `8.0.49`、`8.0.58`、`8.0.66`、`8.0.68`、`8.0.72`、`8.0.74` 的热更新网络回调 `onGYNetEnd(...)` 会构造 `TinkerSyncResponse` 并调用响应消费方法，消费方法可用 `before commandNewApkMd5HardCode, response.newApkMd5 = ` / `, response.fileMd5 = ` 锚点定位。
+历史资料记录 `8.0.49`、`8.0.58`、`8.0.66`、`8.0.68`、`8.0.72`、`8.0.74` 存在这些共性点，以及网络回调 `onGYNetEnd(...)` 构造 `TinkerSyncResponse` 的流程；MD5 两句锚点 `before commandNewApkMd5HardCode, response.newApkMd5 = ` / `, response.fileMd5 = ` 只能帮助找候选，不能单凭命中就宣告覆盖全部补丁消费。其它版本既有路径继续保留，本轮不重新扩展横向适配。
+
+当前 `8.0.80/3220` 必须以[热更新专项证据](HOT_UPDATE_FIX_20261229.md)为准：加载入口是 private 实例 void `TinkerLoader.tryLoadPatchFilesInternal(TinkerApplication,Intent,Guard[])`，在同一 Intent 写 `-1` 后提前返回；应用入口是 public 实例 int `f56.b.b(String,String)` 返回原生禁用 `-1`。只装这两点，不 Hook 全局 flags、网络 callback、混合消费者、MD5 helper 或 Legacy 结果回调；`sn0.n.d(File)` 有三条核心接口旁路，亦不是最终总封口。历史 `(1,-7)` 注释未证明 early／flags 与网络错误的因果，本轮不据此复活全局 flags Hook。
+
+Tinker 加载 Hook 必须在各实际宿主进程的 `onBaseContextAttached` 原方法 before 安装；after 使用本进程最终 ClassLoader 同步安装目标两点，不等待普通 DexKit 队列。精确校验返回类型，保留外层 Intent、Guard／计时和拒绝通知生命周期。目标版主进程开关监听与有限补装只覆盖当前进程后续调用；关闭取消 pending ticket，已装 callback 透明直通，destroy 才 epoch 作废并 unhook。此范围是加载／应用屏蔽，不是网络下载拦截或已载入补丁卸载；设备与跨进程即时可见性边界见专项记录。
 
 个人状态词长度限制位于 `com.tencent.mm.plugin.textstatus.ui.TextStatusDoWhatActivityV2`。已横向确认 `8.0.49`、`8.0.58`、`8.0.74` 都在该 Activity 构造方法里把限制字段初始化为 `10`，但字段名分别会随版本变化，例如 `Y0` / `l1` / `p1`；解除限制时不要写死字段名，应在构造后只针对该 Activity 中当前值为 `10` 的实例 `int` 字段改成 Hchat 限制值。
 
