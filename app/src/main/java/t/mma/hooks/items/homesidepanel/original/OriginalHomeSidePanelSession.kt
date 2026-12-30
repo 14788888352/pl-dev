@@ -12,6 +12,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.runtime.remember
@@ -25,6 +26,7 @@ import coil3.request.CachePolicy
 import okhttp3.OkHttpClient
 import t.mma.hooks.items.homesidepanel.HomeSidePanelContentSession
 import t.mma.ui.miuix.EmbeddedComposeOwner
+import t.mma.ui.miuix.settingsComposeViewContext
 import t.mma.utils.HLog
 
 /** Mount the original composables; this class contains no replacement UI. */
@@ -34,7 +36,7 @@ internal class OriginalHomeSidePanelSession private constructor(
 ) : HomeSidePanelContentSession {
     override val retainContentForClosingAnimation = true
     private val owner = EmbeddedComposeOwner()
-    private val view = ComposeView(activity)
+    private val view = ComposeView(settingsComposeViewContext(activity))
     private val imageClient = OkHttpClient.Builder().build()
     private val imageLoader = ImageLoader.Builder(activity.applicationContext)
         .components {
@@ -62,6 +64,7 @@ internal class OriginalHomeSidePanelSession private constructor(
             val configuration = LocalConfiguration.current
             val localizedContext = remember(activity, configuration) { homeSidePanelModuleContext(activity) }
             CompositionLocalProvider(
+                LocalContext provides activity,
                 LocalNavigationEventDispatcherOwner provides owner,
                 LocalResources provides localizedContext.resources,
                 LocalWeKitLocalizedContext provides localizedContext,

@@ -162,6 +162,7 @@ def production_sources() -> list[Path]:
         "utils/KavaReflector.kt",
         "ui/FeatureSettingsProvider.kt",
         "ui/SimpleFeatureSettingsProvider.kt",
+        "ui/miuix/SettingsComposeContext.kt",
     ))
     files.append(ROOT / "app/src/modern/java/de/robv/android/xposed/XC_MethodHook.java")
     check(all(path.is_file() for path in files), "Missing actual compatibility source")

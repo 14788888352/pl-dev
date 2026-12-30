@@ -18,6 +18,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
@@ -43,6 +44,7 @@ import t.mma.R
 import t.mma.hooks.api.core.WeChatApis
 import t.mma.hooks.items.homesidepanel.HomeSidePanelPageLauncher
 import t.mma.ui.miuix.EmbeddedComposeOwner
+import t.mma.ui.miuix.settingsComposeViewContext
 import t.mma.utils.HLog
 import kotlin.math.roundToInt
 
@@ -59,7 +61,7 @@ internal class OriginalHomeSidePanelToolbar(
         setPadding(0, 0, 0, 0)
     }
 
-    private val composeView = ComposeView(activity)
+    private val composeView = ComposeView(settingsComposeViewContext(activity))
     private val owner = EmbeddedComposeOwner()
     private val imageClient = OkHttpClient.Builder().build()
     private val imageLoader = ImageLoader.Builder(activity.applicationContext)
@@ -110,6 +112,7 @@ internal class OriginalHomeSidePanelToolbar(
                 val configuration = LocalConfiguration.current
                 val localizedContext = remember(activity, configuration) { homeSidePanelModuleContext(activity) }
                 CompositionLocalProvider(
+                    LocalContext provides activity,
                     LocalNavigationEventDispatcherOwner provides owner,
                     LocalResources provides localizedContext.resources,
                     LocalWeKitLocalizedContext provides localizedContext,

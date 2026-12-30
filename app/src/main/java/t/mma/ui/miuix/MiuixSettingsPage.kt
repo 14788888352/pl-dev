@@ -163,6 +163,7 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.viewinterop.AndroidView
@@ -1194,7 +1195,8 @@ object MiuixSettingsPage {
         val selectedTab = mutableStateOf(MainTab.PRACTICAL)
         val termsAccepted = mutableStateOf(TermsGate.isAccepted(activity))
         val composeView = try {
-            ComposeView(activity).apply {
+            val viewContext = settingsComposeViewContext(activity)
+            ComposeView(viewContext).apply {
                 id = android.R.id.content
                 owner.install(this)
                 owner.installComposition(this)
@@ -1202,9 +1204,13 @@ object MiuixSettingsPage {
                 setContent {
                 val selected = detailPage.value
                 val menuPopup = menuExtensionModal.value
+                val resourceConfiguration = LocalConfiguration.current
+                val moduleResources = remember(viewContext, resourceConfiguration) { viewContext.resources }
                 val mainListState = rememberLazyListState()
                 val featureGroupListStates = remember { mutableMapOf<String, LazyListState>() }
                 CompositionLocalProvider(
+                    LocalContext provides activity,
+                    LocalResources provides moduleResources,
                     LocalNavigationEventDispatcherOwner provides owner,
                     LocalSettingsBackHandlerRegistry provides settingsBackHandlers,
                     LocalCloseSettings provides { closePage() }

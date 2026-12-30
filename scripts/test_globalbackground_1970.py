@@ -137,6 +137,7 @@ open class View(val context: Context) {
     var id = 0; var top = 0; var width = 600; var height = 800; var background: Any? = null
     var systemUiVisibility = 0; var isClickable = false; var isFocusable = false; var visibility = VISIBLE
     val viewTreeObserver = ViewTreeObserver(); var isAttachedToWindow = false
+    fun hasWindowFocus() = isAttachedToWindow
     var parent: ViewGroup? = null; val rootView: View get() = parent ?: this
     var alpha = 1f; var elevation = 0f; var importantForAccessibility = 0
     fun bringToFront() { parent?.let { it.children.remove(this); it.children.add(this) } }
@@ -192,8 +193,19 @@ open class SimpleFeatureSettingsProvider(vararg args: Any)
 ''',
     'Platform': '''package t.mma.utils
 import java.lang.reflect.*
-object HLog { fun e(msg: String, t: Throwable) { throw AssertionError(msg, t) } }
+object HLog { fun e(msg: String, t: Throwable) { throw AssertionError(msg, t) }; fun i(msg: String) {} }
 object KavaReflector {
+    var nativeLookups = 0
+    class NativeLauncher { companion object { @JvmStatic fun getInstance(): android.app.Activity? = null } }
+    fun loadClass(name: String, loader: ClassLoader): Class<*>? {
+        nativeLookups++
+        // These legacy tests exercise unrelated lifecycle paths; native accessor
+        // is a legal null boundary, not a missing class or synthetic exception.
+        return if (name == "com.tencent.mm.ui.LauncherUI") NativeLauncher::class.java else null
+    }
+    fun findMethod(c: Class<*>, key: String) = c.methods.firstOrNull { it.name == key }
+    fun isStatic(m: Method) = Modifier.isStatic(m.modifiers)
+    fun invokeOrThrow(m: Method, obj: Any?): Any? = m.invoke(obj)
     fun declaredFields(c: Class<*>) = c.declaredFields.toList()
     fun isStatic(f: Field) = Modifier.isStatic(f.modifiers)
     fun readField(f: Field, obj: Any): Any? { f.isAccessible = true; return f.get(obj) }
@@ -222,8 +234,8 @@ object Queue {
 class OwnedHandler(onError: (Throwable) -> Unit) {
     var closed = false
     fun post(r: Runnable) = !closed && Queue.ui.add(r)
-    fun postDelayed(r: Runnable, ms: Long): Boolean { check(ms == 80L); return !closed && Queue.delayed.add(r) }
-    fun remove(r: Runnable) = Queue.delayed.remove(r)
+    fun postDelayed(r: Runnable, ms: Long): Boolean { check(ms == 80L || ms == 250L); return !closed && Queue.delayed.add(r) }
+    fun remove(r: Runnable): Boolean { Queue.ui.removeAll { it === r }; return Queue.delayed.removeAll { it === r } }
     fun close() { closed = true }
 }
 class OwnedExecutor(name:String, onError: (Throwable) -> Unit, cap:Int) {
@@ -510,6 +522,7 @@ fun main() {
     subscriptionsAndDimming()
     println("PASS globalbackground: shared chat subscriptions, loader isolation, failure cleanup, independent dimming and conditional restore")
     windowsAndResources()
+    check(t.mma.utils.KavaReflector.nativeLookups == 0) { "non-3220 host called native startup accessor" }
     println("PASS globalbackground: shared decode, overlay, preview isolation, immersive handoff, bar restore, teardown and restart")
 }
 '''

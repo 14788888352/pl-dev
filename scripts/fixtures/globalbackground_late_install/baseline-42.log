@@ -1,0 +1,9 @@
+Captured key output from functions.pwsh execution on 2026-12-30; archived after execution, not a raw redirected full stdout file.
+Production GlobalBackgroundRuntime.kt SHA256 e0338bacf784ab3a7c56118eabe1cc8d86e693928f82da37e4ea9219ed7feb74
+Real Java CurrentActivityApi + KavaReflector/KavaRef + five production compat files compiled.
+PASS API-first: real Java callback remembered Launcher; real Feature loaded and painted
+PASS Runtime-first: real Application callback loaded and painted
+LATE baseline current=null native=true loads=0 painted=false
+PASS actual pause-resume recovery: same Feature/Store/owner paints
+EXPECTED LATE-INSTALL ASSERTION: valid native Launcher must load and paint without another resume
+[exit code: 42]

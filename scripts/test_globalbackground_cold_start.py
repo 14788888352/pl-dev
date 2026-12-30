@@ -61,8 +61,8 @@ class Current { fun currentActivity(): android.app.Activity? = null }
             result
         }''')
     stubs['Platform'] = stubs['Platform'].replace(
-        'object HLog { fun e(msg: String, t: Throwable) { throw AssertionError(msg, t) } }',
-        'object HLog { val errors = mutableListOf<Throwable>(); fun e(msg: String, t: Throwable) { errors.add(t) }; fun e(msg: String) {} }')
+        'object HLog { fun e(msg: String, t: Throwable) { throw AssertionError(msg, t) }; fun i(msg: String) {} }',
+        'object HLog { val errors = mutableListOf<Throwable>(); fun e(msg: String, t: Throwable) { errors.add(t) }; fun e(msg: String) {}; fun i(msg: String) {} }')
     # Keep the legacy Queue API while modelling owner cancellation. Saved runnables
     # can still be delivered explicitly to exercise callbacks already in flight.
     stubs['Core'] = stubs['Core'].replace('var closed = false\n    fun post(r: Runnable)',

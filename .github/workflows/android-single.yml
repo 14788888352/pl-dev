@@ -141,6 +141,8 @@ jobs:
               python3 scripts/test_listbeauty_1970.py
               python3 scripts/test_globalbackground_1970.py
               python3 -B scripts/test_globalbackground_cold_start.py
+              python3 -B scripts/test_globalbackground_late_install.py
+              python3 -B scripts/test_globalbackground_late_install.py --mutant
               python3 scripts/check_background_tag_safety_static.py
               python3 scripts/test_floatingfooter_1970.py
               python3 scripts/test_navigation_1970.py
@@ -169,6 +171,8 @@ jobs:
               python3 scripts/test_wekit_panel_original.py
               python3 -B scripts/test_wekit_panel_settings.py
               python3 -B scripts/test_wekit_settings_shell.py
+              python3 -B scripts/test_settings_compose_context.py
+              python3 -B scripts/test_settings_compose_context.py --mutant
               python3 -B scripts/test_home_side_panel_3220_attach.py
               python3 -B scripts/test_home_side_panel_feature_start.py
               python3 scripts/test_settings_ui_performance.py

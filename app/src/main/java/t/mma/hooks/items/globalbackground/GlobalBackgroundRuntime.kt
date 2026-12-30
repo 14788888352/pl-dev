@@ -26,6 +26,7 @@ import t.mma.hooks.items.backgroundbeauty.BackgroundBeautySettings
 import t.mma.hooks.items.backgroundbeauty.BackgroundBeautyStore
 import t.mma.preferences.HchatStorage
 import t.mma.utils.HLog
+import t.mma.utils.KavaReflector
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 
@@ -52,7 +53,11 @@ internal class GlobalBackgroundRuntime(private val context: FeatureContext) :
     private var retryScheduled = false
     private var coldGeneration = 0
     private var resumeRetriesRemaining = 2
-    private companion object { const val MAX_FAILED_ATTEMPTS = 2 }
+    private var bootstrapTask: Runnable? = null
+    private companion object {
+        const val MAX_FAILED_ATTEMPTS = 2
+        const val LAUNCHER_CLASS = "com.tencent.mm.ui.LauncherUI"
+    }
     private var immersiveActive = false
     private var alpha = .1f
     private var transparent = false
@@ -77,8 +82,65 @@ internal class GlobalBackgroundRuntime(private val context: FeatureContext) :
         onMain {
             updateImmersion()
             refresh()
-            WeChatApis.currentActivity()?.currentActivity()?.let { attach(it, resumed = true) }
+            if (isWechat8080Code3220()) bootstrapHomepage()
+            else WeChatApis.currentActivity()?.currentActivity()?.let { attach(it, resumed = true) }
         }
+    }
+
+    private fun stopBootstrap() {
+        bootstrapTask?.let(main::remove)
+        bootstrapTask = null
+    }
+
+    private fun bootstrapHomepage() {
+        if (closed) return
+        // CurrentActivityApi cannot replay a resume that preceded its install.
+        // Resolve the verified 3220 accessor once, without adding another hook.
+        val nativeAccessor by lazy {
+            runCatching {
+                val launcher = requireNotNull(KavaReflector.loadClass(LAUNCHER_CLASS, context.hostClassLoader()))
+                requireNotNull(KavaReflector.findMethod(launcher, "getInstance")).also {
+                    check(KavaReflector.isStatic(it)) { "$LAUNCHER_CLASS.getInstance must be static" }
+                }
+            }.onFailure(::report).getOrNull()
+        }
+        val task = object : Runnable {
+            private var attempts = 0
+            override fun run() {
+                if (closed || bootstrapTask !== this) return
+                attempts++
+                val tracked = runCatching { WeChatApis.currentActivity()?.currentActivity() }
+                    .onFailure(::report).getOrNull()
+                    ?.takeUnless { it.isFinishing || it.isDestroyed }
+                val native = if (tracked == null) nativeAccessor?.let { accessor ->
+                    runCatching { KavaReflector.invokeOrThrow(accessor, null) as? Activity }
+                        .onFailure(::report).getOrNull()?.takeIf {
+                            // getInstance may retain a stopped Launcher. Only a live,
+                            // attached foreground window can replace a missed resume.
+                            it.javaClass.name == LAUNCHER_CLASS && !it.isFinishing && !it.isDestroyed &&
+                                it.window?.decorView?.let { root -> root.isAttachedToWindow && root.hasWindowFocus() } == true
+                        }
+                } else null
+                val activity = tracked ?: native
+                if (activity != null) {
+                    attach(activity, resumed = true)
+                    HLog.i("[Hchat:全局背景] 3220 startup host=${if (tracked != null) "current" else "native"}" +
+                        " attempt=$attempts hosts=${hosts.size} image=${hosts[activity]?.showImage == true} loading=$loading")
+                    stopBootstrap()
+                    return
+                }
+                if (attempts == 1) HLog.i("[Hchat:全局背景] 3220 startup waiting for foreground host; hosts=${hosts.size}")
+                // Installation only: at most 40 attempts over 9.75 seconds. A real
+                // resume ends this probe, and OwnedHandler.close cancels its queue.
+                if (attempts < 40) main.postDelayed(this, 250L)
+                else {
+                    HLog.i("[Hchat:全局背景] 3220 startup host timeout; attempts=$attempts hosts=${hosts.size}")
+                    stopBootstrap()
+                }
+            }
+        }
+        bootstrapTask = task
+        task.run()
     }
 
     private fun updateImmersion() {
@@ -308,7 +370,10 @@ internal class GlobalBackgroundRuntime(private val context: FeatureContext) :
         if (activity.window?.peekDecorView() != null) attach(activity)
     }
     override fun onActivityStarted(activity: Activity) = onMain { attach(activity) }
-    override fun onActivityResumed(activity: Activity) = onMain { attach(activity, resumed = true) }
+    override fun onActivityResumed(activity: Activity) = onMain {
+        stopBootstrap()
+        attach(activity, resumed = true)
+    }
     override fun onActivityPaused(activity: Activity) = Unit
     override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
     override fun onActivityStopped(activity: Activity) = onMain { hosts.remove(activity)?.dispose() }
@@ -341,6 +406,7 @@ internal class GlobalBackgroundRuntime(private val context: FeatureContext) :
     override fun close() {
         if (closed) return
         closed = true
+        bootstrapTask = null
         main.close()
         worker.close()
         runCatching { prefs.unregisterOnSharedPreferenceChangeListener(change) }.onFailure(::report)

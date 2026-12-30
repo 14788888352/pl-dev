@@ -532,12 +532,16 @@ def cold_start_matrix_tests(regression: str) -> None:
     required = {
         "python3 -B scripts/test_ui_cold_boot.py": "contracts",
         "python3 -B scripts/test_globalbackground_cold_start.py": "ui1970",
+        "python3 -B scripts/test_globalbackground_late_install.py": "ui1970",
+        "python3 -B scripts/test_globalbackground_late_install.py --mutant": "ui1970",
         "python3 -B scripts/test_monet_cold_start.py": "monet",
         "python3 -B scripts/test_monet_cold_start.py --negative-control no-early": "monet",
         "python3 -B scripts/test_monet_cold_start.py --negative-control no-adopt": "monet",
         "python3 -B scripts/test_monet_cold_start.py --negative-control early-build": "monet",
         "python3 -B scripts/test_wekit_panel_settings.py": "panel",
         "python3 -B scripts/test_wekit_settings_shell.py": "panel",
+        "python3 -B scripts/test_settings_compose_context.py": "panel",
+        "python3 -B scripts/test_settings_compose_context.py --mutant": "panel",
         "python3 -B scripts/test_home_side_panel_3220_attach.py": "panel",
         "python3 -B scripts/test_home_side_panel_feature_start.py": "panel",
     }

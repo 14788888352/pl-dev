@@ -108,3 +108,41 @@ python -B scripts/test_ui_cold_boot.py
 ```
 
 依赖先由现有 Monet/原版负一屏准备器准备；`MONET_TEST_DEPS`、`WEKIT_PANEL_TEST_DEPS`、`WEKIT_PANEL_ANDROID_JAR` / `ANDROID_JAR` 按环境指定，测试自身不为设置回归下载未锁依赖。本轮没有本地 Gradle 或 ADB 真机复验；冷启动实际画面、右划/头像入口、卡片编辑、真实状态/余额及首次背景观感仍须最终包设备验收。
+
+## 6.6.7 安装反馈后的回归调查
+
+正式 `b50150af7887f1f555364b2f0bc811a0676051ba` 的 Run `52770247637` 八组回归、签名构建与 Release 均成功，发布为 6.6.7 / versionCode 637。用户安装后仍报告全局背景首次不加载，并新增点击美化分类闪退；前文的离线通过记录不代表这两个现场问题已经解决。
+
+下载的正式 APK SHA-256 为 `b1af97df798084f9afc8a1892807bf951fe53f4466a6f3019ad1873de810df85`。本地已补核 APK 版本、签名连续性、ZIP CRC、ARM 双 ABI，以及同提交 mapping 的 gzip 完整性。该产物核验只确认调查基线，不验证页面运行效果。
+
+### 全局背景：晚安装遗漏首次宿主
+
+模块异步初始化可能晚于 Launcher 首次 resume；真实 `WeChatCurrentActivityApi` 只安装后续回调，不重放此前事件。旧 Global Runtime 注册回调后只查一次 current，current 为空时 hosts 为空，`requestBitmap()` 在提交解码前返回，所以 80 ms 的解码失败补偿从未启动。
+
+新增 `test_globalbackground_late_install.py` 编译并执行完整 Global Feature/Runtime、真实 CurrentActivityApi Java、真实 KavaReflector、五个 compat 与缓存 KavaRef。先让测试 Launcher resume，再安装 API 与 Feature，全程不追加 resume：正式版得到 `current=null / native=true / loads=0 / painted=false`，API-first、Runtime-first 及同一 Feature 后续真实 pause/resume 恢复对照通过，最后仅首 paint 断言以专属 42 失败。
+
+修复仅在精确 8.0.80/3220 安装期补获宿主：Current 优先；为空才通过已核实的原生 `LauncherUI.getInstance()` 查找。原生候选要求精确类名、非 finishing/destroyed、窗口已附着且有焦点。最多 40 次、间隔 250 ms，成功或真实 resume 即取消；关闭撤销排队任务，task identity 与 closed 拒绝强行交付的旧 callback。该探测不增加解码重试预算，原每 revision 最多六次失败解码保持。
+
+修后同一时序为 `loads=1 / painted=true`。Current-first 零原生查询、Runtime-first 恢复取消探测、Current/原生晚可见、六种无效候选各 40 次上界、关闭后迟到 callback，以及旧版本/错误构建号零原生查询均通过。临时副本删除补获、恢复原单查路径后，编译和对照仍通过，首 paint 再以专属 42 失败；编译或初始化错误不接受为负控成功。
+
+既有 1970 三组、cold 十一组及三个 compiled mutants、Beauty 五组方法闭包，以及真实 SDK36 的完整 Runtime/Kava/Settings/Store/Policy/TransparentStatusBar 定向编译均通过。唯一正式 workflow 的 ui1970 分组追加正向与 `--mutant` 两条命令。新测试使用共享 Monet 缓存中的固定 KavaRef，不要求 ui1970 下载原版面板大缓存。
+
+以上跨层测试的 Android、Application 分发、Xposed/HookRegistry、解码器与执行队列是显式边界 double，不执行 ModuleEntry/DexKit、Android ART 或真实微信；它证明该条件缺陷及其修复，不证明用户设备只命中这一种原因，也不验证真实 9.75 秒墙钟。
+
+### 美化分类：开关语义从宿主资源表读取模块 ID
+
+新增必经调用为分类列表 → 原版 Row → OriginalTheme → 原 SwitchWidget/BaseWidget。正式 APK 两个标题资源 ID 与三语言 ARSC 均一致；分段递归会终止。定向最终 DEX 核验覆盖这条链及 MaterialKolor、ListItem、Switch、Motion/Shapes 与 63 个 R8 outline 调用点，未发现包内方法/完整 proto、字段或 static 位缺口。
+
+最终 DEX 和锁定 Compose UI 字节码进一步确认：冻结原开关提供 `Role.Switch` 和 `ToggleableState`；无显式状态描述时，`AndroidComposeViewAccessibilityDelegateCompat` 用 View 的 `context.resources` 直接读取模块 `state_off` / `state_on`，正式 ID 为 `0x7f0900f8` / `0x7f0900f9`。实际微信 8.0.80/3220 APK 的 type 09 是 fraction，只有 entry 0000，两个字符串均不存在。此读取发生在 View 无障碍语义层，组合树 `LocalResources` 覆盖不到它。
+
+独立无 Gradle 的 Robolectric 4.16.1 / SDK35 instrumented Android / NATIVE 图形验证真实编译 OriginalTheme、OriginalSwitchFeatureRow、完整 OriginalHomeSidePanelSettings.Row 及修复 helper，使用真实冻结 SwitchWidget/BaseWidget、MonetSettings、MaterialKolor 与按正式 ARSC 生成的库 R。Android 运行库及 native 库按官方 Central 摘要核验；FastKV 项目端口替为真实 Android SharedPreferences。
+
+使用用户微信 APK 二进制资源，完整 Row 的真实模块 Context 标题/描述读取与 `focus=true` 定位完成、测量和绘制完成后，查询有效开关语义节点稳定抛 `Resources.NotFoundException: String resource ID #0x7f0900f8`，栈位于 `getInfoStateDescriptionOrNull → populateAccessibilityNodeInfoProperties → createNodeInfo`。同一组件改用正式模块 APK 资源则通过。这是实际生产调用链可复现的资源边界缺陷，不是缺依赖或编译失败。
+
+修复仅在精确 8.0.80/3220 将 Miuix 设置、原负一屏 Session 和 Toolbar 三个嵌入 ComposeView 的资源 Context 指向经包名校验的模块配置 Context。Window、系统服务、存储、包名及 ClassLoader 继续由 Activity 委托；组合树显式保留 `LocalContext === Activity`，避免既有文件选择器的 Activity 转换失效。Resources / Assets / Theme 使用同代模块 Context，宿主配置变化时整代重建，构造失败保留原始异常且不发布半代状态；其它版本直接返回原 Activity 实例。原 17 UI/控件正文及 SwitchFeature 分支均未修改。
+
+最新 helper 下，真实 MiuixTheme + LazyColumn 父库布局及完整 Row 的原生绘制、Off 状态、真实 `ACTION_CLICK` 后 On 状态全部通过，SharedPreferences 监听变化恰好一次。相同已编译组件只保留模块 `LocalResources`、View 恢复宿主 Context 的负对照再次以同一 NotFound 失败，确认单独补 CompositionLocal 不足。负一屏 Session / Toolbar 复用同一已验证资源边界，未声称实际运行整套天气、网络或卡片编辑页面。
+
+新增 `test_settings_compose_context.py` 完整编译执行生产 helper，验证资源 owner、宿主服务与身份、精确版本、配置缓存及失败不发布；真实 SDK 定向编译不包含 Android 平台桩。临时副本恢复裸 Activity 的 compiled mutant 必须在通过编译、旧版本及宿主对照后以资源 owner 专属 42 失败，其它错误不接受。正式 workflow 的 panel 分组追加正向与 `--mutant` 两条命令；含背景回归在内，精确命令守卫现为 14 条、42 个缺失/重复/参数负控，保留原八 suite、缓存隔离及发布 gate。
+
+这组真实运行证据覆盖组件、完整 Row、MiuixTheme / LazyColumn 与语义节点点击，不等同巨型 FeatureListCard、整个 MiuixSettingsPage / AnimatedContent、EmbeddedComposeOwner 手动 Recomposer 或 Android ART/Xposed 的完整微信进程。当前无 ADB 设备或用户现场异常栈，不能据此断言用户仅命中这一条异常；新包仍须设备复验。

@@ -1,0 +1,15 @@
+# Settings Compose Context 轻量回归
+
+入口 `scripts/test_settings_compose_context.py` 与 `--mutant`。不下载依赖，不启动Gradle。
+
+真实输入：完整未提取的生产 SettingsComposeContext.kt；OriginalHomeSidePanelSettings.supports完整方法体原样提取（包括真实包名、PackageManager版本检查）。行为执行是K2/JVM，Android Context/ContextWrapper/Activity/Resources/Assets/Theme/Configuration/PackageManager为明确Java doubles，保留Java getter override ABI。模块工厂double模拟已校验模块构建与原Throwable；不声称执行真实HomeSidePanelResources工厂或真实Compose渲染，后者由独立NATIVE渲染套件覆盖。
+
+覆盖精确3220模块资源/assets/theme、host全部代表服务/存储/包名/appContext/classloader委托，legacy/wrongcode/wrongpkg返回Activity原实例且零模块查找，配置深拷贝、未变缓存复用、变化整代重建、失败保留原Throwable和旧完整快照、不发布半代缓存、独立wrapper缓存与host/global状态不变。
+
+负控只在临时完整helper副本把factory返回wrapper改为Activity。必须成功编译，先通过legacy及host身份对照，再专属资源owner断言42失败；其它非零均不计通过。
+
+同轮真实Android SDK编译不含任何Android桩，只包含项目supports提取和module工厂外部端口。显式WEKIT_PANEL_ANDROID_JAR优先，其次ANDROID_JAR，显式路径不会被本地SDK覆盖；未显式指定时从ANDROID_HOME/ANDROID_SDK_ROOT/既有本地SDK发现已安装36/37，至少一版。日志记录实际编译版本；本机已实跑36及37，CI不假定两者同时安装。
+
+源码接线契约是静态防回归，不替代渲染：审查Miuix shell、原版Session、Toolbar的真实ComposeView helper入口、LocalContext业务Activity；shell还要求LocalConfiguration订阅与remember(resources) keys及LocalResources provider。静态负控验证契约能拒绝删除接线。
+
+仅此fixture与runner为本任务写范围，未改生产、原版17 UI、其它测试或CI。
