@@ -41,6 +41,10 @@
 
 账号身份在读取和发布前后核对；钱包更新只从当前账号、当前缓存实例重读。旧 owner 的关闭或延迟回调不能清除/更新新 owner 的状态。余额继续服从原版的遮罩与刷新行为。
 
+点击已有状态时，先调用微信原生当前状态菜单，保留编辑、结束等原生操作；无有效状态或菜单失败时才进入发布页。菜单调用前后核验账号、owner、runtime key、状态 ID 和过期时间，且只允许主线程上的有效 Activity，不持久持有菜单实例或 Activity。首页头像栏使用同一入口。
+
+个人资料页仅在精确 8.0.80/3220 优先启动 `CommonSettingsUI`，携带 `key_config_item=SettingGroup_Main_PersonalInfo`；失败时保留 legacy 回退。其它版本仍走原入口，不因本次单版本补修改变路由。
+
 ### 配置、图片与缓存
 
 - 沿用 `HomeSidePanelSettings` / `HchatStorage` 的备份范围与原布局 key，不在读取、打开或恢复页面时写回配置。
@@ -65,6 +69,6 @@ python scripts/test_home_side_panel_lifecycle.py
 
 原版验证使用独立、带 URL/大小/SHA-256 锁的 66 项依赖，不把旧 Miuix 依赖当作 Material 3 新 API 的替身。Material 3/Coil 的真实 AAR 元数据要求 compileSdk 37，AGP 至少 9.1.0；本次同步 AGP 至 9.1.1 并让原版回归使用 SDK 37.0，其它既有回归继续使用原 SDK 36。验证实际编译原版 UI/模型/状态/宿主桥及 HChat 的 Feature/Runtime/Host/Drawer，再编译运行模型、生命周期、存储图片事务及原生桥接行为用例。正式 APK 仍由主线 GitHub Actions 构建并保留 R8 和 ARM 双 ABI。
 
-本次离线最终实跑结果：17 个原 UI/控件正文与 570 项资源通过参考快照比对，66 个生产源码完成真实 SDK 37.0/K2/Compose 编译；模型 67/67、桥接事务 13/13、原生桥接 37 项检查通过。关闭中点保留像素、闭合后回调、反向恢复同 owner、零进度关闭，以及旧 Miuix 编辑器、宿主、首页标题和相邻性能回归均通过。Windows 未具备创建符号链接的进程权限，该创建子分支明确显示 SKIP；路径穿越检查实际执行，完整 no-follow 分支由 Linux CI 执行。
+本次离线最终实跑结果：17 个原 UI/控件正文与 570 项资源通过参考快照比对，66 个生产源码完成真实 SDK 37.0/K2/Compose 编译；模型 67/67、桥接事务 13/13、原生桥接 56 项检查、真实页面路由 17/17 通过。页面路由测试复用刚编译的完整生产 `HomeSidePanelPageLauncher`，覆盖精确版本、新页面 extra、失败回退、旧版本隔离及既有状态/扫码/二维码/URL 入口。State 新增点击接线由源码审查与 SDK 编译覆盖，未将手写路由替身列为真实行为证据。关闭中点保留像素、闭合后回调、反向恢复同 owner、零进度关闭，以及旧 Miuix 编辑器、宿主、首页标题和相邻性能回归均通过。Windows 未具备创建符号链接的进程权限，该创建子分支明确显示 SKIP；路径穿越检查实际执行，完整 no-follow 分支由 Linux CI 执行。
 
 源码保真、SDK/Kotlin 编译和 JVM 回归是不同证据；真机截图、手势观感、原生状态与余额实读仍应在精确宿主版本上验收，不能用静态检查冒充现场画面对比。

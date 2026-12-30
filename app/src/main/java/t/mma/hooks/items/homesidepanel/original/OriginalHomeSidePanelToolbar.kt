@@ -246,7 +246,10 @@ internal class OriginalHomeSidePanelToolbar(
 
     private fun openStatus() {
         if (disposed || !running || activity.isFinishing || activity.isDestroyed) return
-        if (!HomeSidePanelPageLauncher.openStatus(activity)) {
+        val currentWxId = refreshAccountIdentity()
+        if (!WeTextStatusApi.openCurrentStatusActions(activity, currentWxId) &&
+            !HomeSidePanelPageLauncher.openStatus(activity)
+        ) {
             Toast.makeText(
                 activity,
                 activity.localizedBeautifyString(R.string.home_side_panel_open_status_failed),

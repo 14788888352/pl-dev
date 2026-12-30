@@ -1,5 +1,6 @@
 package t.mma.hooks.items.homesidepanel.original
 
+import android.app.Activity
 import android.content.Context
 import android.os.Build
 import android.os.Handler
@@ -15,6 +16,7 @@ import t.mma.hooks.core.DexInstallScheduler
 import t.mma.hooks.core.FeatureContext
 import t.mma.utils.HLog
 import t.mma.utils.KavaReflector
+import java.lang.reflect.Constructor
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
@@ -45,6 +47,9 @@ object HomeSidePanelNative8080 {
     fun readStatus(wxId: String): HomeSidePanelStatusUiState =
         current?.readStatus(wxId) ?: HomeSidePanelStatusUiState.Error
 
+    fun openCurrentStatusActions(context: Context, wxId: String): Boolean =
+        current?.openCurrentStatusActions(context, wxId) ?: false
+
     fun renderIcon(imageView: ImageView, iconId: String): Boolean {
         val owner = current
         if (owner != null && owner.renderIcon(imageView, iconId)) return true
@@ -54,12 +59,18 @@ object HomeSidePanelNative8080 {
 
     private data class Account(val id: String, val epoch: Long)
     private data class Write(val account: Account, val cache: Any)
+    private data class ActionsAbi(
+        val parameters: Constructor<*>, val logic: Constructor<*>,
+        val context: Field, val status: Field, val show: Method,
+    )
+    private data class CurrentStatus(val host: Any, val record: Any, val id: String)
     private data class StatusAbi(
         val service: Field, val storage: Method, val latest: Method,
         val record: Class<*>, val recordField: Field,
         val username: Field, val statusId: Field, val expire: Field,
         val description: Field, val iconId: Field,
         val topic: Method, val helper: Method, val label: Method, val icon: Method,
+        val actions: ActionsAbi?,
     )
     private data class WalletAbi(
         val plugin: Class<*>, val cache: Method, val read: Method, val write: Method,
@@ -139,6 +150,13 @@ object HomeSidePanelNative8080 {
                     clazz("kq4.d"), clazz("kq4.b"), clazz("vr4.h"),
                     Boolean::class.javaPrimitiveType!!, Boolean::class.javaPrimitiveType!!,
                     Int::class.javaPrimitiveType!!, Any::class.java, static = true),
+                runCatching {
+                    val logic = clazz("lr4.i1")
+                    val parameters = clazz("kq4.k1")
+                    ActionsAbi(constructor(parameters), constructor(logic, parameters),
+                        field(logic, "f", Context::class.java), field(logic, "R", clazz("vr4.h")),
+                        method("status.actions", logic, "b", Void.TYPE, Context::class.java, clazz("vr4.h")))
+                }.getOrElse { log("status.actions.install", it); null },
             )
             synchronized(lock) {
                 if (!publishAllowed(expected)) return false
@@ -221,30 +239,61 @@ object HomeSidePanelNative8080 {
         private fun publishAllowed(expected: String): Boolean =
             alive() && runtime == expected && DexMethodCache.runtimeKey(host, loader) == expected
 
+        private fun currentStatus(abi: StatusAbi, wxId: String, request: Account): CurrentStatus? {
+            check(wxId.isNotBlank() && request.id == wxId) { "status account mismatch" }
+            val service = checkNotNull(KavaReflector.readFieldOrThrow(abi.service, null))
+            val storage = checkNotNull(KavaReflector.invokeOrThrow(abi.storage, service))
+            val value = KavaReflector.invokeOrThrow(abi.latest, storage, wxId)
+            requireAccount(request)
+            check(status === abi && publishAllowed(runtime)) { "status ABI changed" }
+            if (value == null) return null
+            val record = checkNotNull(KavaReflector.readFieldOrThrow(abi.recordField, value))
+            check(abi.record.isInstance(record)) { "invalid status record" }
+            check(KavaReflector.readFieldOrThrow(abi.username, record) == wxId) { "foreign status record" }
+            val id = KavaReflector.readFieldOrThrow(abi.statusId, record) as? String
+            val expire = (KavaReflector.readFieldOrThrow(abi.expire, record) as Number).toLong()
+            requireAccount(request)
+            return if (id.isNullOrBlank() || expire <= System.currentTimeMillis() / 1000L) null
+                else CurrentStatus(value, record, id)
+        }
+
+        fun openCurrentStatusActions(context: Context, wxId: String): Boolean = runCatching {
+            check(Looper.myLooper() === Looper.getMainLooper()) { "status actions require main thread" }
+            val activity = context as? Activity ?: error("status actions require Activity")
+            check(!activity.isFinishing && !activity.isDestroyed) { "inactive Activity" }
+            check(validRuntime()) { "inactive status provider" }
+            val expected = runtime
+            val abi = checkNotNull(status) { "status ABI pending" }
+            val actions = checkNotNull(abi.actions) { "status actions ABI unavailable" }
+            val request = account()
+            val value = currentStatus(abi, wxId, request) ?: return false
+            val parameters = checkNotNull(KavaReflector.newInstanceOrThrow(actions.parameters))
+            val logic = checkNotNull(KavaReflector.newInstanceOrThrow(actions.logic, parameters))
+            check(KavaReflector.writeField(actions.context, logic, activity))
+            check(KavaReflector.writeField(actions.status, logic, value.host))
+            requireAccount(request)
+            check(status === abi && publishAllowed(expected) && !activity.isFinishing && !activity.isDestroyed)
+            check(KavaReflector.readFieldOrThrow(abi.username, value.record) == request.id &&
+                KavaReflector.readFieldOrThrow(abi.statusId, value.record) == value.id) { "status changed before menu" }
+            check((KavaReflector.readFieldOrThrow(abi.expire, value.record) as Number).toLong() > System.currentTimeMillis() / 1000L)
+            KavaReflector.invokeOrThrow(actions.show, logic, activity, value.host)
+            requireAccount(request)
+            check(status === abi && publishAllowed(expected))
+            true
+        }.getOrElse { log("status.actions.open", it); false }
+
         fun readStatus(wxId: String): HomeSidePanelStatusUiState = runCatching {
             check(validRuntime()) { "inactive status provider" }
             val abi = checkNotNull(status) { "status ABI pending" }
             val request = account()
-            check(wxId.isNotBlank() && request.id == wxId) { "status account mismatch" }
-            val service = checkNotNull(KavaReflector.readFieldOrThrow(abi.service, null))
-            val storage = checkNotNull(KavaReflector.invokeOrThrow(abi.storage, service))
-            val hostObject = KavaReflector.invokeOrThrow(abi.latest, storage, wxId)
-            requireAccount(request)
-            if (hostObject == null) return HomeSidePanelStatusUiState.NoStatus
-            val record = checkNotNull(KavaReflector.readFieldOrThrow(abi.recordField, hostObject))
-            check(abi.record.isInstance(record)) { "invalid status record" }
-            check(KavaReflector.readFieldOrThrow(abi.username, record) == wxId) { "status record belongs to another account" }
-            val id = KavaReflector.readFieldOrThrow(abi.statusId, record) as? String
-            val expire = (KavaReflector.readFieldOrThrow(abi.expire, record) as Number).toLong()
-            if (id.isNullOrBlank() || expire <= System.currentTimeMillis() / 1000L) {
-                requireAccount(request)
-                return HomeSidePanelStatusUiState.NoStatus
-            }
+            val value = currentStatus(abi, wxId, request) ?: return HomeSidePanelStatusUiState.NoStatus
+            val hostObject = value.host
+            val record = value.record
             val topic = checkNotNull(KavaReflector.invokeOrThrow(abi.topic, null, hostObject, false, 1, null))
             val helper = checkNotNull(KavaReflector.invokeOrThrow(abi.helper, null))
             val label = KavaReflector.invokeOrThrow(abi.label, helper, topic) as String
             val result = TextStatus(
-                statusId = id, description = label,
+                statusId = value.id, description = label,
                 iconId = (KavaReflector.readFieldOrThrow(abi.iconId, record) as? String).orEmpty(),
                 userText = (KavaReflector.readFieldOrThrow(abi.description, record) as? String).orEmpty(),
             )
@@ -325,6 +374,12 @@ object HomeSidePanelNative8080 {
         }
 
         private fun clazz(name: String): Class<*> = checkNotNull(KavaReflector.loadClass(name, loader)) { "class $name" }
+
+        private fun constructor(owner: Class<*>, vararg parameters: Class<*>): Constructor<*> {
+            val value = checkNotNull(KavaReflector.findConstructor(owner, *parameters)) { "constructor ${owner.name}" }
+            check(value.declaringClass == owner && value.parameterTypes.contentEquals(parameters) && Modifier.isPublic(value.modifiers))
+            return value
+        }
 
         private fun field(owner: Class<*>, name: String, type: Class<*>, static: Boolean = false): Field {
             val field = checkNotNull(KavaReflector.findDeclaredField(owner, name)) { "field ${owner.name}.$name" }

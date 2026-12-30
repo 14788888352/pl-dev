@@ -8,6 +8,7 @@
     "sha256": "024c53bfc192c463d56b66a676d9133f6d5b1cdcd435601d02d4f6632a333152"
   },
   "dex_sha256": {
+    "classes.dex": "965cd73bea5c6f9b478792c3e4bdbe8293d86c01ac1f34fb84b0ba31e6a9f2fc",
     "classes3.dex": "2d7fe4d271d45e507180a418bd852284b18ea02f0febd6082ee4666e3bfcc720",
     "classes8.dex": "3014ac2ed010ebfe06a414e01b1faa56dd8778d9ca5cee7892078e390702d6f1",
     "classes9.dex": "aaed6757fdcd05fa795c6b897891bc4934d42c8a930b54342131d2b44fd4dbed",
@@ -50,7 +51,32 @@
       "Las4/a;->field_IconID:Ljava/lang/String;",
       "Las4/a;->field_EmojiInfo:[B"
     ],
-    "note": "调用已验证br4.a接口以保留jq4.m0对当前原生存储实现的分派，不缓存服务/存储/记录实例。全APK定义扫描vr4.h唯一直接实现为final vr4.k；br4.c.b经zq4.x.d/jq4.f.e，转换器明确new vr4.k(new vr4.a)；br4.f.b经vr4.v.I1明确new vr4.k(record)。只在读取成功且原生返回空、状态ID空或已过期时返回NoStatus。当前最小闭包覆盖状态文字与图标；附加Emoji与原生当前状态菜单不在本桥接实现范围。"
+    "actions": {
+      "show": "Llr4/i1;->b(Landroid/content/Context;Lvr4/h;)V",
+      "logicConstructor": "Llr4/i1;-><init>(Lkq4/k1;)V",
+      "parameterConstructor": "Lkq4/k1;-><init>()V",
+      "contextField": "Llr4/i1;->f:Landroid/content/Context;",
+      "statusField": "Llr4/i1;->R:Lvr4/h;",
+      "anchors": ["MicroMsg.MMSubMenuHelper", "show, menu empty", "profile_end_status"],
+      "username": "Lvr4/k;->o()Ljava/lang/String;",
+      "menuCreate": "Llr4/s0;->onCreateMMMenu(Lak5/h4;)V",
+      "menuSelected": "Llr4/y0;->onMMMenuItemSelected(Landroid/view/MenuItem;I)V",
+      "edit": "Lkq4/o1;->a(Landroid/content/Context;Lkq4/d1;Landroid/os/ResultReceiver;)Z",
+      "end": "Lnr4/a;-><init>(Ljava/lang/String;I)V"
+    },
+    "note": "调用已验证br4.a接口以保留jq4.m0对当前原生存储实现的分派，不缓存服务/存储/记录实例。全APK定义扫描vr4.h唯一直接实现为final vr4.k；br4.c.b经zq4.x.d/jq4.f.e，转换器明确new vr4.k(new vr4.a)；br4.f.b经vr4.v.I1明确new vr4.k(record)。只在读取成功且原生返回空、状态ID空或已过期时返回NoStatus。当前状态菜单使用独立验证的构造器/字段/方法元数据，主线程有效Activity、当前owner/runtime/账号及有效状态准入；菜单ABI失败不影响状态文字和图标。附加Emoji另由UI范围文档说明。"
+  },
+  "personalProfile": {
+    "classDex": "classes11.dex",
+    "activity": "com.tencent.mm.plugin.setting.ui.setting_new.CommonSettingsUI",
+    "legacyAbsent": "com.tencent.mm.plugin.setting.ui.setting.SettingsPersonalInfoUI",
+    "callsiteDex": "classes.dex",
+    "callsite": "Ln00/v1;->invoke(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+    "configIdentity": "Lcom/tencent/mm/plugin/setting/ui/setting_new/settings/SettingGroupPersonalInfo;->Q7()Ljava/lang/String;",
+    "key": "key_config_item",
+    "value": "SettingGroup_Main_PersonalInfo",
+    "nativeRelativeClass": ".ui.setting_new.CommonSettingsUI",
+    "note": "官方AndroidManifest.xml声明CommonSettingsUI，未声明legacy；所有APK DEX定义亦无legacy类。原生头像点击使用新版页面及同key/value，不是legacy内部重定向。"
   },
   "wallet": {
     "cacheDex": "classes8.dex",

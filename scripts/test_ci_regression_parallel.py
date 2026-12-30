@@ -527,6 +527,82 @@ def music_program_command_guard_tests(workflow: str) -> None:
     print("PASS music-program command guard rejects ten missing/duplicate/suite/mode/argument mutations and preserves future baselines")
 
 
+def cache_step(job: str, name: str) -> str:
+    marker = once(job, r"^      - name: " + re.escape(name) + r"$")
+    return re.split(r"(?m)^      - name: ", job[marker.end():], maxsplit=1)[0]
+
+
+def regression_cache_contract(workflow: str) -> None:
+    deps = workflow.split("  regression-deps:\n", 1)[1].split("\n  regression:\n", 1)[0]
+    regression = workflow.split("  regression:\n", 1)[1].split("\n  build:\n", 1)[0]
+    dependency_cache = cache_step(deps, "缓存固定回归依赖")
+    shared = cache_step(regression, "还原跨 job 回归依赖缓存")
+    restore = cache_step(regression, "还原原版负一屏独立依赖缓存")
+    save = cache_step(regression, "保存原版负一屏独立依赖缓存")
+    once(dependency_cache, r"^        uses: actions/cache@v4$")
+    once(shared, r"^        uses: actions/cache/restore@v4$")
+    assert not re.search(r"(?m)^        if:", shared), "Shared dependencies must reach every suite"
+    paths = re.findall(r"(?m)^            /tmp/[^\s]+$", dependency_cache)
+    assert paths and paths == re.findall(r"(?m)^            /tmp/[^\s]+$", shared), "Shared cache paths differ"
+    keys = re.findall(r"(?m)^          key: (.+)$", dependency_cache)
+    assert len(keys) == 1 and keys == re.findall(r"(?m)^          key: (.+)$", shared), "Shared cache keys differ"
+    panel_key = "${{ runner.os }}-hchat-wekit-panel-v1-${{ hashFiles('scripts/prepare_wekit_panel_regression_deps.py', 'scripts/fixtures/wekit_panel_original/dependencies.lock.json') }}"
+    for block, action, guard in ((restore, "restore", "matrix.suite == 'panel'"),
+                                 (save, "save", "success() && matrix.suite == 'panel'")):
+        once(block, rf"^        uses: actions/cache/{action}@v4$")
+        assert re.findall(r"(?m)^        if: (.+)$", block) == [guard], "Panel cache suite/success guard differs"
+        assert re.findall(r"(?m)^          path: (.+)$", block) == ["/tmp/hchat-wekit-panel-regression"], "Panel cache path differs"
+        assert re.findall(r"(?m)^          key: (.+)$", block) == [panel_key], "Panel cache dependency hash/key differs"
+        assert not re.search(r"(?m)^            /tmp/|^          restore-keys:", block), "Panel cache must not restore extra paths/keys"
+    for block in (dependency_cache, shared):
+        assert "hchat-wekit-panel" not in block and "prepare_wekit_panel" not in block, "Panel dependencies polluted shared cache"
+    # Extra unnamed or misnamed actions must not bypass the per-step checks.
+    assert len(re.findall(r"(?m)^        uses: actions/cache/restore@v4$", regression)) == 2
+    once(regression, r"^        uses: actions/cache/save@v4$")
+
+
+def regression_cache_negative_tests(workflow: str) -> None:
+    regression_cache_contract(workflow)
+    regression = workflow.split("  regression:\n", 1)[1].split("\n  build:\n", 1)[0]
+    mutations = []
+    for name, action in (("还原原版负一屏独立依赖缓存", "restore"), ("保存原版负一屏独立依赖缓存", "save")):
+        block = cache_step(regression, name)
+        guard = once(block, r"^        if: .+$").group()
+        key = once(block, r"^          key: .+$").group()
+        path = "          path: /tmp/hchat-wekit-panel-regression"
+        for changed, label in (
+            (block.replace(guard + "\n", ""), "missing guard"),
+            (block.replace("matrix.suite == 'panel'", "matrix.suite == 'contracts'"), "wrong suite"),
+            (block.replace(guard, guard + "\n" + guard), "duplicate guard"),
+            (block.replace(path, "          path: /tmp/hchat-voice-regression"), "shared path"),
+            (block.replace(path, path + "\n" + path), "duplicate path"),
+            (block.replace("dependencies.lock.json", "wrong.lock.json"), "wrong dependency hash"),
+            (block.replace("-hchat-wekit-panel-v1-", "-hchat-regression-v1-"), "shared namespace"),
+            (block.replace(key, key + "\n          restore-keys: shared-prefix"), "fallback key"),
+            (block.replace(f"uses: actions/cache/{action}@v4", "uses: actions/cache@v4"), "wrong action"),
+        ):
+            mutations.append((workflow.replace(block, changed, 1), name + ": " + label))
+        mutations.append((workflow.replace("      - name: " + name + block, "", 1), name + ": missing step"))
+        mutations.append((workflow.replace("      - name: " + name + block, ("      - name: " + name + block) * 2, 1), name + ": duplicate step"))
+    shared = cache_step(regression, "还原跨 job 回归依赖缓存")
+    mutations.extend((workflow.replace(shared, changed, 1), label) for changed, label in (
+        (shared.replace("uses: actions/cache/restore@v4", "uses: actions/cache@v4"), "shared restore removed"),
+        (shared.replace("/tmp/hchat-voice-regression", "/tmp/hchat-wekit-panel-regression"), "shared path pollution"),
+        (shared.replace("prepare_regression_deps.py", "prepare_wekit_panel_regression_deps.py"), "shared key pollution"),
+    ))
+    save = cache_step(regression, "保存原版负一屏独立依赖缓存")
+    mutations.append((workflow.replace(save, save.replace("success() && ", ""), 1), "save success gate removed"))
+    for mutated, label in mutations:
+        assert mutated != workflow, label
+        try:
+            regression_cache_contract(mutated)
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError("Cache contract accepted mutation: " + label)
+    print(f"PASS exact shared/panel cache isolation and {len(mutations)} negative mutations")
+
+
 def main() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
     deps = workflow.split("  regression-deps:\n", 1)[1].split("\n  regression:\n", 1)[0]
@@ -535,20 +611,12 @@ def main() -> None:
     release = workflow.split("  release:\n", 1)[1]
     once(deps, r"uses: actions/cache@v4")
     once(deps, r"scripts/ci/prepare_regression_deps\.py --monet")
-    once(regression, r"uses: actions/cache/restore@v4")
+    regression_cache_negative_tests(workflow)
     once(regression, r"scripts/ci/prepare_regression_deps\.py --monet")
     assert "needs: regression-deps" in regression
     assert "fetch-depth: 2" in regression, "HEAD^ must be available to the baseline regression verifier"
     checkout = regression.split("- name: 拉取回归源码", 1)[1].split("- name:", 1)[0]
     assert re.search(r"(?m)^          fetch-depth: 2$", checkout), "Regression baseline checkout must fetch one parent"
-    dependency_cache = deps.split("uses: actions/cache@v4", 1)[1].split("- name:", 1)[0]
-    matrix_cache = regression.split("uses: actions/cache/restore@v4", 1)[1].split("- name:", 1)[0]
-    paths = re.findall(r"(?m)^            /tmp/[^\s]+$", dependency_cache)
-    restored_paths = re.findall(r"(?m)^            /tmp/[^\s]+$", matrix_cache)
-    assert paths and paths == restored_paths, "Every isolated matrix runner must restore exactly the dependency job cache paths"
-    keys = re.findall(r"(?m)^          key: (.+)$", dependency_cache)
-    restored_keys = re.findall(r"(?m)^          key: (.+)$", matrix_cache)
-    assert len(keys) == len(restored_keys) == 1 and keys == restored_keys, "Matrix runners must address the same saved cache"
     assert "test -f /tmp/" not in regression, "Do not assume /tmp from another Actions job exists locally"
     assert "fail-fast: false" in regression
     assert "matrix:" in regression and "timeout-minutes: 30" in regression
@@ -590,7 +658,7 @@ def main() -> None:
             if label == "shallow checkout":
                 assert "fetch-depth: 2" in mutated.split("  regression:\n", 1)[1].split("\n  build:\n", 1)[0]
             else:
-                assert "uses: actions/cache/restore@v4" in mutated
+                regression_cache_contract(mutated)
         except AssertionError:
             pass
         else:

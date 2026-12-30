@@ -23,6 +23,9 @@ data class TextStatus(
 object WeTextStatusApi {
     fun renderIcon(imageView: ImageView, iconId: String): Boolean =
         HomeSidePanelNative8080.renderIcon(imageView, iconId)
+
+    fun openCurrentStatusActions(context: Context, wxId: String): Boolean =
+        HomeSidePanelNative8080.openCurrentStatusActions(context, wxId)
 }
 
 internal fun showToast(context: Context, message: String) {

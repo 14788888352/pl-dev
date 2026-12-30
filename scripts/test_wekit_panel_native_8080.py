@@ -132,6 +132,9 @@ object XposedBridge {
 }
 
 ANDROID = {
+    "android_activity.kt": '''package android.app
+open class Activity:android.content.Context() {var isFinishing=false;var isDestroyed=false}
+''',
     "android_context.kt": '''package android.content
 open class Context {
     val packageName="com.tencent.mm"
@@ -154,7 +157,7 @@ class PackageManager { val info=PackageInfo();fun getPackageInfo(name:String,fla
 ''',
     "android_os.kt": '''package android.os
 object Build { object VERSION {const val SDK_INT=36} }
-class Looper { companion object {private val main=Looper();fun getMainLooper()=main;fun myLooper()=main} }
+class Looper { companion object {private val main=Looper();var isMain=true;fun getMainLooper()=main;fun myLooper()=if(isMain)main else null} }
 class Handler(looper:Looper) {
     private val tasks=mutableListOf<Runnable>()
     init { handlers+=this }
@@ -219,6 +222,20 @@ class m0 {
     "icon_params.kt": '''package kq4
 class d
 class b
+class k1 {var g=3}
+''',
+    "actions.kt": '''package lr4
+class i1(val parameters:kq4.k1) {
+    @JvmField var f:android.content.Context?=null
+    @JvmField var R:vr4.h?=null
+    init { beforeConstruct?.invoke() }
+    fun b(context:android.content.Context,status:vr4.h){
+        check(context===f && status===R && parameters.g==3)
+        if(fail)error("native menu failure")
+        shown++;last=this
+    }
+    companion object {var shown=0;var last:i1?=null;var fail=false;var beforeConstruct:(()->Unit)?=null}
+}
 ''',
     "icon.kt": '''package ks4
 abstract class q {
@@ -288,6 +305,9 @@ private var checks=0
 private fun verify(value:Boolean,label:String){check(value){label};checks++}
 fun main(){
     val host=Context();val loader=Thread.currentThread().contextClassLoader
+    val activity=android.app.Activity()
+    fun menu()=HomeSidePanelNative8080.openCurrentStatusActions(activity,"wxid_a")
+    verify(!menu(),"inactive menu")
     check(runCatching{jq4.m0::class.java.resolve().firstField{name="a"}.self}.getOrElse{
         throw IllegalStateException("Real KavaRef fixture bootstrap failed",it)
     }.name=="a")
@@ -306,6 +326,7 @@ fun main(){
     verify(XposedBridge.hooks.isEmpty(),"process gate")
     val first=HomeSidePanelNative8080.install(feature)
     verify(!ready(),"pending ABI is Error, not NoStatus")
+    verify(!menu(),"menu waits for validated ABI")
     HomeSidePanelWalletBalanceSource.refresh()
     verify(HomeSidePanelWalletBalanceSource.updates.value==null,"panel refresh before native installation")
     DexInstallScheduler.drain()
@@ -321,19 +342,46 @@ fun main(){
     verify(HomeSidePanelNative8080.renderIcon(image,"icon_work") && image.rendered=="icon_work","native icon default arguments")
     val storage=jq4.m0.backing
     val valid=storage.current
+    verify(menu() && lr4.i1.shown==1 && lr4.i1.last?.f===activity && lr4.i1.last?.R===valid,
+        "native menu constructor parameters and Context/status fields")
+    verify(!HomeSidePanelNative8080.openCurrentStatusActions(host,"wxid_a"),"menu rejects non Activity")
+    activity.isFinishing=true;verify(!menu(),"menu rejects finishing Activity");activity.isFinishing=false
+    activity.isDestroyed=true;verify(!menu(),"menu rejects destroyed Activity");activity.isDestroyed=false
+    android.os.Looper.isMain=false;verify(!menu(),"menu requires main thread");android.os.Looper.isMain=true
+    verify(!HomeSidePanelNative8080.openCurrentStatusActions(activity,"wxid_other"),"menu rejects wrong requested account")
+    lr4.i1.fail=true;verify(!menu(),"menu native exception returns false");lr4.i1.fail=false
     storage.current=null
+    verify(!menu(),"menu rejects absent status")
     verify(HomeSidePanelNative8080.readStatus("wxid_a")==HomeSidePanelStatusUiState.NoStatus,"authoritative empty")
     storage.current=valid
     val record=(valid as vr4.k).b
     val expiry=record.field_ExpireTime;record.field_ExpireTime=1
+    verify(!menu(),"menu rejects expired status")
     verify(HomeSidePanelNative8080.readStatus("wxid_a")==HomeSidePanelStatusUiState.NoStatus,"expired")
-    record.field_ExpireTime=expiry;record.field_UserName="wxid_other"
+    record.field_ExpireTime=expiry
+    val statusId=record.field_StatusID;record.field_StatusID=""
+    verify(!menu(),"menu rejects blank status ID");record.field_StatusID=statusId
+    lr4.i1.beforeConstruct={record.field_ExpireTime=1}
+    verify(!menu(),"menu rechecks expiration after construction")
+    lr4.i1.beforeConstruct=null;record.field_ExpireTime=expiry
+    record.field_UserName="wxid_other"
+    verify(!menu(),"menu rejects foreign status record")
     verify(HomeSidePanelNative8080.readStatus("wxid_a")==HomeSidePanelStatusUiState.Error,"foreign record")
     record.field_UserName="wxid_a";storage.fail=true
     verify(HomeSidePanelNative8080.readStatus("wxid_a")==HomeSidePanelStatusUiState.Error,"native exception not NoStatus")
     storage.fail=false;storage.afterRead={WeChatApis.accountApi.id="wxid_b"}
     verify(HomeSidePanelNative8080.readStatus("wxid_a")==HomeSidePanelStatusUiState.Error,"status account race")
     storage.afterRead=null;WeChatApis.accountApi.id="wxid_a"
+    storage.afterRead={WeChatApis.accountApi.id="wxid_b"}
+    verify(!menu(),"menu rejects account change during storage read")
+    storage.afterRead=null;WeChatApis.accountApi.id="wxid_a"
+    lr4.i1.beforeConstruct={WeChatApis.accountApi.id="wxid_b"}
+    verify(!menu(),"menu rechecks account after construction")
+    lr4.i1.beforeConstruct=null;WeChatApis.accountApi.id="wxid_a"
+    val shownBefore=lr4.i1.shown
+    lr4.i1.beforeConstruct={HomeSidePanelNative8080.install(feature)}
+    verify(!menu() && lr4.i1.shown==shownBefore,"old owner cannot show menu after replacement during construction")
+    lr4.i1.beforeConstruct=null;DexInstallScheduler.drain()
     verify(HomeSidePanelWalletBalanceSource.read()==12345L,"native cached balance")
     HomeSidePanelWalletBalanceSource.refresh()
     verify(HomeSidePanelWalletBalanceSource.updates.value==12345L && mn3.q.count==0,"cache before queued refresh")
@@ -367,6 +415,7 @@ fun main(){
     first.close()
     verify(HomeSidePanelWalletBalanceSource.updates.value==444L && XposedBridge.hooks.size==3,"old owner close preserves current owner")
     WeChatVersionApi.key="wx8080-3220-hotfix"
+    verify(!menu(),"runtime-key change invalidates menu metadata before show")
     verify(!ready() && XposedBridge.hooks.isEmpty() && HomeSidePanelWalletBalanceSource.updates.value==null,"runtime-key change invalidates all bindings")
     DexInstallScheduler.drain();verify(ready() && XposedBridge.hooks.size==3,"fresh runtime reinstallation")
     second.close()
@@ -384,6 +433,12 @@ fun main(){
     val partial=HomeSidePanelNative8080.install(FeatureContext(host,missing));DexInstallScheduler.drain()
     verify(!ready() && HomeSidePanelWalletBalanceSource.read()==444L,"status ABI failure isolated from wallet")
     partial.close()
+    val missingActions=object:ClassLoader(loader){override fun loadClass(name:String,resolve:Boolean):Class<*>{
+        if(name=="lr4.i1")throw ClassNotFoundException(name);return super.loadClass(name,resolve)
+    }}
+    val readOnlyStatus=HomeSidePanelNative8080.install(FeatureContext(host,missingActions));DexInstallScheduler.drain()
+    verify(ready() && !menu(),"missing menu ABI preserves status reading and fails closed")
+    readOnlyStatus.close()
     val a=Any();val b=Any();val entered=CountDownLatch(1);val leave=CountDownLatch(1)
     HomeSidePanelWalletBalanceSource.install(a,{entered.countDown();leave.await();111L},{})
     val worker=thread{HomeSidePanelWalletBalanceSource.refresh()};entered.await()
@@ -438,12 +493,50 @@ def references(dex: Dex, descriptor: str) -> tuple[set[str], set[str], set[str]]
     return methods, fields, strings
 
 
+def manifest_activities(data: bytes) -> set[str]:
+    """Read activity names from the APK's actual binary XML string pool/start tags."""
+    word = lambda offset: struct.unpack_from('<I', data, offset)[0]
+    short = lambda offset: struct.unpack_from('<H', data, offset)[0]
+    strings, activities = [], set()
+    cursor = 8
+    while cursor < len(data):
+        kind, header, size = struct.unpack_from('<HHI', data, cursor)
+        assert size >= header > 0
+        if kind == 1:
+            start = cursor + word(cursor + 20)
+            for index in range(word(cursor + 8)):
+                position = start + word(cursor + header + index * 4)
+                if word(cursor + 16) & 256:
+                    length = data[position]; position += 1
+                    if length & 128:
+                        position += 1
+                    length = data[position]; position += 1
+                    if length & 128:
+                        length = ((length & 127) << 8) | data[position]; position += 1
+                    strings.append(data[position:position + length].decode('utf-8'))
+                else:
+                    length = short(position); position += 2
+                    if length & 32768:
+                        length = ((length & 32767) << 16) | short(position); position += 2
+                    strings.append(data[position:position + length * 2].decode('utf-16le'))
+        elif kind == 0x102 and strings[word(cursor + 20)] == 'activity':
+            for index in range(short(cursor + 28)):
+                position = cursor + 16 + short(cursor + 24) + index * short(cursor + 26)
+                if strings[word(position + 4)] == 'name':
+                    raw = word(position + 8)
+                    assert raw != 0xffffffff or data[position + 15] == 3
+                    activities.add(strings[raw if raw != 0xffffffff else word(position + 16)])
+        cursor += size
+    return activities
+
+
 def apk_evidence(path: Path) -> None:
     manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
     assert path.stat().st_size == manifest["sample"]["bytes"]
     with path.open("rb") as stream:
         assert hashlib.file_digest(stream, "sha256").hexdigest() == manifest["sample"]["sha256"]
     with zipfile.ZipFile(path) as archive:
+        activities = manifest_activities(archive.read('AndroidManifest.xml'))
         dexes = {}
         for name, digest in manifest["dex_sha256"].items():
             data = archive.read(name)
@@ -474,6 +567,24 @@ def apk_evidence(path: Path) -> None:
     assert status["affConverter"] in references(dexes[status["affCacheDex"]], status["affCache"])[0]
     for field in status["fields"]:
         assert field in defined_fields(status_dex, status["recordSuper"])
+    actions = status['actions']
+    for key in ('show', 'logicConstructor', 'parameterConstructor', 'menuCreate', 'menuSelected'):
+        flags, code = status_dex.defined[actions[key]]
+        assert flags & 1 and code > 0 and not flags & 0x408, key
+    assert set(actions['anchors']) <= references(status_dex, actions['show'])[2]
+    for key in ('contextField', 'statusField'):
+        assert defined_fields(status_dex, 'Llr4/i1;')[actions[key]] & 1
+    assert actions['username'] in references(status_dex, actions['show'])[0]
+    assert 'Las4/a;->field_UserName:Ljava/lang/String;' in references(status_dex, actions['username'])[1]
+    assert {actions['edit'], actions['end']} <= references(status_dex, actions['menuSelected'])[0]
+    profile = manifest['personalProfile']
+    assert profile['activity'] in activities and profile['legacyAbsent'] not in activities
+    descriptor = lambda value: 'L' + value.replace('.', '/') + ';'
+    assert descriptor(profile['activity']) in dexes[profile['classDex']].classes
+    assert all(descriptor(profile['legacyAbsent']) not in dex.classes for dex in dexes.values())
+    callsite = dexes[profile['callsiteDex']]
+    assert {profile['key'], profile['value'], profile['nativeRelativeClass']} <= references(callsite, profile['callsite'])[2]
+    assert profile['value'] in references(callsite, profile['configIdentity'])[2]
     for key, dex_key in (("cache", "pluginDex"), ("implementationCache", "pluginDex"),
                          ("initialized", "pluginDex"), ("released", "pluginDex"),
                          ("read", "cacheDex"), ("write", "cacheDex"), ("query", "queryDex")):
@@ -501,7 +612,7 @@ def apk_evidence(path: Path) -> None:
     write_methods, write_fields, _ = references(query_dex, wallet["nativeWriteEvidence"])
     assert wallet["read"] in read_methods and wallet["balanceEnumField"] in read_fields
     assert wallet["write"] in write_methods and wallet["balanceEnumField"] in write_fields
-    print("PASS exact 8.0.80/3220 APK + six DEX hashes + status/icon dispatch/wrapper construction + wallet enum/cache/query/native call sites", flush=True)
+    print("PASS exact 8.0.80/3220 APK + seven DEX hashes + status/icon/wrapper/actions + personal profile DEX/Manifest + wallet enum/cache/query/native call sites", flush=True)
 
 
 def main() -> None:

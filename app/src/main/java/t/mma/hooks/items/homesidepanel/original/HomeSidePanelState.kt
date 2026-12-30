@@ -1070,7 +1070,8 @@ class HomeSidePanelState(
 
     private fun openStatusDestination() {
         val baseline = statusFingerprint(_uiState.value.profile.status)
-        if (openStatusEditorActivity()) {
+        val currentWxId = runCatching { profile.currentAccountId() }.getOrDefault("")
+        if (WeTextStatusApi.openCurrentStatusActions(activity, currentWxId) || openStatusEditorActivity()) {
             scheduleStatusSync(
                 baseline = baseline,
                 waitForChange = true,

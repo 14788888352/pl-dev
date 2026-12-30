@@ -448,7 +448,9 @@ def run_behavior_suites(output: Path, sdk: Path, classes: Path, work: Path) -> d
         ("bridge", "test_wekit_panel_bridge.py", ["--work-dir", str(work / "bridge")],
          r"PASS (\d+) executable production bridge transaction cases", 13),
         ("native", "test_wekit_panel_native_8080.py", [],
-          r"PASS production Native8080 \+ WalletBalanceSource \+ DexMethodCache \+ KavaReflector: (\d+) JVM checks", 37),
+           r"PASS production Native8080 \+ WalletBalanceSource \+ DexMethodCache \+ KavaReflector: (\d+) JVM checks", 56),
+        ("routes", "test_wekit_panel_routes.py", ["--work-dir", str(work / "routes")],
+         r"PASS (\d+) executable production PageLauncher route cases", 17),
     )
     for label, filename, extra, success_pattern, minimum in specifications:
         script = ROOT / "scripts" / filename
@@ -475,11 +477,12 @@ def run_regressions(output: Path, sdk: Path, sources: list[Path], references: se
     counts = run_behavior_suites(output, sdk, classes, work)
     summary = dict(upstream=UPSTREAM, original_ui_files=17, localized_resource_values=570,
                     production_sources=len(sources), pinned_dependency_archives=len(dependencies.load_lock()),
-                    original_model_cases=63, lifecycle_cases=4, bridge_cases=counts["bridge"], native_checks=counts["native"])
+                    original_model_cases=63, lifecycle_cases=4, bridge_cases=counts["bridge"], native_checks=counts["native"],
+                    route_cases=counts["routes"])
     summary["android_metadata"] = json.loads((work / "android-metadata.json").read_text(encoding="utf-8"))
     (work / "regression-summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     print(f"WEKIT_PANEL_REGRESSION_PASS ui=17 localizedResources=570 productionSources={len(sources)} "
-          f"modelCases=67 bridgeCases={counts['bridge']} nativeChecks={counts['native']}", flush=True)
+           f"modelCases=67 bridgeCases={counts['bridge']} nativeChecks={counts['native']} routeCases={counts['routes']}", flush=True)
 
 
 def main() -> None:
