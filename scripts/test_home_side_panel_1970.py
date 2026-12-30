@@ -112,28 +112,32 @@ object HLog { val errors=mutableListOf<Throwable>();fun e(message:String,error:T
 ''',
     'Editor.kt': '''package t.mma.ui.miuix
 object SidePanelSettingsEditor {
- val sessions=mutableListOf<Session>()
- var fail=false
- fun mount(activity:android.app.Activity,parent:android.view.ViewGroup,closePanel:()->Unit):Session {
-  if(fail)error("mount")
-  val session=Session(closePanel);sessions+=session
+  val sessions=mutableListOf<Session>()
+  var fail=false
+  var retain=false
+  fun mount(activity:android.app.Activity,parent:android.view.ViewGroup,closePanel:()->Unit,
+    closePanelAndThen:((afterClosed:(()->Unit)?)->Unit)?=null):Session {
+   if(fail)error("mount")
+   val session=Session(closePanel);session.retain=retain;sessions+=session
   parent.addView(android.view.View(activity),android.view.ViewGroup.LayoutParams(-1,-1))
   return session
  }
- class Session(val close:()->Unit) {
+  class Session(val close:()->Unit) : t.mma.hooks.items.homesidepanel.HomeSidePanelContentSession {
   var disposed=0;var refreshes=0;var settings=false;var result:android.content.Intent?=null
-  var currentlyActive=true;var cancellations=0
+   var currentlyActive=true;var cancellations=0
+   var retain=false
+   override val retainContentForClosingAnimation get()=retain
   var failDispose=false
-  fun refresh(){check(disposed==0);refreshes++}
-  fun setActive(value:Boolean){currentlyActive=value;if(!value)cancellations++}
-  fun canSwipeClose() = !settings
-  fun handleBack():Boolean=if(settings){settings=false;true}else false
-  fun onActivityResult(requestCode:Int,resultCode:Int,data:android.content.Intent?):Boolean {
+   override fun refresh(){check(disposed==0);refreshes++}
+   override fun setActive(value:Boolean){currentlyActive=value;if(!value)cancellations++}
+   override fun canSwipeClose() = !settings
+   override fun handleBack():Boolean=if(settings){settings=false;true}else false
+   override fun onActivityResult(requestCode:Int,resultCode:Int,data:android.content.Intent?):Boolean {
    check(disposed==0)
    if(requestCode!=1970)return false
    result=data;return true
   }
-  fun dispose(){disposed++;if(failDispose)error("dispose")}
+   override fun dispose(){disposed++;if(failDispose)error("dispose")}
  }
 }
 ''',
@@ -238,8 +242,44 @@ fun main(){
  failNative.addView(failPager,FrameLayout.LayoutParams(-1,-1));failDecor.addView(failNative,FrameLayout.LayoutParams(-1,-1))
  val failed=HomeSidePanelDrawer(failActivity);failed.attachTo(failDecor,failPager);failed.setEnabled(true);Editor.fail=true
  failed.show(false);check(!failed.isOpen());Editor.fail=false;failed.show(false)
- Editor.sessions.last().failDispose=true;failed.close(false);check(!failed.isOpen());failed.detach()
- println("PASS production failure cleanup: mount failure stays closed, dispose failure isolated, owner close/reopen/dispose gates")
+  Editor.sessions.last().failDispose=true;failed.close(false);check(!failed.isOpen());failed.detach()
+  println("PASS production failure cleanup: mount failure stays closed, dispose failure isolated, owner close/reopen/dispose gates")
+
+  Editor.retain=true
+  val faithful=HomeSidePanelDrawer(failActivity)
+  check(faithful.attachTo(failDecor,failPager));faithful.setEnabled(true);faithful.show(false)
+  val retained=Editor.sessions.last()
+  val faithfulPanel=((failDecor.getChildAt(failDecor.childCount-1) as ViewGroup).getChildAt(1) as ViewGroup)
+  var afterClosed=0
+  faithful.close(true) {
+   check(retained.disposed==1&&faithfulPanel.childCount==0)
+   afterClosed++
+  }
+  check(retained.disposed==0&&!retained.currentlyActive&&faithfulPanel.childCount==1&&afterClosed==0)
+  ValueAnimator.running.single().tick(.5f)
+  faithful.setActive(true)
+  check(retained.disposed==0&&!retained.currentlyActive&&faithfulPanel.childCount==1&&afterClosed==0)
+  ValueAnimator.finishAll()
+  check(retained.disposed==1&&faithfulPanel.childCount==0&&afterClosed==1)
+
+  faithful.show(false)
+  val reversed=Editor.sessions.last()
+  faithful.close(true) { error("canceled close launched an obsolete native action") }
+  ValueAnimator.running.single().tick(.5f)
+  check(reversed.disposed==0&&!reversed.currentlyActive)
+  faithful.show(true)
+  check(Editor.sessions.last()===reversed&&reversed.currentlyActive&&reversed.disposed==0)
+  ValueAnimator.finishAll()
+  faithful.close(false)
+  check(reversed.disposed==1&&faithfulPanel.childCount==0)
+
+  faithful.show(true)
+  val unopened=Editor.sessions.last()
+  faithful.close(true) { check(unopened.disposed==1);afterClosed++ }
+  check(unopened.disposed==1&&afterClosed==2&&faithfulPanel.childCount==0)
+  faithful.detach()
+  Editor.retain=false
+  println("PASS original close pixels: pause immediately, retain through midpoint, dispose before afterClosed, reverse resumes same owner, zero-progress close")
 }
 '''
 
@@ -257,7 +297,7 @@ def main():
         subprocess.run([
             java, '-Xmx384m', '-cp', str(libs / '*'), 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler',
             '-nowarn', '-no-stdlib', '-no-reflect', '-classpath', str(std), '-d', str(output),
-            *map(str, (PANEL / f'{name}.kt' for name in ('HomeSidePanelHost', 'HomeSidePanelDrawer', 'SidePanelEdgeGesture'))),
+            *map(str, (PANEL / f'{name}.kt' for name in ('HomeSidePanelHost', 'HomeSidePanelContentSession', 'HomeSidePanelDrawer', 'SidePanelEdgeGesture'))),
             *map(str, work.glob('*.kt')),
         ], check=True, timeout=100)
         subprocess.run([java, '-cp', os.pathsep.join(map(str, (output, std))), 't.mma.hooks.items.homesidepanel.TestKt'], check=True, timeout=20)

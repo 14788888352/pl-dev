@@ -159,6 +159,8 @@ jobs:
               python3 scripts/test_monet_engine.py
           - suite: panel
             command: |
+              python3 scripts/prepare_wekit_panel_regression_deps.py --output /tmp/hchat-wekit-panel-regression
+              python3 scripts/test_wekit_panel_original.py
               python3 scripts/test_settings_ui_performance.py
               python3 scripts/test_settings_bottom_bar.py
               python3 scripts/test_settings_switch_sdk.py
@@ -231,6 +233,7 @@ jobs:
       FASTJSON_JAR: /tmp/hchat-panel-fastjson.jar
       MONET_TEST_DEPS: /tmp/hchat-monet-regression
       MONET_ASSETS_DEPS: /tmp/hchat-monet-regression
+      WEKIT_PANEL_TEST_DEPS: /tmp/hchat-wekit-panel-regression
       ARSCLIB_JAR: /tmp/hchat-monet-regression/ARSCLib-1.4.0.jar
       COROUTINES_JAR: /tmp/hchat-voice-regression/kotlinx-coroutines-core-jvm-1.8.0.jar
       HCHAT_TEST_TMP: /tmp/hchat-regression-${{ matrix.suite }}
@@ -251,6 +254,12 @@ jobs:
             /tmp/hchat-panel-fastjson.jar
             /tmp/hchat-monet-regression
           key: ${{ runner.os }}-hchat-regression-v1-${{ hashFiles('scripts/ci/prepare_regression_deps.py', 'scripts/prepare_monet_regression_deps.py') }}
+      - name: 还原原版负一屏独立依赖缓存
+        if: matrix.suite == 'panel'
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/hchat-wekit-panel-regression
+          key: ${{ runner.os }}-hchat-wekit-panel-v1-${{ hashFiles('scripts/prepare_wekit_panel_regression_deps.py', 'scripts/fixtures/wekit_panel_original/dependencies.lock.json') }}
       - name: 配置回归 JDK
         uses: actions/setup-java@v4
         with:
@@ -264,6 +273,7 @@ jobs:
         run: |
           set -euo pipefail
           sdkmanager "platforms;android-36"
+          if [ "${{ matrix.suite }}" = panel ]; then sdkmanager "platforms;android-37.0"; fi
           mkdir -p "$HCHAT_TEST_TMP" "$HCHAT_TEST_TMPDIR"
           # Each matrix entry runs on a fresh hosted runner. Revalidate restored files;
           # on cache miss or corruption the helper downloads only missing dependencies.
@@ -276,9 +286,16 @@ jobs:
           export JAVA="$JAVA_HOME/bin/java"
           export HCHAT_JAVA="$JAVA"
           export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar"
+          export WEKIT_PANEL_ANDROID_JAR="$ANDROID_HOME/platforms/android-37.0/android.jar"
           export ANDROID_SDK_ROOT="$ANDROID_HOME"
           export HCHAT_ANDROID_SDK="$ANDROID_JAR"
           bash -euo pipefail -c "$REGRESSION_COMMAND"
+      - name: 保存原版负一屏独立依赖缓存
+        if: success() && matrix.suite == 'panel'
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/hchat-wekit-panel-regression
+          key: ${{ runner.os }}-hchat-wekit-panel-v1-${{ hashFiles('scripts/prepare_wekit_panel_regression_deps.py', 'scripts/fixtures/wekit_panel_original/dependencies.lock.json') }}
 
   build:
     if: github.ref == 'refs/heads/main'
@@ -309,8 +326,8 @@ jobs:
         with:
           packages: platform-tools
 
-      - name: 安装 Android NDK
-        run: sdkmanager "ndk;26.3.11579264"
+      - name: 安装 Android SDK 与 NDK
+        run: sdkmanager "platforms;android-37.0" "ndk;26.3.11579264"
 
       - name: 设置 NDK 环境变量
         run: echo "ANDROID_NDK_HOME=${ANDROID_SDK_ROOT}/ndk/26.3.11579264" >> "$GITHUB_ENV"

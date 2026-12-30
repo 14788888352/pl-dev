@@ -1,6 +1,7 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
+    id("org.jetbrains.kotlin.plugin.serialization")
     id("org.jetbrains.compose")
 }
 
@@ -166,6 +167,15 @@ dependencies {
     // Material Kolor 5.0.0 uses the same palette utilities as 5.0.1, on Compose 1.11.
     implementation("com.materialkolor:material-kolor:5.0.0")
     implementation("org.jetbrains.compose.material3:material3:1.11.0-alpha07")
+    // WeKit 1970 negative-one screen: preserve its actual Material 3 UI and icon paths.
+    implementation("androidx.compose.material3:material3:1.5.0-alpha29")
+    implementation("com.composables:icons-material-symbols-outlined-cmp:2.2.1")
+    implementation("com.composables:icons-material-symbols-outlined-filled-cmp:2.2.1")
+    implementation("io.coil-kt.coil3:coil-compose:3.6.3")
+    implementation("io.coil-kt.coil3:coil-gif:3.6.3")
+    implementation("io.coil-kt.coil3:coil-network-okhttp:3.6.3")
+    implementation("androidx.exifinterface:exifinterface:1.4.2")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
     implementation("top.yukonga.miuix.kmp:miuix:0.8.8")
     implementation(files("libs/miuix-blur-android-0.9.2-patched.aar"))
     implementation(files("libs/miuix-shader-android-0.9.2-patched.aar"))

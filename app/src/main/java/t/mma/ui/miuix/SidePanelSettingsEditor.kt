@@ -19,6 +19,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import t.mma.hooks.items.homesidepanel.HomeSidePanelSettings
 import t.mma.hooks.items.homesidepanel.HomeSidePanelPageLauncher
+import t.mma.hooks.items.homesidepanel.HomeSidePanelContentSession
+import t.mma.hooks.items.homesidepanel.original.OriginalHomeSidePanelSession
 import t.mma.hooks.items.homesidepanel.panel.*
 import t.mma.hooks.items.homesidepanel.panel.data.HomeSidePanelDataAdapter
 import t.mma.utils.HLog
@@ -33,7 +35,20 @@ internal object SidePanelSettingsEditor {
         java.util.concurrent.ThreadFactory { Thread(it, "Hchat-PanelImport").apply { isDaemon = true } })
     private val nextPicker = AtomicInteger()
 
-    fun mount(activity: Activity, parent: ViewGroup, closePanel: () -> Unit): Session {
+    fun mount(
+        activity: Activity,
+        parent: ViewGroup,
+        closePanel: () -> Unit,
+        closePanelAndThen: ((afterClosed: (() -> Unit)?) -> Unit)? = null,
+    ): HomeSidePanelContentSession {
+        if (OriginalHomeSidePanelSession.supports(activity)) {
+            return OriginalHomeSidePanelSession.mount(activity, parent, closePanelAndThen ?: { afterClosed ->
+                closePanel()
+                if (afterClosed != null) activity.window.decorView.postOnAnimation {
+                    if (!activity.isFinishing && !activity.isDestroyed) afterClosed()
+                }
+            })
+        }
         val session = Session(activity, closePanel)
         return try {
             session.attach(parent)
@@ -44,7 +59,7 @@ internal object SidePanelSettingsEditor {
         }
     }
 
-    class Session(val activity: Activity, private val closePanel: () -> Unit) {
+    class Session(val activity: Activity, private val closePanel: () -> Unit) : HomeSidePanelContentSession {
         private val owner = EmbeddedComposeOwner()
         private val view = ComposeView(activity)
         private val main = Handler(Looper.getMainLooper())
@@ -84,8 +99,8 @@ internal object SidePanelSettingsEditor {
         }
 
         private fun rawLayout() = runCatching { prefs.getString(PanelLayout.KEY, null) }.getOrNull()
-        fun refresh() { if (!disposed) revision++ }
-        fun setActive(active: Boolean) {
+        override fun refresh() { if (!disposed) revision++ }
+        override fun setActive(active: Boolean) {
             if (disposed || this.active == active) return
             activeState = active
             if (active) refresh() else data.cancelAll()
@@ -96,9 +111,9 @@ internal object SidePanelSettingsEditor {
             if (!disposed && !state.saving) editor = state.change()
         }
 
-        fun canSwipeClose(): Boolean = editor?.let { it.page == PanelPage.HOME && !it.saving } ?: true
+        override fun canSwipeClose(): Boolean = editor?.let { it.page == PanelPage.HOME && !it.saving } ?: true
 
-        fun handleBack(): Boolean {
+        override fun handleBack(): Boolean {
             val state = editor ?: return false
             if (disposed) return false
             val next = state.back() ?: return false
@@ -179,7 +194,7 @@ internal object SidePanelSettingsEditor {
             }
         }
 
-        fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
+        override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
             val id = picker.take(requestCode) ?: return false
             val uri = data?.data
             val card = editor?.draft?.cards?.find { it.id == id }
@@ -228,7 +243,7 @@ internal object SidePanelSettingsEditor {
             if (opened) closePanel() else toast("当前微信版本暂时无法打开此页面")
         }
 
-        fun dispose() {
+        override fun dispose() {
             if (disposed) return
             disposed = true
             activeState = false

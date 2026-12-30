@@ -1420,8 +1420,8 @@ Release 打包会排除协程调试探针和常见依赖元数据，例如 `META
 
 当前构建栈：
 
-- Gradle wrapper: 9.5.1
-- Android Gradle Plugin: 9.0.1
+- Gradle wrapper: 9.7.0
+- Android Gradle Plugin: 9.1.1（满足原版负一屏 Material 3 的 AAR 元数据要求）
 - Kotlin Compose plugin: 2.4.0
 - Compose plugin: 1.11.1
 - Miuix: `top.yukonga.miuix.kmp:miuix:0.8.8`
@@ -2115,7 +2115,7 @@ NativeLibraryLoader 只记录同一模块 ClassLoader 下已经成功加载的�
 
 ## 自动缓存与首页入口调整
 
-自动缓存、首页侧边栏入口及悬浮底栏透明度的行为、保存路径和逆向验证范围见 [AUTO_CACHE.md](AUTO_CACHE.md)。当前 WeKit 1970 负一屏已替换旧侧边栏宿主：入口归入“实用”分组，微信首页右划或点头像打开，卡片编辑、天气/一言会话缓存、图片资源归档和关闭时资源释放见 [1970 首页与聊天界面适配](UI_1970.md)。
+自动缓存、首页侧边栏入口及悬浮底栏透明度的行为、保存路径和逆向验证范围见 [AUTO_CACHE.md](AUTO_CACHE.md)。当前 WeKit 1970 负一屏已替换旧侧边栏宿主：入口归入“实用”分组，微信首页右划或点头像打开，卡片编辑、天气/一言会话缓存、图片资源归档和关闭时资源释放见 [1970 首页与聊天界面适配](UI_1970.md)。微信 8.0.80/3220 已进一步纠正早期 Miuix 重写，直接迁入 WeKit 原版 Material 3 界面、控件和首页头像栏，保真范围、配置兼容、精确原生接口和验证入口见 [负一屏原版迁入](HOME_SIDE_PANEL_ORIGINAL.md)。
 
 ## 单频道产物发布顺序与配额处理
 正式工作流先将 `Hchat-release-signed.apk` 和压缩映射 `Hchat-release-mapping-<提交SHA>.txt.gz` 上传至 GitHub Release，校验 tag 对应本次 `github.sha`，再执行可选的 Actions Artifact 备份。两个备份步骤均设置 `continue-on-error`，配额已满不影响直接从 Release 下载；Release 创建失败仍判作失败。

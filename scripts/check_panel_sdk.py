@@ -20,7 +20,7 @@ from test_panel_data import CACHE, SDK_STUBS, dependency
 UI = MAIN / 'ui/miuix'
 HOST = (
     'HomeSidePanelFeature', 'HomeSidePanelRuntime', 'HomeSidePanelDrawer', 'HomeSidePanelHost',
-    'HomeSidePanelSettings', 'HomeSidePanelHostProfile', 'HomeSidePanelPageLauncher',
+    'HomeSidePanelSettings', 'HomeSidePanelHostProfile', 'HomeSidePanelPageLauncher', 'HomeSidePanelContentSession',
     'SidePanelEdgeGesture', 'SidePanelLunar', 'AvatarHeaderEffect', 'GradientOrbitStroke',
 )
 
@@ -91,7 +91,7 @@ suspend fun loadAvatarBitmap(wxId: String, primary: String, backup: String): Ima
 def stubs():
     # In particular, do not reuse the placeholder editor from the host-only test.
     result = {name: STUBS[name] for name in (
-        'Framework.kt', 'Storage.kt', 'Background.kt', 'Gradient.kt', 'Badge.kt', 'Group.kt', 'Bridge.kt',
+        'Framework.kt', 'Storage.kt', 'Background.kt', 'Gradient.kt', 'Badge.kt', 'Group.kt', 'Bridge.kt', 'OriginalHost.kt',
     )}
     result.update({
         'Weather.kt': SDK_STUBS['Weather.kt'],

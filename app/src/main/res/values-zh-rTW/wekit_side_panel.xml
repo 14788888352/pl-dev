@@ -1,0 +1,238 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- WeKit e09e52a original panel resources; GPL-3.0-or-later. -->
+<resources>
+    <string name="action_save">保存</string>
+    <string name="action_add">添加</string>
+    <string name="feature_home_side_panel_name">主頁側滑面板</string>
+    <string name="feature_home_side_panel_description">在微信主頁添加一個左劃側欄面板 (負一屏)</string>
+    <string name="fab_default_scan">掃一掃</string>
+    <string name="fab_default_moments">朋友圈</string>
+    <string name="fab_default_wallet">錢包</string>
+    <string name="fab_default_channels">視頻號</string>
+    <string name="fab_default_settings">設置</string>
+    <string name="fab_default_favorites">收藏夾</string>
+    <string name="fab_default_module_settings">模塊設置</string>
+    <string name="fab_default_restart_wechat">重啓微信</string>
+    <string name="fab_default_force_stop">強行停止</string>
+    <string name="fab_default_mark_all_read">清空未讀</string>
+    <string name="home_side_panel_action_add_friend">新增朋友</string>
+    <string name="fab_all_marked_read">已將全部未讀消息標爲已讀</string>
+    <string name="action_back">返回</string>
+    <string name="action_restore_defaults">恢復默認</string>
+    <string name="loading">加載中…</string>
+    <string name="unknown">未知</string>
+    <string name="home_side_panel_wechat_user">微信用戶</string>
+    <string name="home_side_panel_scan">掃一掃</string>
+    <string name="home_side_panel_open_profile">打開個人資料</string>
+    <string name="home_side_panel_settings">側欄設置</string>
+    <string name="home_side_panel_online">在線</string>
+    <string name="home_side_panel_fetch_failed">獲取失敗</string>
+    <string name="home_side_panel_refresh_status">刷新狀態</string>
+    <string name="home_side_panel_date_pattern">M月d日 E</string>
+    <string name="home_side_panel_date_time_settings">日期與時間設置</string>
+    <string name="home_side_panel_show_lunar_calendar">顯示農曆</string>
+    <string name="home_side_panel_lunar_prefix">農曆</string>
+    <string name="home_side_panel_lunar_leap_prefix">閏</string>
+    <string name="home_side_panel_lunar_separator"></string>
+    <string-array name="home_side_panel_lunar_month_names">
+        <item>正月</item>
+        <item>二月</item>
+        <item>三月</item>
+        <item>四月</item>
+        <item>五月</item>
+        <item>六月</item>
+        <item>七月</item>
+        <item>八月</item>
+        <item>九月</item>
+        <item>十月</item>
+        <item>冬月</item>
+        <item>臘月</item>
+    </string-array>
+    <string-array name="home_side_panel_lunar_day_names">
+        <item>初一</item>
+        <item>初二</item>
+        <item>初三</item>
+        <item>初四</item>
+        <item>初五</item>
+        <item>初六</item>
+        <item>初七</item>
+        <item>初八</item>
+        <item>初九</item>
+        <item>初十</item>
+        <item>十一</item>
+        <item>十二</item>
+        <item>十三</item>
+        <item>十四</item>
+        <item>十五</item>
+        <item>十六</item>
+        <item>十七</item>
+        <item>十八</item>
+        <item>十九</item>
+        <item>二十</item>
+        <item>廿一</item>
+        <item>廿二</item>
+        <item>廿三</item>
+        <item>廿四</item>
+        <item>廿五</item>
+        <item>廿六</item>
+        <item>廿七</item>
+        <item>廿八</item>
+        <item>廿九</item>
+        <item>三十</item>
+    </string-array>
+    <string name="home_side_panel_greeting_morning">早上好，今天也要保持好心情。</string>
+    <string name="home_side_panel_greeting_afternoon">下午好，願今天一切順利。</string>
+    <string name="home_side_panel_greeting_evening">晚上好，願你今晚安心入睡。</string>
+    <string name="home_side_panel_weather">天氣</string>
+    <string name="home_side_panel_updated_at">更新於 %1$s</string>
+    <string name="home_side_panel_feels_like">體感 %1$s°</string>
+    <string name="home_side_panel_no_weather_data">暫無天氣數據，點擊卡片重試</string>
+    <string name="home_side_panel_high_low">最高 / 最低</string>
+    <string name="home_side_panel_humidity">溼度</string>
+    <string name="home_side_panel_wind_speed">風速</string>
+    <string name="home_side_panel_current_balance">當前餘額</string>
+    <string name="home_side_panel_payment_code">付款碼</string>
+    <string name="home_side_panel_hitokoto">一言</string>
+    <string name="home_side_panel_hitokoto_loading">一言加載中…</string>
+    <string name="home_side_panel_hitokoto_tap">點擊卡片獲取一言</string>
+    <string name="home_side_panel_open_panel">打開側欄</string>
+    <string name="home_side_panel_fallback_initial">微</string>
+    <string name="home_side_panel_wallet_settings">錢包設置</string>
+    <string name="home_side_panel_hide_balance_default">默認隱藏餘額</string>
+    <string name="home_side_panel_hide_balance_summary">打開側欄時默認顯示 ******</string>
+    <string name="home_side_panel_hide_balance_details">啓用後，點擊錢包卡片可臨時顯示或隱藏餘額；關閉側欄後自動恢復隱藏。臨時狀態不會保存。</string>
+    <string name="home_side_panel_show_toolbar_profile">在微信標題欄顯示「我」組件</string>
+    <string name="home_side_panel_hide_wechat_title">隱藏微信標題欄微信字樣</string>
+    <string name="home_side_panel_weather_settings">天氣設置</string>
+    <string name="home_side_panel_current_city">當前城市：%1$s %2$s</string>
+    <string name="home_side_panel_auto_detect">自動檢測</string>
+    <string name="home_side_panel_read_profile">從個人資料讀取</string>
+    <string name="home_side_panel_search_city">搜索城市</string>
+    <string name="home_side_panel_hitokoto_settings">一言設置</string>
+    <string name="home_side_panel_categories">分類</string>
+    <string name="home_side_panel_min_length">最短長度</string>
+    <string name="home_side_panel_max_length">最長長度</string>
+    <string name="home_side_panel_show_source">顯示來源</string>
+    <string name="home_side_panel_show_author">顯示作者</string>
+    <string name="home_side_panel_hitokoto_animation">動畫</string>
+    <string name="home_side_panel_hitokoto_comics">漫畫</string>
+    <string name="home_side_panel_hitokoto_games">遊戲</string>
+    <string name="home_side_panel_hitokoto_literature">文學</string>
+    <string name="home_side_panel_hitokoto_original">原創</string>
+    <string name="home_side_panel_hitokoto_web">網絡</string>
+    <string name="home_side_panel_hitokoto_other">其他</string>
+    <string name="home_side_panel_hitokoto_movies">影視</string>
+    <string name="home_side_panel_hitokoto_poetry">詩詞</string>
+    <string name="home_side_panel_hitokoto_netease_music">網易雲</string>
+    <string name="home_side_panel_hitokoto_philosophy">哲學</string>
+    <string name="home_side_panel_hitokoto_witty">抖機靈</string>
+    <string name="home_side_panel_weather_unsupported_country">不支持的資料地區</string>
+    <string name="home_side_panel_weather_missing_region">個人資料中沒有地區</string>
+    <string name="home_side_panel_weather_missing_city">個人資料中沒有城市</string>
+    <string name="home_side_panel_weather_no_match">無法在天氣城市庫中匹配該城市</string>
+    <string name="home_side_panel_weather_profile_read_error">讀取個人資料失敗</string>
+    <string name="home_side_panel_weather_no_city">未選擇天氣城市</string>
+    <string name="home_side_panel_refresh_too_frequent">請求過於頻繁，請稍後再試</string>
+    <string name="home_side_panel_weather_http_error">天氣服務請求失敗：HTTP %1$d</string>
+    <string name="home_side_panel_weather_timeout">天氣請求超時</string>
+    <string name="home_side_panel_weather_incomplete">天氣服務返回的數據不完整</string>
+    <string name="home_side_panel_weather_invalid">天氣服務返回了無效數據</string>
+    <string name="home_side_panel_weather_connection_failed">無法連接天氣服務</string>
+    <string name="home_side_panel_location_permission_needed">需要定位權限，請允許後重試</string>
+    <string name="home_side_panel_location_disabled">請先開啓系統定位服務</string>
+    <string name="home_side_panel_location_timeout">定位超時，請重試或手動選擇城市</string>
+    <string name="home_side_panel_geocoder_failed">無法將當前位置轉換爲城市</string>
+    <string name="home_side_panel_location_city_not_found">天氣城市庫中找不到當前城市</string>
+    <string name="home_side_panel_location_permission_undeclared">當前微信版本未聲明粗略定位權限，請手動選擇城市</string>
+    <string name="home_side_panel_location_unavailable">當前微信無法訪問系統定位服務，請手動選擇城市</string>
+    <string name="home_side_panel_location_failed">定位失敗，請重試或手動選擇城市</string>
+    <string name="home_side_panel_location_permission_denied">定位權限已拒絕，仍可搜索或手動選擇城市</string>
+    <string name="home_side_panel_hitokoto_negative_length">長度不能爲負數</string>
+    <string name="home_side_panel_hitokoto_select_category">至少選擇一個分類</string>
+    <string name="home_side_panel_hitokoto_unsupported_category">包含不支持的一言分類</string>
+    <string name="home_side_panel_hitokoto_invalid_range">最大長度不能小於最小長度</string>
+    <string name="home_side_panel_hitokoto_http_error">一言服務請求失敗：HTTP %1$d</string>
+    <string name="home_side_panel_hitokoto_timeout">一言請求超時</string>
+    <string name="home_side_panel_hitokoto_parse_failed">一言數據解析失敗</string>
+    <string name="home_side_panel_hitokoto_connection_failed">無法連接一言服務</string>
+    <string name="home_side_panel_open_profile_failed">無法打開個人資料頁</string>
+    <string name="home_side_panel_open_status_failed">無法打開狀態編輯頁</string>
+    <string name="home_side_panel_enter_edit_mode">進入編輯模式</string>
+    <string name="home_side_panel_discard_editing">關閉並放棄更改</string>
+    <string name="home_side_panel_save_editing">保存側欄佈局</string>
+    <string name="home_side_panel_save_failed">無法保存側欄佈局，草稿仍保留在編輯器中</string>
+    <string name="home_side_panel_add_card">添加卡片</string>
+    <string name="home_side_panel_add_action">添加動作</string>
+    <string name="home_side_panel_card_date_time">日期與時間</string>
+    <string name="home_side_panel_card_weather">天氣</string>
+    <string name="home_side_panel_card_wallet">錢包</string>
+    <string name="home_side_panel_card_hitokoto">一言</string>
+    <string name="home_side_panel_card_image">圖片</string>
+    <string name="home_side_panel_image_select">點擊選擇圖片</string>
+    <string name="home_side_panel_image_replace">替換圖片</string>
+    <string name="home_side_panel_image_enter_edit">進入編輯模式選擇圖片</string>
+    <string name="home_side_panel_image_load_failed">圖片載入失敗</string>
+    <string name="home_side_panel_image_load_failed_replace">圖片載入失敗，點擊替換</string>
+    <string name="home_side_panel_image_scale_mode">縮放模式</string>
+    <string name="home_side_panel_image_scale_crop">裁剪填充</string>
+    <string name="home_side_panel_image_scale_fit">完整顯示</string>
+    <string name="home_side_panel_image_scale_stretch">拉伸填充</string>
+    <string name="home_side_panel_image_scale_auto_ratio">適應比例</string>
+    <string name="home_side_panel_image_resize">調整圖片卡片高度</string>
+    <string name="home_side_panel_image_too_large">圖片檔案過大</string>
+    <string name="home_side_panel_image_dimensions_too_large">圖片像素過大</string>
+    <string name="home_side_panel_image_aspect_ratio_unsupported">圖片寬高比過於極端</string>
+    <string name="home_side_panel_image_invalid">圖片無效</string>
+    <string name="home_side_panel_image_import_failed">圖片匯入失敗</string>
+    <string name="home_side_panel_card_horizontal_actions">橫向磁貼</string>
+    <string name="home_side_panel_card_vertical_actions">縱向列表</string>
+    <string name="home_side_panel_edit_card">編輯卡片</string>
+    <string name="home_side_panel_delete_card">刪除卡片</string>
+    <string name="home_side_panel_delete_action">刪除動作</string>
+    <string name="home_side_panel_delete_empty_action_card">刪除空動作卡片</string>
+    <string name="home_side_panel_drag_card">拖動卡片以排序</string>
+    <string name="home_side_panel_drag_action">在此卡片內拖動動作以排序</string>
+    <string name="home_side_panel_drag_add_card">拖動以插入此卡片</string>
+    <string name="home_side_panel_drag_add_action">拖動以插入此動作</string>
+    <string name="home_side_panel_action_launch_failed">當前微信版本無法打開此動作</string>
+    <string name="weather_sunny">晴</string>
+    <string name="weather_cloudy">多雲</string>
+    <string name="weather_overcast">陰</string>
+    <string name="weather_shower">陣雨</string>
+    <string name="weather_thunderstorm">雷陣雨</string>
+    <string name="weather_hail_thunderstorm">雷陣雨並伴有冰雹</string>
+    <string name="weather_sleet">雨夾雪</string>
+    <string name="weather_light_rain">小雨</string>
+    <string name="weather_moderate_rain">中雨</string>
+    <string name="weather_heavy_rain">大雨</string>
+    <string name="weather_rainstorm">暴雨</string>
+    <string name="weather_heavy_rainstorm">大暴雨</string>
+    <string name="weather_severe_rainstorm">特大暴雨</string>
+    <string name="weather_snow_shower">陣雪</string>
+    <string name="weather_light_snow">小雪</string>
+    <string name="weather_moderate_snow">中雪</string>
+    <string name="weather_heavy_snow">大雪</string>
+    <string name="weather_blizzard">暴雪</string>
+    <string name="weather_fog">霧</string>
+    <string name="weather_freezing_rain">凍雨</string>
+    <string name="weather_dust_storm">沙塵暴</string>
+    <string name="weather_light_to_moderate_rain">小雨-中雨</string>
+    <string name="weather_moderate_to_heavy_rain">中雨-大雨</string>
+    <string name="weather_heavy_rain_to_rainstorm">大雨-暴雨</string>
+    <string name="weather_rainstorm_to_heavy">暴雨-大暴雨</string>
+    <string name="weather_heavy_to_severe_rainstorm">大暴雨-特大暴雨</string>
+    <string name="weather_light_to_moderate_snow">小雪-中雪</string>
+    <string name="weather_moderate_to_heavy_snow">中雪-大雪</string>
+    <string name="weather_heavy_snow_to_blizzard">大雪-暴雪</string>
+    <string name="weather_dust">浮塵</string>
+    <string name="weather_sand">揚沙</string>
+    <string name="weather_severe_dust_storm">強沙塵暴</string>
+    <string name="weather_squall">颮</string>
+    <string name="weather_tornado">龍捲風</string>
+    <string name="weather_blowing_snow">吹雪</string>
+    <string name="weather_mist">輕霧</string>
+    <string name="weather_haze">霾</string>
+    <string name="home_side_panel_attribution_author_source">—— %1$s「%2$s」</string>
+    <string name="home_side_panel_attribution_author">—— %1$s</string>
+    <string name="home_side_panel_attribution_source">——「%1$s」</string>
+</resources>

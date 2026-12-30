@@ -36,7 +36,10 @@ internal class HomeSidePanelDrawer(private val activity: Activity) {
         override fun getOutline(view: View, result: Outline) { result.setRoundRect(0, 0, view.width, view.height, radius) }
     }
     private val content = HomeSidePanelHost {
-        SidePanelSettingsEditor.mount(activity, panel, closePanel = { close(true) })
+        SidePanelSettingsEditor.mount(
+            activity, panel, closePanel = { close(true) },
+            closePanelAndThen = { afterClosed -> close(true, afterClosed) },
+        )
     }
     private var decor: ViewGroup? = null
     private var nativeParent: FrameLayout? = null
@@ -44,6 +47,7 @@ internal class HomeSidePanelDrawer(private val activity: Activity) {
     private var parentClipChildren = true
     private var parentClipToPadding = true
     private var enabled = false
+    private var active = true
     private var attached = false
     private var dragging = false
     private var gestureStartX = 0f
@@ -133,7 +137,7 @@ internal class HomeSidePanelDrawer(private val activity: Activity) {
     }
 
     fun refresh() { if (isOpen()) content.refresh() }
-    fun setActive(active: Boolean) { content.setActive(active) }
+    fun setActive(active: Boolean) { this.active = active; content.setActive(active && !closing) }
     fun isOpen(): Boolean = renderedProgress > .001f || dragging || animator != null && !closing
     fun blocksConversationGroupSwipe(): Boolean = renderedProgress > 0f || dragging
     fun toggle() { if (isOpen()) handleBack() else show(true) }
@@ -144,14 +148,12 @@ internal class HomeSidePanelDrawer(private val activity: Activity) {
         animateTo(1f, animated)
     }
 
-    fun close(animated: Boolean) {
+    fun close(animated: Boolean, afterClosed: (() -> Unit)? = null) {
         closing = true
         dragging = false
         nativeParent?.requestDisallowInterceptTouchEvent(false)
         gesture.close()
-        // Cancel work immediately; the old pixels may finish their exit animation, never their requests.
-        releaseContent()
-        animateTo(0f, animated)
+        animateTo(0f, animated, afterClosed)
     }
 
     fun handleBack(): Boolean {
@@ -216,23 +218,29 @@ internal class HomeSidePanelDrawer(private val activity: Activity) {
         animator = null
         syncGeometry()
         closing = false
+        content.setActive(active)
         gestureStartX = event.x
         gesture.snapTo(renderedProgress)
         gesture.onDown(event.x, event.y, nativeParent?.width?.toFloat() ?: 1f, event.eventTime)
         dragging = false
     }
 
-    private fun animateTo(target: Float, animated: Boolean) {
+    private fun animateTo(target: Float, animated: Boolean, afterClosed: (() -> Unit)? = null) {
         animator?.cancel()
         animator = null
         if (!attached) return
         val from = renderedProgress
         closing = target == 0f
-        if (closing) releaseContent()
+        if (closing) {
+            // Original 3220 pixels stay mounted until p=0, while work stops at close start.
+            // Older sessions deliberately keep their existing immediate-release contract.
+            if (content.retainContentForClosingAnimation()) content.setActive(false) else releaseContent()
+        }
         if (target > 0f && !ensureContent()) return
         if (!animated || abs(from - target) < .001f) {
             gesture.snapTo(target)
             applyProgress(target)
+            afterClosed?.invoke()
             return
         }
         overlay.visibility = View.VISIBLE
@@ -248,6 +256,7 @@ internal class HomeSidePanelDrawer(private val activity: Activity) {
                     gesture.snapTo(target)
                     applyProgress(target)
                     if (animator === animation) animator = null
+                    afterClosed?.invoke()
                 }
             })
             start()
@@ -255,6 +264,7 @@ internal class HomeSidePanelDrawer(private val activity: Activity) {
     }
 
     private fun ensureContent(): Boolean = try {
+        content.setActive(active && !closing)
         content.open()
     } catch (error: Throwable) {
         HLog.e("[Hchat:HomeSidePanel] 负一屏内容创建失败", error)
@@ -273,7 +283,7 @@ internal class HomeSidePanelDrawer(private val activity: Activity) {
         val p = progress.coerceIn(0f, 1f)
         if (p > .001f && !closing && !ensureContent()) return
         renderedProgress = p
-        if (p <= .001f && wasVisible) releaseContent()
+        if (p <= .001f && (wasVisible || closing)) releaseContent()
         wasVisible = p > .001f
         val eased = (1f - (1f - p).toDouble().pow(1.35).toFloat()).coerceIn(0f, 1f)
         wrapper.pivotX = wrapper.width / 2f

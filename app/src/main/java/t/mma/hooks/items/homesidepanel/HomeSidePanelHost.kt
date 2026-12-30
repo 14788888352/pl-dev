@@ -1,11 +1,10 @@
 package t.mma.hooks.items.homesidepanel
 
 import android.content.Intent
-import t.mma.ui.miuix.SidePanelSettingsEditor
 
 /** The content and its requests exist only between a real open and close. */
-internal class HomeSidePanelHost(private val mount: () -> SidePanelSettingsEditor.Session) {
-    private var session: SidePanelSettingsEditor.Session? = null
+internal class HomeSidePanelHost(private val mount: () -> HomeSidePanelContentSession) {
+    private var session: HomeSidePanelContentSession? = null
     private var disposed = false
     private var active = true
 
@@ -16,6 +15,7 @@ internal class HomeSidePanelHost(private val mount: () -> SidePanelSettingsEdito
     }
     fun refresh() { session?.refresh() }
     fun setActive(value: Boolean) { active = value; session?.setActive(value) }
+    fun retainContentForClosingAnimation(): Boolean = session?.retainContentForClosingAnimation == true
     fun canSwipeClose(): Boolean = session?.canSwipeClose() != false
     fun handleBack(): Boolean = session?.handleBack() == true
     fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean =

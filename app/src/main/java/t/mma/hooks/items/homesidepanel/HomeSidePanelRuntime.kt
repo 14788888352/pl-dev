@@ -27,6 +27,7 @@ import t.mma.hooks.api.ui.WeChatChatPageApi
 import t.mma.hooks.api.ui.WeChatLifecycleApi
 import t.mma.hooks.core.FeatureContext
 import t.mma.hooks.core.HookRegistry
+import t.mma.hooks.items.homesidepanel.original.OriginalHomeSidePanelToolbar
 import t.mma.utils.KavaReflector
 import java.util.Collections
 import java.util.WeakHashMap
@@ -290,6 +291,8 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
     private inner class Session(private val activity: Activity) {
         private val decor = activity.window.decorView as ViewGroup
         private val drawer = HomeSidePanelDrawer(activity)
+        private val useOriginalUi = hostProfile?.let { it.versionName == "8.0.80" && it.versionCode == 3220L } == true
+        private var originalToolbar: OriginalHomeSidePanelToolbar? = null
         private var pager: ViewGroup? = null
         private var tabs: Any? = null
         private var panelAttached = false
@@ -338,8 +341,8 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
         }
         fun refreshContent() { titleScanAt = 0L; drawer.refresh() }
         private var effectPaused = false
-        fun pauseEffect() { drawer.setActive(false); effectPaused = true; avatarEffect?.stop() }
-        fun resumeEffect() { drawer.setActive(true); effectPaused = false; refreshEffect() }
+        fun pauseEffect() { drawer.setActive(false); originalToolbar?.setActive(false); effectPaused = true; avatarEffect?.stop() }
+        fun resumeEffect() { drawer.setActive(true); effectPaused = false; refresh(); refreshEffect() }
         fun refreshEffect() {
             val root = if (showProfile()) header?.findViewWithTag<View>("hchat_home_avatar_effect") else effectTarget
             root ?: return
@@ -432,6 +435,8 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
         private fun sizeHeader(): Boolean {
             val root = header ?: return false
             val host = root.parent as? ViewGroup ?: return false
+            // Its 32dp avatar, text and padding belong to the original composable, not this old View layout.
+            if (useOriginalUi) return host.width > 0 && host.height > 0
             val verticalPadding = ((host.height - dp(58)) / 2).coerceIn(0, dp(9))
             if (root.paddingTop != verticalPadding) root.setPadding(dp(13), verticalPadding, dp(18), verticalPadding)
             header?.findViewWithTag<View>("hchat_home_avatar_effect")?.let { wrap ->
@@ -529,7 +534,10 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
 
             val stateChanged = lastHomeVisible != homeVisible
             if (stateChanged) drawer.setEnabled(homeVisible)
-            if (header != null && header?.parent == null) header = null
+            if (header != null && header?.parent == null) {
+                originalToolbar?.close(); originalToolbar = null
+                header = null
+            }
             val headerVisible = enabled && isWechatTab() && (!chatVisible || retainsHomeTitle())
             if (headerVisible && !chatVisible) ensureHeader()
             val profileVisible = headerVisible && showProfile()
@@ -548,13 +556,14 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
                 effectTarget = header
             }
             val now = android.os.SystemClock.uptimeMillis()
-            if (now >= profileRefreshAt) {
+            originalToolbar?.refresh(profileVisible && headerReady && !effectPaused)
+            if (!useOriginalUi && now >= profileRefreshAt) {
                 profileRefreshAt = now + 1500L
                 val currentName = accountName()
                 if (name?.text?.toString() != currentName) name?.text = currentName
                 if (homeVisible) loadAvatar()
             }
-            if (status?.text?.toString() != "在线") status?.text = "在线"
+            if (!useOriginalUi && status?.text?.toString() != "在线") status?.text = "在线"
             if (stateChanged || now >= titleScanAt) {
                 titleScanAt = now + 1000L
                 updateScrollableTitle(headerVisible)
@@ -588,6 +597,8 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
             effectContent = null
             restoreScrollTitles()
             restoreTitles()
+            originalToolbar?.close()
+            originalToolbar = null
             (header?.parent as? ViewGroup)?.removeView(header)
             header = null
             avatar = null
@@ -628,11 +639,27 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
             headerAttempts = 0
             if (header?.parent === host) return
             restoreTitles()
+            originalToolbar?.close()
+            originalToolbar = null
             (header?.parent as? ViewGroup)?.removeView(header)
             header = null
             avatarEffect?.stop()
             avatarEffect = null
             val old = host.findViewWithTag<View>("hchat_home_avatar_header")
+            if (useOriginalUi) {
+                if (old != null) host.removeView(old)
+                val toolbar = OriginalHomeSidePanelToolbar(activity) { drawer.toggle() }
+                originalToolbar = toolbar
+                header = toolbar.view.apply { tag = "hchat_home_avatar_header" }
+                avatar = toolbar.view.findViewWithTag("hchat_home_avatar")
+                name = null
+                status = null
+                host.addView(toolbar.view, RelativeLayout.LayoutParams(-2, -1).apply {
+                    addRule(RelativeLayout.ALIGN_PARENT_START)
+                    addRule(RelativeLayout.CENTER_VERTICAL)
+                })
+                return
+            }
             if (old is ViewGroup) { header = old; collect(old); return }
             val root = LinearLayout(activity).apply {
                 tag = "hchat_home_avatar_header"

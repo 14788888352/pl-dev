@@ -7,6 +7,7 @@ import t.mma.hooks.core.BaseFeature
 import t.mma.hooks.core.FeatureContext
 import t.mma.ui.FeatureSettingsProvider
 import t.mma.ui.SimpleFeatureSettingsProvider
+import t.mma.hooks.items.homesidepanel.original.HomeSidePanelNative8080
 
 class HomeSidePanelFeature : BaseFeature() {
     private var runtime: HomeSidePanelRuntime? = null
@@ -65,6 +66,9 @@ class HomeSidePanelFeature : BaseFeature() {
                 stopRuntime()
                 return
             }
+            // Exact 3220 ABI owner: released with the feature, shared by its toolbar and drawer sessions.
+            val nativeOwner = HomeSidePanelNative8080.install(context)
+            resources.register { nativeOwner.close() }
             t.mma.hooks.api.core.WeChatApis.lifecycle()?.let { lifecycle ->
                 registerSubscription(resources, lifecycle.subscribe { event -> installed.onActivityEvent(event) })
             }

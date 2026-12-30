@@ -24,3 +24,9 @@
 - 原始 DEX 类分布：两版 `MainUI`、`r`、`ConversationListView` 位于 `classes11.dex`；两版 `LauncherUI` 的定义位置分别是 8.0.78 `classes11.dex` 与 8.0.80 `classes15.dex`。
 
 运行时只使用 profile 做 ABI 校验，侧边栏实际挂载仍走 `LauncherUI` 生命周期和当前页面 View 树。
+
+## 3220 原版界面与原生资料
+
+8.0.80/3220 的负一屏和首页头像栏直接使用 WeKit 原版 Material 3 组件；8.0.78/3180 保留已有实现。迁入边界与回归入口见 [负一屏原版迁入](HOME_SIDE_PANEL_ORIGINAL.md)。
+
+文字状态、原生状态图标、钱包缓存及原生余额刷新使用独立 `HomeSidePanelNative8080` owner，按精确构建号及主进程安装，功能停用时释放。反射完整签名、原始 DEX 分布与钱包枚举名的校验证据见 [3220 原生接口证据](HOME_SIDE_PANEL_NATIVE_8080.json)。原版硬编码的钱包缓存类与 3220 实际类不一致，因此没有直接照搬未核实的混淆类名。

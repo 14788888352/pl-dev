@@ -785,6 +785,13 @@ class EmbeddedComposeOwner : LifecycleOwner, SavedStateRegistryOwner, ViewModelS
         navigationDispatcher.dispose()
         store.clear()
     }
+
+    /** Pause the injected recomposer/frame clock without destroying its remembered editor state. */
+    fun setActive(active: Boolean) {
+        if (lifecycleRegistry.currentState != Lifecycle.State.DESTROYED) {
+            lifecycleRegistry.currentState = if (active) Lifecycle.State.RESUMED else Lifecycle.State.CREATED
+        }
+    }
 }
 
 internal fun firstTemplate(value: String): String {

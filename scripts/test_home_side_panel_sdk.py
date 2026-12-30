@@ -87,15 +87,31 @@ object ConversationGrouping {fun shouldDeferHomeSidePanel(pager:android.view.Vie
 ''',
     'Editor.kt': '''package t.mma.ui.miuix
 object SidePanelSettingsEditor {
- fun mount(activity:android.app.Activity,parent:android.view.ViewGroup,closePanel:()->Unit):Session=TODO()
- class Session {
-  fun refresh(){}
-  fun setActive(active:Boolean){}
-  fun canSwipeClose():Boolean=true
-  fun handleBack():Boolean=false
-  fun onActivityResult(requestCode:Int,resultCode:Int,data:android.content.Intent?):Boolean=false
-  fun dispose(){}
+ fun mount(activity:android.app.Activity,parent:android.view.ViewGroup,closePanel:()->Unit,
+  closePanelAndThen:((afterClosed:(()->Unit)?)->Unit)?=null):Session=TODO()
+  class Session : t.mma.hooks.items.homesidepanel.HomeSidePanelContentSession {
+   override fun refresh(){}
+   override fun setActive(active:Boolean){}
+   override fun canSwipeClose():Boolean=true
+   override fun handleBack():Boolean=false
+   override fun onActivityResult(requestCode:Int,resultCode:Int,data:android.content.Intent?):Boolean=false
+   override fun dispose(){}
  }
+}
+''',
+    'OriginalHost.kt': '''package t.mma.hooks.items.homesidepanel.original
+class OriginalHomeSidePanelToolbar(activity:android.app.Activity,onAvatarClick:()->Unit):AutoCloseable {
+ val view=android.widget.FrameLayout(activity)
+ fun refresh(active:Boolean){}
+ fun setActive(active:Boolean){}
+ override fun close(){}
+}
+internal object OriginalHomeSidePanelSession {
+ fun supports(activity:android.app.Activity)=false
+ fun mount(activity:android.app.Activity,parent:android.view.ViewGroup,close:(afterClosed:(()->Unit)?)->Unit):t.mma.hooks.items.homesidepanel.HomeSidePanelContentSession=TODO()
+}
+object HomeSidePanelNative8080 {
+ fun install(context:t.mma.hooks.core.FeatureContext):AutoCloseable=AutoCloseable{}
 }
 ''',
     'Log.kt': '''package t.mma.utils
@@ -125,7 +141,7 @@ def main():
     cp = [sdk, std]
     cp += [next(deps.glob(f'{name}-[0-9]*.jar')) for name in ('kavaref-core', 'kavaref-extension')]
     sources = [PANEL / f'{name}.kt' for name in (
-        'HomeSidePanelFeature', 'HomeSidePanelRuntime', 'HomeSidePanelDrawer', 'HomeSidePanelHost',
+        'HomeSidePanelFeature', 'HomeSidePanelRuntime', 'HomeSidePanelDrawer', 'HomeSidePanelHost', 'HomeSidePanelContentSession',
         'HomeSidePanelSettings', 'HomeSidePanelHostProfile', 'SidePanelEdgeGesture', 'AvatarHeaderEffect', 'GradientOrbitStroke',
     )]
     sources += [MAIN / name for name in (
