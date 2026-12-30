@@ -160,6 +160,7 @@ def production_sources() -> list[Path]:
         "hooks/core/HookRegistry.kt",
         "hooks/core/DexInstallScheduler.kt",
         "utils/KavaReflector.kt",
+        "resources/ModuleResourceContext.kt",
         "ui/FeatureSettingsProvider.kt",
         "ui/SimpleFeatureSettingsProvider.kt",
         "ui/miuix/SettingsComposeContext.kt",

@@ -1084,6 +1084,22 @@ object MiuixSettingsPage {
                 HLog.e("[Hchat:MiuixSettings] 销毁页面 Owner 失败: ${it.message}", it)
             }
         }
+        fun reportOpenFailure(stage: String, throwable: Throwable) {
+            runCatching { closePage() }.onFailure { cleanup ->
+                if (cleanup !== throwable) throwable.addSuppressed(cleanup)
+                HLog.e("[Hchat:MiuixSettings] 清理打开失败页面失败", cleanup)
+            }
+            HLog.e("[Hchat:MiuixSettings] 打开设置失败，阶段=$stage", throwable)
+            runCatching {
+                Toast.makeText(
+                    activity,
+                    "Hchat 设置打开失败（$stage/${throwable.javaClass.simpleName}）",
+                    Toast.LENGTH_LONG,
+                ).show()
+            }.onFailure {
+                HLog.e("[Hchat:MiuixSettings] 显示打开失败提示失败", it)
+            }
+        }
         fun hideImeIfVisible(): Boolean {
             val root = page
             val visible = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -1190,12 +1206,15 @@ object MiuixSettingsPage {
             )
         }
 
-        owner.install(page)
-        owner.attach()
         val selectedTab = mutableStateOf(MainTab.PRACTICAL)
         val termsAccepted = mutableStateOf(TermsGate.isAccepted(activity))
+        var openingStage = "Owner"
         val composeView = try {
+            owner.install(page)
+            owner.attach()
+            openingStage = "资源"
             val viewContext = settingsComposeViewContext(activity)
+            openingStage = "ComposeView"
             ComposeView(viewContext).apply {
                 id = android.R.id.content
                 owner.install(this)
@@ -1356,11 +1375,7 @@ object MiuixSettingsPage {
                 }
             }
         } catch (throwable: Throwable) {
-            closePage()
-            HLog.e(
-                "[Hchat:MiuixSettings] 创建页面 ComposeView 失败: ${throwable.message}",
-                throwable
-            )
+            reportOpenFailure(openingStage, throwable)
             return
         }
 
@@ -1375,11 +1390,7 @@ object MiuixSettingsPage {
             decor.addView(page)
             composeView.createComposition()
         } catch (throwable: Throwable) {
-            closePage()
-            HLog.e(
-                "[Hchat:MiuixSettings] 创建页面 Composition 失败: ${throwable.message}",
-                throwable
-            )
+            reportOpenFailure("Composition", throwable)
             return
         }
         installActivityBackHooks()

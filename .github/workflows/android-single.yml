@@ -173,6 +173,10 @@ jobs:
               python3 -B scripts/test_wekit_settings_shell.py
               python3 -B scripts/test_settings_compose_context.py
               python3 -B scripts/test_settings_compose_context.py --mutant
+              python3 -B scripts/test_module_resources_context.py
+              python3 -B scripts/test_module_resources_context.py --mutant
+              python3 -B scripts/test_settings_open_failure.py
+              python3 -B scripts/test_settings_open_failure.py --mutant
               python3 -B scripts/test_home_side_panel_3220_attach.py
               python3 -B scripts/test_home_side_panel_feature_start.py
               python3 scripts/test_settings_ui_performance.py

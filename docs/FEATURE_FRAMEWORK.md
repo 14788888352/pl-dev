@@ -1278,6 +1278,7 @@ private fun FeatureSettingsPage(
 - 平板模式围绕 `TinkerApplication.onBaseContextAttached` 安装：`before` 先使用当前 loader 已有效的缓存。开启屏蔽热更新时，`before` 也可以立即定位并 Hook base APK loader，因为 Tinker 补丁会被拦截，base loader 就是预期运行时；这样能防止降级后的首次启动在平板模式生效前进入微信 attach/登录检查。未开启屏蔽热更新时，完整 DexKit 定位必须在 `after` 用 post-Tinker class loader 执行。Hook 状态必须按 class loader 跟踪，不能用单个全局 boolean。
 - 平板模式只能 Hook 通过 `Lenovo TB-9707F` 锚点定位到的微信内部平板检测方法，以及通过 `loginAsOtherDeviceBtn` 定位到的登录按钮可见性方法。不要全局伪造 `Build.*` 或设备指纹。方法 descriptor 缓存必须按当前微信版本、clientVersion 和 Tinker 标识区分，升级或降级后不能回退使用其它版本的 descriptor。
 - 设置页嵌入当前微信 `Activity` 的 decor view，不能启动模块 app。
+- 精确微信 8.0.80/3220 的设置 View 资源独立于宿主包可见性：API102 回调先保存框架提供的模块自身 `ApplicationInfo`；仅原模块包查询抛 `NameNotFoundException` 时，经 Kava 调用已核实的 `Context.createApplicationContext(ApplicationInfo, int)`，再创建宿主配置的原生模块上下文。保留 View 的宿主窗口/服务/身份及业务 `LocalContext === Activity`，不共享 AssetManager 后手工改配置；详见 [设置入口回归记录](SETTINGS_ENTRY_668_REGRESSION.md)。
 - 保持 page/ComposeView 上安装 `EmbeddedComposeOwner`，并给 ComposeView 绑定当前页面独立的 `Recomposer`；不在 decor 上安装 owner，不复用窗口级 `WindowRecomposer`，页面关闭时同步销毁自己的 composition、Recomposer、lifecycle、saved-state、ViewModel 和 navigation owner。
 - 没有右上角关闭按钮。返回行为是：详情页返回主列表，主列表关闭 overlay。
 

@@ -3,12 +3,14 @@
 package t.mma.hooks.items.homesidepanel.original
 
 import android.content.Context
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
 import coil3.ImageLoader
 import kotlinx.serialization.json.Json
 import t.mma.BuildConfig
+import t.mma.resources.ModuleResourceContext
 import t.mma.utils.HLog
 
 val DefaultJson = Json {
@@ -26,8 +28,17 @@ fun beautifyText(id: Int, vararg args: Any): BeautifyText = BeautifyText.Resourc
 
 /** Never resolve module resource IDs in WeChat's resource table. */
 fun homeSidePanelModuleContext(host: Context): Context {
-    val module = if (host.packageName == BuildConfig.APPLICATION_ID) host else
+    val module = if (host.packageName == BuildConfig.APPLICATION_ID) host else try {
         host.createPackageContext(BuildConfig.APPLICATION_ID, Context.CONTEXT_IGNORE_SECURITY)
+    } catch (missing: PackageManager.NameNotFoundException) {
+        if (!OriginalHomeSidePanelSettings.supports(host)) throw missing
+        try {
+            return ModuleResourceContext.create(host)
+        } catch (recovery: Throwable) {
+            missing.addSuppressed(recovery)
+            throw missing
+        }
+    }
     check(module.packageName == BuildConfig.APPLICATION_ID)
     return module.createConfigurationContext(Configuration(host.resources.configuration))
 }

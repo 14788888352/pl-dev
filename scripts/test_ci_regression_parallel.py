@@ -542,6 +542,10 @@ def cold_start_matrix_tests(regression: str) -> None:
         "python3 -B scripts/test_wekit_settings_shell.py": "panel",
         "python3 -B scripts/test_settings_compose_context.py": "panel",
         "python3 -B scripts/test_settings_compose_context.py --mutant": "panel",
+        "python3 -B scripts/test_module_resources_context.py": "panel",
+        "python3 -B scripts/test_module_resources_context.py --mutant": "panel",
+        "python3 -B scripts/test_settings_open_failure.py": "panel",
+        "python3 -B scripts/test_settings_open_failure.py --mutant": "panel",
         "python3 -B scripts/test_home_side_panel_3220_attach.py": "panel",
         "python3 -B scripts/test_home_side_panel_feature_start.py": "panel",
     }

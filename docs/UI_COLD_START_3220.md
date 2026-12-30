@@ -146,3 +146,9 @@ python -B scripts/test_ui_cold_boot.py
 新增 `test_settings_compose_context.py` 完整编译执行生产 helper，验证资源 owner、宿主服务与身份、精确版本、配置缓存及失败不发布；真实 SDK 定向编译不包含 Android 平台桩。临时副本恢复裸 Activity 的 compiled mutant 必须在通过编译、旧版本及宿主对照后以资源 owner 专属 42 失败，其它错误不接受。正式 workflow 的 panel 分组追加正向与 `--mutant` 两条命令；含背景回归在内，精确命令守卫现为 14 条、42 个缺失/重复/参数负控，保留原八 suite、缓存隔离及发布 gate。
 
 这组真实运行证据覆盖组件、完整 Row、MiuixTheme / LazyColumn 与语义节点点击，不等同巨型 FeatureListCard、整个 MiuixSettingsPage / AnimatedContent、EmbeddedComposeOwner 手动 Recomposer 或 Android ART/Xposed 的完整微信进程。当前无 ADB 设备或用户现场异常栈，不能据此断言用户仅命中这一条异常；新包仍须设备复验。
+
+## 6.6.8 总设置入口打不开的后续调查
+
+用户安装 6.6.8 后报告总设置入口进不去。两组独立 SDK35/NATIVE 对照已确认：微信资源不变、PM 未登记 `t.mma` 时，裸宿主 ComposeView 正常，而该版 eager 模块资源工厂在创建 ComposeView 前抛 `NameNotFoundException`。前轮组件测试预先向 PM 安装了模块，遗漏了这一条件；上一版最终 DEX 的接线核验也没有验证宿主包可见性。
+
+后续修复采用框架可信模块 `ApplicationInfo` 与 Android 原生 `createApplicationContext` / `createConfigurationContext`，精确限制 3220 的原包查询失败恢复，并补多代语言隔离、失败阶段提示与清理。修前红、候选共享 Assets 反例、最终验证边界及独立回归入口分别记录在 [专项回归记录](SETTINGS_ENTRY_668_REGRESSION.md)，不覆写前轮已完成证据。

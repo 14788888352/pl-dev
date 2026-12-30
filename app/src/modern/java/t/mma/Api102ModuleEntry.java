@@ -8,6 +8,7 @@ import io.github.libxposed.api.XposedModuleInterface;
 
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 import t.mma.modern.ModernXposedRuntime;
+import t.mma.resources.ModuleResourceContext;
 
 /**
  * API 102 entry point. The existing bootstrap is invoked with a small
@@ -21,6 +22,11 @@ public final class Api102ModuleEntry extends XposedModule {
     public void onPackageReady(XposedModuleInterface.PackageReadyParam param) {
         if (param == null || !isWeChatPackage(param.getPackageName())) return;
         ModernXposedRuntime.attach(this);
+        try {
+            ModuleResourceContext.initialize(getModuleApplicationInfo());
+        } catch (Throwable throwable) {
+            ModernXposedRuntime.log("API 102 模块资源信息初始化失败", throwable);
+        }
 
         XC_LoadPackage.LoadPackageParam legacyParam = new XC_LoadPackage.LoadPackageParam();
         legacyParam.packageName = param.getPackageName();
