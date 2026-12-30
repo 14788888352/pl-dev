@@ -2006,8 +2006,21 @@ internal fun copyAudioTransformFileToUri(context: Context, source: File, uri: Ur
 internal fun FeatureListCard(
     providers: List<FeatureSettingsProvider>,
     emptyText: String,
-    onOpenProvider: (FeatureSettingsProvider) -> Unit
+    onOpenProvider: (FeatureSettingsProvider) -> Unit,
+    focusFeatureId: String? = null
 ) {
+    val context = LocalContext.current
+    val original = t.mma.hooks.items.homesidepanel.original.OriginalHomeSidePanelSettings
+    if (providers.any { original.handles(context, it.featureId()) }) {
+        original.segments(providers) { original.handles(context, it.featureId()) }.forEach { segment ->
+            if (segment.size == 1 && original.handles(context, segment[0].featureId())) {
+                original.Row(context, focusFeatureId == segment[0].featureId())
+            } else {
+                FeatureListCard(segment, emptyText, onOpenProvider)
+            }
+        }
+        return
+    }
     SettingsCard {
         if (providers.isEmpty()) {
             EmptyText(emptyText)

@@ -59,7 +59,16 @@ def settings():
         registration = rf'\.register\(\s*(?:\w+\.)*{feature}\b'
         assert len(re.findall(registration, registry)) == 1, feature
         keys = key + (', FloatingBottomBarSettings.FEATURE_ID' if page == 'CustomBottomBar' else '')
-        route = re.escape(keys) + rf'\s*->\s*{page}MiuixPage\(context, provider, onBack\)'
+        if page == 'HomeSidePanel':
+            route = (re.escape(keys) + r'\s*->\s*\{\s*if\s*\('
+                     r't\.mma\.hooks\.items\.homesidepanel\.original\.OriginalHomeSidePanelSettings\.supports\(context\)\)\s*\{'
+                     r'\s*// Defensive stale-route exit; no switch write may run from composition\.'
+                     r'\s*LaunchedEffect\(provider\.featureId\(\)\)\s*\{\s*onBack\(\)\s*\}'
+                     r'\s*\}\s*else HomeSidePanelMiuixPage\(context, provider, onBack\)\s*\}')
+            support = item('homesidepanel/original/OriginalHomeSidePanelSettings')
+            assert 'info.versionName == "8.0.80" && info.versionCode.toLong() == 3220L' in support
+        else:
+            route = re.escape(keys) + rf'\s*->\s*{page}MiuixPage\(context, provider, onBack\)'
         assert len(re.findall(route, routes)) == 1, keys
         alias = {'GroupBar': '"conversation_group_bar"', 'HomeSidePanel': '"home_side_panel"'}.get(page, key)
         terms = re.search(re.escape(alias) + r'\s*->\s*listOf\(([^)]*)\)', search)

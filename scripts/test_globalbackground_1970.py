@@ -182,7 +182,8 @@ object BackgroundBeautyStore {
 }
 ''',
     'Host': '''package t.mma.hooks.api.core
-object WeChatApis { fun currentActivity() = Current() }
+object WeChatApis { fun currentActivity() = Current(); fun version() = Version() }
+class Version { fun versionName() = "8.0.79"; fun versionCode() = 3200L }
 class Current { fun currentActivity(): android.app.Activity? = null }
 ''',
     'Ui': '''package t.mma.ui

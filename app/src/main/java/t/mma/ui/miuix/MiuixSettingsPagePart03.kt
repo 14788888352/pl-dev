@@ -1208,7 +1208,12 @@ internal fun FeatureSettingsPage(
         SendCardVoiceSettings.ID -> SendCardVoiceMiuixPage(context, provider, onBack)
         t.mma.hooks.items.autocache.AutoCacheFeature.ID -> AutoCacheMiuixPage(context, provider, onBack)
         t.mma.hooks.items.homeextension.HomeExtensionFeature.ID -> HomeExtensionMiuixPage(context, provider, onBack)
-        HomeSidePanelFeature.ID -> HomeSidePanelMiuixPage(context, provider, onBack)
+        HomeSidePanelFeature.ID -> {
+            if (t.mma.hooks.items.homesidepanel.original.OriginalHomeSidePanelSettings.supports(context)) {
+                // Defensive stale-route exit; no switch write may run from composition.
+                LaunchedEffect(provider.featureId()) { onBack() }
+            } else HomeSidePanelMiuixPage(context, provider, onBack)
+        }
         MonetEngineFeature.ID -> MonetEngineMiuixPage(context, provider, onBack)
         UploadTransparentAvatarFeature.ID -> UploadTransparentAvatarMiuixPage(context, provider, onBack)
         InputHintFeature.ID -> InputHintMiuixPage(context, provider, onBack)

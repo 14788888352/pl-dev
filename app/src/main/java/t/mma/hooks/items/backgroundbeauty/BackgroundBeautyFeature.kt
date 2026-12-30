@@ -357,6 +357,11 @@ private class BackgroundBeautyRuntime(
     private var restoringBounce = false
     @Volatile private var backgroundRenderingEnabled = false
     private var backgroundHooksInstalled = false
+    private var hookFailureLogCount = 0
+    private fun reportHookFailure(error: Throwable) {
+        val count = synchronized(this) { ++hookFailureLogCount }
+        if (count <= 3 || count % 10 == 0) HLog.e("$TAG 页面 Hook 安装失败#$count", error)
+    }
     @Volatile private var configuredBackgroundSlots = emptySet<BackgroundBeautySettings.Slot>()
     private val nativeFieldCache = NativeFieldAccessors()
     private val homeLists = WeakHashMap<View, BackgroundBeautySettings.Slot>()
@@ -391,7 +396,13 @@ private class BackgroundBeautyRuntime(
                     preloadedHome = LoadedBitmap(revision, bitmap)
                 }
 
-                main.post { if (!destroyed) refreshAll() }
+                main.post {
+                    if (destroyed) return@post
+                    // 8.0.80/3220 can expose the asset directory after feature install.
+                    // Re-evaluate the one-shot hook gate when the preload made the asset visible.
+                    if (isWechat8080Code3220()) updateBackgroundHooks()
+                    refreshAll()
+                }
             }
         }
         prefs.registerOnSharedPreferenceChangeListener(preferenceListener)
@@ -421,14 +432,42 @@ private class BackgroundBeautyRuntime(
             chatBackgroundObserver?.close()
             chatBackgroundObserver = null
         }
-        if (!backgroundRenderingEnabled || backgroundHooksInstalled) return
-        backgroundHooksInstalled = true
-        val installed = installActivityHooks() or
-            installTabHooks() or
-            installFragmentHooks() or
-            installSurfaceHooks() or installBackgroundWriteHook() or installWechatVerifiedPaths()
+        if (!backgroundRenderingEnabled) return
+        if (!isWechat8080Code3220()) {
+            // Preserve the legacy one-shot and exception contract, including the
+            // flag being consumed before any installer and eager Boolean.or calls.
+            if (backgroundHooksInstalled) return
+            backgroundHooksInstalled = true
+            val installed = installActivityHooks() or installTabHooks() or installFragmentHooks() or
+                installSurfaceHooks() or installBackgroundWriteHook() or installWechatVerifiedPaths()
+            installChatChromeLifecycle()
+            if (!installed) HLog.e("$TAG 未安装任何页面 Hook")
+            return
+        }
+        var installed = false
+        listOf(
+            { installActivityHooks() },
+            { installTabHooks() },
+            { installFragmentHooks() },
+            { installSurfaceHooks() },
+            { installBackgroundWriteHook() },
+            { installWechatVerifiedPaths() }
+        ).forEach { installer ->
+            installed = runCatching { installer() }.onFailure(::reportHookFailure).getOrDefault(false) || installed
+        }
         installChatChromeLifecycle()
+        // A class may still be unavailable during host bootstrap.  Do not
+        // consume the one-shot gate until at least one concrete hook landed;
+        // hookOnce/hookedMembers makes later partial retries idempotent.
+        backgroundHooksInstalled = installed
         if (!installed) HLog.e("$TAG 未安装任何页面 Hook")
+    }
+
+    private fun isWechat8080Code3220(): Boolean {
+        val api = WeChatApis.version() ?: return false
+        return runCatching {
+            api.versionName() == "8.0.80" && api.versionCode() == 3220L
+        }.getOrDefault(false)
     }
     @Synchronized fun destroy() {
         if (destroyed) return
@@ -517,6 +556,7 @@ private class BackgroundBeautyRuntime(
                     // Recursive lookup can hook a shared superclass. Accept all intended
                     // host families, not only the first class that won member deduplication.
                     if (!isBackgroundActivity(activity)) return@hookOnce
+                    if (isWechat8080Code3220()) updateBackgroundHooks()
                     scheduleRefresh(activity, MAX_INITIAL_REFRESHES)
                     conversationWindowProbe.schedule(activity, "visible")
                 }) || installed

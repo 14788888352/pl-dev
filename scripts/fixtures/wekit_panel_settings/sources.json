@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "upstream": "e09e52aabbfbf8370c1b149371821c76258c6c5d",
+  "source": "activity/settings/SettingsActivity.kt",
+  "source_sha256": "75fed393824a624f27e93f968573fdf325653cd647b55856009208ff3e67fb89",
+  "branch": "FeatureRow:is SwitchFeature",
+  "normalized_sha256": "d9ffa0f4e82ea39146c00ccfbb20c69a0e5770b0252fd630b9f19b06169e269c",
+  "normalization": "Extract the SwitchWidget expression after is SwitchFeature ->; remove exactly four leading spaces per subsequent line; preserve all remaining characters.",
+  "miuix": {
+    "filename": "miuix-android-0.8.8.aar",
+    "sha256": "c5cfe4c25ff7375b7f0d38c31f87035de000717bc2fe2bb0d8129418bf50645d",
+    "classes_sha256": "4becadf779faf763799e68fc99e81cf53b923654e73f051432b664dd84b3d853",
+    "url": "https://repo.maven.apache.org/maven2/top/yukonga/miuix/kmp/miuix-android/0.8.8/miuix-android-0.8.8.aar"
+  }
+}

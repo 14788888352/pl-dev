@@ -1,0 +1,2 @@
+package android.app
+class Activity(version:String="8.0.80",code:Int=3220):android.content.Context(version,code)

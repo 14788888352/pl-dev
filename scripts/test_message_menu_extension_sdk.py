@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 
 from check_group_bar_sdk import jar
+from test_wekit_settings_shell import normalization_sources
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "app/src/main/java"
@@ -69,7 +70,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.*
 import t.mma.ui.FeatureSettingsProvider
-internal class FeatureGroupEntry
+internal data class FeatureGroupEntry(val title:String,val providers:List<FeatureSettingsProvider>,val focusFeatureId:String?=null)
 internal fun refreshedFeatureGroup(g:FeatureGroupEntry)=g
 ''' + types + previous + '''
 @Composable internal fun ShellModalProbe(activity:Activity,initialPage:DetailPage?){
@@ -90,6 +91,7 @@ internal fun refreshedFeatureGroup(g:FeatureGroupEntry)=g
 }
 ''',
     }
+    stubs.update(normalization_sources())
     files = [SRC / "t/mma/ui/miuix/MessageMenuExtensionMiuixPage.kt",
              SRC / "t/mma/ui/miuix/MessageMenuAggregateMiuixPage.kt",
              SRC / "t/mma/hooks/items/messagemenuextension/MessageMenuExtensionSettings.kt",
@@ -103,7 +105,7 @@ internal fun refreshedFeatureGroup(g:FeatureGroupEntry)=g
                         "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-no-stdlib", "-no-reflect", "-nowarn",
                         "-jvm-target", "17", f"-Xplugin={plugin}", "-classpath", os.pathsep.join(map(str, cp)),
                         "-d", str(work / "classes"), *map(str, files), *[str(work / name) for name in stubs]], check=True, timeout=150)
-    print("PASS production aggregate settings + extension popup + verbatim modal route: actual Compose K2, Miuix 0.8.8 and Android 36 SDK")
+    print(f"PASS production aggregate settings + extension popup + verbatim modal route + real original-panel normalization: actual Compose K2, Miuix 0.8.8; SDK {sdk}")
 
 
 if __name__ == "__main__":

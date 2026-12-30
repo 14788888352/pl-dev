@@ -562,6 +562,7 @@ String avatar = getAvatarUrl("wxid_xxx", true);
 - `NavBarSession` 按 Activity 维护微信底栏和分页器。微信原生保留宿主标签，贴底、悬浮和液态玻璃交给 `NavBarCustomBar` 绘制，隐藏时不显示导航。`NavBarEditor` 实时设置图标、图文显示、缩放、动画、页面顺序与角标；悬浮样式支持下滑隐藏，液态玻璃另有模糊和重力高光。按逻辑标签映射页面，映射未就绪则保留旧顺序。
 - 进入聊天页时隐藏悬浮和液态玻璃导航，离开聊天页再恢复，保留原生容器与底部留白的宿主管理。`快捷已读` 只认逻辑首页实际可见的未读角标范围；原生取数字或红点视图，Compose 取角标布局坐标。不能按标签序号、文案或底栏等分区域猜测触点，聊天页、编辑器和隐藏状态不接管拖动。
 - `GlobalBackgroundFeature` 负责按 Activity 管理全局图片和可选透明状态栏。`DisableChatBackgroundDimmingFeature` 独立开关，与原有背景美化共用 `ChatBackgroundInit`，仅处理聊天背景中匹配的压暗遮罩。两项共用偏好文件但可分别启用。
+- 精确微信 8.0.80/3220 的莫奈缓存早恢复、全局背景 null 解码有界补偿及背景美化逐 installer 隔离见 [3220 冷启动修复](UI_COLD_START_3220.md)。早恢复受主进程、协议与 API 条件限制，只接纳已有 binding/table 缓存，不执行 miss 后 Dex/构建/清理；该路径仍可能执行 PM、stat、JSON、ZIP 和 runtimeKey 计算，不能表述为零 IO。其它版本保留既有分支。
 - `FloatingFooterFeature` 使用 `FooterMethods` 动态校验聊天输入栏与面板入口，`FooterRuntime` / `FooterMount` 调整原生 `ChatFooter` 的位置和外观，保留原编辑器及发送行为。停用时释放监听并还原布局。
 - `快捷设置备注和标签` 属于实用功能，设置页放在 `界面` 分组，默认关闭。开启后在微信首页及聊天分组二级页的会话长按菜单加入快捷入口：好友显示“设置备注和标签”，群聊显示“设置群聊备注”；长按朋友圈时间线每条动态左侧的好友头像时，也会在微信原有“设置权限、投诉”菜单中加入“设置备注和标签”，同时保留个人朋友圈顶部头像入口。好友弹窗可修改或清除备注、勾选/取消/清空现有微信好友标签，也可创建新标签；创建标签后最多等待 15 秒确认微信 `ContactLabel` 表已同步，再把标签分配给好友。群聊入口仅接受联系人表中真实存在的 `@chatroom` 或 `@im.chatroom`，点击后打开微信原生 `ModRemarkRoomNameUI`，使用 `Key_Scenen=2` 和 `Key_Room_Id` 进入群聊备注模式，由微信原生页面负责读取、清空、保存、同步和刷新，不把群聊送入好友标签操作。朋友圈头像入口额外允许联系人表中真实存在的 `@openim` 企业微信联系人，仍不处理自己、群聊、公众号、系统会话或陌生人。朋友圈头像菜单从当前原生菜单回调持有的 `SnsInfo` 或 Improve 条目对象读取作者，不使用整条动态的共享长按菜单，也不按列表位置猜测。会话菜单项只接受本次菜单对象的精确绑定，点击时不重新按列表位置猜联系人。会话定位先用 `headercount:%d, postion:%d` 锚定会话长按方法；朋友圈头像菜单分别覆盖旧时间线和 Improve 的头像菜单创建及点击回调，定位结果写入 `DexMethodCache`。个人主页顶部头像入口使用稳定的 `com.tencent.mm.plugin.sns.ui.SnsHeader#setAvatarOnClickListener(View.OnClickListener)` 和 `getViewHeader()`。`8.0.49`、`8.0.58`、`8.0.66`、`8.0.68`、`8.0.72`、`8.0.74`、`8.0.76` 已横向确认相关结构；七个版本的群聊设置页均通过 `room_remark` 分支启动同一原生页面并使用相同参数。不能只按 `ConversationLongClickListener` 日志定位会话入口，因为 49/58 仍使用 `ConversationClickListener`。
 - `快捷查看朋友圈` 属于实用功能，设置页放在 `界面` 分组，默认关闭。开启后，微信首页和聊天分组二级页的本人、好友及企业微信联系人会话长按菜单都会增加“朋友圈”，点击后使用本次菜单精确绑定的会话 ID 打开微信原生 `com.tencent.mm.plugin.sns.ui.SnsUserUI`，并传入 `sns_userName`。本人通过账号 API 的当前 wxid 确认，企业微信联系人要求 `@openim` 身份且联系人资料有效；群聊、公众号、系统会话、陌生人或聊天分组虚拟会话仍不显示入口。首页复用统一的会话长按菜单定位结果，聊天分组复用原生二级页已经持有的长按目标，并通过公共会话菜单扩展注册表执行同一点击逻辑，不按列表位置重新猜测。`8.0.49`、`8.0.58`、`8.0.66`、`8.0.68`、`8.0.72`、`8.0.74`、`8.0.76` 均已确认 `SnsUserUI.onCreate(Bundle)` 读取同名参数。
@@ -2115,7 +2116,9 @@ NativeLibraryLoader 只记录同一模块 ClassLoader 下已经成功加载的�
 
 ## 自动缓存与首页入口调整
 
-自动缓存、首页侧边栏入口及悬浮底栏透明度的行为、保存路径和逆向验证范围见 [AUTO_CACHE.md](AUTO_CACHE.md)。当前 WeKit 1970 负一屏已替换旧侧边栏宿主：入口归入“实用”分组，微信首页右划或点头像打开，卡片编辑、天气/一言会话缓存、图片资源归档和关闭时资源释放见 [1970 首页与聊天界面适配](UI_1970.md)。微信 8.0.80/3220 已进一步纠正早期 Miuix 重写，直接迁入 WeKit 原版 Material 3 界面、控件和首页头像栏，保真范围、配置兼容、精确原生接口和验证入口见 [负一屏原版迁入](HOME_SIDE_PANEL_ORIGINAL.md)。
+自动缓存、首页侧边栏入口及悬浮底栏透明度的行为、保存路径和逆向验证范围见 [AUTO_CACHE.md](AUTO_CACHE.md)。当前 WeKit 1970 负一屏已替换旧侧边栏宿主：微信首页右划或点头像打开，卡片编辑、天气/一言会话缓存、图片资源归档和关闭时资源释放见 [1970 首页与聊天界面适配](UI_1970.md)。精确微信 8.0.80/3220 的设置位于“实用 → 美化 → 主页侧滑面板”，直接复用原 SwitchFeature 开关分支，无专属三级页；搜索同一行，深链回既有分类定位且不写偏好，旧版本保留原入口。原版 Material 3 界面、控件和首页头像栏的 17 文件/570 项资源保真及新增分支逐字校验，见 [负一屏原版迁入](HOME_SIDE_PANEL_ORIGINAL.md)。
+
+3220 开关/首页异常隔离本轮仅由故障注入确认，未声称重现用户现场；正常旧 HEAD 的真实 Runtime 路径亦通过。可选能力失败不再整体 stop，顶栏构造失败保留 Drawer，mandatory false/throw 清理按 same-owner 处理，bootstrap current API 的原始异常不再打断原有有限发现链。莫奈、全局背景、背景美化的启动门槛、重试上限、旧版隔离及 SDK/JVM/double 边界统一见 [3220 冷启动修复与测试矩阵](UI_COLD_START_3220.md)。本轮无本地 Gradle 或 ADB 真机复验；新增回归接入唯一正式 `android-single.yml` 的既有八 suite 矩阵，不增加第二发布工作流。
 
 ## 单频道产物发布顺序与配额处理
 正式工作流先将 `Hchat-release-signed.apk` 和压缩映射 `Hchat-release-mapping-<提交SHA>.txt.gz` 上传至 GitHub Release，校验 tag 对应本次 `github.sha`，再执行可选的 Actions Artifact 备份。两个备份步骤均设置 `continue-on-error`，配额已满不影响直接从 Release 下载；Release 创建失败仍判作失败。

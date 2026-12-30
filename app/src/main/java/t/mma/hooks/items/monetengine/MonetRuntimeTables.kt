@@ -18,6 +18,11 @@ internal object MonetRuntimeTables {
     private const val MAX_RUNTIME_TABLES = 4
     private val ownedName = Regex("(?:bindings-[a-f0-9]+\\.json|runtime-[a-f0-9]+-[a-f0-9]+\\.apk)")
 
+    /** Startup may consume an existing package, but must never render or evict on the UI barrier. */
+    @Synchronized
+    fun cached(dir: File, bindings: MonetBindings, state: MonetPaletteResolver.ThemeState): File? =
+        File(dir, "runtime-${bindings.fingerprint}-${state.key}.apk").takeIf(::valid)
+
     @Synchronized
     fun build(dir: File, bindings: MonetBindings, state: MonetPaletteResolver.ThemeState, force: Boolean = false): File {
         check(dir.isDirectory || dir.mkdirs()) { "无法创建莫奈资源缓存" }

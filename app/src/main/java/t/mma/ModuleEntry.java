@@ -19,6 +19,7 @@ import t.mma.hooks.items.hotupdate.DisableHotUpdateFeature;
 import t.mma.hooks.items.miniprogrambaselib.FakeMiniProgramBaseLibFeature;
 import t.mma.hooks.items.miniprogramsplashad.SkipGlobalMiniProgramSplashAdsFeature;
 import t.mma.hooks.items.miniprogramvideoad.SkipMiniProgramVideoAdsFeature;
+import t.mma.hooks.items.monetengine.MonetEngineFeature;
 import t.mma.hooks.items.floatingshortcut.FloatingShortcutRuntime;
 import t.mma.hooks.items.script.ScriptPluginRuntime;
 import t.mma.hooks.items.script.agent.ScriptPluginAgentLocalReverseTools;
@@ -121,6 +122,13 @@ public class ModuleEntry implements IXposedHookLoadPackage {
                             }
                         }
                         installEarlyUiFeatures(app, resolveHostClassLoader(app, lpparam));
+                        // Restore verified 3220 resource tables before LauncherUI can inflate.
+                        // Cache misses stay on the existing asynchronous feature path.
+                        try {
+                            MonetEngineFeature.installEarly8080(app, resolveHostClassLoader(app, lpparam));
+                        } catch (Throwable error) {
+                            HLog.e(TAG + " 莫奈首屏缓存恢复失败", error);
+                        }
                         new Thread(() -> initModule(app, lpparam), "Hchat-Init").start();
                     }
                 }

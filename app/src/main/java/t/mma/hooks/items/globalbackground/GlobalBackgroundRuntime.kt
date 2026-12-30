@@ -44,10 +44,19 @@ internal class GlobalBackgroundRuntime(private val context: FeatureContext) :
     private var revision: Int? = null
     private var bitmap: Bitmap? = null
     private var loading = false
+    private var loadingToken: Any? = null
     private var failed = false
+    // A transient cold-start file/decoder miss may recover on the next real
+    // Activity resume, but never turn into an unbounded decode loop.
+    private var failedAttempts = 0
+    private var retryScheduled = false
+    private var coldGeneration = 0
+    private var resumeRetriesRemaining = 2
+    private companion object { const val MAX_FAILED_ATTEMPTS = 2 }
     private var immersiveActive = false
     private var alpha = .1f
     private var transparent = false
+    private var failureLogCount = 0
     @Volatile private var closed = false
 
     private val change = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
@@ -87,6 +96,10 @@ internal class GlobalBackgroundRuntime(private val context: FeatureContext) :
             revision = next
             bitmap = null
             failed = false
+            failedAttempts = 0
+            retryScheduled = false
+            resumeRetriesRemaining = 2
+            coldGeneration++
         }
         if (next == null) {
             stopPreviews()
@@ -107,21 +120,54 @@ internal class GlobalBackgroundRuntime(private val context: FeatureContext) :
     private fun requestBitmap() {
         val requested = revision ?: return
         if (closed || loading || failed || bitmap != null || hosts.values.none { it.showImage }) return
-        loading = worker.submit {
+        val generation = coldGeneration
+        val token = Any()
+        loadingToken = token
+        loading = true
+        val submitted = worker.submit {
             val result = runCatching { GlobalBackgroundStore.load(app) }.onFailure(::report).getOrNull()
             main.post {
+                if (loadingToken !== token) return@post
+                loadingToken = null
                 loading = false
                 if (closed) return@post
-                if (revision != requested || settings.revision(prefs) != requested || !settings.configured(prefs)) {
+                if (generation != coldGeneration || revision != requested || settings.revision(prefs) != requested || !settings.configured(prefs)) {
                     refresh()
                 } else if (hosts.values.any { it.showImage }) {
                     bitmap = result
                     failed = result == null
+                    if (result == null) failedAttempts++ else failedAttempts = 0
+                    if (result == null && failedAttempts < MAX_FAILED_ATTEMPTS) scheduleColdRetry(requested)
                     hosts.forEach { (activity, host) -> runCatching { host.paint(activity) }.onFailure(::report) }
                 }
             }
         }
+        if (!submitted && loadingToken === token) {
+            loadingToken = null
+            loading = false
+        }
     }
+
+    private fun scheduleColdRetry(requested: Int) {
+        if (!isWechat8080Code3220() || retryScheduled || closed) return
+        val generation = coldGeneration
+        retryScheduled = true
+        main.postDelayed({
+            if (generation != coldGeneration) return@postDelayed
+            retryScheduled = false
+            if (closed || generation != coldGeneration || revision != requested || settings.revision(prefs) != requested ||
+                !settings.configured(prefs) || hosts.values.none { it.showImage }) return@postDelayed
+            failed = false
+            requestBitmap()
+        }, 80L)
+    }
+
+    private fun isWechat8080Code3220(): Boolean = runCatching {
+        val api = WeChatApis.version() ?: return false
+        val name = api.versionName()
+        val code = api.versionCode()
+        name == "8.0.80" && code == 3220L
+    }.getOrDefault(false)
 
     private inner class Host : ViewTreeObserver.OnWindowFocusChangeListener {
         var showImage = false
@@ -232,7 +278,27 @@ internal class GlobalBackgroundRuntime(private val context: FeatureContext) :
     private fun attach(activity: Activity, resumed: Boolean = false) {
         if (closed || activity.isDestroyed || activity.isFinishing) return
         val host = hosts.getOrPut(activity) { Host() }
-        if (resumed) host.showImage = BackgroundPolicy.acceptsImage(activity.javaClass.name)
+        if (resumed) {
+            host.showImage = BackgroundPolicy.acceptsImage(activity.javaClass.name)
+            // Resume is a bounded, meaningful lifecycle signal: storage and
+            // host windows are normally ready now, unlike the first install.
+            val retryAfterResume = isWechat8080Code3220() && failed && host.showImage && resumeRetriesRemaining > 0
+            if (retryAfterResume) {
+                resumeRetriesRemaining--
+                failedAttempts = 0
+                failed = false
+                retryScheduled = false
+                coldGeneration++
+            }
+            if (retryAfterResume && activity.window?.decorView?.isAttachedToWindow == true) {
+                val generation = coldGeneration
+                main.post {
+                    if (!closed && generation == coldGeneration && host.showImage && hosts[activity] === host) {
+                        requestBitmap()
+                    }
+                }
+            }
+        }
         host.render(activity)
         requestBitmap()
     }
@@ -265,7 +331,12 @@ internal class GlobalBackgroundRuntime(private val context: FeatureContext) :
         else main.post { if (!closed) action() }
     }
 
-    private fun report(error: Throwable) = HLog.e("[Hchat:全局背景] 更新背景失败", error)
+    private fun report(error: Throwable) {
+        val count = synchronized(this) { ++failureLogCount }
+        if (count <= 3 || count % 10 == 0) {
+            HLog.e("[Hchat:全局背景] 更新背景失败#$count", error)
+        }
+    }
 
     override fun close() {
         if (closed) return

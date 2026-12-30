@@ -5,9 +5,12 @@
 package t.mma.hooks.items.monetengine
 
 import android.app.Application
+import android.content.Context
 import android.os.Build
 import t.mma.hooks.core.BaseFeature
 import t.mma.hooks.core.FeatureContext
+import t.mma.preferences.TermsGate
+import t.mma.utils.HLog
 
 class MonetEngineFeature : BaseFeature() {
     override fun featureId() = ID
@@ -28,5 +31,22 @@ class MonetEngineFeature : BaseFeature() {
         runtime.start()
     }
 
-    companion object { const val ID = "monet_engine" }
+    companion object {
+        const val ID = "monet_engine"
+
+        /** Only the verified build gets a synchronous, cache-only startup barrier. */
+        @JvmStatic
+        fun installEarly8080(context: Context, loader: ClassLoader) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+            try {
+                val app = (context.applicationContext ?: context) as? Application ?: return
+                if (app.packageName != "com.tencent.mm" || Application.getProcessName() != app.packageName) return
+                val info = app.packageManager.getPackageInfo(app.packageName, 0)
+                if (info.versionName != "8.0.80" || info.longVersionCode != 3220L || !TermsGate.isAccepted(app)) return
+                MonetRuntime.installEarly(app, loader)
+            } catch (error: Throwable) {
+                HLog.e("[Hchat:monet_engine] 早期缓存恢复失败", error)
+            }
+        }
+    }
 }

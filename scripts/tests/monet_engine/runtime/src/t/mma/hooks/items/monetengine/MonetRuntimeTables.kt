@@ -11,6 +11,8 @@ internal object MonetRuntimeTables {
     @JvmField var discardCount: Int = 0
     @JvmField var discarded: MutableList<String> = mutableListOf()
     fun reset() { buildCount = 0; pruneCount = 0; discardCount = 0; discarded.clear() }
+    fun cached(dir: File, bindings: MonetBindings, state: MonetPaletteResolver.ThemeState): File? =
+        File(dir, "runtime-${bindings.fingerprint}-${state.key}.apk").takeIf { it.isFile }
     @Synchronized fun build(dir: File, bindings: MonetBindings, state: MonetPaletteResolver.ThemeState, force: Boolean = false): File {
         buildCount++; RuntimeConfig.tableBuildStarted?.countDown(); RuntimeConfig.tableBuildGate?.await()
         dir.mkdirs()

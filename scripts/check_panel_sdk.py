@@ -110,6 +110,23 @@ object QuickMarkReadRuntime {
 object QuickTerminateRuntime { fun terminateCurrentProcess() {} }
 ''',
     })
+    # Keep exact version isolation real while the module resource context and R
+    # remain explicit external ports of this legacy-editor-only SDK closure.
+    from test_wekit_settings_shell import production_blocks
+    supports = production_blocks()['supports']
+    result['OriginalSettingsSupport.kt'] = '''package t.mma.hooks.items.homesidepanel.original
+import android.content.Context
+internal object OriginalHomeSidePanelSettings {
+''' + supports + '''
+}
+internal fun homeSidePanelModuleContext(context: Context): Context = context
+'''
+    result['PanelMetadataResources.kt'] = '''package t.mma
+object R { object string {
+ const val feature_home_side_panel_name: Int = 0x7f010001
+ const val feature_home_side_panel_description: Int = 0x7f010002
+} }
+'''
     return result
 
 

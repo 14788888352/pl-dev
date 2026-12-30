@@ -1655,6 +1655,18 @@ internal fun FeatureSearchResultCard(
     results: List<FeatureSearchResult>,
     onOpenProvider: (FeatureSettingsProvider, FeatureGroupEntry?) -> Unit
 ) {
+    val context = LocalContext.current
+    val original = t.mma.hooks.items.homesidepanel.original.OriginalHomeSidePanelSettings
+    if (results.any { original.handles(context, it.provider.featureId()) }) {
+        original.segments(results) { original.handles(context, it.provider.featureId()) }.forEach { segment ->
+            if (segment.size == 1 && original.handles(context, segment[0].provider.featureId())) {
+                original.Row(context)
+            } else {
+                FeatureSearchResultCard(segment, onOpenProvider)
+            }
+        }
+        return
+    }
     SettingsCard {
         if (results.isEmpty()) {
             EmptyText("没有匹配功能")
@@ -1829,7 +1841,7 @@ internal fun FeatureGroupSettingsPage(
                 item { FeatureListCard(currentGroup.providers.filterNot { it.featureId() in chatGroupIds }, "暂无功能", onOpenProvider) }
             } else {
                 item { SmallTitle(text = "功能") }
-                item { FeatureListCard(currentGroup.providers, "暂无功能", onOpenProvider) }
+                item { FeatureListCard(currentGroup.providers, "暂无功能", onOpenProvider, currentGroup.focusFeatureId) }
             }
         }
     }
@@ -1891,8 +1903,22 @@ internal data class MainNavItem(
 
 internal data class FeatureGroupEntry(
     val title: String,
-    val providers: List<FeatureSettingsProvider>
+    val providers: List<FeatureSettingsProvider>,
+    val focusFeatureId: String? = null
 )
+
+/** An open/deeplink resolves to the existing category; opening never changes the preference. */
+internal fun normalizeOriginalPanelRoute(context: Context, page: DetailPage?): DetailPage? {
+    val feature = page as? DetailPage.Feature ?: return page
+    if (!t.mma.hooks.items.homesidepanel.original.OriginalHomeSidePanelSettings.handles(context, feature.provider.featureId())) return page
+    val all = UIRegistry.get().getAllProviders()
+    val practical = all.filter { it.category() == FeatureSettingsProvider.CATEGORY_PRACTICAL }
+    val enhance = all.filter { it.category() == FeatureSettingsProvider.CATEGORY_ENHANCE }
+    val group = practicalFeatureGroups(practical, enhance).firstOrNull { candidate ->
+        candidate.title == "美化" && candidate.providers.any { it.featureId() == feature.provider.featureId() }
+    } ?: FeatureGroupEntry("美化", listOf(feature.provider))
+    return DetailPage.FeatureGroup(group.copy(focusFeatureId = feature.provider.featureId()))
+}
 
 internal fun refreshedFeatureGroup(group: FeatureGroupEntry): FeatureGroupEntry =
     if (group.title == "已开启功能") {

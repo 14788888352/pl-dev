@@ -64,7 +64,12 @@ internal data class MonetRuntimeStatus(
 
 /** 1970 的资源表运行期；只把偏好、DexKit 串行门和资源所有权适配到 Hchat。 */
 @RequiresApi(Build.VERSION_CODES.R)
-internal class MonetRuntime(private val app: Application, private val context: FeatureContext) : AutoCloseable {
+internal class MonetRuntime private constructor(
+    private val app: Application,
+    private val hostLoader: ClassLoader,
+    private var context: FeatureContext?,
+) : AutoCloseable {
+    constructor(app: Application, context: FeatureContext) : this(app, context.hostClassLoader(), context)
     private data class Host(val apks: List<File>, val fingerprint: String)
     private val main = Handler(Looper.getMainLooper())
     private val prefs = MonetEngineSettings.preferences(app)
@@ -74,6 +79,8 @@ internal class MonetRuntime(private val app: Application, private val context: F
     @Volatile private var closed = false
     @Volatile private var generation = 0L
     private var disposed = false
+    private var started = false
+    private var delegated: MonetRuntime? = null
     private var state by mutableStateOf(MonetRuntimeStatus())
     private var work: Job? = null
     private var injector: MonetAssetInjector? = null
@@ -95,6 +102,10 @@ internal class MonetRuntime(private val app: Application, private val context: F
     private val preferenceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         onMain {
             if (closed) return@onMain
+            if (context == null) {
+                if (!MonetEngineSettings.isEnabled(app)) disable()
+                return@onMain
+            }
             if (key == MonetEngineSettings.KEY_ENABLED || key == null) {
                 if (MonetEngineSettings.isEnabled(app)) {
                     if (!enabledRuntime && !state.resolving) activate()
@@ -130,8 +141,26 @@ internal class MonetRuntime(private val app: Application, private val context: F
 
     fun start() = onMain {
         if (closed) return@onMain
+        if (started || delegated != null) return@onMain
+        val old = live
+        if (old != null && old !== this && old.context == null && !old.closed &&
+            old.app === app && old.hostLoader === hostLoader &&
+            runCatching { old.host?.fingerprint == session().fingerprint }.getOrDefault(false)) {
+            old.context = context
+            delegated = old
+            // The temporary facade never acquired resources or callbacks; retain only its close lease.
+            injector = null
+            host = null
+            scope.cancel()
+            if (MonetEngineSettings.isEnabled(app)) {
+                if (old.enabledRuntime) old.requestRender() else old.activate()
+            } else old.disable()
+            currentActivity()?.let(old::postPendingResolve)
+            return@onMain
+        }
         live?.takeIf { it !== this }?.let { old -> old.close(); old.disposeOnMain() }
         live = this
+        started = true
         state = MonetRuntimeStatus()
         prefs.registerOnSharedPreferenceChangeListener(preferenceListener)
         if (MonetEngineSettings.isEnabled(app)) activate()
@@ -142,7 +171,7 @@ internal class MonetRuntime(private val app: Application, private val context: F
         val assets = injector ?: MonetAssetInjector(app).also { injector = it }
         val apks = assets.hostResourceApks().map(::File)
         require(apks.isNotEmpty()) { "未找到当前微信资源 APK" }
-        val fingerprint = MonetResourceResolver.fingerprint(apks, DexMethodCache.runtimeKey(app, context.hostClassLoader()))
+        val fingerprint = MonetResourceResolver.fingerprint(apks, DexMethodCache.runtimeKey(app, hostLoader))
         return Host(apks, fingerprint).also { host = it }
     }
 
@@ -186,6 +215,7 @@ internal class MonetRuntime(private val app: Application, private val context: F
             disable()
             return
         }
+        if (context == null) return
         if (enabledRuntime || state.resolving) return
         try {
             val current = session()
@@ -207,7 +237,7 @@ internal class MonetRuntime(private val app: Application, private val context: F
     }
 
     private fun postPendingResolve(activity: Activity) {
-        if (!pendingResolve || activity.javaClass.name != LAUNCHER) return
+        if (context == null || !pendingResolve || activity.javaClass.name != LAUNCHER) return
         activity.window?.decorView?.post {
             if (!closed && enabledRuntime && pendingResolve && !state.resolving &&
                 !activity.isFinishing && !activity.isDestroyed) {
@@ -219,6 +249,7 @@ internal class MonetRuntime(private val app: Application, private val context: F
 
     private fun resolve(activity: Activity?, enableWhenDone: Boolean, force: Boolean) {
         if (closed || state.resolving) return
+        val context = context ?: return
         val current = session()
         pendingResolve = false
         cancelWork()
@@ -291,6 +322,7 @@ internal class MonetRuntime(private val app: Application, private val context: F
     }
 
     private fun requestRender() {
+        if (context == null) return // Early owner is cache-only until the normal feature context arrives.
         val bound = bindings ?: return
         val theme = runCatching { MonetPaletteResolver.currentState(app, MonetEngineSettings.read(prefs)) }
             .getOrElse { report(it); return }
@@ -316,7 +348,7 @@ internal class MonetRuntime(private val app: Application, private val context: F
         }
     }
 
-    private fun apply(bound: MonetBindings, theme: MonetPaletteResolver.ThemeState, file: File) {
+    private fun apply(bound: MonetBindings, theme: MonetPaletteResolver.ThemeState, file: File, prune: Boolean = true) {
         check(Looper.myLooper() === Looper.getMainLooper() && !closed && live === this)
         // 先计算自绘配色；只有资源表换入成功后才一起发布。
         val color = MonetPaletteResolver.colorSource(theme)
@@ -331,7 +363,7 @@ internal class MonetRuntime(private val app: Application, private val context: F
         appliedKey = "${bound.fingerprint}-${theme.key}"
         MonetSurfaces.publish(surfaces)
         state = state.copy(resolved = bound.roles.size, total = bound.roles.size + bound.unresolved.size, applied = true, failure = null)
-        MonetRuntimeTables.prune(cacheDir, bound.fingerprint)
+        if (prune) MonetRuntimeTables.prune(cacheDir, bound.fingerprint)
     }
 
     private fun publishSurfaces(state: MonetPaletteResolver.ThemeState) {
@@ -445,6 +477,7 @@ internal class MonetRuntime(private val app: Application, private val context: F
     private fun onMain(action: () -> Unit) { if (Looper.myLooper() === Looper.getMainLooper()) action() else main.post(action) }
 
     override fun close() {
+        delegated?.let { it.close(); return }
         if (!closed) {
             closed = true
             generation++
@@ -455,7 +488,7 @@ internal class MonetRuntime(private val app: Application, private val context: F
     private fun disposeOnMain() {
         if (disposed) return
         disposed = true
-        prefs.unregisterOnSharedPreferenceChangeListener(preferenceListener)
+        if (started) prefs.unregisterOnSharedPreferenceChangeListener(preferenceListener)
         disable()
         scope.cancel()
         if (live === this) live = null
@@ -466,6 +499,34 @@ internal class MonetRuntime(private val app: Application, private val context: F
         private val worker = Mutex()
         @Volatile private var live: MonetRuntime? = null
         val status: MonetRuntimeStatus get() = live?.state ?: MonetRuntimeStatus()
+
+        /** Called synchronously after host Application.onCreate, before the background feature queue. */
+        fun installEarly(app: Application, loader: ClassLoader) {
+            check(Looper.myLooper() === Looper.getMainLooper())
+            if (!MonetEngineSettings.isEnabled(app)) return
+            val candidate = MonetRuntime(app, loader, null)
+            try {
+                val current = candidate.session()
+                live?.let { old ->
+                    if (!old.closed && old.app === app && old.hostLoader === loader &&
+                        old.host?.fingerprint == current.fingerprint) return
+                }
+                val bound = MonetResourceResolver.load(candidate.cacheDir, current.fingerprint) ?: return
+                val theme = MonetPaletteResolver.currentState(app, MonetEngineSettings.read(candidate.prefs))
+                val file = MonetRuntimeTables.cached(candidate.cacheDir, bound, theme) ?: return
+                live?.let { it.close(); it.disposeOnMain() }
+                live = candidate
+                candidate.started = true
+                candidate.prefs.registerOnSharedPreferenceChangeListener(candidate.preferenceListener)
+                candidate.install()
+                candidate.apply(bound, theme, file, prune = false)
+                candidate.bindings = bound
+                candidate.enabledRuntime = true
+            } catch (error: Throwable) {
+                candidate.report(error)
+                candidate.close()
+            }
+        }
 
         fun requestEnabled(context: Context, enabled: Boolean) {
             val runtime = live

@@ -194,12 +194,24 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
         val getInstance = KavaReflector.findMethod(launcher, "getInstance")
         val bootstrap = object : Runnable {
             private var attempts = 0
+            private var currentFailureCount = 0
             override fun run() {
                 if (!active.get() || hostProfile == null || sessions.isNotEmpty()) return
                 attempts++
                 fun usable(activity: Activity): Boolean =
                     isLauncher(activity) && !activity.isFinishing && !activity.isDestroyed
-                val current = WeChatApis.currentActivity()?.currentActivity()?.takeIf(::usable)
+                val tracked = if (hostProfile?.let { it.versionName == "8.0.80" && it.versionCode == 3220L } == true) {
+                    try {
+                        WeChatApis.currentActivity()?.currentActivity()
+                    } catch (error: Throwable) {
+                        currentFailureCount++
+                        if (currentFailureCount <= 3 || currentFailureCount % 10 == 0) {
+                            HLog.e("[Hchat:HomeSidePanel] 3220 current Activity unavailable; try native Launcher accessor", error)
+                        }
+                        null
+                    }
+                } else WeChatApis.currentActivity()?.currentActivity()
+                val current = tracked?.takeIf(::usable)
                     ?: (KavaReflector.invoke(getInstance, null) as? Activity)?.takeIf(::usable)
                 current?.let(::attachNow)
                 // Installation-only, at most 40 attempts / 9.75 seconds. destroy()
@@ -495,9 +507,12 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
         private var loadedAvatarAccount: String? = null
         private var nextAvatarAttemptAt = 0L
         private var headerRetryPending = false
+        private var headerFailureRetryAt = 0L
+        private var headerFailureCount = 0
         private var lastHomeVisible: Boolean? = null
         private var profileRefreshAt = 0L
         private var titleScanAt = 0L
+        private var panelResolveLogAt = 0L
         private val layoutListener = ViewTreeObserver.OnGlobalLayoutListener {
             if (attached) refresh()
         }
@@ -539,7 +554,9 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
                 header = null
             }
             val headerVisible = enabled && isWechatTab() && (!chatVisible || retainsHomeTitle())
-            if (headerVisible && !chatVisible) ensureHeader()
+            if (headerVisible && !chatVisible) {
+                if (useOriginalUi) ensureOriginalHeaderSafely() else ensureHeader()
+            }
             val profileVisible = headerVisible && showProfile()
             val headerReady = if (headerVisible) sizeHeader() else false
             val targetVisibility = when {
@@ -610,17 +627,63 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
 
         private fun ensurePanelHost() {
             if (panelAttached) return
-            val getter = KavaReflector.declaredMethods(activity.javaClass).singleOrNull {
+            fun fail(stage: String) {
+                if (!useOriginalUi) return
+                val now = android.os.SystemClock.uptimeMillis()
+                if (now - panelResolveLogAt >= 3000L) {
+                    panelResolveLogAt = now
+                    HLog.w("[Hchat:HomeSidePanel] 3220 panel resolve failed stage=$stage activity=${activity.javaClass.name}")
+                }
+            }
+            val candidates = KavaReflector.declaredMethods(activity.javaClass).filter {
                 it.parameterCount == 0 && it.returnType.name == "com.tencent.mm.ui.MainTabUI" && !KavaReflector.isStatic(it)
-            } ?: return
-            val mainTab = KavaReflector.invoke(getter, activity) ?: return
-            val resolvedPager = KavaReflector.readField(mainTab, "mViewPager") as? ViewGroup ?: return
-            val resolvedTabs = KavaReflector.readField(mainTab, "mTabsAdapter") ?: return
+            }
+            val getter = candidates.singleOrNull() ?: run {
+                if (useOriginalUi) fail("getter-count=${candidates.size}") else fail("getter")
+                return
+            }
+            val mainTab = KavaReflector.invoke(getter, activity) ?: run { fail("invoke") ; return }
+            val resolvedPager = KavaReflector.readField(mainTab, "mViewPager") as? ViewGroup
+                ?: run { fail("mViewPager") ; return }
+            val resolvedTabs = KavaReflector.readField(mainTab, "mTabsAdapter")
+                ?: run { fail("mTabsAdapter") ; return }
             if (drawer.attachTo(decor, resolvedPager)) {
                 pager = resolvedPager
                 tabs = resolvedTabs
                 panelAttached = true
                 pagerOwners[resolvedPager] = WeakReference(drawer)
+            } else fail("drawer.attachTo")
+        }
+
+        /** The optional Compose header must never retire an attached drawer on 3220. */
+        private fun ensureOriginalHeaderSafely() {
+            val now = android.os.SystemClock.uptimeMillis()
+            if (now < headerFailureRetryAt) return
+            try {
+                ensureHeader()
+                headerFailureRetryAt = 0L
+            } catch (error: Throwable) {
+                // Retry only on a later real layout/resume; never enqueue a retry loop.
+                headerFailureRetryAt = now + 1500L
+                val failedToolbar = originalToolbar
+                val failedHeader = header
+                originalToolbar = null
+                header = null
+                avatar = null
+                name = null
+                status = null
+                effectTarget = null
+                effectContent = null
+                runCatching { failedToolbar?.close() }.onFailure {
+                    HLog.e("[Hchat:HomeSidePanel] 3220 failed header cleanup", it)
+                }
+                runCatching { (failedHeader?.parent as? ViewGroup)?.removeView(failedHeader) }.onFailure {
+                    HLog.e("[Hchat:HomeSidePanel] 3220 failed header view cleanup", it)
+                }
+                headerFailureCount++
+                if (headerFailureCount <= 3 || headerFailureCount % 10 == 0) {
+                    HLog.e("[Hchat:HomeSidePanel] 3220 optional header unavailable; keep drawer attached", error)
+                }
             }
         }
 

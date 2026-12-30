@@ -25,6 +25,16 @@
 
 上游许可原文见 [WEKIT_GPL-3.0.txt](WEKIT_GPL-3.0.txt)。适配层与 UI 原文件分开，避免今后修宿主兼容时继续改造原版布局。
 
+## 3220 设置入口纠偏
+
+精确微信 **8.0.80/3220** 的功能入口位于已有的 **实用 → 美化 → 主页侧滑面板**，开关默认关闭。WeKit 原功能是 `SwitchFeature`，不是带专属配置页的 `ClickableFeature`：列表与全局搜索直接呈现原 `SwitchWidget`，整行切换一次，不再进入 Hchat 自造的“首页入口 / 编辑卡片”三级页。名称、说明使用已迁入的原版三语言资源；外围其它 Hchat 功能仍保持既有 Miuix 设置体系，本次不宣称整体迁入 WeKit 设置应用。
+
+新增 `original/settings/OriginalSwitchFeatureRow.kt` 精确复用原 `SettingsActivity.FeatureRow` 的 `is SwitchFeature` 分支；原控件的几何、触感、无障碍语义和动画继续由原冻结控件提供。列表与搜索将该行从外围 Miuix 卡片、额外点击层、箭头和分隔线中分离，其他连续功能片段保留原顺序和卡片。深链及 `showFeature` 归一到已有“美化”分类并定位该行，打开动作不写任何偏好；只有点击开关写一次现有 `KEY_ENABLE`，不改布局、顶栏头像或隐藏标题配置。其它微信版本继续原入口与旧 Miuix 页。
+
+负一屏内部齿轮仍进入原 `HomeSidePanelPanelSettings`：进入编辑模式、显示顶栏头像、隐藏微信标题；日期、天气、钱包、一言卡片设置继续原页面。进入编辑模式创建草稿，卡片设置修改草稿，返回编辑页不等于保存；顶栏选项仍即时持久化，不将这两种语义混在模块功能入口中。
+
+17 个原界面/控件正文与三语言 570 项资源的原保真检查保持不变；新增开关分支另用固定来源文件 SHA-256 和分支归一 SHA-256 校验。默认测试无需本地参考目录，可选 `--reference` 会再校验完整原文件并逐字符比较分支。
+
 ## HChat 适配层
 
 ### 挂载与生命周期
@@ -34,6 +44,14 @@
 原有 drawer、手势仲裁与宿主页面定位继续保留：84% 宽度、原有距离/速度阈值、原生触摸先行、只发送一次取消、聊天页隔离。原版会话独占状态、协程、图片加载器和网络客户端，暂停保留编辑草稿。3220 关闭时立即暂停工作，保留卡片像素至动画闭合终点再释放，原生页面动作也在真正闭合后执行；反向打开恢复同一 owner，其它版本保留旧释放语义。API 27 的动图使用 GifDecoder，API 28 起使用 AnimatedImageDecoder。
 
 注入的 Compose 使用宿主 Activity 的 View/窗口上下文，字符串通过模块资源表提供，避免用微信的资源表解析模块 ID。透明头像动效锚点只给既有动效提供几何位置，不替换或覆盖原版像素。
+
+### 3220 开关与首屏异常隔离
+
+本轮没有在设备上重现用户所述“负一屏开关不生效”。同一最终冻结 fixture 对正常基线 `2baef5eac86600a0d3addeb40624ef1a125ad6b8` 的完整真实 Runtime 回归已通过（3220 normal 85 项、3180 legacy 10 项），toolbar/current 两个专项则分别修前红；3220 的 `Q7` getter 与 `FrameLayout` 父容器也已核对正确，因此不将它们或初始化时序猜测写作现场根因。
+
+确定修复的是故障注入可复现的异常传播：旧 Feature 在快捷已读、原生数据、生命周期订阅、聊天订阅或 current-activity 可选阶段抛错时，会整体停止侧栏；可选 Compose 顶栏构造失败也会拆掉 Session/Drawer；Runtime bootstrap 的 current-activity API 抛错会打断后续原生 accessor 发现。精确 3220 现按 stage 保留原始 Throwable 并隔离可选失败，必需安装返回 false 或抛错时按 same-owner 身份清理，避免重入关闭新 owner。
+
+可选顶栏失败不再撤销已挂载抽屉，右划仍可使用；顶栏只在真实 layout/resume 事件到来且距失败至少 1500 ms 时补装，不另建轮询。current-activity API 失败记录原异常后继续原有最多 40 次的有界 bootstrap。其它版本保留原安装顺序与异常语义。跨莫奈、全局背景及背景美化的完整边界见 [3220 冷启动修复](UI_COLD_START_3220.md)。
 
 ### 状态、钱包与页面动作
 
@@ -65,10 +83,16 @@ python scripts/test_home_side_panel_1970.py
 python scripts/test_home_side_panel_sdk.py
 python scripts/test_home_side_panel_hooks.py
 python scripts/test_home_side_panel_lifecycle.py
+python -B scripts/test_wekit_panel_settings.py
+python -B scripts/test_wekit_settings_shell.py
+python -B scripts/test_home_side_panel_3220_attach.py
+python -B scripts/test_home_side_panel_feature_start.py
 ```
 
 原版验证使用独立、带 URL/大小/SHA-256 锁的 66 项依赖，不把旧 Miuix 依赖当作 Material 3 新 API 的替身。Material 3/Coil 的真实 AAR 元数据要求 compileSdk 37，AGP 至少 9.1.0；本次同步 AGP 至 9.1.1 并让原版回归使用 SDK 37.0，其它既有回归继续使用原 SDK 36。验证实际编译原版 UI/模型/状态/宿主桥及 HChat 的 Feature/Runtime/Host/Drawer，再编译运行模型、生命周期、存储图片事务及原生桥接行为用例。正式 APK 仍由主线 GitHub Actions 构建并保留 R8 和 ARM 双 ABI。
 
-本次离线最终实跑结果：17 个原 UI/控件正文与 570 项资源通过参考快照比对，66 个生产源码完成真实 SDK 37.0/K2/Compose 编译；模型 67/67、桥接事务 13/13、原生桥接 56 项检查、真实页面路由 17/17 通过。页面路由测试复用刚编译的完整生产 `HomeSidePanelPageLauncher`，覆盖精确版本、新页面 extra、失败回退、旧版本隔离及既有状态/扫码/二维码/URL 入口。State 新增点击接线由源码审查与 SDK 编译覆盖，未将手写路由替身列为真实行为证据。关闭中点保留像素、闭合后回调、反向恢复同 owner、零进度关闭，以及旧 Miuix 编辑器、宿主、首页标题和相邻性能回归均通过。Windows 未具备创建符号链接的进程权限，该创建子分支明确显示 SKIP；路径穿越检查实际执行，完整 no-follow 分支由 Linux CI 执行。
+原版首次迁入时的离线记录为：17 个原 UI/控件正文与 570 项资源通过参考快照比对，66 个生产源码完成真实 SDK 37.0/K2/Compose 编译；模型 67/67、桥接事务 13/13、原生桥接 56 项检查、真实页面路由 17/17 通过。这些是该轮记录，不作为本轮新增 suite 的最终总数。页面路由测试复用刚编译的完整生产 `HomeSidePanelPageLauncher`，覆盖精确版本、新页面 extra、失败回退、旧版本隔离及既有状态/扫码/二维码/URL 入口。State 新增点击接线由源码审查与 SDK 编译覆盖，未将手写路由替身列为真实行为证据。关闭中点保留像素、闭合后回调、反向恢复同 owner、零进度关闭，以及旧 Miuix 编辑器、宿主、首页标题和相邻性能回归均通过。Windows 未具备创建符号链接的进程权限，该创建子分支明确显示 SKIP；路径穿越检查实际执行，完整 no-follow 分支由 Linux CI 执行。
+
+新增设置回归编译完整适配行、原控件和四个完整 caller 函数闭包，不是整个约 5.7 万行 Hchat 设置页；shell 回归另执行实际初始化/openFeature 和 Part03 分支的生产片段。完整 Runtime/Drawer/Host/手势使用真实 Kava，Android/Xposed/Compose 宿主边界使用 double；Feature 回归使用完整 Feature、真实 Scope/Kava，Runtime 等协作者为明确边界 double。详见 [测试矩阵与证据边界](UI_COLD_START_3220.md#测试矩阵与证据边界)。
 
 源码保真、SDK/Kotlin 编译和 JVM 回归是不同证据；真机截图、手势观感、原生状态与余额实读仍应在精确宿主版本上验收，不能用静态检查冒充现场画面对比。

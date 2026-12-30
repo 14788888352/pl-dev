@@ -129,6 +129,7 @@ jobs:
               python3 scripts/check_wechat_8080_compatibility_matrix.py
               python3 scripts/test_unified_release.py
               python3 scripts/test_ci_regression_parallel.py
+              python3 -B scripts/test_ui_cold_boot.py
               python3 scripts/tests/config_backup/archive.py
           - suite: ui1970
             command: |
@@ -139,6 +140,7 @@ jobs:
               python3 scripts/test_grouping_1970.py
               python3 scripts/test_listbeauty_1970.py
               python3 scripts/test_globalbackground_1970.py
+              python3 -B scripts/test_globalbackground_cold_start.py
               python3 scripts/check_background_tag_safety_static.py
               python3 scripts/test_floatingfooter_1970.py
               python3 scripts/test_navigation_1970.py
@@ -157,10 +159,18 @@ jobs:
           - suite: monet
             command: |
               python3 scripts/test_monet_engine.py
+              python3 -B scripts/test_monet_cold_start.py
+              python3 -B scripts/test_monet_cold_start.py --negative-control no-early
+              python3 -B scripts/test_monet_cold_start.py --negative-control no-adopt
+              python3 -B scripts/test_monet_cold_start.py --negative-control early-build
           - suite: panel
             command: |
               python3 scripts/prepare_wekit_panel_regression_deps.py --output /tmp/hchat-wekit-panel-regression
               python3 scripts/test_wekit_panel_original.py
+              python3 -B scripts/test_wekit_panel_settings.py
+              python3 -B scripts/test_wekit_settings_shell.py
+              python3 -B scripts/test_home_side_panel_3220_attach.py
+              python3 -B scripts/test_home_side_panel_feature_start.py
               python3 scripts/test_settings_ui_performance.py
               python3 scripts/test_settings_bottom_bar.py
               python3 scripts/test_settings_switch_sdk.py

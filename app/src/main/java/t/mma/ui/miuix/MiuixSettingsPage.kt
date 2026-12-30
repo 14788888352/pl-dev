@@ -1038,10 +1038,11 @@ object MiuixSettingsPage {
             menuExtensionPopup80 && it.provider.featureId() == t.mma.hooks.items.messagemenuextension.MessageMenuExtensionSettings.ID
         }
         val menuExtensionModal = mutableStateOf(menuExtensionPopup(initialPage))
-        val detailPage = mutableStateOf(if (menuExtensionModal.value != null) previousDetailPage(initialPage) else initialPage)
+        val detailPage = mutableStateOf(normalizeOriginalPanelRoute(activity,
+            if (menuExtensionModal.value != null) previousDetailPage(initialPage) else initialPage))
         fun openFeature(target: DetailPage.Feature) {
             if (menuExtensionPopup(target) != null) menuExtensionModal.value = target
-            else detailPage.value = target
+            else detailPage.value = normalizeOriginalPanelRoute(activity, target)
         }
         val readmeDialogPlugin = mutableStateOf<ScriptPluginRuntime.ScriptPlugin?>(null)
         val configVersion = mutableStateOf(0)

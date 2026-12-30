@@ -3,10 +3,13 @@ from pathlib import Path
 import os,subprocess,tempfile
 r=Path(__file__).resolve().parents[1];lib=Path(os.environ.get('KOTLIN_LIB_DIR','/tmp/pl-kotlin-libs'));std=next(lib.glob('kotlin-stdlib-[0-9]*.jar'))
 s=(r/'app/src/main/java/t/mma/hooks/items/backgroundbeauty/BackgroundBeautyFeature.kt').read_text(encoding='utf-8');a=s.index('    private fun updateBackgroundHooks()');z=s.index('    @Synchronized fun destroy()',a)
+failure=s[s.index('    private fun reportHookFailure('):s.index('    @Volatile private var configuredBackgroundSlots')]
 main='''package t.mma.hooks.items.backgroundbeauty
 object BackgroundBeautyFeature {const val ID="background_beauty"}
 object BackgroundBeautyStore {val images=mutableSetOf<BackgroundBeautySettings.Slot>();fun hasImage(c:Any,s:BackgroundBeautySettings.Slot)=s in images}
-object HLog {fun e(s:String){}}
+ object HLog {fun e(s:String){};fun e(s:String,t:Throwable){}}
+ object WeChatApis {fun version()=Version()}
+ class Version {fun versionName()="8.0.79";fun versionCode()=3200L}
 object ChatBackgroundInit {
  var active=0; var subscriptions=0; var listener:((Any)->Unit)?=null
  fun observe(c:Any,f:(Any)->Unit):AutoCloseable {
@@ -18,7 +21,7 @@ class Prefs {var enabled=true;fun getBoolean(k:String,d:Boolean)=enabled}
 class Ctx {fun hostContext()=this}
 class Runtime {
  val prefs=Prefs();val context=Ctx();val TAG="test"
- var backgroundRenderingEnabled=false;var backgroundHooksInstalled=false;var installs=0
+  var backgroundRenderingEnabled=false;var backgroundHooksInstalled=false;var installs=0;var hookFailureLogCount=0
  var configuredBackgroundSlots=emptySet<BackgroundBeautySettings.Slot>()
  fun installActivityHooks():Boolean {installs++;return true}
  fun installTabHooks()=true
@@ -30,7 +33,7 @@ class Runtime {
  var destroyed=false; var chatBackgroundObserver:AutoCloseable?=null; var bound=0
  fun bindNativeChatBackground(component:Any){bound++}
  fun update()=updateBackgroundHooks()
-'''+s[a:z]+'''}
+ '''+failure+s[a:z]+'''}
 fun main(){
  for(enabled in listOf(false,true)) for(mask in 0 until 32){
   var reads=0

@@ -527,6 +527,50 @@ def music_program_command_guard_tests(workflow: str) -> None:
     print("PASS music-program command guard rejects ten missing/duplicate/suite/mode/argument mutations and preserves future baselines")
 
 
+def cold_start_matrix_tests(regression: str) -> None:
+    """Guard each new full command, including all distinct Monet mutant arguments."""
+    required = {
+        "python3 -B scripts/test_ui_cold_boot.py": "contracts",
+        "python3 -B scripts/test_globalbackground_cold_start.py": "ui1970",
+        "python3 -B scripts/test_monet_cold_start.py": "monet",
+        "python3 -B scripts/test_monet_cold_start.py --negative-control no-early": "monet",
+        "python3 -B scripts/test_monet_cold_start.py --negative-control no-adopt": "monet",
+        "python3 -B scripts/test_monet_cold_start.py --negative-control early-build": "monet",
+        "python3 -B scripts/test_wekit_panel_settings.py": "panel",
+        "python3 -B scripts/test_wekit_settings_shell.py": "panel",
+        "python3 -B scripts/test_home_side_panel_3220_attach.py": "panel",
+        "python3 -B scripts/test_home_side_panel_feature_start.py": "panel",
+    }
+
+    def validate(job: str) -> None:
+        found = {command: [] for command in required}
+        for suite in re.split(r"(?m)^          - suite: ", job)[1:]:
+            name = suite.splitlines()[0].strip()
+            block = once(suite, r"^            command: \|\n((?:              .*\n|\n)*)").group(1)
+            for line in block.splitlines():
+                command = line.removeprefix("              ")
+                if command in found:
+                    found[command].append(name)
+        for command, suite in required.items():
+            assert found[command] == [suite], f"Exact cold-start command must run once in {suite}: {command}"
+
+    validate(regression)
+    count = 0
+    for command in required:
+        line = "              " + command + "\n"
+        for changed, label in (("", "missing"), (line + line, "duplicate"),
+                               (line.rstrip("\n") + " --source-only\n", "partial mode")):
+            mutated = regression.replace(line, changed, 1)
+            assert mutated != regression, command
+            try:
+                validate(mutated)
+            except AssertionError:
+                count += 1
+            else:
+                raise AssertionError(f"Cold-start command mutation accepted: {label}: {command}")
+    print(f"PASS {len(required)} exact cold-start/settings/attach CI commands and {count} missing/duplicate/argument mutations")
+
+
 def cache_step(job: str, name: str) -> str:
     marker = once(job, r"^      - name: " + re.escape(name) + r"$")
     return re.split(r"(?m)^      - name: ", job[marker.end():], maxsplit=1)[0]
@@ -625,6 +669,7 @@ def main() -> None:
     embedded_music_matrix_tests(regression)
     generated_class_command_guard_tests(workflow)
     music_program_command_guard_tests(workflow)
+    cold_start_matrix_tests(regression)
     assert not re.search(r"(?m)^    needs:", build), "APK build must not wait for regression jobs"
     once(release, r"needs:\n      - regression\n      - build")
     once(workflow, r"^permissions:\n  contents: read$")
