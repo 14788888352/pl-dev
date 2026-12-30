@@ -1,4 +1,5 @@
 from pathlib import Path
+import re
 
 repo = Path(__file__).resolve().parents[1]
 profile = (repo / "app/src/main/java/t/mma/hooks/items/homesidepanel/HomeSidePanelHostProfile.kt").read_text(encoding="utf-8")
@@ -18,7 +19,25 @@ assert 'conversationListAdapterType = "com.tencent.mm.ui.conversation.b6"' in pr
 assert 'HomeSidePanelHostProfile.from(packageInfo.versionName, packageInfo.versionCode.toLong())' in runtime
 assert 'verifyHomeAbi(profile)' in runtime
 assert 'fun install(): Boolean' in runtime
-assert 'if (!installed.install()) {\n                stopRuntime()\n                return\n            }' in feature
+def mandatory_failure_contract(source):
+    pattern = (r'if\s*\(!installed\.install\(\)\)\s*\{\s*'
+               r'if\s*\(!isolateOptional \|\| runningResources === resources\) stopRuntime\(\) else resources\.close\(\)'
+               r'\s*return\s*\}')
+    assert len(re.findall(pattern, source)) == 1, 'Mandatory failure must preserve legacy stop and same-owner cleanup'
+
+mandatory_failure_contract(feature)
+for old, new in (('!isolateOptional || runningResources === resources', 'runningResources === resources'),
+                 ('stopRuntime() else resources.close()', 'stopRuntime() else stopRuntime()'),
+                 ('else resources.close()\n                return', 'else resources.close()')):
+    changed = feature.replace(old, new, 1)
+    assert changed != feature
+    try:
+        mandatory_failure_contract(changed)
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError('Mandatory failure source mutation accepted: ' + old)
+print('PASS mandatory failure ownership/legacy/return contract and 3 source negative controls')
 assert 'hostProfile == null' in runtime
 assert 'if (!active.get() || hostProfile == null || !isLauncher(activity)) return' in runtime
 assert 'if (!active.get() || hostProfile == null) return' in runtime

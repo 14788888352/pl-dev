@@ -153,7 +153,23 @@ def main():
     temporary.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='home-side-panel-sdk-', dir=temporary) as temp:
         work = Path(temp)
-        for name, text in STUBS.items():
+        # This host-only closure keeps exact version isolation as production
+        # code; module resource context and generated R are explicit ports.
+        from test_wekit_settings_shell import production_blocks
+        supports = production_blocks()['supports']
+        stubs = {**STUBS, 'OriginalSettingsSupport.kt': '''package t.mma.hooks.items.homesidepanel.original
+import android.content.Context
+internal object OriginalHomeSidePanelSettings {
+''' + supports + '''
+}
+internal fun homeSidePanelModuleContext(context: Context): Context = context
+''', 'PanelMetadataResources.kt': '''package t.mma
+object R { object string {
+ const val feature_home_side_panel_name: Int = 0x7f010001
+ const val feature_home_side_panel_description: Int = 0x7f010002
+} }
+'''}
+        for name, text in stubs.items():
             (work / name).write_text(text, encoding='utf-8')
         out = work / 'classes'
         subprocess.run([

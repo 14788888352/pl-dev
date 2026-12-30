@@ -82,6 +82,12 @@ Runtime 默认命令包含 normal、toolbar/current 两专项的一次生产编�
 
 相邻旧 editor 闭包已补齐真实 `supports` 完整函数提取，以及 R/moduleContext 显式外端口，真实 `HomeSidePanelFeature` metadata 完整生产类仍参与编译。完整 `test_panel_editor.py`（JVM 含 121 moves）与独立 `check_panel_sdk.py` 均已实际退出码 0；全 CI 接线契约也再次通过（10 exact、30 负控及既有八 suite/cache/release 约束）。这些结果仍不是整个 Miuix 设置闭包或正式 APK 编译。
 
+### 首轮正式远端运行状态
+
+首轮正式 Run `52765719254` 对应提交 `dd1bf78`：build 签名构建成功，莫奈、背景等新增行为回归通过，但部分回归 gate 失败，Release 因 gate 被跳过；该轮不是发布成功记录。已确认失败来自旧 source 契约未同步、shell 默认依赖/SDK 路径未采用 runner 路径，以及旧 SDK/消息菜单 JVM fixture 遗漏新增 `supports`/`normalize` 依赖。
+
+后续修正限定为五个测试脚本，生产 source 与 workflow 均零变化，保留全部原断言并增加 source 负控、路径 discover 断言。修正后 panel 尾部十项已实际退出码 0，包含 editor 完整 SDK、switch/performance；旧 source 契约与全 CI 契约也独立退出码 0。popup-route、prompt 以及使用固定 MONET/Miuix 依赖的完整 settings-ui 尾部也已全部退出码 0，包含实际 Compose K2、Android SDK 编译与原菜单子测试。主代理将在测试修正提交后重新正式 push，不对旧提交重复 dispatch，也不发送 Telegram 消息。上述离线结果不等于本轮远端回归 gate 或 Release 已通过。
+
 ### 唯一正式工作流接线
 
 新增命令已接入 `.github/workflows/android-single.yml` 既有八 suite 矩阵：`contracts` 运行启动顺序回归，`ui1970` 运行背景回归，`monet` 运行莫奈及三个负控，`panel` 运行原版设置/shell/挂载/Feature 与既有原版闭包回归。没有增加第二发布工作流。

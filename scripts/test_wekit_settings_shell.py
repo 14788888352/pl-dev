@@ -154,11 +154,55 @@ def run(work: Path, deps: Path, sdk: Path) -> None:
     print('PASS settings shell initialization/openFeature + original Part03 branch boundary; 3 executable negative controls', flush=True)
 
 
-def main() -> None:
+def sdk_path() -> Path:
+    """Discover the real API37 platform on CI as well as local toolchains."""
+    explicit = os.environ.get('WEKIT_PANEL_ANDROID_JAR')
+    if explicit:
+        return Path(explicit)
+    for key in ('ANDROID_HOME', 'ANDROID_SDK_ROOT'):
+        folder = os.environ.get(key)
+        if folder:
+            candidate = Path(folder) / 'platforms/android-37.0/android.jar'
+            if candidate.is_file():
+                return candidate
+    legacy = os.environ.get('ANDROID_JAR')
+    if legacy:
+        return Path(legacy)
+    return panel.TOOLS / 'android-sdk/platforms/android-37.0/android.jar'
+
+
+def argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--work-dir', type=Path)
-    parser.add_argument('--deps', type=Path, default=panel.TOOLS / 'wekit-panel-regression')
-    parser.add_argument('--android-jar', type=Path, default=panel.TOOLS / 'android-sdk/platforms/android-37.0/android.jar')
+    parser.add_argument('--deps', type=Path, default=Path(os.environ.get('WEKIT_PANEL_TEST_DEPS', panel.TOOLS / 'wekit-panel-regression')))
+    parser.add_argument('--android-jar', type=Path, default=sdk_path())
+    return parser
+
+
+def main() -> None:
+    # Exercise CI defaults without CLI overrides; a developer's parent .toolchain
+    # must never displace the explicitly prepared runner dependency directory.
+    from unittest.mock import patch
+    with patch.dict(os.environ, {'WEKIT_PANEL_TEST_DEPS': '/tmp/ci-panel-deps',
+                                'WEKIT_PANEL_ANDROID_JAR': '/opt/sdk/android-37.0/android.jar',
+                                'ANDROID_JAR': '/wrong-legacy36.jar'}, clear=True):
+        defaults = argument_parser().parse_args([])
+        assert defaults.deps.as_posix() == '/tmp/ci-panel-deps'
+        assert defaults.android_jar.as_posix() == '/opt/sdk/android-37.0/android.jar'
+    with patch.dict(os.environ, {'ANDROID_JAR': '/opt/sdk/legacy.jar'}, clear=True):
+        assert argument_parser().parse_args([]).android_jar.as_posix() == '/opt/sdk/legacy.jar'
+    with tempfile.TemporaryDirectory(prefix='shell-sdk-discovery-') as tmp:
+        runner = Path(tmp) / 'runner-sdk'
+        jar = runner / 'platforms/android-37.0/android.jar'
+        jar.parent.mkdir(parents=True)
+        jar.write_bytes(b'path-discovery-only; never used as a compiler SDK')
+        for key in ('ANDROID_HOME', 'ANDROID_SDK_ROOT'):
+            with patch.dict(os.environ, {key: str(runner), 'ANDROID_JAR': '/wrong36.jar'}, clear=True):
+                assert argument_parser().parse_args([]).android_jar == jar
+        with patch.dict(os.environ, {'ANDROID_HOME': str(runner), 'WEKIT_PANEL_ANDROID_JAR': '/explicit37.jar'}, clear=True):
+            assert argument_parser().parse_args([]).android_jar.as_posix() == '/explicit37.jar'
+    print('PASS 6 CI environment-default/discovery assertions without explicit path arguments', flush=True)
+    parser = argument_parser()
     args = parser.parse_args()
     if args.work_dir:
         work = args.work_dir.resolve()

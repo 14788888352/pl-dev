@@ -28,13 +28,17 @@ def main():
     details = (SHELL.parent / "MiuixSettingsPagePart02.kt").read_text(encoding="utf-8")
     types = details[details.index("internal sealed class DetailPage {"):details.index("internal fun detailPageDepth(")]
     previous = details[details.index("internal fun previousDetailPage("):details.index("internal fun filterFeatureSearchResults(")]
+    group = details[details.index("internal data class FeatureGroupEntry("):details.index("/** An open/deeplink")]
+    # Reuse the same production normalization/support/handles blocks as the
+    # settings-shell test; this keeps the 3220 gate and legacy behavior real.
+    normalization = runpy.run_path(str(Path(__file__).with_name("test_wekit_settings_shell.py")))
     stubs = {
         "Android.kt": '''package android.content
 interface SharedPreferences {
  fun getString(k:String,d:String?):String?;fun contains(k:String):Boolean;fun edit():Editor
  interface Editor {fun putBoolean(k:String,v:Boolean):Editor;fun putString(k:String,v:String?):Editor;fun remove(k:String):Editor;fun commit():Boolean}
 }
-class Context {val packageManager=Manager()}
+ class Context {var packageName="com.tencent.mm";val packageManager=Manager()}
 class Manager {var name="8.0.80";var code=3220;fun getPackageInfo(n:String,f:Int)=Info(name,code)}
 class Info(val versionName:String,val versionCode:Int)
 ''',
@@ -43,20 +47,20 @@ class State<T>(var value:T)
 fun <T> mutableStateOf(v:T)=State(v)
 ''',
         "Storage.kt": '''package t.mma.preferences
-object HchatStorage {fun preferences(c:android.content.Context,n:String)=Prefs()}
+object HchatStorage {var writes=0;fun preferences(c:android.content.Context,n:String)=Prefs()}
 class Prefs:android.content.SharedPreferences {
  override fun getString(k:String,d:String?)=d;override fun contains(k:String)=false;override fun edit()=Editor()
 }
 class Editor:android.content.SharedPreferences.Editor {
- override fun putBoolean(k:String,v:Boolean)=this;override fun putString(k:String,v:String?)=this
- override fun remove(k:String)=this;override fun commit()=true
+ override fun putBoolean(k:String,v:Boolean)=this.also{HchatStorage.writes++};override fun putString(k:String,v:String?)=this.also{HchatStorage.writes++}
+ override fun remove(k:String)=this.also{HchatStorage.writes++};override fun commit()=true.also{HchatStorage.writes++}
 }
 ''',
         "Log.kt": '''package t.mma.utils
 object HLog {fun e(message:String,error:Throwable?=null){}}
 ''',
         "Ui.kt": '''package t.mma.ui
-open class FeatureSettingsProvider(private val id:String="other") {fun featureId()=id;companion object{const val CATEGORY_ENHANCE=""}}
+ open class FeatureSettingsProvider(private val id:String="other") {fun featureId()=id;fun category()=CATEGORY_ENHANCE;companion object{const val CATEGORY_PRACTICAL="practical";const val CATEGORY_ENHANCE="enhance"}}
 open class SimpleFeatureSettingsProvider(id:String,title:String,summary:String,category:String,enabled:Boolean)
 ''',
         "Settings.kt": '''package t.mma.hooks.items.messagemenuextension
@@ -66,13 +70,13 @@ object MessageMenuExtensionSettings {const val ID="message_menu_extension"}
 object SingleMessageMenuAggregateApi {const val GROUP_TITLE="Hchat"}
 ''',
     }
+    stubs.update(normalization["normalization_sources"]())
     stubs["Main.kt"] = '''package t.mma.ui.miuix
 import androidx.compose.runtime.mutableStateOf
 import android.content.Context
 import t.mma.ui.FeatureSettingsProvider
-internal class FeatureGroupEntry(val title:String)
-internal fun refreshedFeatureGroup(g:FeatureGroupEntry)=g
-''' + types + previous + '''
+ internal fun refreshedFeatureGroup(g:FeatureGroupEntry)=g
+''' + group + types + previous + '''
 private class Page {fun post(f:()->Unit){f()}}
 private class Registry {var handled=0;fun handle():Boolean {handled++;return true}}
 private fun probe(activity:Context,initialPage:DetailPage?,popupExpected:Boolean){
@@ -95,11 +99,27 @@ private fun probe(activity:Context,initialPage:DetailPage?,popupExpected:Boolean
 fun main(){
  for(pair in listOf("8.0.80" to 3220,"8.0.78" to 3180,"8.0.80" to 3219,"8.0.81" to 3220)){
   val c=Context();c.packageManager.name=pair.first;c.packageManager.code=pair.second
-  for(page in listOf(null,DetailPage.Search,DetailPage.FeatureGroup(FeatureGroupEntry("增强")))){
-   probe(c,page,pair.first=="8.0.80"&&pair.second==3220)
+   for(page in listOf(null,DetailPage.Search,DetailPage.FeatureGroup(FeatureGroupEntry("增强",emptyList())))){
+    probe(c,page,pair.first=="8.0.80"&&pair.second==3220)
+   }
+   val provider=FeatureSettingsProvider("home_side_panel")
+   UIRegistry.providers=listOf(provider)
+   val target=DetailPage.Feature(provider)
+   val before=t.mma.preferences.HchatStorage.writes
+   val normalized=normalizeOriginalPanelRoute(c,target)
+   if(pair.first=="8.0.80"&&pair.second==3220){
+    check(normalized is DetailPage.FeatureGroup)
+    check(normalized.group.title=="美化"&&normalized.group.focusFeatureId=="home_side_panel")
+    check(normalized.group.providers.single()===provider)
+   } else check(normalized===target)
+   check(t.mma.preferences.HchatStorage.writes==before)
   }
- }
- println("PASS verbatim shell routing: modal state preserves exact prior page; Back closes only modal before background handlers; all three entry points")
+  val foreign=Context();foreign.packageName="other.package"
+  val foreignTarget=DetailPage.Feature(FeatureSettingsProvider("home_side_panel"))
+  check(normalizeOriginalPanelRoute(foreign,foreignTarget)===foreignTarget)
+  check(t.mma.preferences.HchatStorage.writes==0)
+  println("PASS verbatim shell routing: modal state preserves exact prior page; Back closes only modal before background handlers; all three entry points")
+  println("PASS real original-panel normalization: exact 8.0.80/3220 category route; legacy/build/package negatives unchanged; zero preference writes")
 }
 '''
     tools = runpy.run_path(str(Path(__file__).with_name("test_message_menu_settings_ui.py")))

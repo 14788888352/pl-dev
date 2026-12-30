@@ -1,6 +1,7 @@
 """Execute production touch-branch search and title handoff against small view trees."""
 from pathlib import Path
 import os
+import re
 import subprocess
 import tempfile
 
@@ -19,7 +20,24 @@ predicate = next(line.strip() for line in home.splitlines() if 'val headerVisibl
 assert 'findBottomNavContainer' not in quick
 assert 'root.findViewWithTag' not in quick
 assert 'removeOnPreDrawListener(titleHandoffListener)' in home
-assert 'if (headerVisible && !chatVisible) ensureHeader()' in home
+def header_dispatch_contract(source):
+    pattern = (r'if\s*\(headerVisible && !chatVisible\)\s*\{\s*'
+               r'if\s*\(useOriginalUi\) ensureOriginalHeaderSafely\(\) else ensureHeader\(\)\s*\}')
+    assert len(re.findall(pattern, source)) == 1, 'Original safe header and unchanged legacy dispatch required'
+
+header_dispatch_contract(home)
+for old, new in (('if (useOriginalUi) ensureOriginalHeaderSafely() else ensureHeader()', 'ensureHeader()'),
+                 ('if (headerVisible && !chatVisible) {', 'if (headerVisible) {'),
+                 ('else ensureHeader()', 'else ensureOriginalHeaderSafely()')):
+    changed = home.replace(old, new, 1)
+    assert changed != home
+    try:
+        header_dispatch_contract(changed)
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError('Header source mutation accepted: ' + old)
+print('PASS exact safe/legacy header dispatch and 3 source negative controls')
 
 code = '''
 open class View(var tag:Any?=null,var z:Float=0f,var isShown:Boolean=true,var visibility:Int=0,var alpha:Float=1f,var isClickable:Boolean=false,var isLongClickable:Boolean=false,val box:android.graphics.Rect=android.graphics.Rect(0,0,100,100)) {
