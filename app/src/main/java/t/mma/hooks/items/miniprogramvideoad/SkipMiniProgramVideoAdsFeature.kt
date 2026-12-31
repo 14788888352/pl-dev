@@ -115,7 +115,7 @@ class SkipMiniProgramVideoAdsFeature : BaseFeature() {
     }
 }
 
-/** 小程序 JS Bridge 视频进度 Hook 的独立所有者：一个装载器一个句柄，可显式释放。 */
+/** 小程序视频 Hook 的独立所有者：按宿主版本选择入口，句柄随装载器显式释放。 */
 private class MiniProgramVideoAdsHooker(
     private val context: Context,
     private val classLoader: ClassLoader,
@@ -124,6 +124,9 @@ private class MiniProgramVideoAdsHooker(
     private var closed = false
     private var installed = false
     private var hook: XC_MethodHook.Unhook? = null
+    private val scoped8080 = if (MiniProgramVideoAds8080.matches(context)) {
+        MiniProgramVideoAds8080(context, classLoader, logger)
+    } else null
 
     private fun report(message: String, error: Throwable?) {
         runCatching { logger(message, error) }
@@ -140,6 +143,7 @@ private class MiniProgramVideoAdsHooker(
         installed = false
         val oldHook = hook
         hook = null
+        scoped8080?.close()
         runCatching { HookRegistry.get().unhook(oldHook) }
             .onFailure { report("小程序视频广告Hook释放失败", it) }
     }
@@ -148,6 +152,9 @@ private class MiniProgramVideoAdsHooker(
     fun install(): Boolean {
         if (closed) return false
         if (installed) return true
+        // 3220's common binding bypasses AppBrandJsBridgeBinding. Handle the
+        // verified ad video source instead; never fall back to all-video rewriting.
+        scoped8080?.let { return it.install().also { ready -> installed = ready } }
         return runCatching {
             val bridgeClass = KavaReflector.loadClass(BRIDGE_CLASS, classLoader)
             if (bridgeClass == null) {

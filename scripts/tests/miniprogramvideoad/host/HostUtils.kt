@@ -14,6 +14,7 @@ object HLog {
  */
 object KavaReflector {
     private val bridges = LinkedHashMap<ClassLoader, String>()
+    val native8080 = mutableSetOf<ClassLoader>()
 
     fun bridgeFor(loader: ClassLoader, className: String?) {
         if (className == null) bridges.remove(loader) else bridges[loader] = className
@@ -21,6 +22,7 @@ object KavaReflector {
 
     fun loadClass(name: String?, classLoader: ClassLoader?): Class<*>? {
         val loader = classLoader ?: return null
+        if (loader in native8080) return runCatching { loader.loadClass(name) }.getOrNull()
         val mapped = bridges[loader] ?: return null
         if (name != mapped) return null
         return SyntheticBridge::class.java
@@ -39,6 +41,12 @@ object KavaReflector {
 
     fun findMethodRecursive(clazz: Class<*>?, name: String?, vararg parameterTypes: Class<*>): java.lang.reflect.Method? =
         findMethod(clazz, name, *parameterTypes)
+
+    fun findDeclaredMethod(clazz: Class<*>?, name: String?, vararg parameterTypes: Class<*>) =
+        findMethod(clazz, name, *parameterTypes)
+    fun findDeclaredField(clazz: Class<*>?, name: String?): java.lang.reflect.Field? =
+        runCatching { clazz!!.getDeclaredField(name).also { it.isAccessible = true } }.getOrNull()
+    fun readFieldOrThrow(field: java.lang.reflect.Field?, receiver: Any?): Any? = field!!.get(receiver)
 
     fun isStatic(method: java.lang.reflect.Method?): Boolean =
         method != null && java.lang.reflect.Modifier.isStatic(method.modifiers)

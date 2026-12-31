@@ -136,6 +136,8 @@ internal class FoldedHeaderRuntime(
         private var list = WeakReference<View>(null)
         private var ownerParams: ViewGroup.MarginLayoutParams? = null
         private val owner = FoldedHeaderMarginOwner()
+        private val listOwner = FoldedListTopOwner()
+        private var listParams: ViewGroup.MarginLayoutParams? = null
         private var attempts = 0
         private var settled = 0
         private var reports = 0
@@ -228,6 +230,7 @@ internal class FoldedHeaderRuntime(
             val target = bar.get()
             if (target == null || target.rootView !== decor || target.parent !== parent.get() ||
                 list.get()?.rootView !== decor) {
+                restoreList()
                 bar.get()?.let { if (bars[it]?.get() === this) bars.remove(it) }
                 parent.get()?.let { if (overlays[it]?.get() === this) overlays.remove(it) }
                 nativeWrite()
@@ -239,21 +242,58 @@ internal class FoldedHeaderRuntime(
             }
             val title = bar.get() ?: return false
             val overlay = parent.get() ?: return false
-            if (list.get()?.isShown != true || !title.isShown || title.height <= 0 ||
+            if (list.get()?.isShown != true || !title.isShown) return restoreList()
+            if (title.height <= 0 ||
                 title.isLayoutRequested || overlay.isLayoutRequested || !stableChain(title, decor)) return false
             val chat = KavaReflector.readField(activity, "chattingView") as? View
-            if (chat?.isShown == true || chat?.animation?.hasEnded() == false) return false
+            if (chat?.isShown == true || chat?.animation?.hasEnded() == false) return restoreList()
             val params = title.layoutParams as? ViewGroup.MarginLayoutParams ?: return false
             if (ownerParams != null && ownerParams !== params) nativeWrite()
             val geometry = snapshot(decor, title, overlay, params) ?: return false
-            val next = owner.update(geometry) ?: return false
-            if (params.topMargin == next) return false
-            ownerParams = if (next == 0) params else null
+            val next = owner.update(geometry)
+            if (next != null && params.topMargin != next) {
+                ownerParams = if (next == 0) params else null
+                params.topMargin = next
+                title.layoutParams = params
+                if (reports++ < 4) HLog.i("$TAG instance=${Integer.toHexString(System.identityHashCode(activity))} " +
+                    "statusTop=${geometry.statusTop} naturalTop=${geometry.parentWindowY + geometry.parentPaddingTop} " +
+                    "barTop=${geometry.barTop} margin=${geometry.marginTop}->$next")
+                return true // Measure the list only after the title has its new bounds.
+            }
+            return updateList(decor, title)
+        }
+
+        private fun updateList(decor: View, title: View): Boolean {
+            if (profile != FoldedHeaderHostProfile.WX_8080) return false
+            val view = list.get() ?: return false
+            val container = view.parent as? LinearLayout ?: return false
+            if (view.isLayoutRequested || container.isLayoutRequested || !stableChain(view, decor)) return false
+            val params = view.layoutParams as? ViewGroup.MarginLayoutParams ?: return false
+            if (listParams != null && listParams !== params) { listOwner.forget(); listParams = null }
+            title.getLocationInWindow(location)
+            val barY = location[1]
+            view.getLocationInWindow(location)
+            val listY = location[1]
+            val next = listOwner.update(decor.rootWindowInsets?.getInsets(WindowInsets.Type.statusBars())?.top,
+                barY, title.height, listY, params.topMargin) ?: return false
+            val previous = params.topMargin
             params.topMargin = next
-            title.layoutParams = params
-            if (reports++ < 4) HLog.i("$TAG instance=${Integer.toHexString(System.identityHashCode(activity))} " +
-                "statusTop=${geometry.statusTop} naturalTop=${geometry.parentWindowY + geometry.parentPaddingTop} " +
-                "barTop=${geometry.barTop} margin=${geometry.marginTop}->$next")
+            view.layoutParams = params
+            listParams = params
+            if (reports++ < 4) HLog.i("$TAG listTop=$listY titleBottom=${barY.toLong() + title.height} " +
+                "margin=$previous->$next profile=8.0.80/3220")
+            return true
+        }
+
+        private fun restoreList(): Boolean {
+            val view = list.get()
+            val params = view?.layoutParams as? ViewGroup.MarginLayoutParams
+            val restore = if (params != null && params === listParams) listOwner.release(params.topMargin) else null
+            listOwner.forget()
+            listParams = null
+            if (view == null || params == null || restore == null) return false
+            params.topMargin = restore
+            view.layoutParams = params
             return true
         }
 
@@ -261,6 +301,7 @@ internal class FoldedHeaderRuntime(
             if (stopped) return
             stopped = true
             observer.get()?.takeIf { it.isAlive }?.removeOnPreDrawListener(preDraw)
+            restoreList()
             val target = bar.get()
             val overlay = parent.get()
             val decor = root.get()

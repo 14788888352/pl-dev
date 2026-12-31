@@ -18,4 +18,6 @@ interface SharedPreferences {
 }
 class Context {
     val applicationContext: Context get() = this
+    val packageManager = android.content.pm.PackageManager()
+    val packageName = "com.tencent.mm"
 }

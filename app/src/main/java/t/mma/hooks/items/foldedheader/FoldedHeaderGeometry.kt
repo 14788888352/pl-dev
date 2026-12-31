@@ -62,3 +62,33 @@ internal class FoldedHeaderMarginOwner {
         return next
     }
 }
+
+/** Own only the missing space above the 8.0.80 folded ListView, never a row or chat. */
+internal class FoldedListTopOwner {
+    private var original: Int? = null
+    private var applied: Int? = null
+
+    fun forget() { original = null; applied = null }
+
+    fun update(statusTop: Int?, barY: Int, barHeight: Int, listY: Int, margin: Int): Int? {
+        if (original != null && margin != applied) forget() // A native writer wins.
+        val inset = statusTop ?: return null
+        if (inset <= 0 || barHeight <= 0 || abs(barY.toLong() - inset) > 1L || margin < 0) return null
+        val base = original ?: margin
+        // Remove only our previous contribution before measuring missing space. Otherwise
+        // every other frame would restore/reapply the same margin or accumulate it.
+        val nativeY = listY.toLong() - (margin.toLong() - base)
+        if (nativeY < 0) return null
+        val missing = (barY.toLong() + barHeight - nativeY).coerceAtLeast(0L)
+        val next = base.toLong() + missing
+        if (next > Int.MAX_VALUE || next == margin.toLong()) return null
+        if (missing == 0L) forget() else { original = base; applied = next.toInt() }
+        return next.toInt()
+    }
+
+    fun release(margin: Int): Int? {
+        val saved = original?.takeIf { margin == applied }
+        forget()
+        return saved?.takeIf { it != margin }
+    }
+}

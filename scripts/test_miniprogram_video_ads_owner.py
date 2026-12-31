@@ -1,5 +1,6 @@
 """Whole production SkipMiniProgramVideoAdsFeature on a synthetic host; not device acceptance."""
 from pathlib import Path
+import os
 import subprocess, tempfile
 
 r = Path(__file__).resolve().parents[1]
@@ -37,7 +38,7 @@ assert 'SkipMiniProgramVideoAdsFeature.installAppBrandProcessHook(context, class
 manager = (r / 'app/src/main/java/t/mma/hooks/core/FeatureManager.kt').read_text()
 assert 'SkipMiniProgramVideoAdsFeature.destroyProcessHooks()' in manager
 
-libs = Path('/tmp/pl-kotlin-libs')
+libs = Path(os.environ.get('KOTLIN_LIB_DIR', '/tmp/pl-kotlin-libs'))
 std = next(libs.glob('kotlin-stdlib-[0-9]*.jar'))
 root = r / 'scripts/tests/miniprogramvideoad'
 core = r / 'app/src/main/java/t/mma/hooks/core'
@@ -49,7 +50,7 @@ with tempfile.TemporaryDirectory() as td:
         'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler',
         '-no-stdlib', '-no-reflect', '-nowarn',
         '-classpath', str(std), '-d', str(p / 'test.jar'),
-        str(root / 'RegressionMain.kt'), str(prod), str(settings),
+        str(root / 'RegressionMain.kt'), str(prod), str(settings), str(prod.with_name('MiniProgramVideoAds8080.kt')),
         str(core / 'PreferenceRuntimeOwner.kt'), str(core / 'FeatureResourceScope.kt'),
     ]
     cmd += [str(h) for h in hosts]

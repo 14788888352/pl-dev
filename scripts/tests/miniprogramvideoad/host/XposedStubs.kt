@@ -7,6 +7,7 @@ open class XC_MethodHook {
 
     class MethodHookParam(val args: Array<Any?>, var thisObject: Any?) {
         var result: Any? = null
+        var throwable: Throwable? = null
     }
 
     class Unhook(

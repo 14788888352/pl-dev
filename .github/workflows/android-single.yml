@@ -124,6 +124,7 @@ jobs:
               python3 scripts/check_native_jump_bar_sdk.py --offline
               python3 -B scripts/test_release_mapping_compression.py --require-bash
               python3 scripts/test_folded_header_margin.py
+              python3 -B scripts/test_folded_header_list.py
               python3 scripts/check_folded_header_sdk.py
               python3 scripts/test_contact_header_runtime_reset.py
               python3 scripts/check_wechat_8080_compatibility_matrix.py
@@ -213,6 +214,8 @@ jobs:
               python3 scripts/test_auto_merge_sdk.py
               python3 scripts/test_hot_update.py
               python3 scripts/test_groupbar_install_lifecycle.py
+              python3 -B scripts/test_miniprogram_video_ads_owner.py
+              python3 -B scripts/test_miniprogram_video_ads_8080.py
               python3 scripts/test_step_multiplier_lifecycle.py
               python3 scripts/test_voice_to_text.py
               python3 scripts/check_secure_message_entry_sdk.py

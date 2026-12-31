@@ -106,6 +106,7 @@ jobs:
         run: |
           set -euo pipefail
           export JSON_JAR=/tmp/backup-json.jar
+          export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar"
           tests=(
             scripts/test_chat_background_padding_owner.py
             scripts/test_background_repair_trace.py
@@ -120,7 +121,10 @@ jobs:
             scripts/test_mention_lazy_readers.py
             scripts/test_native_conversation_window_scope.py
             scripts/test_folded_header_margin.py
+            scripts/test_folded_header_list.py
             scripts/check_folded_header_sdk.py
+            scripts/test_miniprogram_video_ads_owner.py
+            scripts/test_miniprogram_video_ads_8080.py
             scripts/test_floating_header_shadow.py
             scripts/test_header_presentation_watch.py
             scripts/test_header_capsule_recovery.py

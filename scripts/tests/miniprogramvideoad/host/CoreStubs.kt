@@ -95,14 +95,18 @@ object DexInstallScheduler {
 /** Synthetic hook registry: handles stay observable so ownership transfer is assertable. */
 class HookRegistry private constructor() {
     val hooks = mutableListOf<XC_MethodHook.Unhook>()
+    val members = java.util.IdentityHashMap<XC_MethodHook.Unhook, Member>()
     var failHook = false
+    var failMethod: String? = null
     var failUnhook = false
     fun hook(member: Member, callback: XC_MethodHook): XC_MethodHook.Unhook {
-        if (failHook) error("synthetic hook failure")
+        if (failHook || member.name == failMethod) error("synthetic hook failure")
         val unhook = XC_MethodHook.Unhook(callback) { released ->
             hooks.removeAll { it === released }
+            members.remove(released)
         }
         hooks.add(unhook)
+        members[unhook] = member
         return unhook
     }
     fun size(): Int = hooks.size
@@ -115,11 +119,14 @@ class HookRegistry private constructor() {
         } finally {
             // Release local ownership even when the synthetic native unhook throws.
             hooks.removeAll { it === unhook }
+            members.remove(unhook)
         }
     }
     fun reset() {
         hooks.clear()
+        members.clear()
         failHook = false
+        failMethod = null
         failUnhook = false
     }
     companion object {

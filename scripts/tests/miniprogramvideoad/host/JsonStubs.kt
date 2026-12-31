@@ -14,6 +14,8 @@ class JSONObject {
     }
 
     fun optString(key: String): String = values[key] as? String ?: ""
+    fun optBoolean(key: String, fallback: Boolean): Boolean = values[key] as? Boolean ?: fallback
+    fun opt(key: String): Any? = values[key]
     fun optInt(key: String, fallback: Int): Int = values[key] as? Int ?: fallback
     fun put(key: String, value: Any?): JSONObject {
         values[key] = value
