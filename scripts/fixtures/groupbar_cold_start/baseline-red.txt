@@ -1,0 +1,16 @@
+Captured 2026-12-31 against commit d2e7d268096b25cf643f66908e3074eb8e27487e.
+Command: python scripts/test_group_bar_cold_start.py --expect-baseline-red
+Runtime SHA256 f92df65d0d7e323cd9c0d05db82855373b7881252d01419668f7c37b1cf323b2
+Complete raw local evidence: parent .toolchain/groupbar670/baseline02.log
+
+PASS API-first ListView: one attach; repeat resume deduplicated; complete close
+PASS API-first RecyclerView: one attach; repeat resume deduplicated; complete close
+PASS runtime-first resume and MainUI-owned destroy cleanup
+LATE current=null nativeCalls=0 mounted=false recycler=false
+(The same production feature then mounted after actual pause/resume.)
+BEHAVIOR ASSERTION [late-install]: live native Launcher must mount without another resume
+PASS unfixed baseline: dedicated assertion42 [late-install]
+
+The child Java process exited 42 and wrote exactly "late-install" to the assertion
+marker. Python validated both. Compiler/setup failures are not accepted as red.
+Android/host/Compose ports are explicit; no device/render/R8 conclusion is claimed.

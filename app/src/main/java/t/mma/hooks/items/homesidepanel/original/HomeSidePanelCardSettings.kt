@@ -66,6 +66,7 @@ fun HomeSidePanelPanelSettings(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Bottom).asPaddingValues())
             .padding(horizontal = 18.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -101,6 +102,7 @@ fun HomeSidePanelPanelSettings(
                 )
             }
         }
+        HomeSidePanelAvatarSettings()
     }
 }
 

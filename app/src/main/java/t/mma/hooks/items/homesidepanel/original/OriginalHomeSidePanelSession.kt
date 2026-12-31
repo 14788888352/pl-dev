@@ -10,6 +10,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -25,6 +27,8 @@ import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.CachePolicy
 import okhttp3.OkHttpClient
 import t.mma.hooks.items.homesidepanel.HomeSidePanelContentSession
+import t.mma.hooks.items.homesidepanel.HomeAvatarPreferences
+import t.mma.hooks.items.homesidepanel.HomeSidePanelSettings
 import t.mma.ui.miuix.EmbeddedComposeOwner
 import t.mma.ui.miuix.settingsComposeViewContext
 import t.mma.utils.HLog
@@ -48,7 +52,16 @@ internal class OriginalHomeSidePanelSession private constructor(
         .diskCachePolicy(CachePolicy.DISABLED)
         .build()
     private var disposed = false
-    private var active = true
+    private var contentActive by mutableStateOf(true)
+    private val avatarEffects = HomeAvatarEffectController()
+    private val avatarPreferences = HomeSidePanelSettings.preferences(activity)
+    private val legacyAvatarPreferences = HomeAvatarPreferences.legacyPreferences(activity)
+    private var avatarAppearance by mutableStateOf(HomeAvatarPreferences.read(avatarPreferences, legacyAvatarPreferences))
+    private val avatarPreferenceListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (HomeAvatarPreferences.isPreferenceKey(key)) view.post {
+            if (!disposed) avatarAppearance = HomeAvatarPreferences.read(avatarPreferences, legacyAvatarPreferences)
+        }
+    }
     private val bridge = HomeSidePanelHostBridge(activity, closePanel = { afterClose ->
         closePanel(afterClose?.let { action ->
             { if (!activity.isFinishing && !activity.isDestroyed) action() }
@@ -56,6 +69,8 @@ internal class OriginalHomeSidePanelSession private constructor(
     })
 
     private fun attach(parent: ViewGroup) {
+        avatarPreferences.registerOnSharedPreferenceChangeListener(avatarPreferenceListener)
+        legacyAvatarPreferences.registerOnSharedPreferenceChangeListener(avatarPreferenceListener)
         owner.install(view)
         owner.attach()
         owner.installComposition(view)
@@ -69,12 +84,15 @@ internal class OriginalHomeSidePanelSession private constructor(
                 LocalResources provides localizedContext.resources,
                 LocalWeKitLocalizedContext provides localizedContext,
                 LocalOriginalPanelImageLoader provides imageLoader,
+                LocalHomeAvatarAppearance provides avatarAppearance,
+                LocalHomeAvatarEffectsActive provides contentActive,
+                LocalHomeAvatarEffectController provides avatarEffects,
             ) {
                 OriginalHomeSidePanelTheme(activity) {
                     val state by bridge.state.uiState.collectAsState()
                     LaunchedEffect(bridge) {
                         bridge.state.messages.collect { message ->
-                            if (active && !disposed) Toast.makeText(activity, message, Toast.LENGTH_SHORT).show()
+                            if (contentActive && !disposed) Toast.makeText(activity, message, Toast.LENGTH_SHORT).show()
                         }
                     }
                     HomeSidePanelContent(state, bridge.state)
@@ -86,10 +104,11 @@ internal class OriginalHomeSidePanelSession private constructor(
         bridge.onPanelOpened()
     }
 
-    override fun refresh() { if (!disposed && active) bridge.onLauncherResumed() }
+    override fun refresh() { if (!disposed && contentActive) bridge.onLauncherResumed() }
     override fun setActive(active: Boolean) {
-        if (disposed || this.active == active) return
-        this.active = active
+        if (disposed || contentActive == active) return
+        contentActive = active
+        avatarEffects.setActive(active)
         bridge.setActive(active)
         owner.setActive(active)
     }
@@ -101,10 +120,13 @@ internal class OriginalHomeSidePanelSession private constructor(
     override fun dispose() {
         if (disposed) return
         disposed = true
-        active = false
+        contentActive = false
         fun cleanup(stage: String, action: () -> Unit) {
             runCatching(action).onFailure { HLog.e("[Hchat:HomeSidePanel] 原版侧栏释放失败 $stage", it) }
         }
+        cleanup("avatar-effects") { avatarEffects.close() }
+        cleanup("avatar-preferences") { avatarPreferences.unregisterOnSharedPreferenceChangeListener(avatarPreferenceListener) }
+        cleanup("avatar-legacy-preferences") { legacyAvatarPreferences.unregisterOnSharedPreferenceChangeListener(avatarPreferenceListener) }
         cleanup("closed") { bridge.onPanelClosed() }
         cleanup("state") { bridge.close() }
         cleanup("composition") { view.disposeComposition() }

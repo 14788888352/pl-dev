@@ -1,5 +1,8 @@
 package t.mma.ui.miuix
 
+import t.mma.hooks.items.homesidepanel.HomeAvatarPreferences
+import t.mma.hooks.items.homesidepanel.HomeSidePanelSettings
+import t.mma.hooks.items.homesidepanel.original.OriginalHomeSidePanelSettings
 import android.app.Activity
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
@@ -880,6 +883,9 @@ internal fun BackgroundBeautyMiuixPage(
                             if (it) avatarLightning = false
                             sp.edit().putBoolean(BackgroundBeautySettings.KEY_AVATAR_EFFECT, it)
                                 .putBoolean(BackgroundBeautySettings.KEY_AVATAR_LIGHTNING, avatarLightning).apply()
+                            if (OriginalHomeSidePanelSettings.supports(context)) {
+                                HomeSidePanelSettings.preferences(context).edit().remove(HomeAvatarPreferences.KEY_MODE).apply()
+                            }
                         })
                 }
             }
@@ -891,6 +897,9 @@ internal fun BackgroundBeautyMiuixPage(
                             if (it) avatarEffect = false
                             sp.edit().putBoolean(BackgroundBeautySettings.KEY_AVATAR_LIGHTNING, it)
                                 .putBoolean(BackgroundBeautySettings.KEY_AVATAR_EFFECT, avatarEffect).apply()
+                            if (OriginalHomeSidePanelSettings.supports(context)) {
+                                HomeSidePanelSettings.preferences(context).edit().remove(HomeAvatarPreferences.KEY_MODE).apply()
+                            }
                         })
                 }
             }
@@ -920,6 +929,9 @@ internal fun BackgroundBeautyMiuixPage(
                 item { speedControl("动画周期", avatarSpeed) {
                     avatarSpeed = it
                     sp.edit().putInt(BackgroundBeautySettings.KEY_AVATAR_SPEED, it).apply()
+                    if (OriginalHomeSidePanelSettings.supports(context)) {
+                        HomeSidePanelSettings.preferences(context).edit().remove(HomeAvatarPreferences.KEY_PERIOD).apply()
+                    }
                 } }
             }
             if (enabled) {

@@ -4,6 +4,7 @@ Only surrounding Hchat services and the independently tested Compose editor are
 compile boundaries. Android, reflection adapter, host, feature and gestures are real.
 """
 from pathlib import Path
+import hashlib
 import os
 import shutil
 import subprocess
@@ -143,12 +144,14 @@ def main():
     sources = [PANEL / f'{name}.kt' for name in (
         'HomeSidePanelFeature', 'HomeSidePanelRuntime', 'HomeSidePanelDrawer', 'HomeSidePanelHost', 'HomeSidePanelContentSession',
         'HomeSidePanelSettings', 'HomeSidePanelHostProfile', 'SidePanelEdgeGesture', 'AvatarHeaderEffect', 'GradientOrbitStroke',
+        'HomeAvatarPreferences', 'HomeAvatarHeaderGeometry', 'AvatarEffectOptions',
     )]
     sources += [MAIN / name for name in (
         'hooks/core/FeatureResourceScope.kt', 'hooks/core/HookRegistry.kt',
         'utils/KavaReflector.kt', 'ui/FeatureSettingsProvider.kt', 'ui/SimpleFeatureSettingsProvider.kt',
     )]
     sources += [ROOT / 'app/src/modern/java/de/robv/android/xposed/XC_MethodHook.java']
+    before = {source: hashlib.sha256(source.read_bytes()).hexdigest() for source in sources}
     temporary = Path(os.environ.get('HCHAT_TEST_TMP', ROOT / '.toolchain'))
     temporary.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='home-side-panel-sdk-', dir=temporary) as temp:
@@ -177,9 +180,12 @@ object R { object string {
             '-no-stdlib', '-no-reflect', '-jvm-target', '17', '-classpath', os.pathsep.join(map(str, cp)),
             '-d', str(out), *map(str, sources), *map(str, work.glob('*.kt')),
         ], check=True, timeout=150)
-        for name in ('HomeSidePanelFeature', 'HomeSidePanelRuntime', 'HomeSidePanelDrawer', 'HomeSidePanelHost', 'SidePanelEdgeGesture'):
+        for name in ('HomeSidePanelFeature', 'HomeSidePanelRuntime', 'HomeSidePanelDrawer', 'HomeSidePanelHost', 'SidePanelEdgeGesture',
+                     'HomeAvatarPreferences', 'HomeAvatarAppearance', 'HomeAvatarHeaderGeometry', 'AvatarEffectOptions'):
             assert (out / 't/mma/hooks/items/homesidepanel' / f'{name}.class').is_file(), name
-    print('PASS production negative-one Feature/Runtime/Host/Drawer/Gesture Android API 36 SDK compile (no Gradle)')
+    assert before == {source: hashlib.sha256(source.read_bytes()).hexdigest() for source in sources}, 'Production inputs changed during SDK compile; rerun'
+    print('PASS production negative-one Feature/Runtime/Host/Drawer/Gesture + real avatar preferences/geometry/options SDK compile (no Gradle)')
+    print(f'ANDROID_JAR={sdk} SHA256={hashlib.sha256(sdk.read_bytes()).hexdigest()}')
 
 
 if __name__ == '__main__':

@@ -1,10 +1,13 @@
 package t.mma.hooks.items.homesidepanel.original
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import t.mma.hooks.api.core.WeChatApis
+import android.os.SystemClock
+import t.mma.utils.HLog
 
 sealed interface HomeSidePanelStatusUiState {
     data object Loading : HomeSidePanelStatusUiState
@@ -25,9 +28,10 @@ class HomeSidePanelProfileLoader(
     private val cityIndex: HomeSidePanelCityIndex,
     private val readStatus: suspend (String) -> HomeSidePanelStatusUiState = HomeSidePanelNative8080::readStatus,
 ) {
+    private var lastErrorAt: Long? = null
     fun currentAccountId(): String = WeChatApis.account()?.refreshSelfWxId().orEmpty()
 
-    suspend fun loadIdentity(): HomeSidePanelProfile = withContext(Dispatchers.IO) {
+    suspend fun loadIdentity(): HomeSidePanelProfile = withContext(Dispatchers.IO) { diagnose("identity") {
         val account = WeChatApis.account()
         val wxId = account?.refreshSelfWxId().orEmpty()
         val contact = if (wxId.isBlank()) null else WeChatApis.contacts()?.getContact(wxId)
@@ -35,18 +39,32 @@ class HomeSidePanelProfileLoader(
             wxId = wxId,
             nickname = account?.selfName().orEmpty().ifBlank { contact?.nickname.orEmpty() },
             avatarUrl = contact?.avatarUrl.orEmpty(),
-            status = if (wxId.isBlank()) HomeSidePanelStatusUiState.Error else readStatus(wxId),
+            status = if (wxId.isBlank()) HomeSidePanelStatusUiState.Loading else readStatus(wxId),
         )
         currentCoroutineContext().ensureActive()
         check(WeChatApis.account()?.refreshSelfWxId().orEmpty() == wxId) { "WeChat account changed while reading the profile" }
         profile
-    }
+    } }
 
-    suspend fun refreshStatus(): HomeSidePanelStatusUiState = withContext(Dispatchers.IO) {
+    suspend fun refreshStatus(): HomeSidePanelStatusUiState = withContext(Dispatchers.IO) { diagnose("status") {
         val wxId = WeChatApis.account()?.refreshSelfWxId().orEmpty()
-        val status = if (wxId.isBlank()) HomeSidePanelStatusUiState.Error else readStatus(wxId)
+        val status = if (wxId.isBlank()) HomeSidePanelStatusUiState.Loading else readStatus(wxId)
         currentCoroutineContext().ensureActive()
         if (WeChatApis.account()?.refreshSelfWxId().orEmpty() == wxId) status else HomeSidePanelStatusUiState.Error
+    } }
+
+    private suspend fun <T> diagnose(stage: String, action: suspend () -> T): T = try {
+        action()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Throwable) {
+        val now = SystemClock.elapsedRealtime()
+        val report = synchronized(this) {
+            val previous = lastErrorAt
+            if (previous == null || now - previous >= 30_000L) { lastErrorAt = now; true } else false
+        }
+        if (report) HLog.e("[Hchat:PanelProfile3220] 微信8.0.80/3220 stage=$stage", error)
+        throw error
     }
 
     suspend fun readWeatherCityFromProfile(): WeatherCityMatchResult = withContext(Dispatchers.IO) {

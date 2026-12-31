@@ -1,0 +1,35 @@
+// Production declarations are inserted verbatim by test_home_toolbar_pending.py.
+// Only Android/Compose rendering, profile IO and image/owner services are ports.
+package t.mma.hooks.items.homesidepanel.original
+
+import android.app.Activity
+import android.os.SystemClock
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import t.mma.hooks.api.core.WeChatApis
+import t.mma.utils.HLog
+
+@@MODELS@@
+
+internal class OriginalHomeSidePanelToolbar(private val activity: Activity) : AutoCloseable {
+    private val composeView = CompositionPort()
+    private val owner = OwnerPort()
+    private val imageClient = ImageClientPort()
+    private val imageLoader = ImageLoaderPort()
+
+@@DECLARATIONS@@
+
+@@STATUS_INIT@@
+}

@@ -11,6 +11,7 @@ class Intent(val value: String = "")
 class SharedPreferences {
     val values = mutableMapOf<String, Any?>()
     val listeners = mutableSetOf<OnSharedPreferenceChangeListener>()
+    fun contains(key: String) = values.containsKey(key)
     fun getBoolean(key: String, default: Boolean) = values[key] as? Boolean ?: default
     fun getString(key: String, default: String?) = values[key] as? String ?: default
     fun getInt(key: String, default: Int) = values[key] as? Int ?: default
@@ -26,6 +27,7 @@ class SharedPreferences {
         fun putString(key: String, value: String?) = apply { changes[key] = value }
         fun putLong(key: String, value: Long) = apply { changes[key] = value }
         fun putInt(key: String, value: Int) = apply { changes[key] = value }
+        fun putFloat(key: String, value: Float) = apply { changes[key] = value }
         fun apply() { changes.forEach { (key, value) -> prefs.values[key] = value; prefs.listeners.toList().forEach { it.onSharedPreferenceChanged(prefs, key) } } }
         fun commit(): Boolean { apply(); return true }
     }

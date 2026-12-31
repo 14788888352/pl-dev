@@ -52,10 +52,12 @@ class HomeSidePanelHostBridge(
     ).apply { setActive(initiallyActive) }
     private var disposed = false
     private var active = initiallyActive
+    private var statusSubscription: AutoCloseable? = null
 
     val state: HomeSidePanelState
 
     init {
+        HomeSidePanelWalletBalanceSource.setActive(this, initiallyActive)
         state = try {
             HomeSidePanelPreferences.install(activity.applicationContext ?: activity)
             HomeSidePanelState(
@@ -69,6 +71,7 @@ class HomeSidePanelHostBridge(
                 closePanel = closePanel,
             ).apply { setActive(initiallyActive) }
         } catch (error: Throwable) {
+            HomeSidePanelWalletBalanceSource.removeConsumer(this)
             try {
                 runtime.close()
             } finally {
@@ -78,6 +81,9 @@ class HomeSidePanelHostBridge(
                 client.dispatcher.executorService.shutdown()
             }
             throw error
+        }
+        statusSubscription = HomeSidePanelNative8080.addStatusListener {
+            if (!disposed && active) state.onLauncherResumed()
         }
     }
 
@@ -91,6 +97,7 @@ class HomeSidePanelHostBridge(
     fun setActive(value: Boolean) {
         if (disposed || active == value) return
         active = value
+        HomeSidePanelWalletBalanceSource.setActive(this, value)
         state.setActive(value)
         if (value) state.onLauncherResumed()
     }
@@ -104,6 +111,8 @@ class HomeSidePanelHostBridge(
     override fun close() {
         if (disposed) return
         disposed = true
+        statusSubscription?.close(); statusSubscription = null
+        HomeSidePanelWalletBalanceSource.removeConsumer(this)
         try {
             state.close()
         } finally {

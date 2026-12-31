@@ -22,6 +22,7 @@ HOST = (
     'HomeSidePanelFeature', 'HomeSidePanelRuntime', 'HomeSidePanelDrawer', 'HomeSidePanelHost',
     'HomeSidePanelSettings', 'HomeSidePanelHostProfile', 'HomeSidePanelPageLauncher', 'HomeSidePanelContentSession',
     'SidePanelEdgeGesture', 'SidePanelLunar', 'AvatarHeaderEffect', 'GradientOrbitStroke',
+    'AvatarEffectOptions', 'HomeAvatarPreferences', 'HomeAvatarHeaderGeometry',
 )
 
 

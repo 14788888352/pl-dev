@@ -137,6 +137,11 @@ jobs:
               python3 scripts/test_superpin_1970.py
               python3 scripts/test_superpin_native_menu.py
               python3 scripts/test_group_bar.py
+              python3 -B scripts/test_group_bar_cold_start.py
+              python3 -B scripts/test_group_bar_cold_start.py --mutant missing-native
+              python3 -B scripts/test_group_bar_cold_start.py --mutant wrong-gate
+              python3 -B scripts/test_group_bar_cold_start.py --mutant unfocused-native
+              python3 -B scripts/test_group_bar_cold_start.py --mutant stale-probe
               python3 scripts/test_grouping_1970.py
               python3 scripts/test_listbeauty_1970.py
               python3 scripts/test_globalbackground_1970.py
@@ -179,6 +184,13 @@ jobs:
               python3 -B scripts/test_settings_open_failure.py --mutant
               python3 -B scripts/test_home_side_panel_3220_attach.py
               python3 -B scripts/test_home_side_panel_feature_start.py
+              python3 -B scripts/test_home_avatar_effect_modes.py --mutants
+              python3 -B scripts/test_home_avatar_preferences.py --mutants
+              python3 -B scripts/test_home_toolbar_pending.py --mutant
+              python3 -B scripts/test_home_status_3220.py
+              python3 -B scripts/test_home_status_3220.py --mutant pending-error
+              python3 -B scripts/test_home_status_3220.py --mutant drop-wallet-refresh
+              python3 -B scripts/test_home_status_3220.py --mutant wallet-epoch
               python3 scripts/test_settings_ui_performance.py
               python3 scripts/test_settings_bottom_bar.py
               python3 scripts/test_settings_switch_sdk.py

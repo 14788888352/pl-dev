@@ -11,7 +11,6 @@ import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import t.mma.dexkit.DexMethodCache
 import t.mma.hooks.api.core.WeChatApis
-import t.mma.hooks.api.media.WeChatInternalServices
 import t.mma.hooks.core.DexInstallScheduler
 import t.mma.hooks.core.FeatureContext
 import t.mma.utils.HLog
@@ -28,24 +27,44 @@ object HomeSidePanelNative8080 {
     private const val BALANCE_KEY = "USERINFO_NEW_BALANCE_LONG_SYNC"
     private val registryLock = Any()
     private val sequence = AtomicLong()
+    @Volatile private var installationAttempted = false
+    private var initializing = 0
     @Volatile private var current: Owner? = null
+    private val statusListeners = ConcurrentHashMap<Any, () -> Unit>()
 
     fun install(context: FeatureContext): AutoCloseable {
-        val host = context.hostContext()
-        val info = host.packageManager.getPackageInfo(host.packageName, 0)
-        val code = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
-        if (host.packageName != "com.tencent.mm" || info.versionName != "8.0.80" || code != 3220L ||
-            context.loadPackageParam().processName != "com.tencent.mm"
-        ) return AutoCloseable { }
-        val next = Owner(context, sequence.incrementAndGet())
-        val old = synchronized(registryLock) { current.also { current = next } }
-        old?.close()
-        next.ensureRuntime()
-        return next
+        synchronized(registryLock) { initializing++ }
+        try {
+            val host = context.hostContext()
+            val info = host.packageManager.getPackageInfo(host.packageName, 0)
+            val code = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
+            if (host.packageName != "com.tencent.mm" || info.versionName != "8.0.80" || code != 3220L ||
+                context.loadPackageParam().processName != "com.tencent.mm"
+            ) return AutoCloseable { }
+            val next = Owner(context, sequence.incrementAndGet())
+            val old = synchronized(registryLock) { current.also { current = next } }
+            old?.close()
+            next.ensureRuntime()
+            return next
+        } finally {
+            synchronized(registryLock) { initializing--; installationAttempted = true }
+        }
     }
 
-    fun readStatus(wxId: String): HomeSidePanelStatusUiState =
-        current?.readStatus(wxId) ?: HomeSidePanelStatusUiState.Error
+    fun readStatus(wxId: String): HomeSidePanelStatusUiState {
+        val owner = synchronized(registryLock) {
+            current ?: return if (initializing > 0 || !installationAttempted) HomeSidePanelStatusUiState.Loading
+                else HomeSidePanelStatusUiState.Error
+        }
+        return owner.readStatus(wxId)
+    }
+
+    /** UI subscriptions survive Native owner replacement; their own close retires queued callbacks. */
+    fun addStatusListener(listener: () -> Unit): AutoCloseable {
+        val token = Any()
+        statusListeners[token] = listener
+        return AutoCloseable { statusListeners.remove(token) }
+    }
 
     fun openCurrentStatusActions(context: Context, wxId: String): Boolean =
         current?.openCurrentStatusActions(context, wxId) ?: false
@@ -58,6 +77,7 @@ object HomeSidePanelNative8080 {
     }
 
     private data class Account(val id: String, val epoch: Long)
+    private class PendingStatus : IllegalStateException("status account not ready")
     private data class Write(val account: Account, val cache: Any)
     private data class ActionsAbi(
         val parameters: Constructor<*>, val logic: Constructor<*>,
@@ -73,8 +93,8 @@ object HomeSidePanelNative8080 {
         val actions: ActionsAbi?,
     )
     private data class WalletAbi(
-        val plugin: Class<*>, val cache: Method, val read: Method, val write: Method,
-        val query: Method, val balanceKey: Any, val initialized: Method, val released: Method,
+        val plugin: Class<*>, val service: Method, val cache: Method, val read: Method, val write: Method,
+        val query: Method, val querying: Field, val balanceKey: Any, val initialized: Method, val released: Method,
     )
 
     private class Owner(private val context: FeatureContext, private val identity: Long) : AutoCloseable {
@@ -86,14 +106,18 @@ object HomeSidePanelNative8080 {
         private val lastLog = ConcurrentHashMap<String, Long>()
         private var statusInstall: DexInstallScheduler.Installation? = null
         private var walletInstall: DexInstallScheduler.Installation? = null
+        private var walletRefresh: DexInstallScheduler.Installation? = null
         private val hooks = ArrayList<XC_MethodHook.Unhook>()
         @Volatile private var closed = false
         @Volatile private var runtime = ""
         @Volatile private var status: StatusAbi? = null
+        @Volatile private var statusFailed = false
         @Volatile private var wallet: WalletAbi? = null
         private var accountId = ""
         private var accountEpoch = 0L
         private var installationEpoch = 0L
+        private var walletRequestEpoch = 0L
+        private var pendingWalletRequest: Long? = null
         private val writeKey = "Hchat.panel.wallet.$identity"
 
         private fun alive(): Boolean = !closed && current === this
@@ -109,12 +133,25 @@ object HomeSidePanelNative8080 {
                     releaseBindings()
                     runtime = key
                     val generation = ++installationEpoch
+                    var statusAttempts = 0
                     statusInstall = DexInstallScheduler.installation(
                         "panel-native-status-$identity-$generation", "负一屏微信状态3220",
-                    ).also { installation -> installation.schedule { installStatus(key) } }
+                    ).also { installation -> installation.schedule {
+                        statusAttempts++
+                        val installed = installStatus(key, generation)
+                        // DexInstallScheduler executes the initial attempt plus six finite retries.
+                        val terminal = !installed && statusAttempts >= 7 && synchronized(lock) {
+                            if (publishAllowed(key, generation) && status == null && !statusFailed) {
+                                statusFailed = true
+                                true
+                            } else false
+                        }
+                        if (installed || terminal) notifyStatusChanged(key, generation)
+                        installed
+                    } }
                     walletInstall = DexInstallScheduler.installation(
                         "panel-native-wallet-$identity-$generation", "负一屏钱包缓存3220",
-                    ).also { installation -> installation.schedule { installWallet(key) } }
+                    ).also { installation -> installation.schedule { installWallet(key, generation) } }
                 }
             }.onFailure { log("runtime", it) }
         }
@@ -124,7 +161,7 @@ object HomeSidePanelNative8080 {
             return alive() && runtime.isNotBlank()
         }
 
-        private fun installStatus(expected: String): Boolean = runCatching {
+        private fun installStatus(expected: String, generation: Long): Boolean = runCatching {
             val record = clazz("as4.a")
             val wrapper = clazz("vr4.k")
             val actualRecord = clazz("vr4.a")
@@ -159,13 +196,14 @@ object HomeSidePanelNative8080 {
                 }.getOrElse { log("status.actions.install", it); null },
             )
             synchronized(lock) {
-                if (!publishAllowed(expected)) return false
+                if (!publishAllowed(expected, generation)) return false
                 status = abi
+                statusFailed = false
             }
             true
         }.getOrElse { log("status.install", it); false }
 
-        private fun installWallet(expected: String): Boolean = runCatching {
+        private fun installWallet(expected: String, generation: Long): Boolean = runCatching {
             val cache = clazz("com.tencent.mm.wallet_core.model.j1")
             val enum = clazz("com.tencent.mm.storage.u3")
             check(enum.isEnum)
@@ -175,18 +213,20 @@ object HomeSidePanelNative8080 {
             check(plugin.isInterface && plugin.isAssignableFrom(implementation))
             val abi = WalletAbi(
                 plugin,
+                method("wallet.service", clazz("fi5.n0"), "c", clazz("fi5.m"), Class::class.java, static = true),
                 method("wallet.cache", plugin, "oh", cache, abstract = true),
                 method("wallet.read", cache, "i", Any::class.java, enum, Any::class.java),
                 method("wallet.write", cache, "j", Void.TYPE, enum, Any::class.java),
                 method("wallet.query", clazz("mn3.q"), "a", Void.TYPE, clazz("mn3.p"),
                     Boolean::class.javaPrimitiveType!!, Boolean::class.javaPrimitiveType!!,
                     Int::class.javaPrimitiveType!!, static = true),
+                field(clazz("mn3.q"), "a", Boolean::class.javaPrimitiveType!!, static = true),
                 key,
                 method("wallet.initialized", implementation, "onAccountInitialized", Void.TYPE, Context::class.java),
                 method("wallet.released", implementation, "onAccountReleased", Void.TYPE, Context::class.java),
             )
             synchronized(lock) {
-                if (!publishAllowed(expected)) return false
+                if (!publishAllowed(expected, generation)) return false
                 val acquired = ArrayList<XC_MethodHook.Unhook>()
                 try {
                     acquired += XposedBridge.hookMethod(abi.write, object : XC_MethodHook() {
@@ -204,7 +244,7 @@ object HomeSidePanelNative8080 {
                             runCatching {
                                 requireAccount(write.account)
                                 if (wallet !== abi || currentCache(abi) !== write.cache) return
-                                readBalance()?.let { HomeSidePanelWalletBalanceSource.publish(this@Owner, it) }
+                                HomeSidePanelWalletBalanceSource.readAndPublish(this@Owner)
                             }.onFailure { log("wallet.write.after", it) }
                         }
                     })
@@ -217,7 +257,9 @@ object HomeSidePanelNative8080 {
                     }
                     wallet = abi
                     hooks += acquired
-                    HomeSidePanelWalletBalanceSource.install(this, ::readBalance, ::queryBalance)
+                    // Establish the current generation before the source snapshots a read epoch.
+                    runCatching { account() }.onFailure { log("wallet.account.install", it) }
+                    HomeSidePanelWalletBalanceSource.install(this, ::readBalance, ::queryBalance, ::cancelWalletRequest)
                 } catch (error: Throwable) {
                     acquired.asReversed().forEach { runCatching { it.unhook() } }
                     wallet = null
@@ -227,17 +269,25 @@ object HomeSidePanelNative8080 {
             }
             // The panel may already be open while this asynchronous installer finishes.
             // Populate an existing native cache only; feature installation must not issue a network query.
-            if (publishAllowed(expected) && wallet === abi) {
-                val cached = readBalance()
-                if (publishAllowed(expected) && wallet === abi) {
-                    HomeSidePanelWalletBalanceSource.publish(this, cached)
-                }
+            if (publishAllowed(expected, generation) && wallet === abi) {
+                HomeSidePanelWalletBalanceSource.readAndPublish(this)
             }
             true
         }.getOrElse { log("wallet.install", it); false }
 
-        private fun publishAllowed(expected: String): Boolean =
-            alive() && runtime == expected && DexMethodCache.runtimeKey(host, loader) == expected
+        private fun publishAllowed(expected: String, generation: Long = installationEpoch): Boolean =
+            alive() && installationEpoch == generation && runtime == expected && DexMethodCache.runtimeKey(host, loader) == expected
+
+        private fun notifyStatusChanged(expected: String, generation: Long) {
+            val listeners = statusListeners.entries.map { it.key to it.value }
+            if (listeners.isEmpty()) return
+            main.post {
+                for ((token, listener) in listeners) {
+                    if (!publishAllowed(expected, generation)) break
+                    if (statusListeners[token] === listener) runCatching(listener).onFailure { log("status.listener", it) }
+                }
+            }
+        }
 
         private fun currentStatus(abi: StatusAbi, wxId: String, request: Account): CurrentStatus? {
             check(wxId.isNotBlank() && request.id == wxId) { "status account mismatch" }
@@ -284,7 +334,8 @@ object HomeSidePanelNative8080 {
 
         fun readStatus(wxId: String): HomeSidePanelStatusUiState = runCatching {
             check(validRuntime()) { "inactive status provider" }
-            val abi = checkNotNull(status) { "status ABI pending" }
+            val abi = status ?: return if (statusFailed) HomeSidePanelStatusUiState.Error else HomeSidePanelStatusUiState.Loading
+            if (WeChatApis.account()?.refreshSelfWxId()?.trim().isNullOrEmpty()) throw PendingStatus()
             val request = account()
             val value = currentStatus(abi, wxId, request) ?: return HomeSidePanelStatusUiState.NoStatus
             val hostObject = value.host
@@ -300,7 +351,10 @@ object HomeSidePanelNative8080 {
             requireAccount(request)
             check(status === abi) { "status ABI changed" }
             HomeSidePanelStatusUiState.Ready(result)
-        }.getOrElse { log("status.read", it); HomeSidePanelStatusUiState.Error }
+        }.getOrElse {
+            if (it is PendingStatus) HomeSidePanelStatusUiState.Loading
+            else { log("status.read", it); HomeSidePanelStatusUiState.Error }
+        }
 
         fun renderIcon(imageView: ImageView, iconId: String): Boolean = runCatching {
             check(Looper.myLooper() === Looper.getMainLooper()) { "icon requires main thread" }
@@ -329,23 +383,73 @@ object HomeSidePanelNative8080 {
             runCatching {
                 check(validRuntime())
                 val abi = checkNotNull(wallet)
-                val request = account()
-                main.post {
+                val expected = runtime
+                val demand = HomeSidePanelWalletBalanceSource.requestEpoch()
+                val requestedId = WeChatApis.account()?.refreshSelfWxId()?.trim().orEmpty()
+                val token = synchronized(lock) {
+                    if (!alive() || pendingWalletRequest != null || !HomeSidePanelWalletBalanceSource.isRequested()) return
+                    (++walletRequestEpoch).also { pendingWalletRequest = it }
+                }
+                fun requested(): Boolean = synchronized(lock) {
+                    alive() && pendingWalletRequest == token && wallet === abi && runtime == expected &&
+                        HomeSidePanelWalletBalanceSource.isRequested(demand)
+                }
+                fun finish() { synchronized(lock) { if (pendingWalletRequest == token) pendingWalletRequest = null } }
+                val installation = synchronized(lock) {
+                    walletRefresh?.close()
+                    DexInstallScheduler.installation(
+                        "panel-native-wallet-refresh-$identity-$installationEpoch-$token", "负一屏钱包请求就绪3220",
+                    ).also { walletRefresh = it }
+                }
+                var attempts = 0
+                installation.schedule {
+                    attempts++
+                    if (!requested()) { finish(); return@schedule true }
                     runCatching {
+                        val request = account()
+                        if (requestedId.isNotBlank() && request.id != requestedId) { finish(); return@schedule true }
+                        currentCache(abi)
                         requireAccount(request)
-                        check(wallet === abi)
-                        // Same native entry and arguments as MallWalletUI; no synthetic request or response.
-                        KavaReflector.invokeOrThrow(abi.query, null, null, true, false, 0)
-                    }.onFailure { log("wallet.query", it) }
+                        check(publishAllowed(expected))
+                        if (!requested()) { finish(); return@schedule true }
+                        val accepted = main.post {
+                            try {
+                                if (requested()) {
+                                    requireAccount(request)
+                                    check(publishAllowed(expected))
+                                    // Same entry and arguments as MallWalletUI; its callback writes the current j1 cache.
+                                    if (KavaReflector.readFieldOrThrow(abi.querying, null) != true) {
+                                        KavaReflector.invokeOrThrow(abi.query, null, null, true, false, 0)
+                                    }
+                                }
+                            } catch (error: Throwable) { log("wallet.query", error) }
+                            finally { finish() }
+                        }
+                        if (!accepted) finish()
+                        accepted
+                    }.getOrElse {
+                        log("wallet.query.ready", it)
+                        if (attempts >= 7) finish()
+                        false
+                    }
                 }
             }.onFailure { log("wallet.query.schedule", it) }
         }
 
+        private fun cancelWalletRequest() {
+            synchronized(lock) {
+                pendingWalletRequest = null
+                walletRequestEpoch++
+                walletRefresh?.close(); walletRefresh = null
+            }
+        }
+
         private fun currentCache(abi: WalletAbi): Any {
             check(alive())
-            val service = checkNotNull(WeChatInternalServices.getService(context.dexFinder(), abi.plugin)) {
+            val service = checkNotNull(KavaReflector.invokeOrThrow(abi.service, null, abi.plugin)) {
                 "wallet service unavailable"
             }
+            check(abi.plugin.isInstance(service)) { "invalid wallet service" }
             return checkNotNull(KavaReflector.invokeOrThrow(abi.cache, service)) { "wallet cache unavailable" }
         }
 
@@ -359,7 +463,7 @@ object HomeSidePanelNative8080 {
                 if (accountId != id) { accountId = id; accountEpoch++; changed = true }
                 Account(id, accountEpoch)
             }
-            if (changed) HomeSidePanelWalletBalanceSource.publish(this, null)
+            if (changed) HomeSidePanelWalletBalanceSource.invalidate(this)
             check(id.isNotBlank()) { "account not ready" }
             return snapshot
         }
@@ -369,8 +473,8 @@ object HomeSidePanelNative8080 {
         }
 
         private fun invalidateAccount() {
-            synchronized(lock) { accountId = ""; accountEpoch++ }
-            HomeSidePanelWalletBalanceSource.publish(this, null)
+            synchronized(lock) { accountId = ""; accountEpoch++; pendingWalletRequest = null; walletRequestEpoch++ }
+            HomeSidePanelWalletBalanceSource.invalidate(this)
         }
 
         private fun clazz(name: String): Class<*> = checkNotNull(KavaReflector.loadClass(name, loader)) { "class $name" }
@@ -410,7 +514,9 @@ object HomeSidePanelNative8080 {
         private fun releaseBindings() {
             statusInstall?.close(); statusInstall = null
             walletInstall?.close(); walletInstall = null
-            status = null; wallet = null
+            walletRefresh?.close(); walletRefresh = null
+            status = null; statusFailed = false; wallet = null
+            pendingWalletRequest = null; walletRequestEpoch++
             main.removeCallbacksAndMessages(null)
             hooks.asReversed().forEach { runCatching { it.unhook() }.onFailure { error -> log("unhook", error) } }
             hooks.clear()
@@ -419,7 +525,12 @@ object HomeSidePanelNative8080 {
         }
 
         override fun close() {
-            synchronized(registryLock) { if (current === this) current = null }
+            synchronized(registryLock) {
+                if (current === this) {
+                    current = null
+                    HomeSidePanelWalletBalanceSource.cancelPending()
+                }
+            }
             synchronized(lock) {
                 if (closed) return
                 closed = true

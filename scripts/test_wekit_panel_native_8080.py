@@ -64,6 +64,13 @@ object WeChatInternalServices {
     fun getService(finder:Any?, owner:Class<*>?):Any?=service?.takeIf{owner?.isInstance(it)==true}
 }
 ''',
+    "service_native.kt": '''package fi5
+interface m
+class n0 { companion object {
+    @JvmStatic fun c(type:Class<*>):m? =
+        t.mma.hooks.api.media.WeChatInternalServices.service?.takeIf{type.isInstance(it)} as? m
+} }
+''',
     "version.kt": '''package t.mma.hooks.api.runtime
 import android.content.Context
 object WeChatVersionApi {
@@ -260,7 +267,7 @@ class j1 {
 }
 ''',
     "wallet_plugin_api.kt": '''package com.tencent.mm.plugin.wxpay.api
-interface IPluginWxPay {fun oh():com.tencent.mm.wallet_core.model.j1}
+interface IPluginWxPay:fi5.m {fun oh():com.tencent.mm.wallet_core.model.j1}
 ''',
     "wallet_plugin.kt": '''package com.tencent.mm.plugin.wxpay
 class g:com.tencent.mm.plugin.wxpay.api.IPluginWxPay {
@@ -273,6 +280,7 @@ class g:com.tencent.mm.plugin.wxpay.api.IPluginWxPay {
     "wallet_query.kt": '''package mn3
 interface p
 class q {companion object {
+    @JvmField var a=false
     var count=0
     @JvmStatic fun a(callback:p?,refresh:Boolean,other:Boolean,scene:Int){
         check(callback==null && refresh && !other && scene==0);count++
@@ -325,7 +333,7 @@ fun main(){
     HomeSidePanelNative8080.install(FeatureContext(host,loader,"com.tencent.mm:tools")).close()
     verify(XposedBridge.hooks.isEmpty(),"process gate")
     val first=HomeSidePanelNative8080.install(feature)
-    verify(!ready(),"pending ABI is Error, not NoStatus")
+    verify(HomeSidePanelNative8080.readStatus("wxid_a")==HomeSidePanelStatusUiState.Loading,"pending ABI is precisely Loading, not Error or NoStatus")
     verify(!menu(),"menu waits for validated ABI")
     HomeSidePanelWalletBalanceSource.refresh()
     verify(HomeSidePanelWalletBalanceSource.updates.value==null,"panel refresh before native installation")
@@ -335,9 +343,11 @@ fun main(){
     verify(result.status==TextStatus("status_a","Working","icon_work","my own text"),"status data")
     verify(XposedBridge.hooks.size==3,"three owned hooks")
     verify(HomeSidePanelWalletBalanceSource.updates.value==12345L,"late native install publishes cached balance to already-open panel")
-    verify(mn3.q.count==0 && Handler.count()==0,"late native install neither queries nor queues a query")
+    verify(mn3.q.count==0,"late native install defers the one retained card refresh")
+    DexInstallScheduler.drain()
     Handler.drain()
-    verify(mn3.q.count==0,"draining main thread after late installation does not query")
+    verify(mn3.q.count==1,"late installation replays the one retained card refresh")
+    mn3.q.count=0
     val image=ImageView()
     verify(HomeSidePanelNative8080.renderIcon(image,"icon_work") && image.rendered=="icon_work","native icon default arguments")
     val storage=jq4.m0.backing
@@ -385,6 +395,7 @@ fun main(){
     verify(HomeSidePanelWalletBalanceSource.read()==12345L,"native cached balance")
     HomeSidePanelWalletBalanceSource.refresh()
     verify(HomeSidePanelWalletBalanceSource.updates.value==12345L && mn3.q.count==0,"cache before queued refresh")
+    DexInstallScheduler.drain()
     Handler.drain();verify(mn3.q.count==1,"native query arguments")
     balanceWrite(plugin.current,999L){plugin.current.value=6789L}
     verify(HomeSidePanelWalletBalanceSource.updates.value==6789L,"write hook rereads cache instead of displaying argument")
@@ -394,7 +405,7 @@ fun main(){
     verify(HomeSidePanelWalletBalanceSource.updates.value==6789L,"non-Long write ignored")
     XposedBridge.fire(write,plugin.current,arrayOf(u3.OTHER,777L)){plugin.current.value=6789L}
     verify(HomeSidePanelWalletBalanceSource.updates.value==6789L,"other key ignored")
-    HomeSidePanelWalletBalanceSource.refresh();WeChatApis.accountApi.id="wxid_b"
+    HomeSidePanelWalletBalanceSource.refresh();DexInstallScheduler.drain();WeChatApis.accountApi.id="wxid_b"
     Handler.drain();verify(mn3.q.count==1,"queued query cancelled by account change")
     val old=plugin.current
     balanceWrite(old,999L){WeChatApis.accountApi.id="wxid_c";plugin.current=j1().also{it.value=222L};old.value=999L}
@@ -402,6 +413,7 @@ fun main(){
     verify(HomeSidePanelWalletBalanceSource.read()==222L,"new account fresh cache")
     WeChatApis.accountApi.id="wxid_a";plugin.current.value=333L
     HomeSidePanelWalletBalanceSource.refresh()
+    DexInstallScheduler.drain()
     val release=g::class.java.getDeclaredMethod("onAccountReleased",Context::class.java)
     XposedBridge.fire(release,plugin,arrayOf(host))
     verify(HomeSidePanelWalletBalanceSource.updates.value==null,"account release clears source")
@@ -411,7 +423,7 @@ fun main(){
     verify(HomeSidePanelWalletBalanceSource.read()==null,"cache replacement during read")
     cacheBefore.afterRead=null
     val second=HomeSidePanelNative8080.install(feature);DexInstallScheduler.drain()
-    HomeSidePanelWalletBalanceSource.refresh();Handler.drain()
+    HomeSidePanelWalletBalanceSource.refresh();DexInstallScheduler.drain();Handler.drain()
     first.close()
     verify(HomeSidePanelWalletBalanceSource.updates.value==444L && XposedBridge.hooks.size==3,"old owner close preserves current owner")
     WeChatVersionApi.key="wx8080-3220-hotfix"

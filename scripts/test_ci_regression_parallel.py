@@ -534,6 +534,11 @@ def cold_start_matrix_tests(regression: str) -> None:
         "python3 -B scripts/test_globalbackground_cold_start.py": "ui1970",
         "python3 -B scripts/test_globalbackground_late_install.py": "ui1970",
         "python3 -B scripts/test_globalbackground_late_install.py --mutant": "ui1970",
+        "python3 -B scripts/test_group_bar_cold_start.py": "ui1970",
+        "python3 -B scripts/test_group_bar_cold_start.py --mutant missing-native": "ui1970",
+        "python3 -B scripts/test_group_bar_cold_start.py --mutant wrong-gate": "ui1970",
+        "python3 -B scripts/test_group_bar_cold_start.py --mutant unfocused-native": "ui1970",
+        "python3 -B scripts/test_group_bar_cold_start.py --mutant stale-probe": "ui1970",
         "python3 -B scripts/test_monet_cold_start.py": "monet",
         "python3 -B scripts/test_monet_cold_start.py --negative-control no-early": "monet",
         "python3 -B scripts/test_monet_cold_start.py --negative-control no-adopt": "monet",
@@ -548,6 +553,13 @@ def cold_start_matrix_tests(regression: str) -> None:
         "python3 -B scripts/test_settings_open_failure.py --mutant": "panel",
         "python3 -B scripts/test_home_side_panel_3220_attach.py": "panel",
         "python3 -B scripts/test_home_side_panel_feature_start.py": "panel",
+        "python3 -B scripts/test_home_avatar_effect_modes.py --mutants": "panel",
+        "python3 -B scripts/test_home_avatar_preferences.py --mutants": "panel",
+        "python3 -B scripts/test_home_toolbar_pending.py --mutant": "panel",
+        "python3 -B scripts/test_home_status_3220.py": "panel",
+        "python3 -B scripts/test_home_status_3220.py --mutant pending-error": "panel",
+        "python3 -B scripts/test_home_status_3220.py --mutant drop-wallet-refresh": "panel",
+        "python3 -B scripts/test_home_status_3220.py --mutant wallet-epoch": "panel",
     }
 
     def validate(job: str) -> None:

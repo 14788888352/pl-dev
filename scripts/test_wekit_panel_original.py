@@ -34,6 +34,10 @@ FIXTURES = ROOT / "scripts/fixtures/wekit_panel_original"
 MANIFEST = FIXTURES / "sources.json"
 UPSTREAM = "e09e52aabbfbf8370c1b149371821c76258c6c5d"
 HOME_IMAGE_OWNER = "            imageLoader = GlobalImageLoader,\n"
+HOME_AVATAR_CROP = "            contentScale = ContentScale.Crop,\n            alignment = Alignment.Center,\n"
+HOME_AVATAR_FRAME = "    HomeSidePanelAvatarFrame(size) {\n"
+HOME_AVATAR_END = "    }\n    }\n}\n\n@Composable\nprivate fun HomeSidePanelToolbarStatus("
+PANEL_AVATAR_SETTINGS = "        HomeSidePanelAvatarSettings()\n"
 RESOURCE = re.compile(r"(?<![\w.])(?:t\.mma\.)?R\.(\w+)\.(\w+)")
 KOTLIN_NAME = r"(?:[A-Za-z_]\w*|`[^`\r\n]+`)"
 KOTLIN_PATH = KOTLIN_NAME + r"(?:\." + KOTLIN_NAME + r")*"
@@ -83,8 +87,24 @@ def normalized_target(relative: str, source: str) -> str:
         check(source.count(HOME_IMAGE_OWNER) == 1,
               "Home avatar must have exactly one explicit module-owned ImageLoader")
         check("model = profile.avatarUrl,\n" + HOME_IMAGE_OWNER in source,
-              "The only permitted Home body change belongs to the avatar AsyncImage")
+               "The only permitted Home body change belongs to the avatar AsyncImage")
         source = source.replace(HOME_IMAGE_OWNER, "", 1)
+        check(source.count(HOME_AVATAR_CROP) == 1 and source.count(HOME_AVATAR_FRAME) == 1,
+              "Avatar crop and local effect frame must each occur once")
+        check(source.count(HOME_AVATAR_END) == 1, "Avatar frame must close before ToolbarStatus")
+        source = source.replace(HOME_AVATAR_CROP, "", 1).replace(HOME_AVATAR_FRAME, "", 1)
+        source = source.replace(HOME_AVATAR_END,
+                                "    }\n}\n\n@Composable\nprivate fun HomeSidePanelToolbarStatus(", 1)
+    elif relative == "HomeSidePanelCardSettings.kt":
+        check(source.count(PANEL_AVATAR_SETTINGS) == 1, "Avatar settings must be appended once")
+        section_start = source.index("fun HomeSidePanelPanelSettings(")
+        section_end = source.index("fun HomeSidePanelDateTimeSettings(", section_start)
+        section = source[section_start:section_end]
+        scroll = "            .fillMaxSize()\n            .verticalScroll(rememberScrollState())\n"
+        check(section.count(scroll) == 1 and PANEL_AVATAR_SETTINGS in section,
+              "Only the existing panel gear page may add scrolling/avatar controls")
+        section = section.replace(scroll, "            .fillMaxSize()\n", 1).replace(PANEL_AVATAR_SETTINGS, "", 1)
+        source = source[:section_start] + section + source[section_end:]
     return normalized(source)
 
 
@@ -123,7 +143,18 @@ def fidelity(reference: Path | None) -> dict:
     changed = image.replace("imageLoader = GlobalImageLoader,", "imageLoader = changedLoader,")
     check(changed != image and normalized(changed) != normalized(image),
           "Image-card loader must remain part of its exact original body hash")
-    print("PASS original 17-file UI/M3 normalized SHA-256 fidelity (exact body; one avatar bridge)", flush=True)
+    for old, new in (("contentScale = ContentScale.Crop", "contentScale = ContentScale.Fit"),
+                     ("alignment = Alignment.Center", "alignment = Alignment.TopStart"),
+                     ("HomeSidePanelAvatarFrame(size)", "HomeSidePanelAvatarFrame(32.dp)")):
+        changed = sample.replace(old, new, 1)
+        check(changed != sample, "Missing avatar fidelity mutation: " + old)
+        try:
+            normalized_target("HomeSidePanelHome.kt", changed)
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError("Unexpected avatar bridge mutation accepted: " + old)
+    print("PASS original 17-file UI/M3 normalized SHA-256 fidelity (exact body; reviewed avatar crop/frame/settings bridges)", flush=True)
     return manifest
 
 
@@ -155,6 +186,9 @@ def production_sources() -> list[Path]:
         "hooks/items/homesidepanel/HomeSidePanelHostProfile.kt",
         "hooks/items/homesidepanel/SidePanelEdgeGesture.kt",
         "hooks/items/homesidepanel/AvatarHeaderEffect.kt",
+        "hooks/items/homesidepanel/AvatarEffectOptions.kt",
+        "hooks/items/homesidepanel/HomeAvatarPreferences.kt",
+        "hooks/items/homesidepanel/HomeAvatarHeaderGeometry.kt",
         "hooks/items/homesidepanel/GradientOrbitStroke.kt",
         "hooks/core/FeatureResourceScope.kt",
         "hooks/core/HookRegistry.kt",

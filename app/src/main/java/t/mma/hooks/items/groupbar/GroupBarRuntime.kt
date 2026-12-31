@@ -4,6 +4,7 @@ package t.mma.hooks.items.groupbar
 
 import android.app.Activity
 import android.content.SharedPreferences
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.MotionEvent
@@ -35,6 +36,7 @@ import t.mma.ui.miuix.GroupBarDialog
 import t.mma.ui.miuix.GroupBarDialogs
 import t.mma.ui.miuix.HchatMiuixTheme
 import t.mma.utils.HLog
+import t.mma.utils.KavaReflector
 
 /** MainUI owns the binding; a page preview belongs only to its source, never to the whole app. */
 internal class GroupBarRuntime(private val context: FeatureContext) {
@@ -55,6 +57,24 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
     private var contactChanges: WeChatDatabaseListenerApi.Subscription? = null
     private var handoff = 0L
     private var attempts = 0
+    private var bootstrapFailureLogged = false
+    private val recoverMissedResume by lazy {
+        runCatching {
+            val info = app.packageManager.getPackageInfo(app.packageName, 0)
+            @Suppress("DEPRECATION")
+            val code = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
+            info.versionName == "8.0.80" && code == 3220L
+        }.getOrDefault(false)
+    }
+    private val launcherInstance by lazy {
+        runCatching {
+            requireNotNull(KavaReflector.findMethod(host.launcher, "getInstance")).also {
+                check(KavaReflector.isStatic(it) && Activity::class.java.isAssignableFrom(it.returnType)) {
+                    "${host.launcher.name}.getInstance must return a static Activity"
+                }
+            }
+        }.onFailure(::reportBootstrapFailure).getOrNull()
+    }
     @Volatile private var destroyed = false
     @Volatile private var enabled = false
     @Volatile private var ready = false
@@ -234,13 +254,36 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
     private fun startBootstrap() {
         attempts = 0
         main.removeCallbacks(bootstrapHomepage)
+        if (recoverMissedResume) bootstrapHomepage = homepageProbe()
         bootstrapHomepage.run()
     }
-    private val bootstrapHomepage = object : Runnable {
+    private fun reportBootstrapFailure(error: Throwable) {
+        if (bootstrapFailureLogged) return
+        bootstrapFailureLogged = true
+        HLog.e("[Hchat:GroupBar] 3220 startup LauncherUI.getInstance failed", error)
+    }
+    private fun bootstrapActivity(): Activity? {
+        val tracked = WeChatApis.currentActivity()?.currentActivity() as? Activity
+        if (tracked != null || !recoverMissedResume) return tracked
+        // CurrentActivityApi cannot replay a resume that preceded its installation.
+        // This verified 3220 accessor adds no hook and never adopts a background window.
+        return launcherInstance?.let { accessor ->
+            runCatching { KavaReflector.invokeOrThrow(accessor, null) as? Activity }
+                .onFailure(::reportBootstrapFailure).getOrNull()?.takeIf { activity ->
+                    activity.javaClass == host.launcher && !activity.isDestroyed && !activity.isFinishing &&
+                        activity.window?.decorView?.let { root -> root.isAttachedToWindow && root.hasWindowFocus() } == true
+                }
+        }
+    }
+    private var bootstrapHomepage: Runnable = homepageProbe()
+    private fun homepageProbe() = object : Runnable {
         override fun run() {
             if (!showing) return
+            if (recoverMissedResume) {
+                if (bootstrapHomepage !== this || sessions.isNotEmpty()) return
+            }
             guarded {
-                val activity = WeChatApis.currentActivity()?.currentActivity() as? Activity ?: return@guarded
+                val activity = bootstrapActivity() ?: return@guarded
                 if (host.launcher.isInstance(activity) && !activity.isDestroyed && !activity.isFinishing) {
                     visit(activity.window.decorView)
                 }
@@ -276,6 +319,7 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
         sessions[pager] = home
         try {
             home.install()
+            if (recoverMissedResume) main.removeCallbacks(bootstrapHomepage)
             HLog.i("[Hchat:GroupBar] 首页横栏已挂载 source=${source.javaClass.name} adapter=${adapter.javaClass.name}")
         } catch (error: Throwable) {
             home.close()
@@ -388,6 +432,7 @@ internal class GroupBarRuntime(private val context: FeatureContext) {
         handoff++
         ready = false
         main.removeCallbacks(bootstrapHomepage)
+        if (recoverMissedResume) bootstrapHomepage = homepageProbe()
         guarded { changes?.unsubscribe() }
         changes = null
         guarded { contactChanges?.unsubscribe() }

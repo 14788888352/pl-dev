@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="home_side_panel_avatar_title">头像动效</string>
+    <string name="home_side_panel_avatar_mode">动效样式</string>
+    <string name="home_side_panel_avatar_mode_off">关闭</string>
+    <string name="home_side_panel_avatar_mode_flow">流光描边</string>
+    <string name="home_side_panel_avatar_mode_lightning">闪电环绕</string>
+    <string name="home_side_panel_avatar_mode_breathing">呼吸光环</string>
+    <string name="home_side_panel_avatar_mode_twin_orbit">双星环绕</string>
+    <string name="home_side_panel_avatar_size">动效大小 %1$d%%</string>
+    <string name="home_side_panel_avatar_period">动画周期 %1$d ms</string>
+    <string name="home_side_panel_avatar_home_offset">主页头像右移 %1$d dp</string>
+    <string name="home_side_panel_avatar_summary">同时调整主页和负一屏头像动效</string>
+    <string name="home_side_panel_avatar_home_offset_summary">向右避开小微入口，超出可用空间时自动收紧</string>
+</resources>

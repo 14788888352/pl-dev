@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="home_side_panel_avatar_title">Avatar effects</string>
+    <string name="home_side_panel_avatar_mode">Effect style</string>
+    <string name="home_side_panel_avatar_mode_off">Off</string>
+    <string name="home_side_panel_avatar_mode_flow">Gradient orbit</string>
+    <string name="home_side_panel_avatar_mode_lightning">Lightning orbit</string>
+    <string name="home_side_panel_avatar_mode_breathing">Breathing halo</string>
+    <string name="home_side_panel_avatar_mode_twin_orbit">Twin orbit</string>
+    <string name="home_side_panel_avatar_size">Effect size %1$d%%</string>
+    <string name="home_side_panel_avatar_period">Animation period %1$d ms</string>
+    <string name="home_side_panel_avatar_home_offset">Move home avatar right %1$d dp</string>
+    <string name="home_side_panel_avatar_summary">Adjust avatar effects on home and side panel</string>
+    <string name="home_side_panel_avatar_home_offset_summary">Make room for Xiaowei; spacing adapts to the available width</string>
+</resources>

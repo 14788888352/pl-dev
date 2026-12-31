@@ -59,7 +59,7 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
     private var hostProfile: HomeSidePanelHostProfile? = null
     private var dispatchingCancel = false
     private val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key == null || key == HomeSidePanelSettings.KEY_SHOW_PROFILE || key == HomeSidePanelSettings.KEY_HIDE_TITLE || key == HomeSidePanelSettings.KEY_ENABLE) {
+        if (key == null || key == HomeSidePanelSettings.KEY_SHOW_PROFILE || key == HomeSidePanelSettings.KEY_HIDE_TITLE || key == HomeSidePanelSettings.KEY_ENABLE || HomeAvatarPreferences.isPreferenceKey(key)) {
             postActive { sessions.values.toList().forEach { it.refreshContent(); it.refresh() } }
         }
     }
@@ -67,7 +67,7 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
     private val effectPrefs = t.mma.preferences.HchatStorage.preferences(context.hostContext(),
         t.mma.hooks.items.backgroundbeauty.BackgroundBeautySettings.PREFS_NAME)
     private val effectListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key?.startsWith("avatar_effect_") == true) postActive { sessions.values.toList().forEach { it.refreshEffect() } }
+        if (key == null || key.startsWith("avatar_effect_")) postActive { sessions.values.toList().forEach { it.refreshEffectPreferences() } }
     }
     fun install(): Boolean {
         if (!active.get()) return false
@@ -304,6 +304,8 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
         private val decor = activity.window.decorView as ViewGroup
         private val drawer = HomeSidePanelDrawer(activity)
         private val useOriginalUi = hostProfile?.let { it.versionName == "8.0.80" && it.versionCode == 3220L } == true
+        private var avatarAppearance = if (useOriginalUi) HomeAvatarPreferences.read(prefs, effectPrefs) else null
+        private var homeEffectSize = 1f
         private var originalToolbar: OriginalHomeSidePanelToolbar? = null
         private var pager: ViewGroup? = null
         private var tabs: Any? = null
@@ -351,7 +353,11 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
             effectContent = text
             if (!nativeTitles.containsKey(target)) nativeTitles[target] = target.foreground
         }
-        fun refreshContent() { titleScanAt = 0L; drawer.refresh() }
+        fun refreshContent() { titleScanAt = 0L; if (useOriginalUi) avatarAppearance = HomeAvatarPreferences.read(prefs, effectPrefs); drawer.refresh() }
+        fun refreshEffectPreferences() {
+            if (useOriginalUi) { avatarAppearance = HomeAvatarPreferences.read(prefs, effectPrefs); refresh() }
+            else refreshEffect()
+        }
         private var effectPaused = false
         fun pauseEffect() { drawer.setActive(false); originalToolbar?.setActive(false); effectPaused = true; avatarEffect?.stop() }
         fun resumeEffect() { drawer.setActive(true); effectPaused = false; refresh(); refreshEffect() }
@@ -359,9 +365,10 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
             val root = if (showProfile()) header?.findViewWithTag<View>("hchat_home_avatar_effect") else effectTarget
             root ?: return
             val keys = t.mma.hooks.items.backgroundbeauty.BackgroundBeautySettings
+            val appearance = avatarAppearance
             val show = attached && !effectPaused && root.isShown && root.hasWindowFocus() && (!chatVisible || retainsHomeTitle()) && isWechatTab() &&
-                HomeSidePanelSettings.enabled(activity) && (effectPrefs.getBoolean(keys.KEY_AVATAR_EFFECT, false) ||
-                    effectPrefs.getBoolean(keys.KEY_AVATAR_LIGHTNING, false))
+                HomeSidePanelSettings.enabled(activity) && (appearance?.enabled ?: (effectPrefs.getBoolean(keys.KEY_AVATAR_EFFECT, false) ||
+                    effectPrefs.getBoolean(keys.KEY_AVATAR_LIGHTNING, false))) && (!useOriginalUi || !showProfile() || homeEffectSize > 0f)
             if (!show) {
                 avatarEffect?.stop()
                 if (root.foreground === avatarEffect) root.foreground = null
@@ -369,6 +376,12 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
             }
             val effect = avatarEffect ?: AvatarHeaderEffect(root, if (showProfile()) avatar else effectContent).also { avatarEffect = it }
             if (root.foreground !== effect) root.foreground = effect
+            if (appearance != null) {
+                effect.update(appearance.color, appearance.periodMs, appearance.strokeWidth,
+                    appearance.mode == AvatarEffectOptions.MODE_LIGHTNING,
+                    mode = appearance.mode, sizeScale = if (showProfile()) homeEffectSize else appearance.sizeScale)
+                return
+            }
             effect.update(effectPrefs.getString(keys.KEY_AVATAR_COLOR,
                 t.mma.hooks.items.antirecall.DynamicRecallGradient.DEFAULT).orEmpty(),
                 effectPrefs.getInt(keys.KEY_AVATAR_SPEED, 2400),
@@ -448,7 +461,33 @@ internal class HomeSidePanelRuntime(private val context: FeatureContext) {
             val root = header ?: return false
             val host = root.parent as? ViewGroup ?: return false
             // Its 32dp avatar, text and padding belong to the original composable, not this old View layout.
-            if (useOriginalUi) return host.width > 0 && host.height > 0
+            if (useOriginalUi) {
+                if (host.width <= 0 || host.height < dp(32)) return false
+                val buttonsId = hostResourceId("coz")
+                val buttons = if (buttonsId != 0) host.findViewById<View>(buttonsId) else null
+                val right = if (buttons != null && buttons.visibility == View.VISIBLE && buttons.width > 0) {
+                    buttons.left - dp(8)
+                } else host.width - dp(14)
+                val requested = ((avatarAppearance?.homeOffsetDp ?: 0f) * activity.resources.displayMetrics.density).toInt()
+                val minimum = HomeAvatarHeaderGeometry.minimumWidth(
+                    activity.resources.displayMetrics.density, avatarAppearance?.mode,
+                    avatarAppearance?.sizeScale ?: 1f, avatarAppearance?.strokeWidth ?: 1.4f,
+                )
+                val left = HomeAvatarHeaderGeometry.start(requested, right, minimum)
+                val available = HomeAvatarHeaderGeometry.width(left, right, dp(280))
+                homeEffectSize = HomeAvatarHeaderGeometry.fitSize(
+                    activity.resources.displayMetrics.density, avatarAppearance?.mode,
+                    avatarAppearance?.sizeScale ?: 1f, avatarAppearance?.strokeWidth ?: 1.4f,
+                    left, right, host.height,
+                )
+                val lp = root.layoutParams as? RelativeLayout.LayoutParams ?: return false
+                if (lp.width != available || lp.marginStart != left) {
+                    lp.width = available
+                    lp.marginStart = left
+                    root.layoutParams = lp
+                }
+                return available >= minimum
+            }
             val verticalPadding = ((host.height - dp(58)) / 2).coerceIn(0, dp(9))
             if (root.paddingTop != verticalPadding) root.setPadding(dp(13), verticalPadding, dp(18), verticalPadding)
             header?.findViewWithTag<View>("hchat_home_avatar_effect")?.let { wrap ->

@@ -88,6 +88,8 @@ internal class OriginalHomeSidePanelToolbar(
     private var generation = 0L
     private var lastProfileStartedAt: Long? = null
     private var lastErrorLoggedAt: Long? = null
+    private var statusRefreshPending = false
+    private var statusSubscription: AutoCloseable? = null
     private val attachListener = object : View.OnAttachStateChangeListener {
         override fun onViewAttachedToWindow(view: View) {
             attached = true
@@ -135,6 +137,7 @@ internal class OriginalHomeSidePanelToolbar(
             )
             installAvatarEffectAnchor()
             view.addOnAttachStateChangeListener(attachListener)
+            statusSubscription = HomeSidePanelNative8080.addStatusListener(::onStatusChanged)
         } catch (error: Throwable) {
             close()
             throw error
@@ -169,37 +172,50 @@ internal class OriginalHomeSidePanelToolbar(
         owner.setActive(next)
         if (!next) {
             generation++
+            statusRefreshPending = false
             // A cancelling IO job retains the pending gate until its finally block completes.
             profileJob?.cancel()
             imageClient.dispatcher.cancelAll()
         }
     }
 
+    /** Native completion can arrive after the bounded initial wait has finished. */
+    private fun onStatusChanged() {
+        if (disposed || !running) return
+        statusRefreshPending = true
+        requestProfileIfActive()
+    }
+
     private fun requestProfileIfActive() {
         if (disposed || !running || profileJob?.isCompleted == false) return
+        statusRefreshPending = false
         val requestGeneration = ++generation
         // Retire the old account before an asynchronous request or its throttle delay starts.
         var requestWxId = refreshAccountIdentity()
         val task = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                lastProfileStartedAt?.let { last ->
-                    val wait = PROFILE_REFRESH_INTERVAL_MS - (SystemClock.elapsedRealtime() - last)
-                    if (wait > 0L) delay(wait)
-                }
-                ensureActive()
-                if (disposed || !running || requestGeneration != generation) return@launch
-                lastProfileStartedAt = SystemClock.elapsedRealtime()
-                requestWxId = refreshAccountIdentity()
-                if (requestWxId.isBlank()) return@launch
-                val loaded = profileLoader.loadIdentity()
-                ensureActive()
-                if (!disposed && running && requestGeneration == generation) {
-                    val currentWxId = refreshAccountIdentity()
-                    when {
-                        currentWxId != requestWxId -> generation++
-                        loaded.wxId != currentWxId -> profile = profile.copy(status = HomeSidePanelStatusUiState.Error)
-                        else -> profile = loaded
+                var pendingAttempts = 0
+                while (pendingAttempts++ < PENDING_PROFILE_ATTEMPTS) {
+                    lastProfileStartedAt?.let { last ->
+                        val wait = PROFILE_REFRESH_INTERVAL_MS - (SystemClock.elapsedRealtime() - last)
+                        if (wait > 0L) delay(wait)
                     }
+                    ensureActive()
+                    if (disposed || !running || requestGeneration != generation) return@launch
+                    lastProfileStartedAt = SystemClock.elapsedRealtime()
+                    requestWxId = refreshAccountIdentity()
+                    if (requestWxId.isBlank()) continue
+                    val loaded = profileLoader.loadIdentity()
+                    ensureActive()
+                    if (!disposed && running && requestGeneration == generation) {
+                        val currentWxId = refreshAccountIdentity()
+                        when {
+                            currentWxId != requestWxId -> { generation++; return@launch }
+                            loaded.wxId != currentWxId -> profile = profile.copy(status = HomeSidePanelStatusUiState.Error)
+                            else -> profile = loaded
+                        }
+                    }
+                    if (loaded.status != HomeSidePanelStatusUiState.Loading) return@launch
                 }
             } catch (cancelled: CancellationException) {
                 if (coroutineContext.isActive && !disposed && running && requestGeneration == generation) {
@@ -222,7 +238,7 @@ internal class OriginalHomeSidePanelToolbar(
                 if (profileJob === coroutineContext[Job]) {
                     profileJob = null
                     // A resume may have arrived while the cancelled contact read was unwinding.
-                    if (!disposed && running && requestGeneration != generation) requestProfileIfActive()
+                    if (!disposed && running && (statusRefreshPending || requestGeneration != generation)) requestProfileIfActive()
                 }
             }
         }
@@ -294,10 +310,12 @@ internal class OriginalHomeSidePanelToolbar(
         active = false
         running = false
         attached = false
+        statusRefreshPending = false
         generation++
         fun cleanup(stage: String, action: () -> Unit) {
             runCatching(action).onFailure { HLog.e("[Hchat:HomeSidePanel] 原版首页头像栏释放失败 $stage", it) }
         }
+        cleanup("status-listener") { statusSubscription?.close(); statusSubscription = null }
         cleanup("requests") { profileJob?.cancel(); profileJob = null; scope.cancel() }
         cleanup("listener") { view.removeOnAttachStateChangeListener(attachListener) }
         cleanup("composition") { composeView.disposeComposition() }
@@ -311,6 +329,7 @@ internal class OriginalHomeSidePanelToolbar(
 
     private companion object {
         const val PROFILE_REFRESH_INTERVAL_MS = 1_500L
+        const val PENDING_PROFILE_ATTEMPTS = 24
         const val ERROR_LOG_INTERVAL_MS = 30_000L
     }
 }

@@ -44,6 +44,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
@@ -611,11 +612,14 @@ fun HomeSidePanelProfileAvatar(
     onClick: (() -> Unit)?,
 ) {
     var imageFailed by remember(profile.avatarUrl) { mutableStateOf(false) }
+    HomeSidePanelAvatarFrame(size) {
     if (profile.avatarUrl.isNotBlank() && !imageFailed) {
         AsyncImage(
             model = profile.avatarUrl,
             imageLoader = GlobalImageLoader,
             contentDescription = contentDescription,
+            contentScale = ContentScale.Crop,
+            alignment = Alignment.Center,
             modifier = Modifier
                 .size(size)
                 .clip(CircleShape)
@@ -640,6 +644,7 @@ fun HomeSidePanelProfileAvatar(
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
             )
         }
+    }
     }
 }
 
