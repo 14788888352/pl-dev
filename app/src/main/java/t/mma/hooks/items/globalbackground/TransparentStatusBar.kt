@@ -31,9 +31,21 @@ internal class TransparentStatusBar(window: Window, private val main: OwnedHandl
 
     private class Saved(val before: ColorDrawable, val applied: ColorDrawable)
     private val cleared = WeakHashMap<View, Saved>()
+    private var statusMask = WeakReference<View>(null)
     private val delayed = Runnable { (owner.get()?.peekDecorView() as? ViewGroup)?.let(::clearMasks) }
 
     fun apply() {
+        applyState(discoverStatusMask = true)
+        main.remove(delayed)
+        main.postDelayed(delayed, 80L)
+    }
+
+    /** 3220 draw observer: constant window checks plus known masks/top three siblings; no queued frames. */
+    fun applyBeforeDraw() = applyState(discoverStatusMask = false)
+
+    fun cancelPending() = main.remove(delayed)
+
+    private fun applyState(discoverStatusMask: Boolean) {
         val window = owner.get() ?: return
         val decor = window.decorView as? ViewGroup ?: return
         if (window.statusBarColor != Color.TRANSPARENT) {
@@ -56,13 +68,14 @@ internal class TransparentStatusBar(window: Window, private val main: OwnedHandl
             originalFlags = originalFlags or (flags and before.inv())
             if ((before or flags) != before) decor.systemUiVisibility = before or flags
         }
-        clearMasks(decor)
-        main.remove(delayed)
-        main.postDelayed(delayed, 80L)
+        clearMasks(decor, discoverStatusMask)
     }
 
-    private fun clearMasks(decor: ViewGroup) {
-        decor.findViewById<View>(android.R.id.statusBarBackground)?.let(::clear)
+    private fun clearMasks(decor: ViewGroup) = clearMasks(decor, discoverStatusMask = true)
+
+    private fun clearMasks(decor: ViewGroup, discoverStatusMask: Boolean) {
+        if (discoverStatusMask) decor.findViewById<View>(android.R.id.statusBarBackground)?.let(::clear)
+        else statusMask.get()?.takeIf { it.rootView === decor }?.let(::clear)
         val inset = decor.rootWindowInsets?.systemWindowInsetTop?.takeIf { it > 0 }
             ?: (24 * decor.resources.displayMetrics.density).toInt()
         for (i in maxOf(0, decor.childCount - 3) until decor.childCount) {
@@ -77,6 +90,7 @@ internal class TransparentStatusBar(window: Window, private val main: OwnedHandl
     }
 
     private fun clear(view: View) {
+        if (view.id == android.R.id.statusBarBackground) statusMask = WeakReference(view)
         val before = view.background as? ColorDrawable ?: return
         if (before.color == Color.TRANSPARENT) return
         val blank = ColorDrawable(Color.TRANSPARENT)
@@ -90,6 +104,7 @@ internal class TransparentStatusBar(window: Window, private val main: OwnedHandl
             if (view.background === saved.applied && saved.applied.color == Color.TRANSPARENT) view.background = saved.before
         }
         cleared.clear()
+        statusMask.clear()
         val window = owner.get() ?: return
         val decor = window.peekDecorView()
         if (originalFlags != 0 && decor != null) {

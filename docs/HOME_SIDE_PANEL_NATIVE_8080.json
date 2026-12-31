@@ -103,6 +103,7 @@
   },
   "lifecycle": [
     "仅com.tencent.mm主进程，精确8.0.80/3220；未知ABI返回Error/false/null",
+    "Owner构造使用Hchat_home_side_panel_native_8080_v1运行库，通过真实HchatStorage命名校验并按runtime排除备份；旧无Hchat前缀名称会在Owner发布前抛错，状态与钱包均尚未安装，详见HOME_SIDE_PANEL_NATIVE_STARTUP_FIX.md",
     "Feature级AutoCloseable拥有两个可取消DexInstallScheduler.Installation；关闭解Hook、取消自有Handler任务、仅清当前owner的钱包source",
     "只缓存已验证Method描述符和Class/Field元数据；每次定位使用即时DexMethodCache.runtimeKey，runtime-key变化先清元数据、Hook及余额后重装",
     "状态和余额读前后调用refreshSelfWxId读取当前userinfo，不使用旧cached selfWxId；切号或插件账户释放/初始化使旧代次失效并清余额",

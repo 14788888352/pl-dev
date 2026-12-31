@@ -148,6 +148,7 @@ jobs:
               python3 -B scripts/test_globalbackground_cold_start.py
               python3 -B scripts/test_globalbackground_late_install.py
               python3 -B scripts/test_globalbackground_late_install.py --mutant
+              python3 -B scripts/test_globalbackground_statusbar_cold_start.py --mutants
               python3 scripts/check_background_tag_safety_static.py
               python3 scripts/test_floatingfooter_1970.py
               python3 scripts/test_navigation_1970.py
@@ -184,6 +185,8 @@ jobs:
               python3 -B scripts/test_settings_open_failure.py --mutant
               python3 -B scripts/test_home_side_panel_3220_attach.py
               python3 -B scripts/test_home_side_panel_feature_start.py
+              python3 -B scripts/test_home_native_startup_storage.py --mutants
+              python3 -B scripts/test_home_avatar_settings_interaction.py --mutants
               python3 -B scripts/test_home_avatar_effect_modes.py --mutants
               python3 -B scripts/test_home_avatar_preferences.py --mutants
               python3 -B scripts/test_home_toolbar_pending.py --mutant

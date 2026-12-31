@@ -63,6 +63,7 @@ internal class GlobalBackgroundRuntime(private val context: FeatureContext) :
     private var transparent = false
     private var failureLogCount = 0
     @Volatile private var closed = false
+    private val repairStatusBarBeforeDraw by lazy { isWechat8080Code3220() }
 
     private val change = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key != settings.KEY_DIMMING) main.post { refresh() }
@@ -231,11 +232,16 @@ internal class GlobalBackgroundRuntime(private val context: FeatureContext) :
         name == "8.0.80" && code == 3220L
     }.getOrDefault(false)
 
-    private inner class Host : ViewTreeObserver.OnWindowFocusChangeListener {
+    private inner class Host : ViewTreeObserver.OnWindowFocusChangeListener,
+        ViewTreeObserver.OnPreDrawListener, View.OnAttachStateChangeListener {
         var showImage = false
+        var resumed = false
         private var decor = WeakReference<ViewGroup>(null)
         private var overlay = WeakReference<ImageView>(null)
         private var bar: TransparentStatusBar? = null
+        private var observingAttach = false
+        private var drawingTree: ViewTreeObserver? = null
+        private var focusTree: ViewTreeObserver? = null
 
         fun render(activity: Activity) {
             if (closed || activity.isFinishing || activity.isDestroyed) return
@@ -243,17 +249,99 @@ internal class GlobalBackgroundRuntime(private val context: FeatureContext) :
             if (decor.get() !== root) {
                 dispose()
                 decor = WeakReference(root)
-                root.viewTreeObserver.addOnWindowFocusChangeListener(this)
+                observeFocus(root)
             }
             if (transparent) {
                 if (bar == null) bar = TransparentStatusBar(activity.window, main)
-                runCatching { bar?.apply() }.onFailure(::report)
+                if (repairStatusBarBeforeDraw) {
+                    if (!observingAttach) {
+                        observingAttach = true
+                        root.addOnAttachStateChangeListener(this)
+                    }
+                    if (canRepairBar(root)) {
+                        observeDraw(root)
+                        runCatching { bar?.apply() }.onFailure(::report)
+                    }
+                } else runCatching { bar?.apply() }.onFailure(::report)
             } else releaseBar()
             paint(activity)
         }
 
         override fun onWindowFocusChanged(hasFocus: Boolean) {
-            if (!closed && transparent) runCatching { bar?.apply() }.onFailure(::report)
+            if (!closed && transparent) {
+                if (!repairStatusBarBeforeDraw) runCatching { bar?.apply() }.onFailure(::report)
+                else if (hasFocus) decor.get()?.takeIf(::canRepairBar)?.let { root ->
+                    observeDraw(root)
+                    runCatching { bar?.apply() }.onFailure(::report)
+                } else suspendBar()
+            }
+        }
+
+        private fun canRepairBar(root: ViewGroup) =
+            !closed && transparent && resumed && root.isAttachedToWindow && root.hasWindowFocus()
+
+        private fun observeFocus(root: ViewGroup) {
+            val tree = root.viewTreeObserver
+            if (focusTree === tree) return
+            focusTree?.takeIf { it.isAlive }?.removeOnWindowFocusChangeListener(this)
+            focusTree = tree
+            if (tree.isAlive) {
+                // Android can merge the floating observer into the new tree on
+                // attach. Remove that migrated registration before adding once.
+                if (repairStatusBarBeforeDraw) tree.removeOnWindowFocusChangeListener(this)
+                tree.addOnWindowFocusChangeListener(this)
+            }
+        }
+
+        private fun observeDraw(root: ViewGroup) {
+            val tree = root.viewTreeObserver
+            if (drawingTree === tree) return
+            stopDraw()
+            if (tree.isAlive) {
+                tree.removeOnPreDrawListener(this)
+                tree.addOnPreDrawListener(this)
+                drawingTree = tree
+            }
+        }
+
+        private fun stopDraw() {
+            drawingTree?.takeIf { it.isAlive }?.removeOnPreDrawListener(this)
+            if (repairStatusBarBeforeDraw) decor.get()?.viewTreeObserver?.takeIf { it.isAlive && it !== drawingTree }
+                ?.removeOnPreDrawListener(this)
+            drawingTree = null
+        }
+
+        private fun suspendBar() {
+            stopDraw()
+            bar?.cancelPending()
+        }
+
+        fun pause() {
+            resumed = false
+            if (repairStatusBarBeforeDraw) suspendBar()
+        }
+
+        override fun onViewAttachedToWindow(v: View) {
+            val root = decor.get() ?: return
+            if (v !== root) return
+            observeFocus(root)
+            if (!canRepairBar(root)) return
+            observeDraw(root)
+            runCatching { bar?.apply() }.onFailure(::report)
+        }
+
+        override fun onViewDetachedFromWindow(v: View) {
+            if (v === decor.get()) suspendBar()
+        }
+
+        override fun onPreDraw(): Boolean {
+            val root = decor.get()
+            if (root != null && canRepairBar(root)) {
+                // The host can overwrite its window after resume/focus. Repair on
+                // that window's next real draw, never enqueue or request a frame.
+                runCatching { bar?.applyBeforeDraw() }.onFailure(::report)
+            }
+            return true
         }
 
         fun paint(activity: Activity) {
@@ -289,6 +377,9 @@ internal class GlobalBackgroundRuntime(private val context: FeatureContext) :
         }
 
         private fun releaseBar() {
+            stopDraw()
+            if (observingAttach) decor.get()?.removeOnAttachStateChangeListener(this)
+            observingAttach = false
             val previous = bar ?: return
             bar = null
             runCatching { previous.restore() }.onFailure(::report)
@@ -303,9 +394,12 @@ internal class GlobalBackgroundRuntime(private val context: FeatureContext) :
         }
 
         fun dispose() {
-            decor.get()?.viewTreeObserver?.takeIf { it.isAlive }?.removeOnWindowFocusChangeListener(this)
-            decor.clear()
+            focusTree?.takeIf { it.isAlive }?.removeOnWindowFocusChangeListener(this)
+            decor.get()?.viewTreeObserver?.takeIf { it.isAlive && it !== focusTree }
+                ?.removeOnWindowFocusChangeListener(this)
+            focusTree = null
             releaseBar()
+            decor.clear()
             removeImage()
         }
     }
@@ -341,6 +435,7 @@ internal class GlobalBackgroundRuntime(private val context: FeatureContext) :
         if (closed || activity.isDestroyed || activity.isFinishing) return
         val host = hosts.getOrPut(activity) { Host() }
         if (resumed) {
+            host.resumed = true
             host.showImage = BackgroundPolicy.acceptsImage(activity.javaClass.name)
             // Resume is a bounded, meaningful lifecycle signal: storage and
             // host windows are normally ready now, unlike the first install.
@@ -374,7 +469,7 @@ internal class GlobalBackgroundRuntime(private val context: FeatureContext) :
         stopBootstrap()
         attach(activity, resumed = true)
     }
-    override fun onActivityPaused(activity: Activity) = Unit
+    override fun onActivityPaused(activity: Activity) = onMain { hosts[activity]?.pause() }
     override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
     override fun onActivityStopped(activity: Activity) = onMain { hosts.remove(activity)?.dispose() }
     override fun onActivityDestroyed(activity: Activity) = onMain {

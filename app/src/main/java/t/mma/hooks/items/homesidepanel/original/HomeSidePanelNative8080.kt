@@ -101,7 +101,8 @@ object HomeSidePanelNative8080 {
         private val lock = Any()
         private val host = context.hostContext()
         private val loader = context.hostClassLoader()
-        private val prefs = DexMethodCache.prefs(host, "home_side_panel_native_8080_v1")
+        // Runtime stores use HchatStorage's namespace gate before any owner can be published.
+        private val prefs = DexMethodCache.prefs(host, "Hchat_home_side_panel_native_8080_v1")
         private val main = Handler(Looper.getMainLooper())
         private val lastLog = ConcurrentHashMap<String, Long>()
         private var statusInstall: DexInstallScheduler.Installation? = null

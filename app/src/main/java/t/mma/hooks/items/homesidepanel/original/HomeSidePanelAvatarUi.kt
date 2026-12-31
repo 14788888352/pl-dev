@@ -38,6 +38,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.PopupProperties
 import t.mma.R
 import t.mma.hooks.items.homesidepanel.AvatarEffectOptions
 import t.mma.hooks.items.homesidepanel.AvatarHeaderEffect
@@ -238,11 +239,18 @@ internal fun HomeSidePanelAvatarSettings() {
                     Text(stringResource(R.string.home_side_panel_avatar_mode) + ": " +
                         stringResource(options.first { it.first == appearance.mode }.second))
                 }
-                DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                DropdownMenu(
+                    expanded = expanded,
+                    onDismissRequest = { expanded = false },
+                    // This injected session pauses its recomposer on Launcher window-focus loss.
+                    // A focusable popup would pause the very composition needed to dismiss it.
+                    // These five choices need touch, not their own focused input window.
+                    properties = PopupProperties(focusable = false),
+                ) {
                     options.forEach { (mode, label) ->
                         DropdownMenuItem(
                             text = { Text(stringResource(label)) },
-                            onClick = { HomeAvatarPreferences.setMode(context, mode); expanded = false },
+                            onClick = { expanded = false; HomeAvatarPreferences.setMode(context, mode) },
                         )
                     }
                 }

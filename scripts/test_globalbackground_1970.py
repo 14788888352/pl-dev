@@ -119,9 +119,13 @@ class BitmapDrawable(val bitmap: android.graphics.Bitmap)
 import android.content.Context
 class ViewTreeObserver {
     interface OnWindowFocusChangeListener { fun onWindowFocusChanged(hasFocus: Boolean) }
+    interface OnPreDrawListener { fun onPreDraw(): Boolean }
     val isAlive = true; val callbacks = mutableSetOf<OnWindowFocusChangeListener>()
+    val preDraw = mutableSetOf<OnPreDrawListener>()
     fun addOnWindowFocusChangeListener(c: OnWindowFocusChangeListener) { callbacks.add(c) }
     fun removeOnWindowFocusChangeListener(c: OnWindowFocusChangeListener) { callbacks.remove(c) }
+    fun addOnPreDrawListener(c: OnPreDrawListener) { preDraw.add(c) }
+    fun removeOnPreDrawListener(c: OnPreDrawListener) { preDraw.remove(c) }
 }
 open class View(val context: Context) {
     companion object {

@@ -61,6 +61,8 @@
 
 账号身份在读取和发布前后核对；钱包更新只从当前账号、当前缓存实例重读。旧 owner 的关闭或延迟回调不能清除/更新新 owner 的状态。余额继续服从原版的遮罩与刷新行为。
 
+6.7.0 成品暴露的共用启动阻断另见[原生数据启动修复](HOME_SIDE_PANEL_NATIVE_STARTUP_FIX.md)：Owner 使用的无 `Hchat` 前缀运行库名被真实配置层拒绝，发生在状态与钱包安装之前。本轮只纠正该库名，不放宽存储校验或改写余额、状态数据；新增回归连接真实配置层，不再让假 prefs 边界掩盖构造失败。
+
 点击已有状态时，先调用微信原生当前状态菜单，保留编辑、结束等原生操作；无有效状态或菜单失败时才进入发布页。菜单调用前后核验账号、owner、runtime key、状态 ID 和过期时间，且只允许主线程上的有效 Activity，不持久持有菜单实例或 Activity。首页头像栏使用同一入口。
 
 个人资料页仅在精确 8.0.80/3220 优先启动 `CommonSettingsUI`，携带 `key_config_item=SettingGroup_Main_PersonalInfo`；失败时保留 legacy 回退。其它版本仍走原入口，不因本次单版本补修改变路由。
@@ -89,6 +91,7 @@ python -B scripts/test_wekit_panel_settings.py
 python -B scripts/test_wekit_settings_shell.py
 python -B scripts/test_home_side_panel_3220_attach.py
 python -B scripts/test_home_side_panel_feature_start.py
+python -B scripts/test_home_native_startup_storage.py --mutants
 ```
 
 原版验证使用独立、带 URL/大小/SHA-256 锁的 66 项依赖，不把旧 Miuix 依赖当作 Material 3 新 API 的替身。Material 3/Coil 的真实 AAR 元数据要求 compileSdk 37，AGP 至少 9.1.0；本次同步 AGP 至 9.1.1 并让原版回归使用 SDK 37.0，其它既有回归继续使用原 SDK 36。验证实际编译原版 UI/模型/状态/宿主桥及 HChat 的 Feature/Runtime/Host/Drawer，再编译运行模型、生命周期、存储图片事务及原生桥接行为用例。正式 APK 仍由主线 GitHub Actions 构建并保留 R8 和 ARM 双 ABI。
